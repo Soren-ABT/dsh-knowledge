@@ -1129,6 +1129,40 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(probe.mock.calls.some(([, files]) => files.some(file => file.digest === liveDigest))).toBe(true)
   }, 15_000)
 
+  it.each(['startup', 'manual'])('recovers an administrator path import without a delegated localRoot on %s', async mode => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-admin-restart-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'original.md')
+    await writeFile(path, 'Verified original host path')
+    const { root, service } = await adFixture()
+    const base = await service.createBase({ name: 'Implicit mount', config: {
+      smb: { server: 'dc1.kb.example', share: 'Data', prefix: 'Engineering', verifyFiles: true },
+    } })
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const internal = service as unknown as { store: Store; recoverStartupDocuments(ids: string[]): Promise<void> }
+    const writes = vi.spyOn(internal.store, 'putDocument')
+    const imported = await call(root, 'POST', `/bases/${base.id}/import-directory-tree`, { cookie, body: { path: dir } })
+    expect(imported.status).toBe(200)
+    await service.waitForIdle()
+    const marker = writes.mock.calls.map(([doc]) => doc).find(doc => doc.fileName === 'original.md' && doc.incomplete)!
+    expect(marker).toMatchObject({ processingAccountId: 'bob', processingAsAdmin: true })
+    expect(internal.store.getDocument(marker.id)!.processingAsAdmin).toBeUndefined()
+    await internal.store.putDocument(marker)
+    await expect(service.reindexDocument(marker.id)).rejects.toMatchObject({ status: 403 })
+    if (mode === 'startup') {
+      const recovered = await internal.store.recoverInterruptedImports(Date.now() + 1)
+      expect(recovered.resume).toContain(marker.id)
+      await internal.recoverStartupDocuments(recovered.resume)
+    } else {
+      const actor = service.auth.userForToken(tokenFromCookie(cookie)!)!
+      await service.withSourceAccess(actor, () => service.reindexDocument(marker.id))
+    }
+    const completed = internal.store.getDocument(marker.id)!
+    expect(completed.rawText).toContain('Verified original host path')
+    expect(completed.incomplete).toBeFalsy()
+    expect(completed.processingAsAdmin).toBeUndefined()
+  })
+
   it.each(['enabled', 'opt-out', 'legacy'])('waits for the delegated account and re-verifies the source after startup (%s)', async mode => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-delegated-recovery-')), path = join(dir, 'pub.md')
     cleanups.push(() => rm(dir, { recursive: true, force: true }))

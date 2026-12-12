@@ -468,8 +468,10 @@ export interface KnowledgeDocument {
   readonly incomplete?: boolean
   /** The published row under a reindex marker, distinct from a new import. */
   readonly reindexPrior?: 'empty' | 'failed' | 'indexed'
-  /** Incomplete work admitted under this user's delegated source grant. */
+  /** Incomplete work attributed to the original source operator. */
   readonly processingAccountId?: string
+  /** Only a settings administrator may resume this host-path admission. */
+  readonly processingAsAdmin?: boolean
   /** Reason embedding failed at import/reindex time, when it degraded to lexical-only. */
   readonly embeddingError?: string
   /**

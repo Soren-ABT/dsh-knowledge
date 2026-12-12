@@ -612,6 +612,7 @@ export class KnowledgeService extends Service {
   private readonly deletingBases = new Set<string>()
   /** One durable intent file per in-flight directory import (flat or tree). */
   /** Keep live Kerberos credentials out of durable jobs and public progress. */
+  private readonly sourceAdmin = new AsyncLocalStorage<SessionUser>()
   private readonly sourceActor = new AsyncLocalStorage<SessionUser>()
   private readonly delegatedEpochs = new Map<string, AbortController>()
   private readonly snapshotEvidence = new WeakMap<PathSnapshot, SourceEvidence & { actor: SessionUser; baseId: string; path: string; hash: string }>()
@@ -1873,7 +1874,9 @@ export class KnowledgeService extends Service {
         if (!actor?.permissions.includes('sync')) return
         // Re-read and verify the live object with this sign-in. A staged copy
         // is never proof of current permission to send its bytes to a model.
-        await this.sourceActor.run(actor, async () => {
+        if (doc.processingAsAdmin && (!actor.permissions.includes('settings') || !await this.canAccessBase(actor, doc.baseId))) return
+        const admission = doc.processingAsAdmin ? this.sourceAdmin : this.sourceActor
+        await admission.run(actor, async () => {
           const candidate = store.getStagedDocument(id)
           const path = candidate?.sourcePath ?? doc.sourcePath
           const quota = await this.beginStorageQuota(doc.quotaUserId ?? doc.importedBy ?? account)
@@ -1963,7 +1966,7 @@ export class KnowledgeService extends Service {
           } else {
             const live = store.getDocument(id)
             if (live) {
-              const { incomplete: _interrupted, reindexPrior, processingAccountId: _actor, ...prior } = live
+              const { incomplete: _interrupted, reindexPrior, processingAccountId: _actor, processingAsAdmin: _admin, ...prior } = live
               await store.putDocument({ ...prior, ...(reindexPrior === 'empty' ? { incomplete: false } : {}),
                 ...(reindexPrior === 'failed' ? { incomplete: false, errorCode: 'parse_failed' as const } : {}) })
             }
@@ -2041,7 +2044,7 @@ export class KnowledgeService extends Service {
       || current.rawFilePath !== previous.rawFilePath || current.processing?.revision !== previous.processing?.revision) {
       throw new Error('document_changed_during_generation')
     }
-    const { incomplete: _incomplete, reindexPrior: _prior, processingAccountId: _actor, embeddingError: _error, errorCode: _code, ...rest } = current
+    const { incomplete: _incomplete, reindexPrior: _prior, processingAccountId: _actor, processingAsAdmin: _admin, embeddingError: _error, errorCode: _code, ...rest } = current
     const title = current.title === previous.title && (candidate.sourceType === 'url' && !current.urlTitleOverride)
       ? candidate.title : current.title
     const publishedChunks = title === candidate.title ? result.chunks
@@ -4590,7 +4593,16 @@ export class KnowledgeService extends Service {
   /** Carry the initiating principal through quota scans, queued file reads
    * and recursive syncs, including work continuing after the HTTP response. */
   withSourceAccess<T>(user: SessionUser, run: () => T): T {
-    return this.authMode === 'ad' && !user.permissions.includes('settings') ? this.sourceActor.run(user, run) : run()
+    if (this.authMode !== 'ad') return run()
+    const admission = user.permissions.includes('settings') ? this.sourceAdmin : this.sourceActor
+    return admission.run(user, run)
+  }
+
+  private sourceProvenance(): Pick<KnowledgeDocument, 'processingAccountId' | 'processingAsAdmin'> {
+    const delegated = this.sourceActor.getStore()
+    if (delegated) return { processingAccountId: delegated.id }
+    const admin = this.sourceAdmin.getStore()
+    return admin ? { processingAccountId: admin.id, processingAsAdmin: true } : {}
   }
 
   private endDelegatedWork(baseId: string): void {
@@ -5395,7 +5407,11 @@ export class KnowledgeService extends Service {
     let document: KnowledgeDocument = saved
     const actor = this.sourceActor.getStore()
     const account = this.interruptedAccount(document)
-    if (account && actor?.id !== account) throw new AuthError(403, 'forbidden', 'The original account must resume this source')
+    const operator = document.processingAsAdmin ? this.sourceAdmin.getStore() : actor
+    if (account && (operator?.id !== account || !this.authService.sessionActive(operator)
+      || (document.processingAsAdmin && (!operator.permissions.includes('settings') || !operator.permissions.includes('sync'))))) {
+      throw new AuthError(403, 'forbidden', 'The original account must resume this source')
+    }
     // A directory container has no content of its own: reindexing it means
     // reindexing its whole subtree (Cherry's reindex-subtree semantics).
     // In-flight leaves are skipped (Cherry's REINDEX_ALLOWED_STATUSES), not
@@ -5540,8 +5556,7 @@ export class KnowledgeService extends Service {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
-      const account = this.sourceActor.getStore()?.id
-      const provenance = account ? { processingAccountId: account } : {}
+      const provenance = document.sourcePath ? this.sourceProvenance() : {}
       const current = await this.withProcessingPublication(document.baseId, signal, () => grant?.authorize(signal), async () => {
         grant?.validate()
         const current = store.getDocument(id)
@@ -5576,7 +5591,7 @@ export class KnowledgeService extends Service {
       const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision, grant?.authorize)
       signal.throwIfAborted()
       if (embeddingError !== undefined && document.chunkCount > 0) throw Object.assign(new Error('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
-      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, reindexPrior: _prior, processingAccountId: _account, contentHash: _staleHash, ...rest } = candidate
+      const { embeddingError: _staleError, errorCode: _staleCode, incomplete: _staleIncomplete, reindexPrior: _prior, processingAccountId: _account, processingAsAdmin: _admin, contentHash: _staleHash, ...rest } = candidate
       const contentHash = sha256(rebuilt.text)
       // A processor artifact knows the hash of the source bytes it parsed. When
       // the raw file changed (for example `verifyFiles` was just enabled), the
@@ -5680,8 +5695,8 @@ export class KnowledgeService extends Service {
         // metadata edit instead of restoring the stale pre-reindex snapshot.
         const current = store.getDocument(id)
         if (current !== undefined && markerAt !== undefined && current.incomplete === true) {
-          const { incomplete: _marker, reindexPrior: _prior, processingAccountId: _actor, ...prior } = current
-          const restored = { ...prior, incomplete: document.incomplete, processingAccountId: document.processingAccountId,
+          const { incomplete: _marker, reindexPrior: _prior, processingAccountId: _actor, processingAsAdmin: _admin, ...prior } = current
+          const restored = { ...prior, incomplete: document.incomplete, processingAccountId: document.processingAccountId, processingAsAdmin: document.processingAsAdmin,
             reindexPrior: document.reindexPrior, errorCode: prior.errorCode ?? document.errorCode }
           // Restore the pre-marker revision when no concurrent edit landed;
           // otherwise leave the newer updatedAt untouched.
@@ -6498,7 +6513,7 @@ export class KnowledgeService extends Service {
     const lifetime = this.delegatedLifetime(baseId, controller.signal, source)
     const grant = this.namedSource(baseId, sourcePath, sourceHash, lifetime, source)
     const signal = grant?.signal ?? lifetime
-    const account = this.sourceActor.getStore()?.id
+    const provenance = this.sourceProvenance()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), source.bytes)
     try {
       signal.throwIfAborted()
@@ -6513,7 +6528,7 @@ export class KnowledgeService extends Service {
           sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
           ...(importedBy !== undefined ? { importedBy } : {}),
           ...(quota ? { quotaUserId: quota.userId, quotaChargedBytes: initial } : {}),
-          ...(account ? { processingAccountId: account } : {}),
+          ...provenance,
           charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true }
         if (quota) await this.chargeStorageQuota(quota, initial)
         try {
@@ -7273,7 +7288,7 @@ export class KnowledgeService extends Service {
       const staged = store.getStagedHeader(doc.id)
       // Make the terminal decision durable before dropping any checkpoints.
       // The saved original stays available for an explicit manual retry.
-      const { processingAccountId: _actor, reindexPrior: _prior, ...rest } = live
+      const { processingAccountId: _actor, processingAsAdmin: _admin, reindexPrior: _prior, ...rest } = live
       await store.putDocument({ ...rest, incomplete: false, errorCode: 'interrupted',
         embeddingError: 'Processing cancelled. Reindex to resume.', updatedAt: Math.max(Date.now(), (live.updatedAt ?? 0) + 1) })
       this.deferredDocuments.delete(doc.id)
@@ -9297,7 +9312,7 @@ export class KnowledgeService extends Service {
         charCount: input.text.length,
         tokenCount: estimateTokens(input.text),
         chunkCount: 0,
-        ...(prior?.processingAccountId ? { processingAccountId: prior.processingAccountId } : {}),
+        ...(prior?.processingAccountId ? { processingAccountId: prior.processingAccountId, processingAsAdmin: prior.processingAsAdmin } : {}),
         incomplete: true,
         createdAt,
         updatedAt: Math.max(Date.now(), (prior?.updatedAt ?? 0) + 1),
@@ -9408,7 +9423,7 @@ export class KnowledgeService extends Service {
           if (!current || current.baseId !== half.baseId || current.createdAt !== half.createdAt
             || current.contentHash !== half.contentHash || current.rawFilePath !== half.rawFilePath
             || current.incomplete !== true) throw new Error('document_changed_during_generation')
-          const { incomplete: _resumableMarker, processingAccountId: _actor, ...completed } = current
+          const { incomplete: _resumableMarker, processingAccountId: _actor, processingAsAdmin: _admin, ...completed } = current
           const next: KnowledgeDocument = {
             ...completed,
             ...(quotaMarker ?? {}),

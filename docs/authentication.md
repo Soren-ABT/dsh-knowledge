@@ -101,7 +101,11 @@ a restricted SMB base with an administrator-configured, canonical
 `smb.localRoot`. The service checks the target with the operator's ticket
 before the quota scan. Use a trusted mount with stable paths. Symlink
 aliases and paths outside that mount are rejected. Existing directory
-rescans require access to the bound source.
+rescans require access to the bound source. After an interrupted path import,
+sign back in with the original account. An administrator’s host-path import
+requires that account to retain both settings and sync permissions. This also
+works with a root derived from a directory container. Delegated work still
+requires the configured mount and a renewed file check.
 
 ## Per-user document ACLs
 

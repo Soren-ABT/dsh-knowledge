@@ -209,6 +209,7 @@ const documentSchema = z.object({
   incomplete: z.boolean().optional(),
   reindexPrior: z.enum(['empty', 'failed', 'indexed']).optional(),
   processingAccountId: z.string().optional(),
+  processingAsAdmin: z.boolean().optional(),
   embeddingError: z.string().optional(),
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),
   createdAt: z.number(),

@@ -1308,7 +1308,7 @@ async function route(
         // never sees their bytes. A non-settings sync operator must pre-scan the
         // source and stay within their ceiling before a job is registered.
         // Settings skips this estimate. Attributed rows still use the actual storage ledger.
-        if (user.permissions.includes('settings')) return start()
+        if (user.permissions.includes('settings')) return service.withSourceAccess(user, start)
         return service.withSourceAccess(user, () => withQuotaLock(user.id, async () => {
           await assertPathImportQuota(service, user, path, baseId, segments[2] !== 'import-directory', disconnect)
           disconnect?.throwIfAborted()
