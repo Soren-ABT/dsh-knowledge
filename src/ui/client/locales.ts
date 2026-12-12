@@ -240,6 +240,7 @@ export type KnowledgeKey =
   | 'docCount'
   | 'chunkCount'
   | 'tabDir'
+  | 'operationUnconfirmed'
   | 'pathImportUnconfirmed'
   | 'tabPath'
   | 'pathDesc'
@@ -825,6 +826,7 @@ export const zh: Record<KnowledgeKey, string> = {
   docCount: '个文档',
   chunkCount: '个分块',
   tabDir: '目录',
+  operationUnconfirmed: '无法确认操作是否完成。请先检查处理进度和文档列表，再决定是否重试。',
   pathImportUnconfirmed: '无法确认路径导入是否完成。任务可能仍在运行，请先检查处理进度和文档列表，再决定是否重试。',
   tabPath: '路径',
   pathDesc: '输入目录或文件的绝对路径',
@@ -1415,6 +1417,7 @@ export const en: Record<KnowledgeKey, string> = {
   docCount: ' docs',
   chunkCount: ' chunks',
   tabDir: 'Directory',
+  operationUnconfirmed: 'Could not confirm completion. Check progress and the document list before retrying.',
   pathImportUnconfirmed: 'Path import unconfirmed. It may still be running. Check progress and the document list before retrying.',
   tabPath: 'Path',
   pathDesc: 'Absolute path to a directory or file',

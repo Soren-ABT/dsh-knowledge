@@ -173,6 +173,38 @@ describe('bound directory rescan (#84)', () => {
     expect(probeEmbeddingDimensions).toHaveBeenCalledTimes(staleEmbeddings ? 0 : 1)
   })
 
+  it.each(['syncNow', 'tabText', 'tabUrl'])('refreshes and warns after an unconfirmed %s receipt', async action => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const submit = vi.fn().mockRejectedValue(page.window.unconfirmed())
+    const listDocuments = vi.fn(async () => submit.mock.calls.length
+      ? [{ id: 'd', baseId: 'b', title: 'Recovered entry', sourceType: 'file', status: 'completed' }] : [])
+    Object.assign(page.window.panelApi, {
+      listBases: async () => [{ id: 'b', name: 'Library', canUploadFiles: true, canSyncDrive: action === 'syncNow', documentCount: 0, charCount: 0 }],
+      listDocuments, addTextDocument: submit, addUrlDocument: submit, syncSharePoint: submit,
+      stats: async () => ({}), getIndexingStatus: async () => [],
+    })
+    const button = key => [...doc.querySelectorAll('button')].find(el => el.textContent.trim() === key && !el.disabled)
+    const click = async find => { await vi.waitFor(() => expect(find()).toBeTruthy()); find().click() }
+    doc.querySelector('.kb-sidebar-action').click()
+    await click(() => doc.querySelector('.kb-card'))
+    if (action !== 'syncNow') await click(() => button('addSource'))
+    await click(() => button(action))
+    if (action !== 'syncNow') {
+      const field = tag => doc.querySelector('[role="dialog"][aria-label="' + action + '"] ' + tag)
+      await vi.waitFor(() => expect(field('input')).toBeTruthy())
+      for (const input of [field('input'), field('textarea')].filter(Boolean)) {
+        Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value').set.call(input, 'https://example.com/')
+        input.dispatchEvent(new page.window.Event('input', { bubbles: true }))
+      }
+      await click(() => field('button.kb-primary:enabled'))
+    }
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Recovered entry'))
+    expect(submit).toHaveBeenCalledOnce()
+    expect(doc.body.textContent).toContain('operationUnconfirmed')
+    expect(doc.body.textContent).not.toContain('sharePointSyncFailed')
+  })
+
   it('explains the missing read grant without opening the workspace for a sync-only user', async () => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())

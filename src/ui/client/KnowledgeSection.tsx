@@ -719,7 +719,8 @@ function KnowledgeWorkspace(props: {
             notify(partial ? 'warning' : 'success', `${t(partial ? 'sharePointSyncPartial' : 'syncNow')}: ${summary}`)
           }
         } catch (error) {
-          notify('error', `${t('sharePointSyncFailed')}: ${error instanceof Error ? error.message : String(error)}`)
+          if (error instanceof OperationUnconfirmed) notify('warning', t('operationUnconfirmed'))
+          else notify('error', `${t('sharePointSyncFailed')}: ${error instanceof Error ? error.message : String(error)}`)
         }
         await refreshBases()
         if (selectedBaseRef.current === base.id) await reloadDocuments(false)
@@ -808,10 +809,19 @@ function KnowledgeWorkspace(props: {
 
   // ── document actions ─────────────────────────────────────────────────────
 
-  const onImported = useCallback((label: string): void => {
-    notify('success', `${label} ${t('uploaded')}`)
-    setDialog(null)
-    void run(reloadDocuments)
+  const importEntry = useCallback((label: string, submit: () => Promise<unknown>): void => {
+    void run(async () => {
+      try {
+        await submit()
+        notify('success', `${label} ${t('uploaded')}`)
+      } catch (error) {
+        if (!(error instanceof OperationUnconfirmed)) throw error
+        notify('warning', t('operationUnconfirmed'))
+      }
+      // Publication may have completed even when the response was lost.
+      setDialog(null)
+      await reloadDocuments()
+    })
   }, [notify, run, reloadDocuments, t])
 
   const promptForUrl = useCallback((): void => {
@@ -823,15 +833,8 @@ function KnowledgeWorkspace(props: {
     if (selectedBaseId === null) return
     const trimmed = url.trim()
     if (trimmed === '') return
-    void run(async () => {
-      try {
-        await api.addUrlDocument(selectedBaseId, trimmed, currentDirectoryId ?? undefined)
-        onImported(trimmed)
-      } catch (err) {
-        notify('error', err instanceof Error ? err.message : String(err))
-      }
-    })
-  }, [api, run, onImported, notify, selectedBaseId, currentDirectoryId])
+    importEntry(trimmed, () => api.addUrlDocument(selectedBaseId, trimmed, currentDirectoryId ?? undefined))
+  }, [api, importEntry, selectedBaseId, currentDirectoryId])
 
   const promptForPath = useCallback((): void => {
     if (selectedBaseId === null) return
@@ -961,20 +964,9 @@ function KnowledgeWorkspace(props: {
 
   const addText = useCallback((title: string, content: string): void => {
     if (selectedBaseId === null) return
-    void run(async () => {
-      try {
-        await api.addTextDocument(selectedBaseId, title, content, currentDirectoryId ?? undefined)
-        setDialog(null)
-        notify('success', `${t('tabText')}: ${title}`)
-        // Every sibling import path reloads; without this the note was created
-        // but invisible in the table (nothing else refreshes while idle), so the
-        // user's natural reaction was to add it a second time.
-        await reloadDocuments()
-      } catch (err) {
-        notify('error', err instanceof Error ? err.message : String(err))
-      }
-    })
-  }, [api, run, notify, reloadDocuments, selectedBaseId, currentDirectoryId, t])
+    importEntry(`${t('tabText')}: ${title}`, () =>
+      api.addTextDocument(selectedBaseId, title, content, currentDirectoryId ?? undefined))
+  }, [api, importEntry, selectedBaseId, currentDirectoryId, t])
 
   // Cherry Studio parity: every picked file becomes a row immediately (parsing
   // status) and the per-base worker pool processes them in the background; the
