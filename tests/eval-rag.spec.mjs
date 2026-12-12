@@ -42,3 +42,14 @@ it('executes CLI entry points through a linked package directory', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+it('keeps numeric punctuation, signs and passage boundaries when measuring recall', () => {
+  expect(contextRecall('Keep X-Trace intact.', [{ text: 'Keep `X-Trace` intact.' }])).toBe(1)
+  for (const other of ['125', '-1.25', '1,25', '1.250']) {
+    expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: `Shipping costs ${other} dollars.` }])).toBe(0)
+  }
+  expect(contextRecall('Shipping costs 1.', [{ text: 'Shipping costs 1.25' }])).toBe(0)
+  expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: 'Shipping costs' }, { text: '1.25 dollars.' }])).toBe(0)
+  expect(contextRecall('Shipping costs 1.25 dollars.', [{ text: 'Shipping costs', siblingContext: '1.25 dollars.' }])).toBe(0)
+  expect(contextRecall('Shipping costs 1.25 dollars.', [{ siblingContext: 'Shipping costs 1.25 dollars.' }])).toBe(1)
+})

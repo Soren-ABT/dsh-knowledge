@@ -7,7 +7,7 @@
  *   (`expect` titles matched by substring, as in eval-retrieval.mjs).
  * - Context Recall (RAGAS-style approximation): the fraction of the golden
  *   answer's sentences covered by the retrieved context (normalized
- *   substring match against the top-K hit texts). Higher = the retrieved
+ *   literal matches within individual passages). Higher = the retrieved
  *   chunks actually carry the answer's content.
  * - Context Precision (approximation): mean reciprocal rank of the expected
  *   documents among the hits — how early the relevant source appears.
@@ -37,6 +37,8 @@ import { resolve } from 'node:path'
 import { isCliEntry } from './cli-entry.mjs'
 
 import { search } from './eval-client.mjs'
+import { contextRecall } from './evidence-recall.mjs'
+export { contextRecall }
 
 function arg(name, fallback) {
   const i = process.argv.indexOf(`--${name}`)
@@ -44,34 +46,10 @@ function arg(name, fallback) {
 }
 
 
-/** Sentence-level splitting for CJK + latin text. */
-const segmenter = new Intl.Segmenter('en', { granularity: 'sentence' })
-function sentences(text) {
-  return text.split(/\r?\n/).flatMap(line => Array.from(segmenter.segment(line), part => part.segment.trim()).filter(Boolean))
-}
-
-/** Strip whitespace + punctuation + symbols for lenient matching. */
-function normalize(text) {
-  return text.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase()
-}
-
-/** Fraction of golden sentences covered by the retrieved context. */
-export function contextRecall(groundTruth, hits) {
-  const context = normalize(hits.map(hit => `${hit.text ?? ''} ${hit.siblingContext ?? ''}`).join(' '))
-  const total = sentences(groundTruth)
-  if (total.length === 0) return 0
-  let covered = 0
-  for (const sentence of total) {
-    const key = normalize(sentence)
-    // Short fragments are unreliable for substring matching — require a
-    // minimum of 4 normalized chars.
-    if (key.length >= 4 && context.includes(key)) covered += 1
-  }
-  return covered / total.length
-}
-
 async function main() {
-  const setPath = resolve(arg('file', ''))
+  const input = arg('file')
+  if (!input) throw new Error('Usage: node scripts/eval-rag.mjs --file rag-set.json [--base <baseId>]')
+  const setPath = resolve(input)
   if (!existsSync(setPath)) {
     console.error(`eval set not found: ${setPath}\nUsage: node scripts/eval-rag.mjs --file rag-set.json --base <baseId>`)
     process.exit(1)

@@ -4,6 +4,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { contextRecall, recallFromText } from './evidence-recall.mjs'
 import { fakeDomain } from './benchmark-domain.mjs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -58,25 +59,6 @@ function fakeWebServer() {
   return { register: () => () => {} }
 }
 
-function normalize(text) {
-  return text.replace(/[\s\p{P}\p{S}]/gu, '').toLowerCase()
-}
-
-function sentences(text) {
-  return text.split(/[。！？!?\n]+/).map(value => value.trim()).filter(Boolean)
-}
-
-function recallFromText(groundTruth, text) {
-  const context = normalize(text)
-  const expected = sentences(groundTruth).map(normalize).filter(value => value.length >= 4)
-  if (expected.length === 0) return 0
-  return expected.filter(value => context.includes(value)).length / expected.length
-}
-
-function legacyEvidenceText(hit) {
-  return `${hit.text ?? ''} ${hit.siblingContext ?? ''}`
-}
-
 function isContextWindow(value) {
   return value !== null
     && typeof value === 'object'
@@ -93,10 +75,6 @@ function visibleEvidenceText(hit) {
   return hit.siblingContext !== undefined && hit.siblingContext.length > 0
     ? `${hit.siblingContext}\n>>> ${hit.text ?? ''}`
     : (hit.text ?? '')
-}
-
-function contextRecall(groundTruth, hits, evidenceOf) {
-  return recallFromText(groundTruth, hits.map(evidenceOf).join('\n'))
 }
 
 /** Same deterministic estimate used by the knowledge service and composer. */
@@ -229,7 +207,7 @@ async function runQueries(service, questions, multiQuery) {
       hitAt1: firstRank === 1 ? 1 : 0,
       hitAt3: firstRank > 0 && firstRank <= 3 ? 1 : 0,
       reciprocalRank: firstRank > 0 ? 1 / firstRank : 0,
-      contextRecall: contextRecall(question.groundTruth, result.hits, legacyEvidenceText),
+      contextRecall: contextRecall(question.groundTruth, result.hits),
       visibleEvidenceRecall: recallFromText(question.groundTruth, visibleText),
       contextWindowCount: windows.length,
       contextOrderErrors: windows.reduce((sum, window) => sum + contextOrderErrors(window), 0),

@@ -284,8 +284,10 @@ Set `DSH_URL` to the test service origin. Copy `scripts/eval-questions.example.j
 or `scripts/eval-rag.example.json` outside the package, and supply expected
 document titles. Run `node scripts/eval-retrieval.mjs --file /path/to/questions.json`
 or `node scripts/eval-rag.mjs --file /path/to/rag.json`. Use `--base` to select
-one library. Both measure retrieval. The second can also compare retrieved
-passages with a reference answer. Neither evaluates a generated answer.
+one library. Both measure retrieval. The second also checks each reference
+sentence against individual lines of passages and their neighboring text.
+Case, signs and decimals matter. A paraphrase or a sentence split across
+lines may receive no credit. Neither script evaluates a generated answer.
 
 ## Observe, audit and recover
 

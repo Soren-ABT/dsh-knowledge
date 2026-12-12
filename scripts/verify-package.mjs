@@ -31,6 +31,7 @@ const REQUIRED_FILES = [
   'scripts/smoke-cuda-embedding.py',
   'scripts/check-guides.mjs',
   'scripts/cli-entry.mjs',
+  'scripts/evidence-recall.mjs',
   'docs/mineru-self-hosted.md',
   'docs/architecture.md',
   'docs/it-runbook.md',
