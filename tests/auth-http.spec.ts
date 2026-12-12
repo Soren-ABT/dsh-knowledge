@@ -1237,7 +1237,8 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
       await login(root, 'operator', 'operator-pw')
       await internal.resumePass
       expect((await internal.resumeStore.owned(jobId))?.attempts).toBe(0)
-      expect(service.reindexJobStatus(jobId)).toBeUndefined()
+      expect(service.reindexJobStatus(jobId)).toMatchObject({ suspended: true, done: true, unprocessed: 1 })
+      expect(service.importJobs()).toContainEqual(expect.objectContaining({ jobId, suspended: true }))
       expect(service.processingStatus().waitingForSignIn).toEqual({ jobs: 1, documents: 1 })
       await login(root, 'bob', 'bob-pw')
       await internal.resumePass

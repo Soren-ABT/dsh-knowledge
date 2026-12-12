@@ -791,7 +791,10 @@ describe('directory import resume', () => {
     const internal = service as unknown as { queueResumePass(): Promise<void>; waitingForSignIn: Map<string, { account: string }> }
     await internal.queueResumePass()
     expect(internal.waitingForSignIn.get(jobId)?.account).toBe(user.id)
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ done: true, suspended: true })
+    expect(service.reindexJobStatus(jobId)).toBeUndefined()
     await service.cancelDirectoryImport(jobId)
+    expect(service.directoryImportStatus(jobId)).toMatchObject({ cancelled: true, suspended: false })
     await service.login('anna', 'user-pw')
     await service.waitForIdle()
     expect(await records().list()).toEqual([])

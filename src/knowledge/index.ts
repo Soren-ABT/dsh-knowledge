@@ -623,7 +623,7 @@ export class KnowledgeService extends Service {
   private readonly snapshotEvidence = new WeakMap<PathSnapshot, SourceEvidence & { actor: SessionUser; baseId: string; path: string; hash: string }>()
   private readonly snapshotLifetime = new WeakMap<PathSnapshot, AbortSignal>()
   private readonly deferredDocuments = new Map<string, string>()
-  private readonly waitingForSignIn = new Map<string, { account: string; baseId: string }>()
+  private readonly waitingForSignIn = new Map<string, { account: string; status: BackgroundJob }>()
   private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
   /** Startup recovery may still be listing records when the first HTTP
@@ -1641,7 +1641,7 @@ export class KnowledgeService extends Service {
           if (this.jobs.get(record.jobId)?.explicitCancel) continue
           if (this.authMode === 'ad' && record.importedBy && record.kind === 'reindex' && record.plan && record.plan.mode !== 'backfill') {
             const pathRoots = record.plan.roots.filter(id => documentHeaderById(this.requireStore(), id)?.sourcePath)
-            this.waitingForSignIn.set(record.jobId, { account: record.importedBy, baseId: record.baseId })
+            this.rememberSignInWait(record.jobId, record.importedBy, record.baseId, record)
             const actor = this.authService.activeUser(record.importedBy)
             if (!actor?.permissions.includes('settings') || !await this.canAccessBase(actor, record.baseId)) continue
             if (pathRoots.some(id => this.deferredDocuments.has(id))) continue
@@ -1656,7 +1656,7 @@ export class KnowledgeService extends Service {
           }
           if (this.authMode === 'ad' && record.importedBy && record.kind !== 'reindex') {
             const actor = this.authService.activeUser(record.importedBy)
-            this.waitingForSignIn.set(record.jobId, { account: record.importedBy, baseId: record.baseId })
+            this.rememberSignInWait(record.jobId, record.importedBy, record.baseId, record)
             if (!actor || !actor.permissions.includes('sync') || !await this.canAccessBase(actor, record.baseId)) continue
             await this.withSourceAccess(actor, async () => {
               try {
@@ -2782,7 +2782,7 @@ export class KnowledgeService extends Service {
     await store.deleteBase(id)
     for (const doc of documents) this.deferredDocuments.delete(doc.id)
     for (const [jobId, job] of this.waitingForSignIn) {
-      if (job.baseId === id) this.waitingForSignIn.delete(jobId)
+      if (job.status.baseId === id) this.waitingForSignIn.delete(jobId)
     }
     // Every marked row the base held is gone now; return exactly the bytes it
     // paid for to the account ledgers so a later import is not rejected by a
@@ -4056,7 +4056,7 @@ export class KnowledgeService extends Service {
         const doc = store.getDocument(id)
         return doc !== undefined && isDamageCandidate(doc)
       }).length
-    const jobs = [...this.jobs.entries()].filter(([, candidate]) => candidate.baseId === baseId)
+    const jobs = [...this.jobSnapshots()].filter(([, candidate]) => candidate.baseId === baseId)
     // Prefer a running job over any completed one, then the newest start. A
     // completed import must not hide a reindex that is still running.
     const latest = (kind: 'directory' | 'reindex'): [string, (typeof jobs)[number][1]] | undefined => jobs
@@ -4152,13 +4152,22 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Active and recently finished background imports/reindexes, for progress UI. */
-  importJobs(): Array<{ jobId: string; baseId: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
+  // Waiting is visible under the original ID. Never insert a synthetic
+  // worker into the live job map, which controls admission and cancellation.
+  private jobSnapshots(): ReadonlyMap<string, BackgroundJob> {
+    if (!this.waitingForSignIn.size) return this.jobs
+    const snapshot = new Map(this.jobs)
+    for (const [id, wait] of this.waitingForSignIn) snapshot.set(id, wait.status)
+    return snapshot
+  }
+
+  /** Active, suspended and recently finished background imports/reindexes. */
+  importJobs(): Array<{ jobId: string; baseId: string; kind: string; imported: number; skipped: number; total: number; current: string; errors: number; partial: boolean; suspended: boolean; unprocessed: number; done: boolean; cancelled: boolean; startedAt: number; queuePosition: number | null }> {
     const active = [...this.jobs.entries()]
       .filter(([, job]) => !job.done && !job.cancelled)
       .sort((a, b) => a[1].startedAt - b[1].startedAt)
       .map(([jobId]) => jobId)
-    return [...this.jobs.entries()].map(([jobId, job]) => ({
+    return [...this.jobSnapshots()].map(([jobId, job]) => ({
       jobId,
       baseId: job.baseId,
       kind: job.kind,
@@ -4167,7 +4176,7 @@ export class KnowledgeService extends Service {
       total: job.total,
       current: job.current,
       errors: failedItems(job),
-      partial: job.partial ?? false, unprocessed: job.unprocessed ?? 0,
+      partial: job.partial ?? false, suspended: job.suspended ?? false, unprocessed: job.unprocessed ?? 0,
       done: job.done,
       cancelled: job.cancelled,
       startedAt: job.startedAt,
@@ -4178,7 +4187,7 @@ export class KnowledgeService extends Service {
   /** Progress snapshot of an active (or just-finished) directory import. A
    *  reindex job id must not resolve here (the two routes share one job map). */
   directoryImportStatus(jobId: string): BackgroundJob | undefined {
-    const job = this.jobs.get(jobId)
+    const job = this.waitingForSignIn.get(jobId)?.status ?? this.jobs.get(jobId)
     return job?.kind === 'directory' ? job : undefined
   }
 
@@ -4210,6 +4219,7 @@ export class KnowledgeService extends Service {
     this.jobs.set(jobId, job)
     this.waitingForSignIn.delete(jobId)
     job.cancelled = true
+    job.suspended = false
     job.explicitCancel = true
     job.cancelCleanupPending = true
     job.stopInFlight = this.processingGate.paused || job.stopInFlight
@@ -4732,10 +4742,21 @@ export class KnowledgeService extends Service {
     if (this.expiredSourceActor()) throw new AuthError(401, 'unauthorized', 'Import suspended until the original account signs in again.')
   }
 
+  private rememberSignInWait(jobId: string, account: string, baseId: string, record?: ResumeRecord): void {
+    const current = this.jobs.get(jobId)
+    const total = record?.plan?.roots.length ?? 0
+    const status: BackgroundJob = current ? { ...current, done: true, suspended: true, partial: true } : {
+      baseId, kind: record?.kind === 'reindex' ? 'reindex' : 'directory', startedAt: record?.startedAt ?? Date.now(),
+      current: '', total, unprocessed: total, errors: [], skipped: 0, imported: 0,
+      cancelled: false, done: true, suspended: true, partial: true,
+    }
+    this.waitingForSignIn.set(jobId, { account, status })
+  }
+
   private deferSourceJob(jobId: string, actor: SessionUser, baseId: string): void {
     if (!this.store?.raw || this.shutdown.signal.aborted || this.jobs.get(jobId)?.explicitCancel) return
     if (!this.store.getBase(baseId)) return
-    this.waitingForSignIn.set(jobId, { account: actor.id, baseId })
+    this.rememberSignInWait(jobId, actor.id, baseId)
     // A replacement sign-in can race the drain of the old workers.
     if (this.authService.activeUser(actor.id)) {
       this.runBackground('renewed import recovery', this.queueResumePass(actor.id))
@@ -7028,7 +7049,7 @@ export class KnowledgeService extends Service {
   /** Progress snapshot of an active (or just-finished) reindex job. A
    *  directory-import job id must not resolve here. */
   reindexJobStatus(jobId: string): BackgroundJob | undefined {
-    const job = this.jobs.get(jobId)
+    const job = this.waitingForSignIn.get(jobId)?.status ?? this.jobs.get(jobId)
     return job?.kind === 'reindex' ? job : undefined
   }
 

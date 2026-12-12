@@ -832,8 +832,8 @@ async function route(
     }
     return jobs
       .filter(job => visible.has(job.baseId))
-      .map(({ jobId, baseId, kind, startedAt, done, cancelled }) => ({
-        jobId, baseId, kind, startedAt, done, cancelled, current: '', total: 0, imported: 0, skipped: 0, errors: 0, queuePosition: null,
+      .map(({ jobId, baseId, kind, startedAt, done, cancelled, suspended }) => ({
+        jobId, baseId, kind, startedAt, done, cancelled, ...(suspended && { suspended: true }), current: '', total: 0, imported: 0, skipped: 0, errors: 0, queuePosition: null,
       }))
   }
 
@@ -980,7 +980,7 @@ async function route(
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('import job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
       return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
-        cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
+        ...(job.suspended && { suspended: true }), cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       const job = await service.jobForCancellation(jobId, 'directory')
@@ -1000,7 +1000,7 @@ async function route(
       if (job !== undefined && !(await canAccessBase(service, user, job.baseId, disconnect))) throw new NotFoundError('reindex job not found')
       if (job === undefined || user.permissions.includes('settings')) return job
       return { kind: job.kind, baseId: job.baseId, startedAt: job.startedAt, done: job.done,
-        cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
+        ...(job.suspended && { suspended: true }), cancelled: job.cancelled, total: 0, skipped: 0, imported: 0, current: '', errors: [] }
     }
     if (segments[2] === 'cancel' && method === 'POST') {
       const job = await service.jobForCancellation(jobId, 'reindex')

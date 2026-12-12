@@ -1666,7 +1666,7 @@ The initial route checks come from `requiredPermission` in `src/knowledge/http.t
 | POST `search` | `read` |
 | POST `bases` (create) | `read` |
 | POST `bases/:id/files-batch` | `read` |
-| PATCH or DELETE `bases/:id` | `read` and ownership, or `settings`. Owners can rename or delete their private bases. |
+| PATCH or DELETE `bases/:id` | `read` plus ownership or `read` plus `settings`. Configuration changes also require `settings`. |
 | POST `notifications/:id/read` | `read` for the caller's notices |
 | POST `import-directory/:jobId/cancel` | `sync` |
 | `processors/managed`, `local-models/cache-directory` and `local-models/migrate` | `settings` |
@@ -1797,8 +1797,8 @@ never as filesystem paths.
 |---|---|---|---|
 | `GET /knowledge/bases` | `read` | none | `BaseSummary[]` visible to the caller. Includes counts, config, `canImportPath`, `canUploadFiles`, `canSyncDrive`, `sourceInfo` (up to 4 top-level sources), and `isDefault`. |
 | `POST /knowledge/bases` | `read` | `{name, description?, group?, config?, sharepoint?, forUpload?}` | `KnowledgeBase`. The panel sets `forUpload: true` on first drop so a processing pause blocks automatic creation. Non-settings callers get only `{shared:false, ownerId:user.id}` as config. Graph targets require `settings` and configured credentials. |
-| `PATCH /knowledge/bases/:id` | `settings` | `{name?, description?, group?, config?}` | Updated base. `ownerId` in the patch is rejected. `shared` and `smb` are honored here. |
-| `DELETE /knowledge/bases/:id` | `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
+| `PATCH /knowledge/bases/:id` | `read` and either ownership or `settings`. A `config` patch always requires `settings` too. | `{name?, description?, group?, config?}` | Updated base. `ownerId` in the patch is rejected. `shared` and `smb` are honored here. |
+| `DELETE /knowledge/bases/:id` | `read` and either ownership or `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
 | `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
@@ -1858,6 +1858,14 @@ never as filesystem paths.
 | `POST /knowledge/reindex/:jobId/cancel` | `settings` | none | `{cancelled: true}`. A directory job id is ignored. |
 | `GET /knowledge/notifications` | `read` | none | Current user's notifications, newest first, 50 default. `authMode: none` uses the `public` bucket. |
 | `POST /knowledge/notifications/:id/read` | `read` | none | `{read: true}`. Only the owner's row is updated. |
+
+After a restart an AD job waiting for sign-in is visible under its original
+job ID. `done: true` means that the current attempt stopped. Check
+`suspended: true` before treating that stop as final. Sign back in with
+the original account to resume, or cancel the saved job. For a completed
+attempt also check `cancelled`, `partial` and `errors` where available.
+The job list omits private bases owned by other users, including for
+administrators. Readers without settings permission receive no file details.
 
 Additional permission checks apply to the following operations.
 

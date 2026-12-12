@@ -604,6 +604,7 @@ export interface DocumentEvidence {
 }
 
 export interface DirectoryImportStatus {
+  suspended?: boolean
   partial?: boolean
   unprocessed?: number
   baseId: string
