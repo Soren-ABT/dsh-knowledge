@@ -392,7 +392,7 @@ function reindexNeedsSync(doc: KnowledgeDocument | DocumentHeader): boolean {
 function treeJobCounts(sync: DirectorySyncResult) {
   return {
     total: sync.items.length + (sync.unprocessed ?? 0), unprocessed: sync.unprocessed,
-    imported: sync.created + sync.updated, skipped: sync.unchanged + sync.deleted,
+    imported: sync.created + sync.updated, skipped: sync.unchanged + sync.deleted, failed: sync.failed,
   }
 }
 

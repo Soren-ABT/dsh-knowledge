@@ -640,7 +640,7 @@ describe('directory import resume', () => {
     expect(restored.getStagedDocument(id)).toBeUndefined()
   })
 
-  it('retains a partial resumed tree and reports its failed child until a later retry succeeds', async () => {
+  it.each(['child', '.'])('retains a partial resumed tree and reports enumeration failure at %s until a later retry succeeds', async failed => {
     const first = await mountService()
     await waitForBootResumePass()
     const base = await first.service.createBase({ name: 'resumed tree' })
@@ -654,7 +654,7 @@ describe('directory import resume', () => {
     let release!: () => void
     const hold = new Promise<void>(resolve => { release = resolve })
     vi.spyOn(internal, 'sourceEntries').mockImplementation(async (id, dir) => {
-      if (dir !== join(path, 'child')) return read(id, dir)
+      if (dir !== join(path, failed)) return read(id, dir)
       await hold
       throw new Error('source offline')
     })
@@ -667,7 +667,10 @@ describe('directory import resume', () => {
     } finally { release(); await recovery }
     expect(await first.service.pipelineSnapshot(base.id)).toMatchObject({ scanning: { done: false, unit: 'items' } })
     expect(first.service.directoryImportStatus(jobId)).toMatchObject({ done: true, partial: true,
-      errors: [expect.objectContaining({ file: 'child' })] })
+      errors: [expect.objectContaining({ file: failed })] })
+    const job = first.service.importJobs().find(row => row.jobId === jobId)!
+    expect(job.errors).toBe(1)
+    expect(job.imported + job.skipped + job.errors).toBe(job.total)
     expect(await records().list()).toMatchObject([{ jobId, attempts: 1 }])
     await first.fiber.dispose()
     const second = await mountService()
