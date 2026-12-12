@@ -263,6 +263,19 @@ describe('model-facing knowledge tool contracts', () => {
     const quote = 'Research fixture subtotal is 32 USD.'
     const doc = await knowledge.addFileDocument({ baseId: base.id, fileName: 'totals.txt', contentBase64: Buffer.from(quote).toString('base64') })
     await knowledge.waitForIdle()
+    const [chunk] = knowledge.listChunks(doc.id)
+    for (const [name, args] of [
+      ['knowledge_get_document', { documentId: doc.id }],
+      ['knowledge_get_document', { documentId: doc.id, anchorIndex: 0 }],
+      ['knowledge_read_document', { documentId: doc.id }],
+    ] as const) {
+      const result = await execute(ctx, name, args)
+      const link = /\[totals\.txt\]\(([^)]+)\)/.exec(resultText(result))?.[1]
+      expect(link).toBeDefined()
+      expect(parseOriginalSourceUrl(link!, origin)).toMatchObject({
+        documentId: doc.id, chunkId: chunk!.id, processingRevision: chunk!.processingRevision,
+      })
+    }
     const report = await runResearch(knowledge, { question: 'Find subtotal', baseIds: [base.id], signal, maxSteps: 3 }, async turn => {
       if (!turn.plan.length) return { name: 'search_library', args: { query: 'subtotal', plan: ['find'] } }
       return { name: 'finish_research', args: { gaps: [], findings: [

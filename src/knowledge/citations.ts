@@ -219,8 +219,10 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
   return { ...target, pageIndex }
 }
 
+type CitationHit = Pick<SearchHit, 'docId' | 'chunkId' | 'sourceSpans' | 'processingRevision' | 'contextWindow'>
+
 /** Every source span the model can see for a hit, in reading order. */
-function visibleSpans(hit: SearchHit): DocumentSourceSpan[] {
+function visibleSpans(hit: CitationHit): DocumentSourceSpan[] {
   const spans: DocumentSourceSpan[] = [...(hit.sourceSpans ?? [])]
   const window = hit.contextWindow
   if (window !== undefined) {
@@ -234,7 +236,7 @@ function visibleSpans(hit: SearchHit): DocumentSourceSpan[] {
  * stored document agree on the processing revision. A stale OCR/page mapping
  * must fall back to opening the original file without a fragment.
  */
-export function citationPageIndex(hit: SearchHit, currentRevision: string | undefined): number | undefined {
+export function citationPageIndex(hit: CitationHit, currentRevision: string | undefined): number | undefined {
   if (currentRevision === undefined) return undefined
   if (hit.processingRevision !== undefined && hit.processingRevision !== currentRevision) return undefined
   for (const span of visibleSpans(hit)) {
@@ -257,7 +259,7 @@ function isPdf(document: CitationDocument): boolean {
  * no original upload to open.
  */
 export function originalCitationPathFor(
-  hit: SearchHit,
+  hit: CitationHit,
   document: CitationDocument | undefined,
 ): OriginalSourceCitation | undefined {
   if (document === undefined) return undefined
@@ -277,7 +279,7 @@ export function originalCitationPathFor(
 
 /** Model output needs an absolute URL. The panel uses its own listener. */
 export function originalCitationFor(
-  hit: SearchHit,
+  hit: CitationHit,
   document: CitationDocument | undefined,
   origin: string | undefined,
 ): OriginalSourceCitation | undefined {

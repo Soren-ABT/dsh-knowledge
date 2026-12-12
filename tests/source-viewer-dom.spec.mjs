@@ -46,9 +46,9 @@ beforeAll(async () => {
   fixture = result.outputFiles[0].text
 })
 
-function browser(api, width = () => 524) {
+function browser(api, width = () => 524, origin = 'http://localhost/') {
   const { window } = new JSDOM('<div class="kb-setup-host" data-wide="true"></div><div id="root"></div>', {
-    url: 'http://localhost/', runScripts: 'outside-only', pretendToBeVisual: true,
+    url: origin, runScripts: 'outside-only', pretendToBeVisual: true,
   })
   window.HTMLElement.prototype.scrollIntoView = vi.fn()
   Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', { get: width })
@@ -211,6 +211,25 @@ describe('continuous source viewer', () => {
       doc.querySelector('[role=alert] button').click()
       await vi.waitFor(() => expect(doc.querySelector('.kb-original-page img')).not.toBeNull())
       expect(doc.body.textContent).not.toContain('Worker busy')
+    } finally { close() }
+  })
+
+  it('recovers a saved loopback port typo only for a complete citation on this listener', async () => {
+    const origin = 'http://127.0.0.1:3098'
+    const { window, doc, close } = browser(() => ({}), undefined, origin)
+    try {
+      const anchor = doc.createElement('a')
+      const path = '/knowledge/documents/A/raw?inline=1&chunk=abc&processingRevision=r2'
+      anchor.href = 'http://127.0.0.1.3098' + path
+      doc.body.append(anchor)
+      window.setup()
+      anchor.click()
+      expect(window.openedHref).toBe(origin + path)
+      expect(new URL(doc.querySelector('.kb-original-link').href).origin).toBe(origin)
+      for (const invalid of ['http://127.0.0.1.3099' + path, 'https://example.org' + path, anchor.href + '&bad=1']) {
+        anchor.href = invalid
+        await vi.waitFor(() => expect(doc.querySelector('.kb-original-link')).toBeNull())
+      }
     } finally { close() }
   })
 

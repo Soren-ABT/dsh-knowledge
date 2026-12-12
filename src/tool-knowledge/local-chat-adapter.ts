@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { PassThrough } from 'node:stream'
-import { parseOriginalSourceUrl } from '../knowledge/citations.js'
+import { LocalCitations } from './local-citations.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { LlmAdapter, ReasoningEffortId, ToolCallId, type GenerateOptions, type StreamChunk } from '@deepseek-ai/dsh-llm'
 import { LOCAL_CHAT_ID, LOCAL_CHAT_PROVIDER, type LocalChat } from '../knowledge/local-chat.js'
@@ -14,7 +14,7 @@ const model = {
 interface Frame {
   choices?: Array<{
     finish_reason?: string
-    delta?: { content?: string; tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }> }
+    delta?: { reasoning_content?: string; reasoning?: string; content?: string; tool_calls?: Array<{ index: number; id?: string; function?: { name?: string; arguments?: string } }> }
   }>
   usage?: { prompt_tokens: number; completion_tokens: number }
   timings?: { predicted_per_second?: number }
@@ -47,29 +47,6 @@ function textOf(m: GenerateOptions['messages'][number]) {
   return m.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
 }
 
-// Source URLs come from the knowledge tools. Do not ask a small model to
-// reproduce opaque document, chunk and revision identifiers from memory.
-function sourceLinks(options: GenerateOptions, answer: string, origin?: string) {
-  if (!origin) return ''
-  const links = new Map<string, string>()
-  const turn = currentTurn(options)
-  const calls = new Map(turn.flatMap(m => m.role !== 'assistant' ? [] : m.content.flatMap(b =>
-    b.type === 'tool-call' ? [[b.id, b.name] as const] : [])))
-  for (const entry of turn) {
-    const name = entry.role === 'tool' && !entry.isError ? calls.get(entry.toolCallId) : undefined
-    if (String(entry.source?.kind) !== 'dsh-knowledge' && name !== 'knowledge_search' && name !== 'knowledge_research') continue
-    for (const match of textOf(entry).matchAll(/\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]+)\)/g)) {
-      const [, label, href] = match
-      const target = parseOriginalSourceUrl(href, origin)
-      if (!target?.chunkId || answer.includes(href) || links.has(target.documentId)) continue
-      if (name !== 'knowledge_research' && !answer.toLowerCase().includes(label.replace(/, p\. \d+$/, '').toLowerCase())) continue
-      links.set(target.documentId, match[0])
-      if (links.size === 8) break
-    }
-  }
-  return links.size ? '\n\n' + [...links.values()].slice(0, 8).join(' · ') : ''
-}
-
 function* emitCall(index: number, name: string, args: string, callId?: string): Generator<StreamChunk> {
   const id = ToolCallId(callId || randomUUID())
   yield { type: 'block-start', index, blockType: 'tool-call' }
@@ -90,11 +67,10 @@ async function* frames(chat: Pick<LocalChat, 'request'>, data: unknown, abort?: 
     await request
   }
 }
-function toPrompt(options: GenerateOptions) {
+function toPrompt(options: GenerateOptions, citations: LocalCitations) {
   const messages: Array<Record<string, unknown>> = []
-  if (options.system) messages.push({ role: 'system', content: options.system })
   for (const entry of options.messages) {
-    const content = entry.content.flatMap(b => b.type === 'text' ? [b.text] : []).join('\n')
+    const content = citations.prompt(entry, textOf(entry))
     if (entry.role === 'developer') continue // Complete declarations are supplied with each request.
     if (entry.content.some(b => b.type === 'image')) throw new Error('LFM3 supports text only')
     const calls = entry.content.flatMap(b => b.type === 'tool-call'
@@ -103,6 +79,10 @@ function toPrompt(options: GenerateOptions) {
     messages.push({ role: entry.role, content, ...(calls.length ? { tool_calls: calls } : {}),
       ...(entry.role === 'tool' ? { tool_call_id: entry.toolCallId } : {}) })
   }
+  const system = [options.system, citations.instructions].filter(Boolean).join('\n')
+  if (system && messages[0]?.role === 'system') {
+    messages[0].content = [options.system, messages[0].content, citations.instructions].filter(Boolean).join('\n')
+  } else if (system) messages.unshift({ role: 'system', content: system })
   return messages
 }
 
@@ -128,13 +108,16 @@ export class LocalChatAdapter extends LlmAdapter {
     const completed = turn.some(m => m.role === 'assistant' && m.content.some(b => b.type === 'tool-call' &&
       b.name === 'knowledge_research' && turn.some(r => r.role === 'tool' && r.toolCallId === b.id && !r.isError)))
     const tools = completed ? undefined : options.tools?.map(tool => ({ type: 'function', function: tool }))
+    const citations = new LocalCitations(turn, this.origin?.())
     const input = {
       model: LOCAL_CHAT_ID, stream: true, stream_options: { include_usage: true },
       temperature: options.temperature ?? 0,
       max_tokens: Math.min(options.maxTokens ?? 4096, 8192),
       chat_template_kwargs: { enable_thinking: options.reasoningEffort !== 'off' },
-      messages: toPrompt(options), ...(tools?.length ? { tools } : {}),
+      messages: toPrompt(options, citations), ...(tools?.length ? { tools } : {}),
     }
+    let index = 0
+    let thinking = ''
     let answer = ''
     const calls = new Map<number, { id?: string; name: string; args: string }>()
     let finish: string | undefined
@@ -145,10 +128,23 @@ export class LocalChatAdapter extends LlmAdapter {
       const choice = frame.choices?.[0]
       if (choice?.finish_reason) finish = choice.finish_reason
       const delta = choice?.delta
+      const reasoning = delta?.reasoning_content || delta?.reasoning
+      if (reasoning && input.chat_template_kwargs.enable_thinking && !answer) {
+        if (!thinking) yield { type: 'block-start', index, blockType: 'reasoning' }
+        thinking += reasoning
+        yield { type: 'reasoning-delta', index, text: reasoning }
+      }
       if (delta?.content) {
-        if (!answer) yield { type: 'block-start', index: 0, blockType: 'text' }
-        answer += delta.content
-        yield { type: 'text-delta', index: 0, text: delta.content }
+        if (thinking) {
+          yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
+          thinking = ''
+        }
+        const text = citations.push(delta.content)
+        if (text) {
+          if (!answer) yield { type: 'block-start', index, blockType: 'text' }
+          answer += text
+          yield { type: 'text-delta', index, text }
+        }
       }
       for (const part of delta?.tool_calls ?? []) {
         const call = calls.get(part.index) ?? { name: '', args: '' }
@@ -159,15 +155,21 @@ export class LocalChatAdapter extends LlmAdapter {
       }
     }
     if (!finish) throw new Error('Incomplete LFM3 response')
-    let index = 0
+    if (thinking) yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
+    const tail = citations.push('', true)
+    if (tail) {
+      if (!answer) yield { type: 'block-start', index, blockType: 'text' }
+      answer += tail
+      yield { type: 'text-delta', index, text: tail }
+    }
     if (answer) {
-      const sources = !calls.size && finish === 'stop' && sourceLinks(options, answer, this.origin?.())
+      const sources = !calls.size && finish === 'stop' && citations.remaining(answer)
       if (sources) {
         yield { type: 'text-delta', index, text: sources }
         answer += sources
       }
       const fromLibrary = turn.some(m => String(m.source?.kind) === 'dsh-knowledge' || (m.role === 'assistant' &&
-        m.content.some(b => b.type === 'tool-call' && ['knowledge_search', 'knowledge_get_document', 'knowledge_read_evidence'].includes(b.name))))
+        m.content.some(b => b.type === 'tool-call' && ['knowledge_search', 'knowledge_get_document', 'knowledge_read_document', 'knowledge_read_evidence'].includes(b.name))))
       const alreadyAsked = /research credit|深度研究额度/i.test(answer)
       if (!calls.size && finish === 'stop' && !completed && fromLibrary && !alreadyAsked &&
         options.tools?.some(t => t.name === 'knowledge_research') && !/deep research/i.test(textOf(turn[0]!))) {
@@ -184,7 +186,7 @@ export class LocalChatAdapter extends LlmAdapter {
       yield* emitCall(index++, call.name, call.args || '{}', call.id)
     }
     if (usage) yield { type: 'usage', usage: { inputTokens: usage.prompt_tokens, outputTokens: usage.completion_tokens } }
-    if (!index) throw new Error('The local model produced no usable response')
+    if (!answer && (!calls.size || finish === 'length')) throw new Error('The local model produced no usable response')
     yield { type: 'finish', reason: { kind: finish === 'length' ? 'max-tokens' : calls.size ? 'tool-calls' : 'stop' } }
   }
 }

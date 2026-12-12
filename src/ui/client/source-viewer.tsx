@@ -6,7 +6,7 @@
 
 import { en, type Translate } from './locales.js'
 import { Capacity } from '../../knowledge/shared-work.js'
-import { citationFragmentIndex, citationReasons } from '../../knowledge/citations.js'
+import { citationFragmentIndex, citationReasons, parseOriginalSourceUrl } from '../../knowledge/citations.js'
 import { checkSession, sessionChanged, watchSession } from './session-events.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
@@ -99,7 +99,17 @@ function publishedOriginal(target: CitationTarget, publication: string, page?: n
 
 function parseTarget(href: string): CitationTarget | undefined {
   try {
-    const url = new URL(href, window.location.origin)
+    const { origin, hostname, protocol, port } = window.location
+    // Some earlier LFM3 responses copied the loopback port separator as
+    // a dot. This is an invalid IPv4 URL. Recover only an exact citation
+    // for this listener, without accepting any alternate origin.
+    if (hostname === '127.0.0.1' && port && href.startsWith(`${protocol}//127.0.0.1.${port}/knowledge/documents/`)) {
+      const local = origin + href.slice(origin.length)
+      const source = parseOriginalSourceUrl(local, origin)
+      if (!source?.chunkId || !source.processingRevision) return undefined
+      href = local
+    }
+    const url = new URL(href, origin)
     const match = /^\/knowledge\/documents\/([A-Za-z0-9_-]+)\/raw$/.exec(url.pathname)
     if (match === null || url.origin !== window.location.origin) return undefined
     // Copied Open file links lose the DOM opt-out. Let the raw endpoint
@@ -913,8 +923,10 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         if (disposed) return
         const active = new Set<HTMLAnchorElement>()
         for (const anchor of document.querySelectorAll<HTMLAnchorElement>('a[href*="/knowledge/documents/"][href*="chunk="]')) {
-          if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute('data-knowledge-source-external') || !parseTarget(anchor.href)?.chunkId) continue
-          const url = new URL(anchor.href)
+          if (!(anchor instanceof HTMLAnchorElement) || anchor.hasAttribute('data-knowledge-source-external')) continue
+          const target = parseTarget(anchor.href)
+          if (!target?.chunkId) continue
+          const url = new URL(target.href)
           url.searchParams.delete('chunk')
           url.searchParams.sort()
           const plain = url.href
@@ -928,7 +940,8 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           const next = owned && owned.supplied === undefined ? owned.link.nextElementSibling : anchor.nextElementSibling
           // Updating searchParams canonicalizes escapes (including %20 to +).
           // Compare both sides in that form and keep the supplied href intact.
-          const candidate = next instanceof HTMLAnchorElement && parseTarget(next.href) ? new URL(next.href) : undefined
+          const adjacent = next instanceof HTMLAnchorElement ? parseTarget(next.href) : undefined
+          const candidate = adjacent && new URL(adjacent.href)
           candidate?.searchParams.sort()
           const supplied = next instanceof HTMLAnchorElement && (candidate?.href === plain || candidate?.href === expected ||
             (next === owned?.link && owned.supplied !== undefined && owned.plain === plain))

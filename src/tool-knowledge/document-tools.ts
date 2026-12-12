@@ -1,3 +1,6 @@
+import { originalCitationFor, type CitationDocument } from '../knowledge/citations.js'
+import type { KnowledgeService } from '../knowledge/index.js'
+import type { KnowledgeChunk, ContextChunkExcerpt } from '../knowledge/types.js'
 import { clampInt } from '../knowledge/bounds.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -48,6 +51,27 @@ function assertToolRange(name: string, value: number | undefined, min: number, m
   }
 }
 
+const citationsSchema = { type: 'array', items: { type: 'string' } } as const
+
+/** Bind links to the exact revision returned by the tool, before any later reindex. */
+function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt)[]) {
+  const origin = knowledge.citationOrigin()
+  if (!origin || !doc.rawFilePath) return {}
+  const citations: string[] = []
+  for (const chunk of chunks) {
+    const source = originalCitationFor({
+      docId: doc.id, chunkId: 'chunkId' in chunk ? chunk.chunkId : chunk.id,
+      sourceSpans: chunk.sourceSpans, processingRevision: 'chunkId' in chunk ? doc.processing?.revision : chunk.processingRevision,
+    }, doc, origin)
+    if (source) citations.push(`[chunk ${chunk.index}] [${source.label}](${source.href})`)
+  }
+  return citations.length ? { citations } : {}
+}
+
+function withCitations(text: string, citations?: string[]) {
+  return citations?.length ? text + '\n\nCite each passage with its supplied link.\n' + citations.join('\n') : text
+}
+
 export function registerDocumentTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
@@ -73,6 +97,7 @@ export function registerDocumentTools(ctx: Context): void {
         type: 'object',
         additionalProperties: false,
         properties: {
+          citations: citationsSchema,
           readMode: { type: 'string', enum: ['page', 'context'], required: true },
           id: { type: 'string', required: true },
           title: { type: 'string', required: true },
@@ -99,7 +124,7 @@ export function registerDocumentTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: renderKnowledgeDocumentPage(value) }],
+      render: (_args, value) => [{ type: 'text', text: withCitations(renderKnowledgeDocumentPage(value), value.citations) }],
     },
     async execute(args) {
       const doc = requireDocumentEnabled(knowledge, args.documentId)
@@ -139,6 +164,7 @@ export function registerDocumentTools(ctx: Context): void {
           ...result.contextWindow.after,
         ]
         return toolOutput({
+          ...readCitations(knowledge, doc, ordered),
           readMode: 'context' as const,
           id: result.id,
           title: result.title,
@@ -164,6 +190,7 @@ export function registerDocumentTools(ctx: Context): void {
       const chunks = knowledge.listChunks(args.documentId, limit, offset, undefined, false)
       const nextChunkOffset = offset + chunks.length
       return toolOutput({
+        ...readCitations(knowledge, doc, chunks),
         readMode: 'page' as const,
         id: doc.id,
         title: doc.title,
@@ -324,6 +351,7 @@ export function registerDocumentTools(ctx: Context): void {
         properties: {
           documentId: { type: 'string', required: true },
           title: { type: 'string', required: true },
+          citations: citationsSchema,
           totalChars: { type: 'number' },
           approximate: { type: 'boolean' },
           charStart: { type: 'number' },
@@ -347,11 +375,11 @@ export function registerDocumentTools(ctx: Context): void {
         },
       },
       render: (_args, value) => {
-        return [{ type: 'text', text: renderKnowledgeReadResult(value) }]
+        return [{ type: 'text', text: withCitations(renderKnowledgeReadResult(value), value.citations) }]
       },
     },
     async execute(args) {
-      requireDocumentEnabled(knowledge, args.documentId)
+      const doc = requireDocumentEnabled(knowledge, args.documentId)
       if (args.pattern !== undefined) {
         const guard = knowledge.documentReadGuard(args.documentId)
         const result = await knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
@@ -361,7 +389,14 @@ export function registerDocumentTools(ctx: Context): void {
       const guard = knowledge.documentReadGuard(args.documentId)
       const result = await knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
       if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
+      // A character slice does not necessarily start on a chunk boundary.
+      // Never guess a page or highlight a passage outside the returned text.
+      const chunks = doc.rawFilePath && result.content.trim()
+        ? knowledge.listChunks(doc.id, 50, 0, undefined, false).filter(chunk =>
+          chunk.text.trim() && (result.content.includes(chunk.text) || chunk.text.includes(result.content)))
+        : []
       return {
+        ...readCitations(knowledge, doc, chunks),
         ...(result.approximate && { approximate: true }),
         documentId: result.id,
         title: result.title,
