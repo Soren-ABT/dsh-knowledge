@@ -216,6 +216,7 @@ export class LocalChatAdapter extends LlmAdapter {
     let index = 0
     let thinking = ''
     let answer = ''
+    let receivedText = false
     let titleBuffer = ''
     let requestBuffer = ''
     const calls = new Map<number, { id?: string; name: string; args: string }>()
@@ -234,6 +235,7 @@ export class LocalChatAdapter extends LlmAdapter {
         yield { type: 'reasoning-delta', index, text: reasoning }
       }
       if (delta?.content) {
+        if (delta.content.trim()) receivedText = true
         if (thinking) {
           yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
           thinking = ''
@@ -261,6 +263,43 @@ export class LocalChatAdapter extends LlmAdapter {
     }
     if (!finish) throw new Error('Incomplete LFM3 response')
     if (thinking) yield { type: 'block-end', index: index++, block: { type: 'reasoning', text: thinking } }
+    // If LFM3 spent the entire response on reasoning after retrieval, give it
+    // one answer-only pass over exactly the same evidence. No tools, extra
+    // approvals, partial-answer replay or recursive planner retries.
+    let noAnswer = false
+    if ((finish === 'length' || finish === 'stop') && !receivedText && !calls.size && !direct &&
+        options.purpose === undefined && input.chat_template_kwargs.enable_thinking && citations.instructions &&
+        turn.some(m => m.role === 'tool' && !m.isError) &&
+        !options.tools?.some(t => t.name === 'search_library' || t.name === 'finish_research')) {
+      options.signal?.throwIfAborted()
+      const retry = { ...input, chat_template_kwargs: { enable_thinking: false } }
+      delete retry.tools
+      let reason: string | undefined
+      let retryUsage: Frame['usage']
+      let unexpectedCall = false
+      for await (const frame of frames(this.chat, retry, options.signal)) {
+        options.signal?.throwIfAborted()
+        if (frame.usage) retryUsage = frame.usage
+        const choice = frame.choices?.[0]
+        if (choice?.finish_reason) reason = choice.finish_reason
+        if (choice?.delta?.tool_calls?.length) unexpectedCall = true
+        requestBuffer += choice?.delta?.content ?? ''
+      }
+      options.signal?.throwIfAborted()
+      if (!reason) throw new Error('Incomplete LFM3 response')
+      if (retryUsage) usage = {
+        prompt_tokens: (usage?.prompt_tokens ?? 0) + retryUsage.prompt_tokens,
+        completion_tokens: (usage?.completion_tokens ?? 0) + retryUsage.completion_tokens,
+      }
+      requestBuffer = requestBuffer.split('</think>').at(-1)!.replace(/<think>[\s\S]*$/, '').trim()
+      if (unexpectedCall || reason !== 'stop' || !requestBuffer) {
+        noAnswer = true
+        requestBuffer = /[\u3400-\u9fff]/.test(prompt ?? '')
+          ? '已找到资料，但本地模型未能完成回答。请查看下方来源。'
+          : 'I found sources, but the local model could not finish an answer. You can review the sources below.'
+      }
+      finish = 'stop'
+    }
     const tail = title ? titleBuffer.split('</think>').at(-1)!.replace(/<think>[\s\S]*$/, '').trim()
       : citations.push(calls.size ? '' : requestBuffer, true)
     if (tail) {
@@ -272,7 +311,7 @@ export class LocalChatAdapter extends LlmAdapter {
       const fromLibrary = turn.some(m => String(m.source?.kind) === 'dsh-knowledge' || (m.role === 'assistant' &&
         m.content.some(b => b.type === 'tool-call' && ['knowledge_search', 'knowledge_get_document', 'knowledge_read_document', 'knowledge_read_evidence'].includes(b.name))))
       const alreadyAsked = /research credit|深度研究额度/i.test(answer)
-      if (!calls.size && finish === 'stop' && !completed && !failed && fromLibrary && !alreadyAsked &&
+      if (!calls.size && finish === 'stop' && !noAnswer && !completed && !failed && fromLibrary && !alreadyAsked &&
         options.tools?.some(t => t.name === 'knowledge_research') && !/deep research/i.test(textOf(turn[0]!))) {
         const offer = /[\u3400-\u9fff]/.test(textOf(turn[0]!))
           ? '\n\n是否使用一次深度研究额度进一步核实？'

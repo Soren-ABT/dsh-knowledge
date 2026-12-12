@@ -1,5 +1,7 @@
 ## Unreleased
 
+- When LFM3 returns only thinking after a knowledge lookup, chat makes one answer-only attempt using the existing evidence. If that fails to produce a complete answer, the sources remain available.
+
 - Local chat asks once per research decision, even when LFM3 repeats a tool call. The expanded research row shows the confirmation status once.
 
 - Citation filenames open the highlighted internal copy in Source. The blue original links open the highlighted PDF in Original. Saved replies can recover a quotation on either side of the link. Native PDF highlights now stop mid-line when character positions are available.

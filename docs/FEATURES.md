@@ -2238,6 +2238,13 @@ removes the research tool from the rest of that turn. No credit is recorded
 for cancellation, missing confirmation, timeout or partial results. Each
 completed run adds one to the usage log. There is no spending limit.
 
+If LFM3 proposes several investigations in one response, chat sends only
+the first for approval and keeps its selected libraries. Ordinary searches
+can still run in parallel. If LFM3 finishes thinking after a lookup without
+giving an answer or calling a tool, chat can retry once using the same
+evidence with thinking and tools disabled. Both attempts count toward
+token usage. The retry cannot start another investigation.
+
 `knowledge_research` accepts a question of 1 to 2,000 UTF-16 units. Name one
 base or supply a list, never both. Omit the scope for all enabled bases
 visible to chat. An empty list selects none. The tool respects per-agent

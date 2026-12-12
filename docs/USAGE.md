@@ -1726,6 +1726,8 @@ A live lexical query in this environment returned `result.ok: true`, a top hit, 
 
 Ask in your own words. You can also follow up on an answer with “Can you do some deep research?” When the model calls the research tool, the chat shows “This will use one credit.” Choose **Confirm** to start or **Cancel** to continue with ordinary search without using a credit. Only completed investigations count. No answer within three minutes leaves the request unconfirmed.
 
+Local LFM3 shows one confirmation even if it repeats the research request. If it runs out of space for an answer after a lookup, it tries once more with the sources it already found. If the second attempt also comes back empty, you can still open those sources.
+
 Closing the last page viewing an ordinary web chat stops its active answer after a short reconnection window. Once **Deep research** starts, you can close the page and return to the same chat later. Expand **Called tools** and **Deep research**, then open a step to read its search and results. Use **Stop** to cancel explicitly. The server must stay running.
 
 The model places citations beside claims. The plugin builds **Sources** at the bottom from the linked evidence gathered for this answer. Each file appears once. **Cited** means the answer linked to it. **Also retrieved** lists other documents the search returned, which may include older drafts or unrelated matches. Files that were only listed in a folder are excluded. If every file was cited, you see a single list.

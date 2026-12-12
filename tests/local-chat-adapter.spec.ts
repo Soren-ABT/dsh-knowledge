@@ -120,6 +120,65 @@ describe('LFM3 chat', () => {
     ])
   })
 
+  it.each(['answer', 'empty', 'tool', 'partial', 'abort'] as const)('bounds answer-only recovery after searches (%s)', async mode => {
+    const messages = [question, ...read(0, 'knowledge_search'), ...read(1, 'knowledge_search')]
+    const controller = new AbortController()
+    const requests: unknown[] = []
+    const adapter = new LocalChatAdapter({ async request(input, _, emit) {
+      requests.push(input)
+      if (requests.length === 1) {
+        emit({ choices: [{ delta: { reasoning_content: 'Fixture' } }] })
+        if (mode === 'partial') emit({ choices: [{ delta: { content: 'Partial answer' } }] })
+        emit({ choices: [{ finish_reason: 'length' }], usage: { prompt_tokens: 21422, completion_tokens: 4096 } })
+        return
+      }
+      expect(requests).toHaveLength(2)
+      expect(input).not.toHaveProperty('tools')
+      expect(input).toMatchObject({ chat_template_kwargs: { enable_thinking: false },
+        messages: (requests[0] as { messages: unknown }).messages })
+      if (mode === 'tool') emit({ choices: [{ delta: { tool_calls: [{ index: 0, function: { name: 'knowledge_research' } }] } }] })
+      if (mode !== 'empty') emit({ choices: [{ delta: { content: 'draft</think>On Friday [K1].' } }] })
+      emit({ choices: [{ finish_reason: 'stop' }], usage: { prompt_tokens: 20000, completion_tokens: 10 } })
+    } }, () => origin)
+    const blocks = new BlockAssembler()
+    const events: StreamChunk[] = []
+    const collect = async () => {
+      for await (const chunk of adapter.stream({
+        provider: 'knowledge-local', model: 'lfm3-1.7b', messages: messages as GenerateOptions['messages'],
+        signal: controller.signal, tools: [{ name: 'knowledge_research', description: '', parameters: {} }],
+      })) {
+        if (mode === 'abort' && chunk.type === 'block-end') controller.abort()
+        events.push(chunk)
+        blocks.push(chunk)
+      }
+    }
+    if (mode === 'abort') {
+      await expect(collect()).rejects.toMatchObject({ name: 'AbortError' })
+      expect(requests).toHaveLength(1)
+      return
+    }
+    await collect()
+    expect(blocks.blocks().map(b => b.type)).toEqual(['reasoning', 'text'])
+    if (mode === 'partial') {
+      expect(requests).toHaveLength(1)
+      expect(events.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'max-tokens' } })
+      return
+    }
+    expect(requests).toHaveLength(2)
+    expect(events.slice(-2)).toMatchObject([
+      { type: 'usage', usage: { inputTokens: 41422, outputTokens: 4106 } }, { type: 'finish', reason: { kind: 'stop' } },
+    ])
+    const body = events.flatMap(e => e.type === 'text-delta' ? [e.text] : []).join('')
+    expect(body).not.toContain('draft')
+    expect(body).toContain('**Sources**')
+    expect(body).toContain(link(1))
+    if (mode === 'answer') expect(body).toContain('On Friday ' + link(0))
+    else {
+      expect(body).toContain('could not finish')
+      expect(body).not.toMatch(/Friday|research credit/)
+    }
+  })
+
   it('moves a late direct answer above evidence, preserving its links and the final Sources list', async () => {
     const message = [question, ...read(4, 'knowledge_research', '[S1] ' + link(0))]
     const draft = 'Based on the evidence:\n\n- Signed [S1].\n\n**Sources:**\n- [S1]\n\n---\n\n**Direct answer:** May 16 [S1].'
