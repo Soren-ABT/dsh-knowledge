@@ -91,6 +91,8 @@ it('checks the complete index snapshot in the selected profile and rejects empty
     return JSON.parse(result.stdout)
   }
   expect(run(0)).toMatchObject({ chunks: 1, chunksWithVectors: 1 })
+  db.exec("UPDATE document SET payload=json_set(payload, '$.sharePointDriveId', 'd', '$.sharePointReconciliation', 'epoch')")
+  expect(run(0)).toMatchObject({ verificationScope: 'storedRows', graphDocuments: 1, publicationCheck: expect.stringContaining('deltaCommitted') })
   db.exec("UPDATE document SET payload=json_set(payload, '$.sharePointWithheld', 1)")
   expect(run(1)).toMatchObject({ unfinishedDocuments: 1, chunksWithVectors: 1 })
   db.exec("UPDATE document SET payload=json_remove(payload, '$.sharePointWithheld')")

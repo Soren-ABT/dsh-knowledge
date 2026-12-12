@@ -98,6 +98,8 @@ items missing from the new tree immediately**, including files below nested
 mounts. Inspect the sync result before scheduling another scan. After a
 partial move, verify all child mounts before confirming again.
 
+## Track changes and verify completion
+
 ### Operation receipts
 
 For uploads, path imports and drive syncs, include a new `operationId` in the JSON body
@@ -127,6 +129,18 @@ returns `unknown`. If tracking started before the pause rejection, the failed
 receipt includes `status` 409 and `code` `processing_paused`. The browser keeps
 the current folder item for continuation after resume. If a response was lost
 and the result is unknown, inspect the document list or last drive sync before retrying.
+
+### Verify Graph publication
+
+Run this check for each SharePoint or OneDrive base before release. Use an
+administrator account with `sync` and `settings`. Run
+`POST /knowledge/bases/{baseId}/sharepoint/sync`. Continue a truncated pass
+with a new operation ID for each new request. Inspect partial results and
+resolve any failures. Require `deltaCommitted: true` and `failed: 0` on the
+final response. Check a known file with an authorized reader account.
+The SQLite row check (`scripts/verify-index.mjs`) cannot confirm publication.
+A full scan can withhold the mirror across several runs even when all stored
+rows have vectors. An owner’s completion flag alone cannot confirm this step.
 
 ### Confirm folder deletion
 

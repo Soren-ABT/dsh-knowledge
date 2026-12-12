@@ -70,7 +70,10 @@ cause.
 
 ## Checking a live index
 
-`node scripts/verify-index.mjs [database] [baseId]` reads one SQLite snapshot.
+`node scripts/verify-index.mjs [database] [baseId]` checks the rows in one SQLite snapshot. A zero exit code covers stored rows only.
+Graph publication depends on a separate base catalog. Even with all vectors present, a full scan
+can keep the entire mirror unavailable. For every Graph base, complete the
+[publication check](it-runbook.md#verify-graph-publication) before release.
 Supply the database path or set `DSH_HOME`. With the environment variable set,
 pass `""` as the database argument to select a base by ID. The check fails for
 an unknown or empty scope, unfinished rows (including withheld Graph revisions), orphan chunks, inconsistent counts,
