@@ -1481,9 +1481,11 @@ The citation experience is partly DOM-driven and depends on host contracts:
 The original-link injection is heuristic. It recovers the quote from the
 containing `<blockquote>` (tool layout, where the source line and both links are
 descendants) or from a sibling blockquote (older layout), strips link labels,
-and cuts the source line. If a model reformats the URL (relative path, extra
-fragment, different percent-encoding), the helper appends a second original
-link. Cosmetic only.
+and cuts the source line. The viewer reuses an adjacent original link when
+it points to the same document with or without the expected citation hint.
+It resolves relative URLs, sorts query parameters and treats `%20` and `+`
+as equivalent spaces in the query. A different destination, an extra fragment
+or unrelated parameters can cause a second original link to appear.
 
 ---
 
