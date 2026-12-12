@@ -167,7 +167,7 @@ The durable domain is one DSH storage-domain record:
 |---|---|
 | `bases` | id, name, description, group, per-base `config`, timestamps |
 | `documents` | **Legacy only.** Old units still validate; `openStore` copies these rows into SQLite once, then removes them from the unit (one `deleteMany` write) so base touches no longer rewrite a multi-megabyte payload. |
-| global slot | runtime config overrides, groups list, invocation toggle and enabled base ids, default base id, scrypt admin password hash |
+| global slot | runtime config overrides, groups list, invocation toggle and enabled base ids, default base ID and clearing preference, storage identity, scrypt admin password hash |
 
 The chunk database is a separate SQLite file owned by the plugin:
 
@@ -663,16 +663,16 @@ switch at the top). Sections:
   SMB per-file checks for that base.
 
 Per-base settings merge over global defaults; an empty string clears an
-override. Chunking changes apply to new imports until a reindex. The settings
-panel is visible to readers in AD mode, but saves return 403; see the review.
+override. Chunking changes apply to new imports until a reindex. Only accounts with the `settings`
+permission see the base settings button in AD mode.
 
 ### 4.10 Keyboard and UI tips
 
 - `Esc` dismisses the foreground dialog/popup; in the main panel it closes the
   panel. Popups/dialogs stop propagation so one press dismisses only one layer.
 - `Enter` in Recall Test runs the search.
-- Drag files onto the panel or the empty base card to import; the drop target
-  creates/uses the default base when none is selected.
+- Drag files onto the panel to import into the selected base. With no base
+  selected, a drop creates a new base named after the first accepted file.
 - Right-click a document row for the same actions as its menu.
 - Drag the vertical sashes to resize the base navigation and side panels.
 - Group headers collapse; empty groups are hidden while filtering.
@@ -684,7 +684,7 @@ panel is visible to readers in AD mode, but saves return 403; see the review.
 
 | Task | Steps |
 |---|---|
-| Make a base the default drop target | Base menu → **Set as default base**. |
+| Choose the default for `POST /knowledge/import` without a base ID | In the menu for an eligible local base, choose **Set as default base**. |
 | Move a base between groups | Base menu → **Move to group**; create a group inline if needed. |
 | Rebuild after changing embedding model | Base header **Rebuild base** → confirm; the new base re-embeds sources with the chosen config. |
 | Repair one failed document | Row menu → **Reindex** (or **Reparse** if parsing failed). |
@@ -1574,8 +1574,9 @@ performance shortcut for a sensitive one.
 | Search (panel/API) | `searchAuthorized` applies the permitted document scope before ranking and rechecks access before returning results. |
 | Document/chunks/evidence/raw/artifacts | `canAccessDocument` check; denied becomes 404. |
 | Global stats | Requires `settings` in AD. |
-| Base stats | Base visibility checked, but counts are not document-filtered (leak). |
-| `sourceInfo`/default-base/groups | Some metadata is not document-filtered (leaks; see review). |
+| Base stats | Readers see counts for accessible documents and chunks. Users with `settings` can see totals for the entire accessible base. |
+| `sourceInfo` and the default base | Source information comes from granted rows. The default response returns nulls when the base is inaccessible. |
+| Groups | Group names belong to the profile and can be visible even when a reader has no visible bases in that group. |
 | Model tools | No ticket: shared + internal bases only; SMB and non-shared graph bases hidden. |
 | Auto-retrieval | Same service principal as tools; shared/internal only. |
 | SharePoint docs | Graph permission snapshot per document; shared bypass; empty snapshot denies. |
@@ -1998,13 +1999,21 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 
 ### Import progress API
 
-`GET /knowledge/imports` returns every active or recently finished background job:
+`GET /knowledge/imports` lists active, suspended and recent background jobs. A settings administrator sees entries like this inside the response value.
 
 ```json
 [{"jobId":"…","baseId":"…","kind":"directory","imported":123,"skipped":4,
   "total":50255,"current":"…/Arts/…md","errors":0,"done":false,"cancelled":false}]
 ```
 
-Use `doneCount/total` (imported + skipped + already-indexed documents) for progress and ETA, `current` for the file being processed, and `errors`/`cancelled` to distinguish failure from user cancellation. Directory imports and whole-base reindexes share the same shape.
+Use `current` for the file in progress and check `errors`, `cancelled`,
+`partial` and `suspended` before interpreting `done`. Readers see jobs for
+accessible bases with an empty current filename and zeroed counters.
+
+For progress and remaining time, administrators can request
+`GET /knowledge/pipeline?baseId=<id>`. For a directory import or whole-base
+reindex, `doneCount` is the smaller of `total` and the sum of `imported`,
+`skipped` and `failed`. Divide by `total` only when positive. `etaSeconds`
+can be null, including while paused and after completion.
 
 Page-level OCR progress is not streamed yet: the OvisOCR3 worker recognizes a whole PDF and returns per-page results at the end, and pdf.js extraction is a single document call. The panel therefore shows document-level extraction progress plus the current file; a true page counter needs a streaming page protocol in the OCR worker.

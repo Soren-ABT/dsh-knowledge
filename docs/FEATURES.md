@@ -109,7 +109,7 @@ scheduler.
 
 | Layer | Location | Contents | Owner |
 |---|---|---|---|
-| Domain unit | `<DSH_HOME>/storages/knowledge.json` (legacy default path; the storage-domain facility chooses the actual unit) | `bases` table; global slot (`overrides`, `groups`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `adminPasswordHash`); legacy `documents` table, cleared after migration | DSH storage-domain |
+| Domain unit | `<DSH_HOME>/storages/knowledge.json` (legacy default path; the storage-domain facility chooses the actual unit) | `bases` table; global slot (`overrides`, `groups`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `defaultBaseCleared`, `storageIdentity`, `adminPasswordHash`); legacy `documents` table, cleared after migration | DSH storage-domain |
 | Chunk database | `<chunkStoreDir>/knowledge-chunks.sqlite`, default `<DSH_HOME>/storages/knowledge-chunks.sqlite` | `document`, `chunk`, `chunk_fts`, generation tables, usage, notifications, managed users | Plugin, `node:sqlite` |
 | Raw store | `<chunkStoreDir>/knowledge-raw/<baseId>/<docId><ext>` | Original uploaded or downloaded bytes | Plugin, filesystem |
 | Artifacts | `<chunkStoreDir>/knowledge-artifacts/<baseId>/<docId>/<revision>` | Parsed document JSON, assets, processing job records | Plugin, filesystem |
@@ -775,7 +775,7 @@ the normal durable import recovery rules.
 |---|---|---|
 | `bases` | base id | Full `KnowledgeBase`, zod-validated at the durable boundary. |
 | `documents` | document id | Legacy rows only. Read once by the migration, then cleared. Kept in the spec so old files still validate. |
-| global slot | n/a | `overrides`, `groups`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `adminPasswordHash`. Initial value: `overrides: {}`, `enabled: true`, `enabledBaseIds: []`. |
+| global slot | n/a | `overrides`, `groups`, `enabled`, `enabledBaseIds`, `defaultBaseId`, `defaultBaseCleared`, `storageIdentity`, `adminPasswordHash`. Initial value: `overrides: {}`, `enabled: true`, `enabledBaseIds: []`. |
 
 All metadata writes go through `MetadataWriter` (`metadata-write.ts`), a single
 queue that serializes puts and deletes. Transient `EPERM`, `EBUSY`, and
