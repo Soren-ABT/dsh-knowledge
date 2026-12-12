@@ -1986,6 +1986,33 @@ describe('KnowledgeService', () => {
     }
   })
 
+  it('defers a scheduled URL sweep while paused and rechecks policies before continuing', async () => {
+    const ctx = new Context()
+    ctx.provide('webServer', fakeWebServer())
+    const fiber = await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
+    try {
+      const service = ctx.get('knowledge') as KnowledgeService
+      const internal = service as unknown as { store: Store; refreshStaleUrls(): Promise<void> }
+      for (const id of ['start', 'disabled', 'last']) {
+        const base = await service.createBase({ name: id, config: { urlRefreshHours: 1 } })
+        await internal.store.putDocument({ id, baseId: base.id, title: id, url: 'https://example.com/' + id,
+          sourceType: 'url', createdAt: 1, updatedAt: 1, charCount: 0, chunkCount: 0 })
+      }
+      const ids = internal.store.listDocumentHeaders!().map(doc => doc.id)
+      const refresh = vi.spyOn(service, 'refreshUrlDocument').mockImplementation(async id => {
+        if (id === ids[0]) await service.pauseAllProcessing()
+        return { title: id, changed: false, chunkCount: 0 }
+      })
+      const sweep = internal.refreshStaleUrls()
+      await vi.waitFor(() => expect(service.processingStatus().paused).toBe(true))
+      await service.renameBase(internal.store.getDocument(ids[1]!)!.baseId, { config: { urlRefreshHours: 0 } })
+      expect(refresh).toHaveBeenCalledTimes(1)
+      await service.resumeAllProcessing()
+      await sweep
+      expect(refresh.mock.calls.map(([id]) => id)).toEqual([ids[0], ids[2]])
+    } finally { await fiber.dispose() }
+  })
+
   it('checks the current per-base URL refresh settings and skips recently checked content', async () => {
     vi.useFakeTimers()
     const fetchMock = vi.fn(async (url: string) => new Response(`<p>Content of ${url}</p>`, { headers: { 'content-type': 'text/html' } }))

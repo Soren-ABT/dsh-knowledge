@@ -1491,6 +1491,7 @@ export class KnowledgeService extends Service {
   }
 
   private async refreshStaleUrls(): Promise<void> {
+    await this.processingGate.wait()
     const store = this.requireStore()
     const cutoffs = new Map<string, number>()
     const now = Date.now()
@@ -1507,6 +1508,13 @@ export class KnowledgeService extends Service {
     for (const id of stale) {
       if (this.shutdown.signal.aborted) return
       try {
+        // Another refresh, a deletion or a policy change can supersede the
+        // snapshot while an earlier URL is running or the sweep is paused.
+        do { await this.processingGate.wait() } while (this.processingGate.paused)
+        const current = documentHeaderById(store, id)
+        if (current?.sourceType !== 'url' || !current.url || !store.getBase(current.baseId)) continue
+        const hours = this.getConfigFor(current.baseId).urlRefreshHours
+        if (!(hours > 0) || (current.urlCheckedAt ?? current.updatedAt ?? 0) >= Date.now() - hours * 3600_000) continue
         const result = await this.refreshUrlDocument(id)
         if (result.changed) this.ctx.logger.info(`knowledge: URL auto-refreshed: ${result.title}`)
       } catch (error) {
