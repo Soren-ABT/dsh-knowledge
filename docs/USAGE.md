@@ -1219,8 +1219,11 @@ Graph roles map as follows:
 - `write` becomes `write`;
 - `owner` or `fullControl` becomes `full`.
 
-Only direct, non-expiring role assignments grant access. A sharing link,
-invitation or temporary grant is insufficient. For Samba AD, the sync resolves Entra IDs
+Sync maps recognized, non-expiring user and group roles returned by
+Graph for the item. These may include inherited roles. The plugin does
+not reconstruct the permission hierarchy or distinguish inherited roles
+from direct assignments. Sharing links, invitations and temporary grants
+are excluded. For Samba AD, the sync resolves Entra IDs
 with the Graph [user](https://learn.microsoft.com/en-us/graph/api/resources/user?view=graph-rest-1.0)
 and [group](https://learn.microsoft.com/en-us/graph/api/resources/group?view=graph-rest-1.0)
 endpoints. The app needs permission to read the selected directory property

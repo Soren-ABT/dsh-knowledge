@@ -125,7 +125,10 @@ HTTP surface:
 ## Per-item permissions
 
 Before ingesting a new or changed item, sync reads
-`/drives/{driveId}/items/{itemId}/permissions`. Without SID resolution, the
+`/drives/{driveId}/items/{itemId}/permissions`. Named roles in that response
+can be direct or inherited. Sync does not filter on `inheritedFrom` or walk
+parent sites to infer missing grants. Test with a representative reader
+after changes to site inheritance. Without SID resolution, the
 document stores Entra object IDs. When Graph provides a user's principal
 name (UPN), the snapshot includes it as a separate user entry. Group display
 names do not grant access. The Samba configuration uses verified directory

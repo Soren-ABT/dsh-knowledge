@@ -491,9 +491,10 @@ SharePoint/OneDrive:
 - A bounded run persists its continuation separately from the committed delta.
   If an item fails, the old delta remains authoritative while later pages
   are checked for access changes. Only a completed, successful pass commits.
-  Replacements publish content and ACLs together. Direct, non-expiring
-  grants can be mapped to synchronized SIDs. Invitations, links and expiring
-  grants convey no access through a restricted base.
+  Replacements publish content and ACLs together. Named, non-expiring
+  grants returned by Graph can be mapped to synchronized SIDs, including
+  inherited grants. Invitations, links and expiring grants convey no access
+  through a restricted base.
 - Graph paging links must share the configured Graph origin and must not embed
   credentials.
 
