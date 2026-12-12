@@ -882,14 +882,17 @@ updates the snapshot/chunks in place, preserving the document id, folder, and a
 custom title. Returns `changed=false` when the bytes/content are unchanged.
 
 **`knowledge_reindex_document`** — `baseId`, `documentId`, optional `mode`
-(`reparse`/`rechunk`; omit for automatic reuse). For a path-bound directory it
-rescans the tree and returns a `sync` report with created/updated/deleted/
-unchanged/failed counts and per-item errors. Use after a parser upgrade, a
-chunking change, or a failed embedding.
+(`reparse` or `rechunk`). Omit `mode` on a path-bound directory to discover
+added, changed and deleted files. The `sync` report includes counts and
+per-item errors. An explicit mode walks only the saved children and returns
+no `sync` report. Use `reparse` after a parser upgrade or `rechunk` to rebuild
+from stored text.
 
 **`knowledge_reindex_base`** — `baseId`. Re-chunks/re-embeds every document
-using current config; returns reindexed/skipped/failed and item details. Can be
-expensive; prefer per-document reindex when possible.
+using the current configuration. `reindexed` and `skipped` count source roots.
+A directory and its children count as one root. `failed` counts failed items,
+which can include multiple files inside that directory. Inspect `items` for
+details.
 
 ### 5.7 Destructive tools
 

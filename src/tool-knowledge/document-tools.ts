@@ -289,7 +289,7 @@ export function registerDocumentTools(ctx: Context): void {
         items: { type: 'array', items: directorySyncItemSchema, required: true },
       } },
       render: (_args, value: { reindexed: number; skipped: number; failed: number }) => modelText(
-        `reindexed ${value.reindexed} document(s); skipped=${value.skipped}, failed=${value.failed}`),
+        `Source roots reindexed=${value.reindexed}, roots skipped=${value.skipped}, failed items=${value.failed}`),
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
