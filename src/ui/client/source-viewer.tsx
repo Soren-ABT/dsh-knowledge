@@ -216,6 +216,20 @@ export function KnowledgeSource(props: SourceProps & { revision?: string; onRelo
     reload={props.onReload ?? (() => setAttempt(value => value + 1))} />
 }
 
+// A short final window can share the viewport with the preceding one.
+// Keep every visible window mounted even if a fetch finishes after reversal.
+function retainedTextAnchor(panel: HTMLElement, up: boolean): Element | undefined {
+  const top = panel.getBoundingClientRect().top + panel.clientTop
+  const bottom = top + panel.clientHeight
+  const nodes = [...panel.querySelectorAll('[data-text-start]')]
+  const inView = (node: Element) => {
+    const bounds = node.getBoundingClientRect()
+    return bounds.bottom > top && bounds.top < bottom
+  }
+  if (nodes.length >= MAX_TEXT_WINDOWS && inView(up ? nodes.at(-1)! : nodes[0]!)) return undefined
+  return nodes.find(inView)
+}
+
 // A window or paragraph may span hundreds of wrapped lines. Capture one
 // character near the top of the reading area before the next width change.
 function textReadingPosition(panel: HTMLElement): { range: Range; top: number } | undefined {
@@ -285,15 +299,12 @@ function TextDocument({ target, title, revision, reload }: {
     // Mounting zero-height Markdown must never evict and immediately
     // refetch the opposite edge. Once full, require actual reader movement.
     if (!fromScroll && parts.length >= MAX_TEXT_WINDOWS) return
-    const nodes = [...panel.querySelectorAll('[data-text-start]')]
-    const top = panel.getBoundingClientRect().top
-    const visible = nodes.find(node => node.getBoundingClientRect().bottom > top)
     // Leave a dead zone between opposite edges even after shifting one
     // sparse window. Restoring the anchor itself dispatches a scroll event.
     const margin = panel.clientHeight * (parts.length >= MAX_TEXT_WINDOWS ? 0.45 : 1)
     const up = first.start > 0 && panel.scrollTop < margin
-    if (parts.length >= MAX_TEXT_WINDOWS && (!visible || visible === (up ? nodes.at(-1) : nodes[0]))) return
     if (!up && (last.end >= last.total || panel.scrollHeight - panel.clientHeight - panel.scrollTop > margin)) return
+    if (parts.length >= MAX_TEXT_WINDOWS && !retainedTextAnchor(panel, up)) return
     const request = new AbortController()
     active.current = request
     setLoading(true)
@@ -305,10 +316,8 @@ function TextDocument({ target, title, revision, reload }: {
       }
       // Anchor a retained element just before committing. This also works when
       // the user moves or resizes the sidebar while a request is in flight.
-      const top = panel.getBoundingClientRect().top
-      const nodes = [...panel.querySelectorAll('[data-text-start]')]
-      const visible = nodes.find(node => node.getBoundingClientRect().bottom > top)
-      if (parts.length >= MAX_TEXT_WINDOWS && visible === (up ? nodes.at(-1) : nodes[0])) return
+      const visible = retainedTextAnchor(panel, up)
+      if (parts.length >= MAX_TEXT_WINDOWS && !visible) return
       if (visible) anchor.current = { element: visible, top: visible.getBoundingClientRect().top }
       setParts(up ? [part, ...parts].slice(0, MAX_TEXT_WINDOWS) : [...parts, part].slice(-MAX_TEXT_WINDOWS))
     }).catch((failure: unknown) => {
