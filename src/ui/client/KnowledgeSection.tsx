@@ -393,7 +393,17 @@ function KnowledgeWorkspace(props: {
   const [recallOpen, setRecallOpen] = useState(false)
   const [documents, setDocuments] = useState<DocumentSummary[]>([])
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null)
-  const [currentDirectoryId, setCurrentDirectoryId] = useState<string | null>(null)
+  const [directoryId, setCurrentDirectoryId] = useState<string | null>(null)
+  // A rescan may remove the open folder. Derive a valid upload destination
+  // immediately, then clear stale selection so it cannot reappear later.
+  const currentDirectoryId = directoryId && documents.some(d => d.id === directoryId && d.sourceType === 'directory') ? directoryId : null
+  useEffect(() => {
+    if (directoryId === currentDirectoryId) return
+    setCurrentDirectoryId(null)
+    setSelectedDocId(null)
+    setCheckedDocIds(new Set())
+    setDocLimit(100)
+  }, [directoryId, currentDirectoryId])
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks' | 'evidence'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
   const [globalConfig, setGlobalConfig] = useState<KnowledgeConfigView | null>(null)
@@ -494,8 +504,11 @@ function KnowledgeWorkspace(props: {
     return { seq, rows }
   }, [])
 
+  const toggleRevision = useRef(0)
+  const [savingScope, setSavingScope] = useState(false)
   const refreshBases = useCallback(async (): Promise<void> => {
     const seq = ++refreshSeq.current
+    const revision = toggleRevision.current
     const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
       api.listBases(),
       api.getConfig(),
@@ -510,15 +523,23 @@ function KnowledgeWorkspace(props: {
     if (current !== null && !nextBases.some(base => base.id === current)) resetSelection(null)
     setGlobalConfig(nextConfig)
     setGroups(nextGroups)
-    setToggle(nextToggle)
+    if (revision === toggleRevision.current && revision % 2 === 0) setToggle(nextToggle)
   }, [api, resetSelection])
 
   useEffect(() => { void run(refreshBases) }, [run, refreshBases])
 
   const updateToggle = useCallback(async (patch: InvocationPatch): Promise<void> => {
-    const next = await api.setKnowledgeToggle(patch)
-    setToggle(next)
-    notify('success', t('save'))
+    // Odd revisions are pending. Ignore list responses that straddle a save.
+    if (toggleRevision.current % 2) return
+    toggleRevision.current++
+    setSavingScope(true)
+    try {
+      setToggle(await api.setKnowledgeToggle(patch))
+      notify('success', t('save'))
+    } finally {
+      toggleRevision.current++
+      setSavingScope(false)
+    }
   }, [api, notify, t])
 
   const onNavResizeStart = useCallback((event: React.MouseEvent): void => {
@@ -1699,6 +1720,7 @@ function KnowledgeWorkspace(props: {
           )}
           {canManage && toggle !== null && (
             <KnowledgeToggle
+              saving={savingScope}
               enabled={toggle.enabled}
               enabledBaseIds={toggle.enabledBaseIds}
               hasSelection={toggle.hasSelection}
@@ -2862,6 +2884,7 @@ function StatChip(props: { value: string | number; label: string; title?: string
 
 /** Master on/off switch plus per-base scope, mirroring Cherry's composer KB toggle. */
 function KnowledgeToggle(props: {
+  saving: boolean
   enabled: boolean
   enabledBaseIds: string[]
   hasSelection: boolean
@@ -2904,6 +2927,7 @@ function KnowledgeToggle(props: {
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
       <button
         className="kb-row"
+        disabled={props.saving}
         onClick={() => props.onChange({ enabled: !props.enabled })}
         title={props.enabled ? props.t('kbOff') : props.t('kbOn')}
         style={{
@@ -2937,7 +2961,7 @@ function KnowledgeToggle(props: {
         }}>
           <div style={{ fontSize: 11, color: C.muted, padding: '4px 8px' }}>{props.t('kbScopeHint')}</div>
           <label className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-            <input type="checkbox" checked={allChecked} onChange={() => {
+            <input type="checkbox" disabled={props.saving} checked={allChecked} onChange={() => {
               props.onChange(allChecked ? { enabled: false } : { enabledBaseIds: [] })
               if (allChecked) setOpen(false)
             }} />
@@ -2945,7 +2969,7 @@ function KnowledgeToggle(props: {
           </label>
           {props.bases.map(base => (
             <label key={base.id} className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-              <input type="checkbox" checked={baseChecked(base.id)} onChange={() => toggleBase(base.id)} />
+              <input type="checkbox" disabled={props.saving} checked={baseChecked(base.id)} onChange={() => toggleBase(base.id)} />
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{base.name}</span>
             </label>
           ))}

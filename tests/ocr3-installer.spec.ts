@@ -129,6 +129,13 @@ async function settled(installer: Ocr3Installer): Promise<OcrInstallStatus> {
 }
 
 describe('managed OvisOCR3 installer state machine', () => {
+  it('reports platform availability before the first install', async () => {
+    const { root } = await fixture()
+    const installer = new Ocr3Installer({ root: () => root, deps: { platformSupported: () => false } })
+    expect(installer.status().supported).toBe(false)
+    expect(() => installer.install()).toThrow('Linux x86-64')
+  })
+
   it('walks downloading → verifying → installing → ready and commits a discoverable release', async () => {
     const { root } = await fixture()
     const manifest = manifestFixture()

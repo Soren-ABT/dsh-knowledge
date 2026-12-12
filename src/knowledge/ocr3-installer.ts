@@ -69,6 +69,7 @@ function installRevision(root: string): string | undefined {
 }
 
 export interface OcrInstallStatus {
+  supported?: boolean
   revision?: string
   state: OcrInstallState
   /** 0–100, monotonic within one install. */
@@ -174,6 +175,10 @@ export class Ocr3Installer {
 
   /** Current status; a ready managed/legacy install wins over stale error text. */
   status(): OcrInstallStatus {
+    return { ...this.snapshot(), supported: this.supported }
+  }
+
+  private snapshot(): OcrInstallStatus {
     let root: string
     try {
       root = this.rootProvider()

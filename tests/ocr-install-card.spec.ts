@@ -25,6 +25,7 @@ function renderer(api: Record<string, unknown>, props: Record<string, unknown> =
   let cursor = 0
   let mounted = false
   const react = {
+    useRef<T>(current: T) { return react.useState({ current })[0] },
     useState<T>(initial: T | (() => T)): [T, (value: T | ((previous: T) => T)) => void] {
       const index = cursor++
       if (!(index in states)) states[index] = typeof initial === 'function' ? (initial as () => T)() : initial
@@ -108,6 +109,25 @@ function apiFixture(initial: Record<string, unknown>, overrides: Record<string, 
 }
 
 describe('managed OCR settings card', () => {
+  it('keeps a directory edit if initial config arrives late', async () => {
+    let complete!: (value: unknown) => void
+    const panel = renderer(apiFixture(status(), { getConfig: () => new Promise(resolve => { complete = resolve }) }))
+    const input = () => elements(panel.render()).find(element => element.type === 'input')!
+    ;(input().props.onChange as (event: { target: { value: string } }) => void)({ target: { value: '/new' } })
+    complete({ ocrInstallDir: '/old' })
+    await settle()
+    expect(input().props.value).toBe('/new')
+  })
+
+  it('offers cleanup but no managed installation on unsupported platforms', async () => {
+    const panel = renderer(apiFixture(status({ supported: false, removable: true, revision: 'v1' })))
+    panel.render()
+    await settle()
+    expect(button(panel.render(), t('ocrInstall'))).toBeUndefined()
+    expect(button(panel.render(), t('ocrRemovePartial'))).toBeDefined()
+    expect(text(panel.render())).toContain(t('ocrInstallUnsupported'))
+  })
+
   it('shows an install button when idle and starts the managed install', async () => {
     const api = apiFixture(status())
     const panel = renderer(api)

@@ -175,6 +175,7 @@ export type KnowledgeKey =
   | 'ocrStateError'
   | 'ocrLegacyDetectedHint'
   | 'ocrInstallDir'
+  | 'ocrInstallUnsupported'
   | 'ocrInstallDirHint'
   | 'processorBuiltinDesc'
   | 'processorMineruDesc'
@@ -846,6 +847,7 @@ export const zh: Record<KnowledgeKey, string> = {
   ocrStateError: '安装失败',
   ocrLegacyDetectedHint: '已检测到既有安装（legacy）。托管安装不会覆盖或移除它，因此这里不提供安装按钮。',
   ocrInstallDir: '安装目录',
+  ocrInstallUnsupported: '托管安装需要 Linux x86-64。',
   ocrInstallDirHint: '留空使用 <DSH_HOME>/storages/knowledge-ocr3/ocr3。安装会下载约 1.7GB 的固定版本模型并创建独立 Python 环境；不会改动 legacy 安装。',
   processorBuiltinDesc: '内置处理器：本地解析全部支持格式；扫描件 PDF 由 OvisOCR3 自动识别（可在设置中安装固定版本管线）',
   processorMineruDesc: 'PDF 会上传到配置的 MinerU 云服务，失败可回退本地解析并记录警告。在 mineru.net 获取 API Key。',
@@ -1512,6 +1514,7 @@ export const en: Record<KnowledgeKey, string> = {
   ocrStateError: 'Install failed',
   ocrLegacyDetectedHint: 'An existing legacy install is detected. The managed installer never overwrites or removes it, so no install button is shown.',
   ocrInstallDir: 'Install directory',
+  ocrInstallUnsupported: 'Managed installation requires Linux x86-64.',
   ocrInstallDirHint: 'Leave empty for <DSH_HOME>/storages/knowledge-ocr3/ocr3. Installation downloads about 1.7 GB of pinned model data and creates a private Python environment; the legacy install is never touched.',
   processorBuiltinDesc: 'Built-in processor: parses every supported format locally; scanned PDFs are OCRed by OvisOCR3 (install the pinned pipeline in Settings)',
   processorMineruDesc: 'PDFs are uploaded to the configured MinerU cloud service. Failures may fall back to local parsing with a recorded warning. Get an API key at mineru.net.',

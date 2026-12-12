@@ -10,7 +10,7 @@
  * @module dsh-knowledge/client/OcrInstallCard
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { KnowledgeApi } from './api.js'
 import type { OcrInstallStatus } from './api.js'
@@ -63,6 +63,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   const [busy, setBusy] = useState(false)
   const [operationError, setError] = useState<string | null>(null)
   const [dir, setDir] = useState('')
+  const directoryEdit = useRef(0)
   const [reviewed, review] = useState<OcrInstallStatus | null>(null)
   const confirmRemove = status !== null && reviewed === status
   const [readError, setReadError] = useState<string | null>(null)
@@ -102,8 +103,9 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
 
   useEffect(() => {
     let cancelled = false
+    const version = directoryEdit.current
     void api.getConfig().then(config => {
-      if (!cancelled && 'ocrInstallDir' in config) setDir(config.ocrInstallDir ?? '')
+      if (!cancelled && version === directoryEdit.current && 'ocrInstallDir' in config) setDir(config.ocrInstallDir ?? '')
     }).catch(() => undefined)
     return () => { cancelled = true }
   }, [api])
@@ -156,8 +158,9 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   const browse = async (): Promise<void> => {
     if (pickDirectory === undefined) return
     try {
+      const version = directoryEdit.current
       const picked = await pickDirectory()
-      if (picked !== null) { review(null); setDir(picked) }
+      if (version === directoryEdit.current && picked !== null) { directoryEdit.current++; review(null); setDir(picked) }
     } catch (err) {
       setError(message(err))
     }
@@ -168,6 +171,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
     setError(null)
     try {
       review(null)
+      directoryEdit.current++
       const config = await api.setConfig({ ocrInstallDir: dir.trim() })
       setDir(config.ocrInstallDir ?? '')
       await refresh()
@@ -240,7 +244,9 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
           </button>
         ) : legacy ? (
           <span style={{ fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('ocrLegacyDetectedHint')}</span>
-        ) : !ready && (
+        ) : status?.supported === false ? (
+          <span style={style.hint}>{t('ocrInstallUnsupported')}</span>
+        ) : status && !ready && (
           <button className="kb-btn" style={{ ...style.primary, opacity: busy ? 0.6 : 1 }} disabled={busy} onClick={() => void install()}>
             {busy ? `${t('ocrInstall')}…` : t('ocrInstall')}
           </button>
@@ -262,7 +268,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
               value={dir}
               disabled={active || busy}
               spellCheck={false}
-              onChange={event => { review(null); setDir(event.target.value) }}
+              onChange={event => { directoryEdit.current++; review(null); setDir(event.target.value) }}
             />
             {pickDirectory !== undefined && (
               <button className="kb-btn" style={style.button} disabled={active || busy} onClick={() => void browse()}>

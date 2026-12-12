@@ -729,7 +729,7 @@ Managed install:
   manifest URL, hardware pin.
 - Pinned bootstrap in `src/runtime/ocr3/bootstrap.json`: uv 0.13.9, Python
   3.12.15, platform `linux-x86_64`, SHA-256 and byte size.
-- Requires Linux x86-64 (`platformSupported`), otherwise 409
+- Requires Linux x86-64 (`platformSupported`). Install status reports `supported`. Unsupported hosts retain cleanup controls and return 409 for install requests.
   `unsupported_platform`.
 - Creates a staging directory, a private venv with uv, installs the pinned
   worker and inference requirements, verifies the model, runs the pipeline

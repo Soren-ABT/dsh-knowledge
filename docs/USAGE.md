@@ -267,6 +267,8 @@ intentional OCR removal stays in effect after restart. A 401 or 403 stops pollin
 `ready` is true when all required steps are ready. External embedding
 providers and remote rerankers have no download step. On hosts outside
 Linux x86-64 the OCR step is optional and setup skips the managed installer.
+On those systems the OCR card explains the platform requirement. You can
+still remove an existing managed installation from the card.
 
 The `curl` examples for `/knowledge` in this guide assume an isolated
 trusted-local instance in `none` mode unless specified. For `local` or

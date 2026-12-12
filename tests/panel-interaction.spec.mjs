@@ -510,7 +510,8 @@ describe('bound directory rescan (#84)', () => {
     let legacyCalls = 0
     const api = page.window.panelApi
     Object.assign(api, {
-      listBases: async () => [base], listDocuments: async () => [{...directory, directoryScan: active}],
+      listBases: async () => [base], listDocuments: async () => [{...directory, directoryScan: active},
+        ...(active ? [{...directory, id: 'lost', parentDirectoryId: directory.id, title: 'Lost folder', sourcePath: undefined}] : [])],
       stats: async () => totals, getIndexingStatus: async () => [],
       startDirectoryRescan: async (id, runId) => {
         starts++
@@ -543,10 +544,18 @@ describe('bound directory rescan (#84)', () => {
     close()
     await reopenBase()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('directoryScanProgress 17 · part17.md'))
+    for (const title of ['Manuals', 'Lost folder']) {
+      const folder = () => doc.querySelector('[aria-label="' + title + '"]')?.closest('.kb-row')
+      await vi.waitFor(() => expect(folder()).toBeTruthy())
+      folder().click()
+    }
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('backToParent'))
     last = {runId: active.runId, status: 'partial', created: 17, updated: 0, deleted: 0, unchanged: 0, failed: 1,
       startedAt: 1, finishedAt: 2, error: 'part18.md: read error', unprocessed: 14}
     active = undefined
     await vi.waitFor(() => expect(doc.body.textContent).toContain('part18.md: read error'), {timeout: 3000})
+    await vi.waitFor(() => expect(doc.body.textContent).not.toContain('backToParent'))
+    expect(doc.querySelector('[aria-label="Manuals"]')).toBeTruthy()
     expect(doc.body.textContent).toContain('Files not started (at least) · 14')
     expect(doc.body.textContent).not.toContain('directoryScanProgress')
     expect(starts).toBe(1)
@@ -1096,6 +1105,23 @@ describe('desktop knowledge panel (#83)', () => {
     await vi.waitFor(() => expect(markNotificationRead).toHaveBeenCalledWith('1'))
     expect(usage).not.toHaveBeenCalled()
     expect(authEvents).not.toHaveBeenCalled()
+  })
+
+  it('blocks overlapping scope changes until the saved selection arrives', async () => {
+    let finish
+    const save = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    page.window.panelApi.setKnowledgeToggle = save
+    const button = text => [...doc.querySelectorAll('button')].find(b => b.textContent.includes(text))
+    await vi.waitFor(() => expect(button('kbAll')).toBeTruthy())
+    button('kbAll').click()
+    const scope = () => doc.querySelector('[data-kb-popup] input')
+    await vi.waitFor(() => expect(scope()).toBeTruthy())
+    scope().click()
+    await vi.waitFor(() => expect(button('kbInvocation kbOn').disabled).toBe(true))
+    button('kbInvocation kbOn').click()
+    expect(save).toHaveBeenCalledTimes(1)
+    finish({ enabled: false, enabledBaseIds: [] })
+    await vi.waitFor(() => expect(button('kbInvocation kbOff').disabled).toBe(false))
   })
 
   it('keeps an unavailable selection when switching invocation off and back on', async () => {
