@@ -879,6 +879,32 @@ describe('SharePoint Graph vocabulary', () => {
     expect((await first).created).toBe(1)
   })
 
+  it.each([false, true])('reuses a completed Graph PDF after embedding fails (replacement=%s)', async replacement => {
+    const service = await mountService({ documentProcessorProvider: 'mineru-local', imageCaptionProvider: 'off' })
+    const { id } = await service.createBase({ name: 'PDF publication' })
+    await service.renameBase(id, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
+    const internal = service as unknown as {
+      sharePointHost(baseId: string, drive: string): SharePointSyncHost
+      buildChunks(...args: unknown[]): Promise<unknown>
+    }
+    const { parsedTextDocument } = await import('../src/knowledge/parsed-document.js')
+    const remote = vi.spyOn(await import('../src/knowledge/mineru-local.js'), 'extractWithMineruLocal')
+      .mockImplementation(async bytes => parsedTextDocument('policy ' + Buffer.from(bytes).toString(), bytes, 'mineru-local', 'fixture'))
+    const ingest = (content: string) => internal.sharePointHost(id, 'drive').ingest({
+      baseId: id, driveId: 'drive', itemId: 'pdf', name: 'policy.pdf', relPath: 'policy.pdf',
+      bytes: Buffer.from(content), acl: [{ kind: 'user', principal: 'alice', permission: 'read' }],
+    })
+    try {
+      if (replacement) await ingest('original')
+      vi.spyOn(internal, 'buildChunks').mockResolvedValueOnce({ chunks: [], embeddingError: 'offline' })
+      await expect(ingest('next')).rejects.toThrow('SharePoint embedding failed')
+      const result = await ingest('next')
+      expect(result.action).toBe(replacement ? 'updated' : 'created')
+      expect(service.getDocument(result.documentId)?.rawText).toBe('policy next')
+      expect(remote).toHaveBeenCalledTimes(replacement ? 2 : 1)
+    } finally { remote.mockRestore() }
+  })
+
   it('polls a retained MinerU job when a first drive import could not save its result', async () => {
     const service = await mountService({ documentProcessorProvider: 'mineru-local', imageCaptionProvider: 'off' })
     const { id } = await service.createBase({ name: 'PDF storage' })

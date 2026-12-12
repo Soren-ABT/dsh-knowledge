@@ -81,6 +81,8 @@ export interface ProcessFileInput {
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
+  /** Graph can replay a delta without consuming a startup recovery attempt. */
+  readonly reuseCompleted?: boolean
   readonly sourceIdentity?: string
   readonly replacementTarget?: string
   /** Only the operator's explicit Reparse action may replace a lost receipt. */
@@ -135,7 +137,8 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
     || (accepted && accepted.fingerprint !== fingerprint && accepted.submissionFingerprint !== submissionFingerprint)) {
     throw Object.assign(new Error('Check the existing MinerU job or restore its original settings before explicitly reparsing.'), { code: 'result_not_saved' })
   }
-  const matching = accepted ?? (input.resume && prior?.fingerprint === fingerprint ? prior : undefined)
+  const reusable = input.resume || (remote && input.reuseCompleted && prior?.state === 'completed')
+  const matching = accepted ?? (reusable && prior?.fingerprint === fingerprint ? prior : undefined)
   if (matching?.state === 'completed' && matching.artifact !== undefined) {
     const parsed = await artifacts.load(baseId, documentId, matching.artifact).catch(() => undefined)
     if (parsed?.sourceHash === sourceHash && parsed.optionsFingerprint === fingerprint &&

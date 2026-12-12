@@ -3545,7 +3545,7 @@ export class KnowledgeService extends Service {
       // the ACL and chunks. Never overwrite a file held by an older reader.
       candidatePath ??= await store.raw?.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
       const extracted = await this.extractDocumentText({
-        baseId: input.baseId, documentId, fileName: input.name, mimeType, bytes: input.bytes, signal,
+        baseId: input.baseId, documentId, fileName: input.name, mimeType, bytes: input.bytes, signal, reuseCompleted: true,
       })
       input.releaseBytes?.()
       if (!extracted.text.trim()) throw new Error('parsed document is empty')
@@ -3577,6 +3577,10 @@ export class KnowledgeService extends Service {
       // The withheld row owns this item's processor receipt and job ID.
       // Another sync must find it before deciding to submit new work.
       if (placeholder && requiresProcessorRecovery(error)) throw error
+      if (placeholder && extensionOf(input.name) === 'pdf') {
+        const saved = await this.artifacts.getJob(input.baseId, documentId)
+        if (saved?.state === 'completed' && ['mineru', 'mineru-local'].includes(saved.artifact?.provider ?? '')) throw error
+      }
       if (placeholder && current && !current.sourceHash && !this.shutdown.signal.aborted) await this.withBaseWriteLock(input.baseId, async () => {
         if (this.shutdown.signal.aborted || !samePublication(current, store.getDocument(documentId))) return
         await store.deleteDocument(documentId)
@@ -6358,6 +6362,7 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal
     grant?: SourceGrant
     resume?: boolean
+    reuseCompleted?: boolean
     replacementTarget?: string
     sourcePath?: string
     retrySubmission?: boolean
