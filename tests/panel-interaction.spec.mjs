@@ -361,6 +361,37 @@ describe('bound directory rescan (#84)', () => {
     expect(legacyCalls).toBe(0)
   })
 
+  it('discards earlier chunks and restarts at zero after a same-ID publication conflict', async () => {
+    const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 2 }
+    const item = { id: 'a', title: 'Record', sourceType: 'text', baseId: 'b', status: 'completed', createdAt: 1, ...totals }
+    page.window.TextEncoder = TextEncoder
+    let revision = 'first'
+    const listChunks = vi.fn(async (_id, _limit, offset, publication) => {
+      if (offset && revision === 'first') {
+        revision = 'second'
+        throw page.window.apiError(409)
+      }
+      return [{ id: publication + offset, text: publication + ' passage ' + offset, index: offset }]
+    })
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [{ ...item, publication: revision }], stats: async () => totals, getIndexingStatus: async () => [],
+      getDocument: async () => ({ rawText: revision }), listChunks,
+    })
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('[aria-label="Record"]')).toBeTruthy())
+    doc.querySelector('[aria-label="Record"]').closest('.kb-row').click()
+    const button = name => [...doc.querySelectorAll('button')].find(b => b.textContent === name)
+    await vi.waitFor(() => expect(button('chunks (2)')).toBeTruthy())
+    button('chunks (2)').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('first passage 0'))
+    button('loadMoreChunks').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('second passage 0'))
+    expect(doc.body.textContent).not.toContain('first passage')
+    button('loadMoreChunks').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('second passage 1'))
+    expect(listChunks.mock.calls.map(call => call.slice(2, 4))).toEqual([[0,'first'], [1,'first'], [0,'second'], [1,'second']])
+  })
+
   it.each([200, 401])('handles oversized or expired original PDF requests (%s)', async status => {
     const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 1 }
     const pdf = { id: 'large', title: 'Manual', fileName: 'manual.pdf', sourceType: 'file', baseId: 'b',

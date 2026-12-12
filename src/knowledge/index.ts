@@ -7702,6 +7702,7 @@ export class KnowledgeService extends Service {
       return {
         id: doc.id,
         baseId: doc.baseId,
+        ...(forTools || doc.sourceType === 'directory' ? {} : { publication: documentRevision(doc) }),
         title: doc.title,
         sourceType: doc.sourceType,
         fileName: doc.fileName,
@@ -8853,12 +8854,13 @@ export class KnowledgeService extends Service {
   }
 
   /** Keep resources reserved through socket completion, including slow readers. */
-  async openRawDownload(id: string, signal?: AbortSignal) {
+  async openRawDownload(id: string, signal?: AbortSignal, publication?: string) {
     const done = await this.downloadSlots.acquire(1, signal)
     let releaseBytes: (() => void) | undefined, close: (() => Promise<void>) | undefined, retained = false
     const release = async () => { try { await close?.() } finally { releaseBytes?.(); done() } }
     try {
       const store = this.requireStore(), doc = documentHeaderById(store, id)
+      if (doc && publication !== undefined && documentRevision(doc) !== publication) throw new ConflictError('Document changed. Reload this document.')
       if (!doc?.rawFilePath) return undefined
       const size = await store.raw?.size(doc.rawFilePath) ?? null
       const large = size !== null && size > 2 * 1024 * 1024 && !!store.raw?.openDownload

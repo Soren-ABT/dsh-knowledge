@@ -16,6 +16,7 @@ import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError
 import { PdfViewBusyError } from './pdf-view-workers.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { StorageUnavailableError } from './store.js'
+import { documentRevision } from './publication.js'
 import { displayUrl, redactBaseConfig, visibleDrive } from './base-summary.js'
 export { InvalidRequestError } from './service-errors.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
@@ -1448,6 +1449,11 @@ async function dispatchRoute(
       if (revision === null || revision === '') throw new InvalidRequestError('evidence revision is required')
       return { rawDownload: true, inline: true, ...await service.getEvidenceAsset(documentId, segments[3]!, revision) } satisfies RawDownload
     }
+    const publication = query.get('publication') ?? undefined
+    if (method === 'GET' && publication !== undefined && (segments.length === 2 || segments[2] === 'chunks')
+      && documentRevision(service.getDocumentHeader(documentId)) !== publication) {
+      throw new ConflictError('Document changed. Reload this document.')
+    }
     if (segments.length === 2) {
       if (method === 'GET') {
         const rawTextLimit = readIntQuery(query, 'rawTextLimit') ?? 2_000_000
@@ -1553,7 +1559,7 @@ async function dispatchRoute(
         // let a missing file surface as a clear "source unavailable" page for
         // browser navigation instead of the generic JSON no-route envelope.
         if (!isValidDocumentId(documentId)) throw new SourceUnavailableError()
-        const raw = await service.openRawDownload(documentId, disconnect)
+        const raw = await service.openRawDownload(documentId, disconnect, publication)
         if (raw === undefined) throw new SourceUnavailableError()
         // `?inline=1` serves the bytes for in-panel embedding (Cherry's file
         // preview); the default stays an attachment download.
@@ -1880,7 +1886,7 @@ function redactDocumentForReader(document: DocumentDetail | DocumentSummary, use
   const fields = [
     'id', 'baseId', 'title', 'sourceType', 'fileName', 'parentDirectoryId', 'syncIntervalMinutes',
     'charCount', 'tokenCount', 'chunkCount', 'childCount', 'embedded', 'errorCode', 'status',
-    'indexingProgress', 'indexingPhase', 'createdAt', 'updatedAt', 'rawText', 'rawTextTruncated', 'chunks',
+    'indexingProgress', 'indexingPhase', 'createdAt', 'updatedAt', 'publication', 'rawText', 'rawTextTruncated', 'chunks',
   ]
   const summary = 'embedded' in document ? document : undefined
   const scan = summary?.directoryScan

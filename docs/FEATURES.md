@@ -1940,14 +1940,14 @@ never as filesystem paths.
 
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
-| `GET /knowledge/documents/:id` | `read` + document access | query `includeChunks` (default false, first 128 chunks without vectors when true), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
+| `GET /knowledge/documents/:id` | `read` + document access | query `publication?`, `includeChunks` (default false, first 128 chunks without vectors when true), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
 | `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. Updates indexed context and enabled embeddings while retaining chunk IDs. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | `{recursive?, revisions?}` | `{deleted: true}`. For a nonempty directory supply `recursive: true` and `revisions` mapping the root ID to its preview revision. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?, revisions?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. Recursive deletion requires the preview revisions. |
 | `POST /knowledge/documents/reindex` | `settings` | `{ids}` | `{reindexed, skipped, failed, items}`. A bound folder rebuilds its disk files, including unchanged files. Select separately mounted folders, uploads and notes individually. Unbound folders walk their saved children. Reading a live path in AD also requires `sync`. |
 | `POST /knowledge/documents/:id/reindex` | `settings` | `{mode?: 'reparse' or 'rechunk'}` | `ReindexDocumentResult`, with `sync` for a directory rescan. Reading a live path in AD also requires `sync`. A stored-text rechunk preserves that mode across recovery. For a delegated first import with a lost processor reply, an administrator with both permissions can issue an explicit reparse under their own identity. |
 | `POST /knowledge/documents/:id/cancel` | `settings` | none | `{cancelled: boolean}`. |
-| `GET /knowledge/documents/:id/chunks` | `read` + document access | query `limit` (1–500, default 500), `offset` (0–10,000,000), `includeEmbeddings` (default false, reduces maximum and default to 128 when true) | `KnowledgeChunk[]`. Invalid values answer 400. |
+| `GET /knowledge/documents/:id/chunks` | `read` + document access | query `publication?`, `limit` (1–500, default 500), `offset` (0–10,000,000), `includeEmbeddings` (default false, reduces maximum and default to 128 when true) | `KnowledgeChunk[]`. Invalid values answer 400. |
 | `GET /knowledge/documents/:id/evidence` | `read` + document access | query `revision?`, `pageIndex?`, `blockId?`, `blockOffset?`, `maxTokens?` (128 to 4096) | `DocumentEvidence`: blocks, assets, estimatedTokens, truncated, optional next cursor. `blockOffset` requires `blockId`. |
 | `GET /knowledge/documents/:id/artifacts/:assetId` | `read` + document access | query `revision` required | Binary asset, inline. |
 | `POST /knowledge/documents/delete-impact` | `settings` | `{ids}` | One `DeleteImpact` per outermost selected root. For recursive deletion send `revisions` mapping each returned document ID to its revision. After a 409, preview again and ask for confirmation. |
@@ -1956,7 +1956,7 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/rescan` | `read` + document access | none | `{active?: DirectoryScanProgress, last?: DirectorySyncRun}`. After a quota stop, `last.unprocessed` records a lower bound on files that never started. Without `settings`, this field is omitted and `countsRedacted: true` marks zero placeholders for the other counts. Status remains visible. The last path and error details are hidden. |
 | `POST /knowledge/documents/:id/rescan` | `sync` + document access | `{runId?}` | Same snapshot, with the same count, path and error redaction. It starts a background rescan if none is active and the run id is new. |
 | `PUT /knowledge/documents/:id/sync-settings` | `settings` + document access | `{intervalMinutes}` 0, 5, 15, or 60 | `{intervalMinutes}`. Top-level path-bound directory only. |
-| `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
+| `GET /knowledge/documents/:id/raw` | `read` + document access | query `publication?`, `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `hint?`, `quote?`, `quoteHint?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
 | `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?`, `quoteHint?` or `before`/`after` with `revision` | Text, title, `format` (`text` or `markdown`), bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
@@ -2293,11 +2293,17 @@ The detail panel has up to three tabs:
 | Chunks | The document's chunks with index, heading, text, and source-reference links. |
 | Evidence | Structured blocks, page indices, normalized regions, asset links, and continuation controls. Shown only when `processing` exists. |
 
-A PDF preview requests `rawTextLimit: 0`, so it does not download the parsed
-text. The panel fetches `/raw` and opens a temporary blob URL in the browser’s
+Preview and Chunks fetch only the active tab's data. A PDF preview skips
+the parsed text. The panel fetches `/raw` and opens a temporary blob URL in the browser’s
 PDF viewer. Files over 100 MiB
 are reported as too large for the embedded viewer and are offered as a
 download instead.
+
+Document summaries carry an opaque `publication` value. Pass it as a query
+parameter to the document, `/chunks` and `/raw` GET routes to keep the preview
+and each page on one revision. On HTTP 409, refresh the list and restart at
+the first page. The panel does this automatically. Evidence uses its own
+`processing.revision`.
 
 ### 9.5 Recall test
 

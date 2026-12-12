@@ -356,6 +356,18 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(user.permissions).toEqual(['read'])
   }, 30_000)
 
+  it('rejects stale publication reads for a renamed document across the panel routes', async () => {
+    const { root, service, pubId, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'alice', 'alice-pw')
+    const list = await call(root, 'GET', `/bases/${engineeringBaseId}/documents`, { cookie })
+    const rows = list.body.value as Array<{ id: string; publication: string }>
+    const revision = rows.find(doc => doc.id === pubId)!.publication
+    const fetchPart = (part: string) => call(root, 'GET', `/documents/${pubId}${part}?publication=${revision}`, { cookie })
+    expect((await fetchPart('/chunks')).status).toBe(200)
+    await service.renameDocument(pubId, 'new name')
+    for (const part of ['', '/chunks', '/raw']) expect((await fetchPart(part)).status, part).toBe(409)
+  })
+
   it('defaults document responses to metadata and a bounded text prefix', async () => {
     const { root, service, pubId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw')

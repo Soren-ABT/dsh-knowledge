@@ -13,7 +13,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
 import { serializeContextWindow } from '../../knowledge/context.js'
-import { watchLocalModel, KnowledgeApi, OperationUnconfirmed, permanentRequestFailure } from './api.js'
+import { watchLocalModel, KnowledgeApi, KnowledgeApiError, OperationUnconfirmed, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import { NotificationInbox } from './NotificationInbox.js'
@@ -385,12 +385,9 @@ function KnowledgeWorkspace(props: {
   const [ragOpen, setRagOpen] = useState(false)
   const [recallOpen, setRecallOpen] = useState(false)
   const [documents, setDocuments] = useState<DocumentSummary[]>([])
-  const [chunks, setChunks] = useState<ChunkView[]>([])
-  const [rawText, setRawText] = useState<string | null>(null)
-  const [rawTextTruncated, setRawTextTruncated] = useState(false)
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null)
   const [currentDirectoryId, setCurrentDirectoryId] = useState<string | null>(null)
-  const [detailMode, setDetailMode] = useState<'preview' | 'chunks'>('preview')
+  const [detailMode, setDetailMode] = useState<'preview' | 'chunks' | 'evidence'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
   const [globalConfig, setGlobalConfig] = useState<KnowledgeConfigView | null>(null)
   const [toggle, setToggle] = useState<Awaited<ReturnType<KnowledgeApi['getKnowledgeToggle']>> | null>(null)
@@ -550,9 +547,6 @@ function KnowledgeWorkspace(props: {
     setSelectedDocId(null)
     setCurrentDirectoryId(null)
     setCheckedDocIds(new Set())
-    setChunks([])
-    setRawText(null)
-    setRawTextTruncated(false)
     setRecallResult(null)
     // Clear the previous base's rows before the fetch resolves so a slow
     // response cannot show A's documents and counts under B's name.
@@ -580,39 +574,11 @@ function KnowledgeWorkspace(props: {
     if (fallback !== undefined) void selectBase(fallback.id)
   }, [bases, selectedBaseId, selectBase])
 
-  const openDocument = useCallback(async (id: string, mode: 'preview' | 'chunks'): Promise<void> => {
-    const seq = ++navSeq.current
+  const openDocument = useCallback((id: string, mode: 'preview' | 'chunks'): void => {
+    navSeq.current++
     setSelectedDocId(id)
     setDetailMode(mode)
-    setChunks([])
-    setRawText(null)
-    setRawTextTruncated(false)
-    // PDFs preview through an embedded viewer using a local blob, so their parsed
-    // text does not need to be shipped to the panel (rawTextLimit 0 = skip).
-    const known = documents.find(doc => doc.id === id)
-    const pdfPreview = known?.sourceType === 'file' && (known.fileName ?? '').toLowerCase().endsWith('.pdf')
-    await run(async () => {
-      const [doc, chunkList] = await Promise.all([
-        api.getDocument(id, { rawTextLimit: pdfPreview ? 0 : PREVIEW_RAW_TEXT_LIMIT }),
-        api.listChunks(id, PREVIEW_CHUNK_LIMIT),
-      ])
-      if (seq !== navSeq.current) return
-      setChunks(chunkList)
-      setRawText(doc.rawText ?? null)
-      setRawTextTruncated(doc.rawTextTruncated === true)
-      if (doc.processing !== undefined) setDocuments(current => current.map(row => row.id === id ? { ...row, processing: doc.processing } : row))
-    })
-  }, [api, run, documents])
-
-  const loadMoreChunks = useCallback(async (): Promise<void> => {
-    if (selectedDocId === null) return
-    const seq = navSeq.current
-    await run(async () => {
-      const more = await api.listChunks(selectedDocId, PREVIEW_CHUNK_LIMIT, chunks.length)
-      if (seq !== navSeq.current) return
-      setChunks(current => current.length === chunks.length ? [...current, ...more] : current)
-    })
-  }, [api, run, selectedDocId, chunks.length])
+  }, [])
 
   const drillIntoDirectory = useCallback((directoryId: string): void => {
     setSelectedDocId(null)
@@ -823,8 +789,7 @@ function KnowledgeWorkspace(props: {
         setDirectoryScans([])
         setSelectedBaseId(null)
         setDocuments([])
-        setChunks([])
-        setRawText(null)
+        setSelectedDocId(null)
         setRecallResult(null)
         setStats(null)
       }
@@ -1234,7 +1199,7 @@ function KnowledgeWorkspace(props: {
       setDialog(null)
       await api.deleteDocument(doc.id, impact)
       notify('success', `${t('delete')}: ${doc.title}`)
-      if (selectedDocId === doc.id) { setChunks([]); setRawText(null); setRawTextTruncated(false); setSelectedDocId(null) }
+      if (selectedDocId === doc.id) setSelectedDocId(null)
       setDialog(null)
       await reloadDocuments()
     })
@@ -1307,7 +1272,7 @@ function KnowledgeWorkspace(props: {
       notify('success', result.changed
         ? `${t('urlRefreshed')}: ${doc.title}`
         : `${t('urlUnchanged')}: ${doc.title}`)
-      if (selectedDocId === doc.id) { setChunks([]); setRawText(null); setRawTextTruncated(false); setSelectedDocId(null) }
+      if (selectedDocId === doc.id) setSelectedDocId(null)
       await reloadDocuments()
     })
   }, [api, run, reloadDocuments, notify, selectedDocId, t])
@@ -1990,16 +1955,15 @@ function KnowledgeWorkspace(props: {
 
               {selectedDocId !== null && selectedDoc !== null ? (
                 <DocumentDetailPanel
-                  key={selectedDoc.id}
+                  key={JSON.stringify([selectedDoc.id, selectedDoc.publication, selectedDoc.updatedAt, selectedDoc.processing?.revision])}
                   doc={selectedDoc}
                   api={api}
-                  rawText={rawText}
-                  rawTextTruncated={rawTextTruncated}
-                  chunks={chunks}
+                  run={run}
+                  onStale={reloadDocuments}
                   t={t}
-                  initialMode={detailMode}
-                  onBack={() => { setSelectedDocId(null); setChunks([]); setRawText(null); setRawTextTruncated(false) }}
-                  onLoadMoreChunks={() => void loadMoreChunks()}
+                  mode={detailMode === 'evidence' && !selectedDoc.processing ? 'preview' : detailMode}
+                  setMode={setDetailMode}
+                  onBack={() => setSelectedDocId(null)}
                 />
               ) : (
                 <>
@@ -2995,33 +2959,70 @@ function Checkbox(props: {
 function DocumentDetailPanel(props: {
   doc: DocumentSummary
   api: KnowledgeApi
-  rawText: string | null
-  rawTextTruncated: boolean
-  chunks: ChunkView[]
+  run: (task: () => Promise<void>) => Promise<void>
+  onStale: () => Promise<void>
   t: Translate
-  initialMode: 'preview' | 'chunks'
+  mode: 'preview' | 'chunks' | 'evidence'
+  setMode: (mode: 'preview' | 'chunks' | 'evidence') => void
   onBack: () => void
-  onLoadMoreChunks: () => void
 }): JSX.Element {
-  const { doc, t } = props
-  const [mode, setMode] = useState<'preview' | 'chunks' | 'evidence'>(props.initialMode)
+  const { doc, t, api, run, onStale } = props
+  // The parent keys this panel by publication. All cursors, rendered text,
+  // object URLs and pending reads belong to this single revision.
+  const [chunks, setChunks] = useState<ChunkView[]>([])
+  const [rawText, setRawText] = useState<string | null>(null)
+  const [rawTextTruncated, setRawTextTruncated] = useState(false)
+  const { mode, setMode } = props
   const [pageIndex, setPageIndex] = useState(0)
   const showPage = (index: number): void => { setPageIndex(index); setMode('preview') }
   const [chunkExpansion, setChunkExpansion] = useState(collapsedChunkExpansion)
-  const chunkIds = useMemo(() => props.chunks.map(chunk => chunk.id), [props.chunks])
+  const chunkIds = useMemo(() => chunks.map(chunk => chunk.id), [chunks])
   const anyChunkExpanded = chunkExpansion.allExpanded || chunkExpansion.expandedChunkIds.size > 0
   const visual = doc.sourceType === 'url'
     ? { color: '#10b981', icon: fileVisual('page').icon }
     : fileVisual(doc.fileName ?? 'text.txt')
   const DocIcon = visual.icon
-  const chunksTruncated = props.chunks.length < doc.chunkCount
+  const chunksTruncated = chunks.length < doc.chunkCount
   // PDF rows preview through an embedded viewer (Cherry's in-panel file
   // preview): the raw bytes are fetched and served to the browser's native
   // PDF viewer via a blob URL. Fetching the bytes (instead of pointing the
   // iframe at the raw route) sidesteps Content-Disposition entirely — a
   // stale host would otherwise make the iframe download instead of display.
   const isPdfPreview = doc.sourceType === 'file' && (doc.fileName ?? '').toLowerCase().endsWith('.pdf')
-  const originalPdf = `/knowledge/documents/${encodeURIComponent(doc.id)}/raw`
+  const [cursor, setCursor] = useState({ offset: 0 })
+  const { offset } = cursor
+  const [loadingChunks, setLoadingChunks] = useState(false)
+  const { id, publication } = doc
+  useEffect(() => {
+    const text = mode === 'preview' && !isPdfPreview && rawText === null
+    const page = mode === 'chunks' && chunks.length === offset
+    if (!text && !page) return
+    const owner = new AbortController()
+    const { signal } = owner
+    if (page) setLoadingChunks(true)
+    void run(async () => {
+      try {
+        if (text) {
+          const detail = await api.getDocument(id, { rawTextLimit: PREVIEW_RAW_TEXT_LIMIT, publication, signal })
+          if (signal.aborted) return
+          setRawText(detail.rawText ?? '')
+          setRawTextTruncated(detail.rawTextTruncated === true)
+        } else {
+          const next = await api.listChunks(id, PREVIEW_CHUNK_LIMIT, offset, publication, signal)
+          if (!signal.aborted) setChunks(current => current.length === offset ? [...current, ...next] : current)
+        }
+      } catch (error) {
+        if (signal.aborted) return
+        if (error instanceof KnowledgeApiError && error.status === 409) await onStale()
+        throw error
+      } finally {
+        if (!signal.aborted && page) setLoadingChunks(false)
+      }
+    })
+    return () => owner.abort()
+  }, [api, run, onStale, id, publication, cursor, mode, chunks.length, rawText, isPdfPreview])
+  const originalPdf = `/knowledge/documents/${encodeURIComponent(id)}/raw`
+    + (publication ? '?publication=' + encodeURIComponent(publication) : '')
   const [pdfUrl, setPdfUrl] = useState<string | null>(null)
   const [pdfPreviewError, setPdfPreviewError] = useState<{ message: string; oversized?: boolean } | null>(null)
   useEffect(() => {
@@ -3036,6 +3037,7 @@ function DocumentDetailPanel(props: {
       .then(async (response) => {
         if (disposed || controller.signal.aborted) return
         checkSession(response)
+        if (response.status === 409) await onStale()
         if (!response.ok) throw new Error(`HTTP ${response.status}`)
         let blob = await readPreviewBlob(response, PDF_PREVIEW_MAX_BYTES)
         if (disposed) return
@@ -3064,7 +3066,7 @@ function DocumentDetailPanel(props: {
       controller.abort()
       if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
     }
-  }, [originalPdf, isPdfPreview, mode, t])
+  }, [originalPdf, isPdfPreview, mode, t, onStale])
   const tabStyle = (active: boolean): CSSProperties => ({
     border: 'none',
     background: active ? accentSoftText() : 'transparent',
@@ -3123,15 +3125,15 @@ function DocumentDetailPanel(props: {
             )
           ) : (
           <>
-            {props.rawTextTruncated && (
+            {rawTextTruncated && (
               <div style={{ ...style.warningHint, marginBottom: 8 }}>
                 {t('previewTruncated').replace('{count}', String(PREVIEW_RAW_TEXT_LIMIT))}
               </div>
             )}
-            {props.rawText === null || props.rawText === '' ? (
+            {rawText === null || rawText === '' ? (
               <div style={style.empty}>{t('noDocsHint')}</div>
             ) : (
-              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, margin: 0, color: C.text, lineHeight: 1.6, wordBreak: 'break-word', fontFamily: 'inherit' }}>{props.rawText}</pre>
+              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, margin: 0, color: C.text, lineHeight: 1.6, wordBreak: 'break-word', fontFamily: 'inherit' }}>{rawText}</pre>
             )}
           </>
           )
@@ -3139,10 +3141,10 @@ function DocumentDetailPanel(props: {
           <>
             {chunksTruncated && (
               <div style={{ ...style.warningHint, marginBottom: 8 }}>
-                {t('chunksTruncated').replace('{loaded}', String(props.chunks.length)).replace('{total}', String(doc.chunkCount))}
+                {t('chunksTruncated').replace('{loaded}', String(chunks.length)).replace('{total}', String(doc.chunkCount))}
               </div>
             )}
-            {props.chunks.length > 0 && (
+            {chunks.length > 0 && (
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 8 }}>
                 <button
                   type="button"
@@ -3164,10 +3166,10 @@ function DocumentDetailPanel(props: {
                 </button>
               </div>
             )}
-            {props.chunks.length === 0 ? (
+            {chunks.length === 0 ? (
               <div style={style.empty}>{t('lexicalOnly')}</div>
             ) : (
-              props.chunks.map(chunk => {
+              chunks.map(chunk => {
                 const expanded = isChunkExpanded(chunkExpansion, chunk.id)
                 const bodyId = chunkPreviewBodyId(doc.id, chunk.id)
                 const toggleLabel = t(expanded ? 'chunkCollapse' : 'chunkExpand')
@@ -3202,9 +3204,9 @@ function DocumentDetailPanel(props: {
                 )
               })
             )}
-            {chunksTruncated && props.chunks.length > 0 && (
+            {chunksTruncated && chunks.length > 0 && (
               <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 10px' }}>
-                <button className="kb-row" style={style.button} onClick={props.onLoadMoreChunks}>
+                <button className="kb-row" style={style.button} disabled={loadingChunks} onClick={() => setCursor({ offset: chunks.length })}>
                   {t('loadMoreChunks')}
                 </button>
               </div>

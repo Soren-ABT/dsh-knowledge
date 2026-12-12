@@ -232,6 +232,7 @@ export interface DeleteImpact {
 }
 
 export interface DocumentSummary {
+  publication?: string
   directoryScan?: DirectoryScanProgress
   syncIntervalMinutes?: number
   lastDirectorySync?: DirectorySyncRun
@@ -1136,11 +1137,14 @@ export class KnowledgeApi {
     return this.call('GET', '/indexing-status')
   }
 
-  getDocument(documentId: string, opts?: { rawTextLimit?: number }): Promise<DocumentDetail> {
-    const query = opts?.rawTextLimit !== undefined
-      ? `?rawTextLimit=${encodeURIComponent(String(opts.rawTextLimit))}&includeChunks=false`
-      : ''
-    return this.call('GET', `/documents/${encodeURIComponent(documentId)}${query}`)
+  getDocument(documentId: string, opts?: { rawTextLimit?: number; publication?: string; signal?: AbortSignal }): Promise<DocumentDetail> {
+    const params = new URLSearchParams()
+    if (opts?.rawTextLimit !== undefined) {
+      params.set('rawTextLimit', String(opts.rawTextLimit))
+      params.set('includeChunks', 'false')
+    }
+    if (opts?.publication) params.set('publication', opts.publication)
+    return this.call('GET', `/documents/${encodeURIComponent(documentId)}${params.size ? '?' + params : ''}`, undefined, undefined, opts?.signal)
   }
 
   renameDocument(documentId: string, title: string): Promise<{ id: string; title: string }> {
@@ -1203,12 +1207,13 @@ export class KnowledgeApi {
     return this.call('DELETE', '/documents', { ids, recursive: impacts?.some(item => item.requiresRecursive) ?? false, revisions })
   }
 
-  listChunks(documentId: string, limit?: number, offset = 0): Promise<ChunkView[]> {
+  listChunks(documentId: string, limit?: number, offset = 0, publication?: string, signal?: AbortSignal): Promise<ChunkView[]> {
     const params = new URLSearchParams()
     if (limit !== undefined) params.set('limit', String(limit))
     if (offset) params.set('offset', String(offset))
     params.set('includeEmbeddings', 'false')
-    return this.call('GET', `/documents/${encodeURIComponent(documentId)}/chunks?${params.toString()}`)
+    if (publication) params.set('publication', publication)
+    return this.call('GET', `/documents/${encodeURIComponent(documentId)}/chunks?${params.toString()}`, undefined, undefined, signal)
   }
 
   search(request: {

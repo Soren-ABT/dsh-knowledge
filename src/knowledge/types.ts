@@ -752,6 +752,8 @@ export interface SearchHit {
 
 /** Summary of one document, for listing UIs. */
 export interface DocumentSummary {
+  /** Opaque revision for paged reads of the same published row. */
+  readonly publication?: string
   readonly directoryScan?: DirectoryScanProgress
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
