@@ -9049,12 +9049,12 @@ export class KnowledgeService extends Service {
     const scope = (request.baseId !== undefined ? [request.baseId] : request.baseIds ?? (candidateBases ? [...candidateBases] : store.listBases().map(base => base.id)))
       .filter(id => !candidateBases || candidateBases.has(id))
     const policies = new Map(scope.map(id => [id, accessPolicy(store.getBase(id))]))
+    const startedAt = Date.now()
     const visible = await this.accessibleBases(user, scope, execution.signal)
     for (const id of visible) if (policies.get(id) !== accessPolicy(store.getBase(id))) visible.delete(id)
     if (request.baseId === undefined || !visible.has(request.baseId)) {
       request = { ...request, baseId: undefined, baseIds: scope.filter(id => visible.has(id)) }
     }
-    const startedAt = Date.now()
     // Security wins over latency: resolve every candidate before retrieval so
     // a denied passage can never reach the reranker. The old postfilter ranked
     // first and only checked hits afterwards, which sent forbidden text to the
@@ -9071,6 +9071,7 @@ export class KnowledgeService extends Service {
         && samePublication(doc, documentHeaderById(store, id))
     }
     const filter = intersectFilter(request.filter, allowed)
+    const elapsedMs = Date.now() - startedAt
     const result = await this.searchEngine.search({ ...request, filter }, { ...execution, accepts })
     const hits = result.hits.filter(hit => accepts(hit.docId))
     return {
@@ -9081,7 +9082,7 @@ export class KnowledgeService extends Service {
         // of the candidate set or the exact number of denied documents.
         checked: (user?.permissions.includes('settings') ?? true) ? checked : Math.min(1, checked),
         hidden: (user?.permissions.includes('settings') ?? true) ? Math.max(0, checked - allowed.size) : Math.min(1, Math.max(0, checked - allowed.size)),
-        elapsedMs: Date.now() - startedAt,
+        elapsedMs,
       },
     }
   }

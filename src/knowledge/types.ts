@@ -5,7 +5,7 @@
  * @module dsh-knowledge/knowledge/types
  */
 
-/** Supported embedding backends. `local` runs in-process (transformers.js); `none` keeps the base lexical-only. */
+/** Supported embedding backends. `local` uses managed inference workers; `none` keeps the base lexical-only. */
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
 
 import type { DocumentProcessor, DocumentProcessingInfo, DocumentSourceSpan, MineruTier } from './processing-types.js'
@@ -1002,10 +1002,11 @@ export interface SearchResult {
 /** Truthful report of one per-user access-control pass. */
 export interface SearchAclStatus {
   readonly mode: AclMode
-  /** Distinct documents checked with the file server (after cache reuse). */
+  /** Distinct candidate documents, including shared and cached rows. Readers see 0 or 1. */
   readonly checked: number
-  /** Documents of the candidate/result set the user may not read. */
+  /** Denied candidates. Readers see 0 or 1. */
   readonly hidden: number
+  /** Base visibility and document filtering time, excluding ranking and reranking. */
   readonly elapsedMs: number
 }
 

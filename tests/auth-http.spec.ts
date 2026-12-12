@@ -1004,6 +1004,32 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     }
   }, 30_000)
 
+  it('times base and document visibility without including retrieval in ACL elapsed time', async () => {
+    const { root, service, engineeringBaseId, pubId } = await adFixture()
+    const alice = await login(root, 'alice', 'alice-pw'), user = service.auth.userForToken(tokenFromCookie(alice)!)!
+    const inner = service as unknown as {
+      accessibleBases: (...args: unknown[]) => Promise<Set<string>>
+      searchEngine: import('../src/knowledge/search.js').KnowledgeSearch
+    }
+    const visible = inner.accessibleBases.bind(service)
+    const rank = inner.searchEngine.search.bind(inner.searchEngine)
+    let now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    const probe = vi.spyOn(inner, 'accessibleBases').mockImplementation(async (...args) => {
+      now += 50
+      return visible(...args)
+    })
+    const retrieval = vi.spyOn(inner.searchEngine, 'search').mockImplementation(async (...args) => {
+      now += 800
+      return rank(...args)
+    })
+    try {
+      const result = await service.searchAuthorized(user, { query: 'needle', mode: 'lexical', baseId: engineeringBaseId, filter: { docIds: [pubId] } })
+      expect(result.acl).toMatchObject({ elapsedMs: 50, checked: 1 })
+      expect(retrieval).toHaveBeenCalledOnce()
+    } finally { clock.mockRestore(); probe.mockRestore(); retrieval.mockRestore() }
+  })
+
   it('limits a document-scoped search to its named rows before SMB authorization and ranking', async () => {
     const { root, service, engineeringBaseId, pubId, secretId } = await adFixture()
     const alice = await login(root, 'alice', 'alice-pw'), user = service.auth.userForToken(tokenFromCookie(alice)!)!
