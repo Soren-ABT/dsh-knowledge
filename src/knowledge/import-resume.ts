@@ -18,6 +18,7 @@
  */
 
 import { constants } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { createHash, randomUUID } from 'node:crypto'
 import { chmod, link, lstat, mkdir, open, readdir, readFile, rename, rm, stat, unlink } from 'node:fs/promises'
 import type { Dirent, Stats } from 'node:fs'
@@ -367,16 +368,38 @@ export class DirectoryImportResumeStore {
    * process owns it; a lock from a dead or recycled PID (same host) or one
    * older than a day is reclaimed.
    *
-   * Reclamation is a compare-and-swap, not read-then-`rm`: the stale file is
-   * renamed to a unique tombstone and its inode + bytes are re-checked against
-   * the snapshot that was judged stale. If a concurrent boot replaced the lock
-   * in between, the tombstone is the *new* lock; it is linked back (never
-   * clobbering a still newer file) and this attempt gives up. An unconditional
-   * `rm` after a stale read could therefore never delete a live lease.
+   * Keep a stable per-store SQLite write lock through release. The public
+   * lease name may disappear during stale reclamation, so it cannot also
+   * serialize contenders. The OS releases the guard on process death.
    */
   async acquireLock(): Promise<ResumeLock | undefined> {
     await this.ensureDirectory()
     const file = this.lockPath()
+    const guard = new DatabaseSync(this.lockPath('guard'))
+    let held = false
+    try {
+      try {
+        guard.exec('PRAGMA busy_timeout=0; BEGIN IMMEDIATE')
+      } catch (error) {
+        if ((error as { errcode?: number }).errcode === 5) return undefined // SQLITE_BUSY
+        throw error
+      }
+      const lease = await this.claimLease(file)
+      if (!lease) return undefined
+      held = true
+      return {
+        release: async () => {
+          if (!held) return
+          held = false
+          try { await lease.release() } finally { guard.close() }
+        },
+      }
+    } finally {
+      if (!held) guard.close()
+    }
+  }
+
+  private async claimLease(file: string): Promise<ResumeLock | undefined> {
     const startId = await processStartIdentity(process.pid)
     for (let attempt = 0; attempt < 3; attempt += 1) {
       const token = randomUUID()
@@ -431,11 +454,11 @@ export class DirectoryImportResumeStore {
     return undefined
   }
 
-  private lockPath(): string {
+  private lockPath(kind: 'guard' | 'resume' = 'resume'): string {
     // Keyed by store path: two stores may share a DSH_HOME without blocking
     // each other's resume passes.
     const key = createHash('sha256').update(this.identity.chunkStorePath).digest('hex').slice(0, 16)
-    return join(this.directory, `.resume-${key}.lock`)
+    return join(this.directory, kind === 'guard' ? `.guard-${key}.sqlite` : `.resume-${key}.lock`)
   }
 
   /** Consistent inode + bytes snapshot; `open` keeps the same inode even if the

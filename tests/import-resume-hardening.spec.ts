@@ -1,5 +1,5 @@
 /**
- * Resume-store hardening: lock reclamation is a compare-and-swap, and the
+ * Resume-store hardening: lock reclamation is serialized, and the
  * record directory is refused when a symlink/non-directory would redirect
  * writes. These are unit tests over the durable store (no service mount).
  */
@@ -43,7 +43,8 @@ describe('resume lock reclamation', () => {
     expect((await stat(lockPath)).nlink).toBe(1)
     expect(await store.acquireLock()).toBeUndefined()
     await lock!.release()
-    expect(await readdir(directory)).toHaveLength(1)
+    expect(await readdir(directory)).toHaveLength(2)
+    expect(await readdir(directory)).toContainEqual(expect.stringMatching(/^\.guard-\w+\.sqlite$/))
     expect(existsSync(interrupted)).toBe(true)
   })
 
@@ -164,6 +165,31 @@ describe('resume lock reclamation', () => {
     expect(again).toBeDefined()
     await again!.release()
     expect(existsSync(lockPath)).toBe(false)
+  })
+
+  it('excludes a third boot even while the stale lease name is absent', async () => {
+    const { home, identity, lockPath } = await fixture()
+    await mkdir(join(home, 'storages', 'knowledge-resume'), { recursive: true })
+    await writeFile(lockPath, JSON.stringify({ token: 'old', pid: 2_147_483_646, host: hostname(),
+      createdAt: Date.now() - 2 * 24 * 60 * 60_000, store: identity }))
+    const openStore = () => new DirectoryImportResumeStore(identity, () => undefined)
+    const first = openStore()
+    const internal = first as unknown as { reclaimStaleLock(file: string, snapshot: unknown): Promise<boolean> }
+    const reclaim = internal.reclaimStaleLock.bind(first)
+    let checked = false
+    internal.reclaimStaleLock = async (file, snapshot) => {
+      expect(await openStore().acquireLock()).toBeUndefined()
+      const cleared = await reclaim(file, snapshot)
+      expect(existsSync(file)).toBe(false)
+      expect(await openStore().acquireLock()).toBeUndefined()
+      checked = true
+      return cleared
+    }
+    const lease = await first.acquireLock()
+    expect(checked).toBe(true)
+    expect(lease).toBeDefined()
+    await lease!.release()
+    await lease!.release()
   })
 
   it('does not remove a lock whose bytes were replaced after the stale read', async () => {

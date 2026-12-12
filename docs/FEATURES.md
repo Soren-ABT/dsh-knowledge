@@ -386,9 +386,9 @@ Interrupted import resume (`import-resume.ts`):
   the live PID's process start identity no longer matches the one recorded in
   the lock (Linux `/proc/<pid>/stat` starttime, so a recycled PID cannot hold a
   crashed owner's lease forever), or when it is older than a day on another
-  host. Reclamation is atomic: the judged-stale file is renamed
-  to a unique tombstone and its inode/bytes are re-checked before use, so a
-  fresh lease installed by a concurrent boot is never deleted.
+  host. A separate SQLite write lock serializes the entire pass, including
+  the interval when a stale lock has been moved aside for verification.
+  Process exit releases the SQLite lock automatically.
   A record written by another store/profile is left untouched. A deleted base
   is permanent: its record is dropped with a warning. A base delete publishes a
   tombstone before waiting for the base lock, so a boot-resumed flat import
@@ -957,9 +957,8 @@ and global writes are read-modify-write serialized only inside one process.
 Two profiles sharing one `DSH_HOME` can clobber base and configuration updates,
 run duplicate directory syncs, and keep independent session registries (sessions
 are process-local, so each process has its own). Directory-import resume uses a
-per-store lock file and reclaims it after a dead PID, a PID whose start identity no longer matches, or 24 hours (other hosts), which prevents
-two processes from resuming the same record; it does not make other shared
-writes safe. The repository guidance is one `DSH_HOME` per security domain or a
+per-store lease and a SQLite lock to serialize startup recovery. Other shared
+writes remain unsafe. The repository guidance is one `DSH_HOME` per security domain or a
 single profile.
 
 ---
