@@ -2008,7 +2008,7 @@ Additional permission checks apply to the following operations.
 |---|---|---|---|
 | `GET /knowledge/model-suggestions` | `models` | none | `{embedding[], local[], rerank[], ollamaEmbedding[], ollamaVision[]}`. |
 | `GET /knowledge/local-models` | `models` | none | `LocalModelSummary[]` with status, progress, health, support, dimensions, latency. |
-| `GET /knowledge/local-model-status` | `read` | query `model?` | `LocalModelStatus`. |
+| `GET /knowledge/local-model-status` | `read` | query `model?`, `baseId?` | `LocalModelStatus` for the selected base or global settings. Verified accelerator files count as ready even when the workers are unloaded. |
 | `POST /knowledge/probe-embedding-dimensions` | `models`; `settings` when `baseUrl` is private or loopback | `{baseId?, provider?, baseUrl?, model?, apiKey?}` | Vector width. A base probe also requires `settings` and base access. Omitting the key uses the saved connection only for its configured provider and endpoint. Local catalog models answer without loading. Non-http(s) URLs answer 400. |
 | `POST /knowledge/local-models/download` | `models` | query `model` | Model summary; download runs in the worker. |
 | `POST /knowledge/local-models/cancel` | `models` | query `model` | Model summary. |

@@ -985,6 +985,15 @@ describe('processing pause (service)', () => {
     expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'pool', mainGpuAllowed: false })
     expect(service.setEmbeddingMainGpuAllowed(true)).toEqual({ supported: false, allowed: false })
     const binding = owner.runtimeFor(config)!
+    expect((await service.setupStatus()).steps[0]).toMatchObject({ id: 'embedding', state: 'ready' })
+    expect(await service.getLocalModelStatus()).toMatchObject({ status: 'ready', runtimeState: 'unloaded' })
+    const status = vi.spyOn(service, 'embeddingStatus').mockReturnValueOnce({
+      ...service.embeddingStatus(), lanes: [{ qualified: true, enabled: true } as NonNullable<ReturnType<typeof service.embeddingStatus>['lanes']>[number]],
+    })
+    expect(await service.getLocalModelStatus()).toMatchObject({ status: 'ready', runtimeState: 'loaded' })
+    status.mockRestore()
+    const cpu = await service.createBase({ name: 'cpu override', config: { localEmbeddingDevice: 'cpu' } })
+    expect((await service.getLocalModelStatus(undefined, cpu.id)).message).not.toContain('Accelerator')
     const { mkdir } = await import('node:fs/promises')
     await mkdir(dir + '-int8')
     cleanups.push(() => rm(dir + '-int8', { recursive: true, force: true }))
@@ -1010,6 +1019,7 @@ describe('processing pause (service)', () => {
     expect(owner.runtimeFor({ ...config, localEmbeddingDevice: 'cpu' })).toBeUndefined()
     await writeFile(join(dir, 'openvino_model.bin'), 'b')
     expect(binding.unchanged()).toBe(false)
+    expect(await service.getLocalModelStatus()).toMatchObject({ status: 'error' })
     await service.pauseAllProcessing()
     expect(service.embeddingStatus()).toMatchObject({ configured: 'auto', layout: 'cpu:1', backend: 'paused' })
     await expect(service.resumeAllProcessing()).rejects.toThrow(/paused embedding encoder/)

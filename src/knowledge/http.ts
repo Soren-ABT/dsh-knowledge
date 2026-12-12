@@ -893,7 +893,9 @@ async function dispatchRoute(
     if (model !== undefined && (model.length > 200 || model.includes('..') || !/^[A-Za-z0-9._:/-]+$/.test(model))) {
       throw new InvalidRequestError('invalid model id')
     }
-    const status = await service.getLocalModelStatus(model)
+    const baseId = query.get('baseId') ?? undefined
+    if (baseId !== undefined && !(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
+    const status = await service.getLocalModelStatus(model, baseId)
     if (user.permissions.includes('models') || user.permissions.includes('settings')) return status
     return { model: status.model, status: status.status, progress: status.progress, runtimeState: status.runtimeState,
       message: '', ...(status.status === 'error' ? { reason: 'model_unavailable' } : {}) }

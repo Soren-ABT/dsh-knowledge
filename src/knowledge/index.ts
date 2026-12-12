@@ -7897,9 +7897,23 @@ export class KnowledgeService extends Service {
     return { ...asset, fileName: assetId }
   }
 
-  /** Current download/load state of an in-process embedding model. */
-  async getLocalModelStatus(modelId?: string): Promise<LocalModelStatus> {
-    const id = modelId?.trim() || DEFAULT_LOCAL_MODEL
+  private acceleratorStatus(accelerator: EmbeddingRuntime): LocalModelStatus {
+    const model = DEFAULT_LOCAL_MODEL
+    if (!accelerator.unchanged()) return { model, status: 'error', progress: 0, runtimeState: 'error',
+      message: 'Accelerator files changed. Reopen the runtime.' }
+    const { lanes, lastDevice } = this.embeddingStatus()
+    const failed = lanes?.length && lanes.every(lane => !lane.enabled && lane.lastError)
+    if (failed) return { model, status: 'error', progress: 0, runtimeState: 'error', message: 'No embedding worker available. Check worker status.' }
+    const loaded = lanes ? lanes.some(lane => lane.qualified) : !!lastDevice
+    const runtimeState = loaded ? 'loaded' : lanes?.some(lane => lane.pending) ? 'loading' : 'unloaded'
+    return { model, status: 'ready', progress: 100, runtimeState, message: 'Accelerator model files verified' }
+  }
+
+  async getLocalModelStatus(modelId?: string, baseId?: string): Promise<LocalModelStatus> {
+    const config = baseId ? this.getConfigFor(baseId) : this.getConfig()
+    const id = modelId?.trim() || (config.embeddingProvider === 'local' && config.embeddingModel.trim()) || DEFAULT_LOCAL_MODEL
+    const accelerator = id === DEFAULT_LOCAL_MODEL && this.acceleratorFor(config)
+    if (accelerator) return this.acceleratorStatus(accelerator)
     const live = getLocalModelStatus(id)
     if (live.status !== 'idle') return live
     // The in-memory map only tracks downloads/loads since this process
@@ -7974,9 +7988,9 @@ export class KnowledgeService extends Service {
     const models = wanted.length ? await this.listLocalModels() : []
     const steps: SetupStep[] = []
     if (accelerator) {
-      const ready = accelerator.unchanged()
-      steps.push({ id: 'embedding', label: 'Embedding model', state: ready ? 'ready' : 'error',
-        progress: ready ? 100 : 0, detail: ready ? 'Accelerator model files verified' : 'Accelerator files changed. Reopen the runtime.' })
+      const status = this.acceleratorStatus(accelerator)
+      steps.push({ id: 'embedding', label: 'Embedding model', state: status.status === 'ready' ? 'ready' : 'error',
+        progress: status.progress, detail: status.message })
     }
     for (const { id, label, modelId, kind } of wanted) {
       const model = models.find(entry => entry.id === modelId && entry.kind === kind)
