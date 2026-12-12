@@ -1707,7 +1707,8 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 ### 6.8 Admin user controls and storage quotas
 
 `GET /knowledge/admin/users` returns metered and storage estimates plus
-`disabled` and `storageLimitBytes` for every known or managed user.
+`disabled` and `storageLimitBytes` for accounts with metered searches, storage ownership or configured controls.
+Signing in alone adds a sign-in event. It does not create a usage row.
 `GET /knowledge/admin/auth-events` returns recent sign-in attempts with user id, outcome, and reason; the administration panel lists the latest ten under **Recent sign-ins**. `PATCH /knowledge/admin/users/:id` accepts `disabled` and/or
 `storageLimitBytes` (a non-negative number or null to clear).
 
@@ -1903,7 +1904,7 @@ never as filesystem paths.
 | `DELETE /knowledge/bases/:id` | `read` and either ownership or `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
 | `GET /knowledge/bases/:id/documents` | `read` + base access | none | `DocumentSummary[]` filtered through document ACL in AD mode. |
-| `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title, content, parentDirectoryId?}` | Document or placeholder. URL is detected by a string `url`; file by `contentBase64`; otherwise text. |
+| `POST /knowledge/bases/:id/documents` | `settings` | `{url, title?, parentDirectoryId?}` or `{contentBase64, fileName, mimeType?, title?, conflict?, parentDirectoryId?}` or `{title?, content, parentDirectoryId?}` | Document or placeholder. Supply exactly one nonempty string for `url`, `contentBase64` or `content`. File uploads require a supported filename. |
 | `POST /knowledge/bases/:id/files-batch` | `read`; non-settings caller must own the base | `{files: [{fileName, mimeType?, contentBase64?}], conflict?, parentDirectoryId?}`. Every entry needs `fileName`; `contentBase64` is required unless `conflict` is `detect`. | `AddFilesResult` returns `conflicts`, `clean` or `added`. If a later file fails, `partial` includes the accepted prefix, `uncertainFile` and the count `unattempted`. Check the list before retrying. The batch pre-check runs before anything is added; each queued document's actual bytes are re-checked at its background commit. A quota rejection generates a private in-app notice. |
 | `POST /knowledge/bases/:id/restore` | `settings` + base access | `{name?, config?}` | Requires access to every source document. Copies files, folder structure and citation artifacts. The new base retains ownership, sharing and SMB/Graph policy. Incomplete restores fail. |
 | `POST /knowledge/bases/:id/reindex` | `settings` | `{damagedOnly?: boolean}` | `{jobId, total, documentTotal}`. Omit the flag or send `false` for a full rebuild. Invalid values return HTTP 400. An AD administrator also needs `sync` when the job reads live paths. |

@@ -42,10 +42,8 @@ import {
   type SessionUser,
 } from './auth/session.js'
 import type {
-  AddFileDocumentRequest,
   AddFilesItem,
   AddFilesRequest,
-  AddTextDocumentRequest,
   BaseConfig,
   BaseSummary,
   CreateBaseRequest,
@@ -1377,6 +1375,10 @@ async function dispatchRoute(
         }
         if (method === 'POST') {
           if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
+          const inputs = [body.url, body.content, body.contentBase64].filter(value => value !== undefined)
+          if (inputs.length !== 1 || typeof inputs[0] !== 'string' || !inputs[0].trim()) {
+            throw new InvalidRequestError('Provide exactly one nonempty url, content or contentBase64 string')
+          }
           if (typeof body.url === 'string') {
             return service.addUrlDocument({
               baseId,
@@ -1385,21 +1387,21 @@ async function dispatchRoute(
               ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
             } satisfies ImportUrlRequest)
           }
-          const request = body as Partial<AddTextDocumentRequest & AddFileDocumentRequest>
           // Uploads are quota-checked only for a non-settings caller who owns
           // the base: their storage row owns the document. A settings caller is
           // the administrator, and another owner's base charges that owner.
           const quotaApplies = !user.permissions.includes('settings') && service.baseOwnedBy(user, baseId)
-          if (typeof request.contentBase64 === 'string') {
+          if (typeof body.contentBase64 === 'string') {
+            if (typeof body.fileName !== 'string' || !body.fileName.trim()) throw new InvalidRequestError('fileName is required for an upload')
             const conflict = readUploadConflict(body.conflict)
             return service.addFileDocument({
               baseId,
-              fileName: typeof body.fileName === 'string' ? body.fileName : 'document',
+              fileName: body.fileName,
               ...(typeof body.mimeType === 'string' ? { mimeType: body.mimeType } : {}),
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
               conflict,
               ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
-              contentBase64: request.contentBase64,
+              contentBase64: body.contentBase64,
             }, quotaApplies ? await service.beginStorageQuota(user.id) : undefined, user)
           }
           const textRequest = {

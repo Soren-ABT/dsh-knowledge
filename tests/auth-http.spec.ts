@@ -1226,6 +1226,20 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
   })
 
+  it('rejects missing or ambiguous document inputs before creating a placeholder', async () => {
+    const { root, service, engineeringBaseId: base } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const existing = service.listDocuments(base).map(row => row.id)
+    for (const body of [{}, { content: '  ' }, { content: 5 }, { contentBase64: 'YQ==' },
+      { fileName: 'doc.zip', contentBase64: 'YQ==' }, { fileName: 'doc.txt', contentBase64: '' },
+      { url: '', content: 'example' }, { content: 'x', contentBase64: 'YQ==', fileName: 'doc.txt' }]) {
+      const response = await call(root, 'POST', `/bases/${base}/documents`, { cookie, body })
+      expect(response.status, JSON.stringify(body)).toBe(400)
+      expect(response.body.error?.code).toBe('invalid_request')
+    }
+    expect(service.listDocuments(base).map(row => row.id)).toEqual(existing)
+  })
+
   it('reports invalid group and account changes as client errors', async () => {
     const { root } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')

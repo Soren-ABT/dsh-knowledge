@@ -3561,7 +3561,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     this.requireLocalUpload(request.baseId, request.parentDirectoryId)
-    if (request.content.trim().length === 0) throw new Error('document content is empty')
+    if (request.content.trim().length === 0) throw new InvalidRequestError('document content is empty')
     return this.ingestDocument({
       baseId: request.baseId,
       title: request.title.trim(),
@@ -3596,7 +3596,7 @@ export class KnowledgeService extends Service {
     // `assertSupportedKnowledgeFilePath`): a binary/image/archive must not be
     // decoded into garbage text and imported as a real document.
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(request.fileName))) {
-      throw new Error(`Unsupported knowledge file type: ${request.fileName}`)
+      throw new InvalidRequestError(`Unsupported knowledge file type: ${request.fileName}`)
     }
     // Directory imports (and some upload clients) omit the MIME; derive it from
     // the extension so raw previews do not fall back to octet-stream.
