@@ -166,10 +166,11 @@ describe('MinerU recovery (issue #30)', () => {
     // Both reasons reach the row: the remote outage AND the local parser failure.
     expect(failed?.embeddingError).toMatch(/MinerU extraction failed/)
     expect(failed?.embeddingError).toMatch(/local parsing failed/)
+    expect(failed?.embeddingError).not.toContain('provider unavailable')
 
     // An explicit retry while both processors still fail must report the
     // underlying reasons instead of a generic missing-source message.
-    await expect(service.reindexDocument(doc.id)).rejects.toThrow(/MinerU extraction failed .*local parsing failed/)
+    await expect(service.reindexDocument(doc.id)).rejects.toThrow(failed!.embeddingError!)
     // A completed failed import is not a crash-resume candidate at startup.
     const recovery = await storeOf(service).recoverInterruptedImports(Date.now() + 1)
     expect(recovery.resume).not.toContain(doc.id)

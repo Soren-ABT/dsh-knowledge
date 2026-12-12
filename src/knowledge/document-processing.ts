@@ -35,6 +35,13 @@ export function processorErrorCode(error: unknown): string {
   return typeof code === 'string' && /^[a-zA-Z0-9_]{1,64}$/.test(code) ? code : 'processing_failed'
 }
 
+class CombinedParseError extends Error {
+  readonly code = 'parse_failed'
+  constructor(remote: unknown, local: unknown) {
+    super(`MinerU extraction failed (${processorErrorCode(remote)}). Built-in local parsing failed (${processorErrorCode(local)}).`)
+  }
+}
+
 /** Do not copy upstream response bodies/URLs/tokens into persisted diagnostics. */
 export function processorErrorMessage(error: unknown): string {
   const code = processorErrorCode(error)
@@ -43,7 +50,7 @@ export function processorErrorMessage(error: unknown): string {
   if (code === 'submission_unknown') return 'MinerU may already have accepted this job. Check the processor before explicitly reparsing.'
   if (code === 'ocr_busy') return 'Local OCR queue is full; retry the document later.'
   if (code === 'recovery_limit_reached') return 'Automatic document recovery stopped after 3 attempts; check the source and processor settings, then rebuild manually.'
-  if (code === 'parse_failed') return 'MinerU extraction failed (provider unavailable); local parsing failed (parse_failed); check the document processor settings'
+  if (error instanceof CombinedParseError) return error.message
   return `document processor failed (${code}); check processor configuration and service health`
 }
 
@@ -187,7 +194,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {
         input.signal?.throwIfAborted()
-        if (remoteFailure !== undefined) throw Object.assign(new Error(`MinerU extraction failed (${processorErrorCode(remoteFailure)}); local parsing failed (${processorErrorCode(error)})`), { code: 'parse_failed' })
+        if (remoteFailure !== undefined) throw new CombinedParseError(remoteFailure, error)
         throw error
       }
     }
