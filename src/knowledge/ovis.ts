@@ -113,7 +113,7 @@ class OvisWorker {
   private warm = false
   private readonly rpcDirectory?: string
 
-  constructor(private readonly install: OvisInstall, workerEnv: NodeJS.ProcessEnv) {
+  constructor(private readonly install: OvisInstall, workerEnv: NodeJS.ProcessEnv, readonly device: CudaDevice) {
     // vLLM appends a UUID to its IPC root. A long TMPDIR can exceed
     // the Linux Unix-domain socket limit before the model even loads.
     const env: NodeJS.ProcessEnv = { ...workerEnv, PYTHONPATH: install.packageDir, PYTHONUNBUFFERED: '1' }
@@ -433,12 +433,15 @@ async function recognizeOnSharedWorker(
     if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
     // A warm child may have died while this request was queued. Refresh
     // the same activity ticket before every replacement allocation.
-    if (!ownerState.worker) notifyCold()
+    const cold = !ownerState.worker?.resident
+    if (cold) notifyCold()
     // The startup reserve applies to a cold engine. A warm engine already
     // owns its allocation and must not be denied by its own VRAM usage.
-    let device = new CudaDevice(install.python, { ...process.env })
+    // A native-only response leaves a live child without a CUDA model.
+    // Recheck its original physical device before allowing a cold load.
+    let device = ownerState.worker?.device ?? new CudaDevice(install.python, { ...process.env })
     const limit = ocrMinFreeGpuMiB()
-    if (limit > 0 && !ownerState.worker) {
+    if (limit > 0 && cold) {
       const admission = ownerState.pendingAdmission ??= checkFreeMemory(limit, device).then(free => ({ free, device }))
       const verified = await admission.finally(() => { if (ownerState.pendingAdmission === admission) ownerState.pendingAdmission = undefined })
       signal?.throwIfAborted()
@@ -455,7 +458,7 @@ async function recognizeOnSharedWorker(
       const env = await device.ocrWorkerEnv()
       signal?.throwIfAborted()
       if (started !== ownerState.generation) throw new Error('OvisOCR3 worker disposed')
-      ownerState.worker = new OvisWorker(install, env)
+      ownerState.worker = new OvisWorker(install, env, device)
     }
     const current = ownerState.worker
     try {

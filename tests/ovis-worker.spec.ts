@@ -6,6 +6,7 @@
  */
 import { existsSync } from 'node:fs'
 import { Context } from '@deepseek-ai/cordis'
+import { CudaDevice } from '../src/knowledge/cuda-device.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import type { Config } from '../src/knowledge/config.js'
 import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
@@ -210,6 +211,30 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     ] }))
     await fakeOvisInstall()
     await expect(ocrPdfText(Buffer.from('mixed'), undefined, [{ text: 'watermark', scan: true }])).rejects.toMatchObject({ code: 'ocr_incomplete' })
+  })
+
+  it.each(['native', 'error', 'resident'])('checks the CUDA reserve after a %s response from a live child', async kind => {
+    if (process.platform === 'win32') return
+    await fakeOvisInstall()
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '4096')
+    if (kind !== 'error') vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({
+      status: 'complete', pages: 1, native_pages: kind === 'native' ? 1 : 0,
+      page_results: [{ page: 1, text: 'result', method: kind === 'native' ? 'native_pdf' : 'ovisocr3', finish_reason: 'stop' }],
+    }))
+    const probe = vi.spyOn(CudaDevice.prototype, 'freeMiB').mockResolvedValueOnce(8192).mockRejectedValue(new Error('unavailable'))
+    try {
+      const first = ovisOcrPdfPages(Buffer.from('first'))
+      if (kind === 'error') await expect(first).rejects.toThrow(/bad document/)
+      else await first
+      const second = ovisOcrPdfPages(Buffer.from('second'))
+      if (kind === 'resident') {
+        await expect(second).resolves.toHaveLength(1)
+        expect(probe).toHaveBeenCalledTimes(1)
+      } else {
+        await expect(second).rejects.toMatchObject({ code: 'ocr_gpu_busy' })
+        expect(probe.mock.contexts[1]).toBe(probe.mock.contexts[0])
+      }
+    } finally { probe.mockRestore() }
   })
 
   it('requires a successful GPU probe when a reserve is configured', async () => {
