@@ -1838,14 +1838,15 @@ From `docs/performance.md` and the implementation:
 |---|---|
 | `kinit` | ~54 ms |
 | SMB folder probe | ~0.22 s first, cached ~60 s |
-| Prefilter on a large scope | One probe per candidate document (batched 64 per worker call), first search can be seconds; cached after |
+| Prefilter on a large scope | One probe per distinct folder in folder mode, or per distinct file path and digest with `verifyFiles`. Workers check up to 64 uncached probes per call. |
 | Protected search | The permission check finishes before passages are ranked or sent to a reranker. |
-| `verifyFiles` | Full file read + SHA-256 per uncached doc; much slower than a folder probe |
+| `verifyFiles` | Full file read and SHA-256 per uncached file probe |
 | 128 MiB HTTP body | The panel groups up to 90 MiB of raw input per request, about 120 MiB after base64. |
 
-These numbers are from a development machine and a small/mixed corpus; they are
-not capacity guarantees. A 60-second cache means repeated panel/search calls are
-fast only for the same user/document/probe.
+These figures come from a development machine and a small mixed corpus.
+The 60-second cache keys each decision by user, ticket and probe. In folder
+mode, documents in the same folder can share a single probe. A fresh
+permission check bypasses the cache.
 
 Tests: `tests/acl.spec.ts` covers folder vs file probes, `localRoot` derivation,
 traversal/digest denial, shared bypass, no-ticket fail-closed, 60 s cache expiry,
