@@ -131,7 +131,7 @@ export class KnowledgeSearch {
       group.ids.push(id)
       groups.set(key, group)
     }
-    if (!groups.size) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
+    if (!groups.size) return report(emptySearchResult(query, executionMode, Date.now() - startedAt, !skippedEncoder))
     const single = variants.length === 1 && groups.size === 1
     const groupTopK = single ? topK : Math.min(50, Math.max(topK * 2, 12))
     const tasks = [...groups].flatMap(([key, { ids, encoder }]) => variants.map(variant => () => this.searchSingle({
@@ -320,7 +320,7 @@ export class KnowledgeSearch {
         : store.listBases().flatMap(base => store.listChunks(base.id)))
       .filter(chunk => !omitted?.has(chunk.id) && (allowed === undefined || allowed.has(chunk.docId)) && !excluded.has(chunk.docId))
       .filter(chunk => requestedMode !== 'vector' || (key !== undefined && chunk.embeddingModel === key))
-    if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0)
+    if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0, requestedMode !== 'vector')
 
     const byId = new Map(chunks.map(chunk => [chunk.id, chunk]))
     const candidates = chunks.map(chunk => ({
@@ -641,13 +641,13 @@ function emptyRetrievalStatus(requestedMode: SearchMode): RetrievalStatus {
   )
 }
 
-function emptySearchResult(query: string, requestedMode: SearchMode, elapsedMs: number): SearchResult {
+function emptySearchResult(query: string, requestedMode: SearchMode, elapsedMs: number, emptyScope = true): SearchResult {
   const retrieval = emptyRetrievalStatus(requestedMode)
   return {
     query,
     mode: retrieval.effectiveMode,
     scoreKind: scoreKindForMode(retrieval.effectiveMode),
-    retrieval,
+    retrieval: emptyScope ? { ...retrieval, emptyScope: true } : retrieval,
     total: 0,
     reranked: false,
     elapsedMs,
@@ -677,7 +677,8 @@ export function combineRetrievalStatus(requestedMode: SearchMode, results: reado
     returnedCount: vector,
     ...(vectorError !== undefined ? { errorCode: vectorError } : {}),
   })
-  return { ...combined, requestedMode }
+  const emptyScope = results.length > 0 && results.every(result => result.retrieval?.emptyScope)
+  return { ...combined, requestedMode, ...(emptyScope && { emptyScope }) }
 }
 
 function scoreKindForMode(mode: SearchMode): SearchScoreKind {

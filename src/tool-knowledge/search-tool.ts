@@ -62,6 +62,7 @@ export function registerSearchTool(ctx: Context): void {
             type: 'object',
             additionalProperties: false,
             properties: {
+              emptyScope: { type: 'boolean' },
               requestedMode: { type: 'string', enum: ['auto', 'hybrid', 'vector', 'lexical'], required: true },
               effectiveMode: { type: 'string', enum: ['auto', 'hybrid', 'vector', 'lexical'], required: true },
               lexical: {

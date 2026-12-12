@@ -217,7 +217,22 @@ export async function runResearch(service: KnowledgeService, input: {
     if (name === 'finish_research' && plan.length) {
       const gaps = strings(args.gaps, 6)
       if (!gaps || !Array.isArray(args.findings) || args.findings.length > 8 || (!args.findings.length && !gaps.length)) continue
-      const findings = args.findings.map(row => finding(row, sources, service)).filter(row => row !== undefined)
+      const findings: ResearchFinding[] = []
+      for (const value of args.findings) {
+        const row = finding(value, sources, service)
+        if (!row) continue
+        // The chunk boundary itself can split a decimal, currency or exponent.
+        // Use the same publication and source coordinates as the text viewer.
+        if (/\p{N}/u.test(row.quote)) {
+          const window = await untilAbort(service.getCitationText(row.documentId, {
+            chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
+          }), signal).catch(() => undefined)
+          check()
+          if (signal.aborted) return stopped('Research time limit reached.')
+          if (!window?.focus || window.approximate) continue
+        }
+        findings.push(row)
+      }
       if (findings.length !== args.findings.length) {
         feedback = 'A quote was absent, ambiguous or cut a quantity. Copy a longer unique excerpt exactly or report a gap.'
         if (step < limit - 1 || !findings.length) continue
@@ -299,7 +314,7 @@ export async function runResearch(service: KnowledgeService, input: {
           return id ? [id] : []
         })
         const diagnostics = result.retrieval
-        const failed = diagnostics && !diagnostics.lexical.succeeded && !diagnostics.vector.succeeded
+        const failed = diagnostics && !diagnostics.emptyScope && !diagnostics.lexical.succeeded && !diagnostics.vector.succeeded
         const warnings: string[] = []
         for (const lane of ['lexical', 'vector'] as const) {
           const status = diagnostics?.[lane]

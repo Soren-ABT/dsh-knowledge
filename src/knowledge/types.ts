@@ -30,6 +30,8 @@ export interface RetrievalLaneStatus {
 /** Explicit retrieval execution diagnostics.  Added in 0.3.10 so callers no
  * longer have to infer hybrid execution from score fields on individual hits. */
 export interface RetrievalStatus {
+  /** The candidate set was empty before any retrieval lane was needed. */
+  readonly emptyScope?: boolean
   readonly requestedMode: SearchMode
   readonly effectiveMode: SearchMode
   readonly lexical: RetrievalLaneStatus

@@ -190,7 +190,7 @@ export function searchNotices(value: SearchResult & { research?: Pick<DeepResear
     return status.errorCode || (status.attempted && !status.succeeded) ? [`${lane} (${status.errorCode ?? 'failed'})`] : []
   }) : []
   const warning = rerankWarning + roundWarnings + (failures.length ? `Retrieval issue with ${failures.join(', ')}\n` : '')
-  return { warning, unavailable: !!retrieval && !retrieval.lexical.succeeded && !retrieval.vector.succeeded }
+  return { warning, unavailable: !!retrieval && !retrieval.emptyScope && !retrieval.lexical.succeeded && !retrieval.vector.succeeded }
 }
 
 function evidenceText(hit: SearchHit): string {

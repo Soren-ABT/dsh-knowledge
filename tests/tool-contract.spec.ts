@@ -551,6 +551,23 @@ describe('model-facing knowledge tool contracts', () => {
     expect(links).toEqual([expect.stringContaining('excerpt=0-' + quote.length)])
   })
 
+  it.each(['123.45', '123'])('checks a numeric quote against the full publication for %s', async amount => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'invoice', config: { smartChunk: false, chunkSize: 64, chunkOverlap: 0 } })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const quote = 'Total due 123'
+    const doc = await knowledge.addTextDocument({ baseId: base.id, title: 'Total due',
+      content: 'a'.repeat(242) + ' Total due ' + amount + ' USD ' + 'b'.repeat(62 - amount.length) })
+    await knowledge.waitForIdle()
+    expect(knowledge.listChunks(doc.id)[0]?.text).toMatch(/Total due 123$/)
+    const report = await runResearch(knowledge, { question: 'Total due?', baseIds: [base.id], signal, maxSteps: 3 }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'Total due', plan: ['Check invoice'] } }
+      return { name: 'finish_research', args: { findings: [{ source: 'S1', claim: quote, quote }], gaps: [] } }
+    })
+    expect(report.status).toBe(amount === '123' ? 'complete' : 'partial')
+    expect(report.findings.length).toBe(amount === '123' ? 1 : 0)
+  })
+
   it('expands a long passage and retains both ends after a second search on the same chunk', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'archive', config: { smartChunk: false, chunkSize: 8000, chunkSeparator: '||' } })
@@ -787,6 +804,15 @@ describe('model-facing knowledge tool contracts', () => {
       { round: 1, status: 'applied' }, { round: 2, status: 'skipped', errorCode: 'busy' },
     ])
     expect(ToolKnowledge.renderKnowledgeSearchResult(result)).toContain('Round 2 rerank skipped (busy)')
+  })
+
+  it('reports an empty title filter as no matches even when both lanes are idle', async () => {
+    for (const depth of ['light', 'deep']) {
+      const result = await execute(harness.ctx, 'knowledge_search', { query: 'needle', titleIncludes: 'unknown catalog', depth })
+      expect(result.isError).toBe(false)
+      expect(resultText(result)).toContain('no matches')
+      expect(resultText(result)).not.toContain('search unavailable')
+    }
   })
 
   it('distinguishes unavailable retrieval from a completed search with no matches', () => {

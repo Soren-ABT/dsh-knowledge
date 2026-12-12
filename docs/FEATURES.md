@@ -2278,8 +2278,9 @@ The structured result lists a plan, actions, up to eight findings and
 remaining gaps. Each finding has a claim, a source handle such as `S1`,
 a verbatim quote, a citation and the base, document and chunk IDs.
 The optional answer uses these handles. It is omitted for incomplete
-reports. The model-visible text can shorten the report to keep whole
-claim and citation pairs within the estimated 8,192-token budget.
+reports. The model receives source handles, citation links and verified
+quotations. Claim summaries stay in the structured result. The renderer can
+omit whole entries to fit the estimated 8,192-token budget.
 
 - `complete` means the model supplied checked quotations and reported no gaps.
 - `partial` indicates an unresolved question, a retrieval problem or a stopped investigation with some evidence.
