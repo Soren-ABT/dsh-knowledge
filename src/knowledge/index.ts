@@ -3349,6 +3349,9 @@ export class KnowledgeService extends Service {
     } catch (error) {
       const current = store.getDocument(documentId)
       if (candidatePath && current?.rawFilePath !== candidatePath) await store.raw?.delete(candidatePath).catch(() => {})
+      // The withheld row owns this item's processor receipt and job ID.
+      // Another sync must find it before deciding to submit new work.
+      if (placeholder && requiresProcessorRecovery(error)) throw error
       if (placeholder && current && !current.sourceHash && !this.shutdown.signal.aborted) await this.withBaseWriteLock(input.baseId, async () => {
         if (this.shutdown.signal.aborted || !samePublication(current, store.getDocument(documentId))) return
         await store.deleteDocument(documentId)

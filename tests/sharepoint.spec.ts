@@ -863,7 +863,36 @@ describe('SharePoint Graph vocabulary', () => {
     expect((await first).created).toBe(1)
   })
 
-  it('refuses duplicate MinerU submissions for a Graph item replayed under a new placeholder', async () => {
+  it('polls a retained MinerU job when a first drive import could not save its result', async () => {
+    const service = await mountService({ documentProcessorProvider: 'mineru-local', imageCaptionProvider: 'off' })
+    const { id } = await service.createBase({ name: 'PDF storage' })
+    await service.renameBase(id, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
+    const internal = service as unknown as {
+      sharePointHost(baseId: string, drive: string): SharePointSyncHost
+      artifacts: import('../src/knowledge/artifacts.js').ArtifactRepository
+    }
+    const { parsedTextDocument } = await import('../src/knowledge/parsed-document.js')
+    const attempts: Array<string | undefined> = []
+    const remote = vi.spyOn(await import('../src/knowledge/mineru-local.js'), 'extractWithMineruLocal')
+      .mockImplementation(async (bytes, _name, _config, options) => {
+        attempts.push(options?.resumeJobId)
+        if (!options?.resumeJobId) await options?.beforeSubmit?.()
+        options?.onProgress?.({ stage: 'parsing', jobId: 'existing-job' })
+        return parsedTextDocument('policy', bytes, 'mineru-local', 'fixture')
+      })
+    try {
+      vi.spyOn(internal.artifacts, 'save').mockRejectedValueOnce(new Error('disk full'))
+      const ingest = () => internal.sharePointHost(id, 'drive').ingest({
+        baseId: id, driveId: 'drive', itemId: 'pdf', name: 'policy.pdf', relPath: 'policy.pdf',
+        bytes: Buffer.from('source'), acl: [{ kind: 'user', principal: 'alice', permission: 'read' }],
+      })
+      await expect(ingest()).rejects.toMatchObject({ code: 'result_not_saved' })
+      await expect(ingest()).resolves.toMatchObject({ action: 'created' })
+      expect(attempts).toEqual([undefined, 'existing-job'])
+    } finally { remote.mockRestore() }
+  })
+
+  it('refuses duplicate MinerU submissions for a Graph item replayed after a lost response', async () => {
     const pdf = { id: 'item1', name: 'policy.pdf', file: {} }
     const { server } = startFakeGraph((_url, res) => {
       res.end(JSON.stringify({ value: [pdf, pdf],
@@ -886,7 +915,7 @@ describe('SharePoint Graph vocabulary', () => {
       expect(report).toMatchObject({ failed: 1, deltaCommitted: false })
       expect(report.items).toHaveLength(2)
       expect(remote).toHaveBeenCalledTimes(1)
-      // There is no upload placeholder to reparse manually. The operator
+      // The withheld row is not a visible upload to reparse. The operator
       // can use the built-in processor for a verified, non-billable retry.
       await service.renameBase(id, { config: { documentProcessorProvider: 'builtin' } })
       const repaired = await service.syncSharePointBase(id)
