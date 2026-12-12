@@ -1859,6 +1859,20 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(cancelled.body.value).toEqual({ cancelled: true })
   }, 30_000)
 
+  it('rejects malformed repair scope before planning any work and accepts explicit full rebuilds', async () => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const start = vi.spyOn(service, 'startReindexBase').mockResolvedValue({ jobId: 'fixture', total: 1, documentTotal: 1 })
+    const submit = (body: object) => call(root, 'POST', `/bases/${engineeringBaseId}/reindex`, { cookie, body })
+    for (const damagedOnly of ['true', 1, null, {}]) expect((await submit({ damagedOnly })).status).toBe(400)
+    expect((await submit([])).status).toBe(400)
+    expect(start).not.toHaveBeenCalled()
+    for (const body of [{}, { damagedOnly: false }, { damagedOnly: true }]) {
+      expect((await submit(body)).status).toBe(200)
+      expect(start).toHaveBeenLastCalledWith(engineeringBaseId, { damagedOnly: body.damagedOnly === true, requestedBy: 'bob' })
+    }
+  })
+
   it('reports reindex completion to the signed-in initiator on an unowned base', async () => {
     const { root, engineeringBaseId } = await adFixture()
     const bob = await login(root, 'bob', 'bob-pw')
