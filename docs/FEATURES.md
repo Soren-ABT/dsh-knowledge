@@ -946,13 +946,13 @@ boot.
 
 - `reconcileOrphanChunks` removes chunk sets whose document row no longer exists in a verified base. It refuses when the document table is empty and the orphan
   count is positive. It also refuses a single pass larger than
-  `max(50, 10% of documents)` and asks for an explicit cleanup instead.
+  `max(50, 10% of documents)`.
 - `reconcileOrphanRaws` removes raw files not referenced by a live document or
   a valid staged header. It has the same guards and ceiling as the chunk pass:
   it refuses when the document table is empty while raw files exist, refuses
   when base metadata is empty but chunk rows exist, and refuses a single pass
-  larger than `max(50, 10% of documents)` and asks for an explicit cleanup
-  instead.
+  larger than `max(50, 10% of documents)`. For either warning, follow
+  [When orphan cleanup stops](it-runbook.md#when-orphan-cleanup-stops).
 - `reconcileAfterDelete` runs the chunk pass and space reclamation after every
   document or base delete.
 - Artifact cleanup is detached from readiness: four workers scan live documents

@@ -15,6 +15,34 @@ Saved directory imports and reindex jobs require the original absolute
 pending in the original profile. Check the startup log and [restart work
 after relocation](USAGE.md#76-backup-and-restore) after verifying bindings.
 
+### When orphan cleanup stops
+
+A warning about excess orphaned files or chunk sets means the plugin left
+that whole set alone. For example, with one document and 51 unreferenced
+files it keeps all 51. Repeated restarts will keep reaching the same limit.
+There is no supported force-delete switch.
+
+1. Save the warning, counts, plugin version and time of the last known good
+   import. Stop writes and shut down the affected profile during maintenance.
+   Take a [complete backup](USAGE.md#76-backup-and-restore), including external
+   paths. Keep one untouched copy.
+2. Inspect a second offline copy. From the plugin directory run
+   `node scripts/verify-index.mjs "/path/to/copied/knowledge-chunks.sqlite"`.
+   Compare document counts with the inventory before the incident. The
+   `orphanChunks` field counts individual rows, while the warning counts
+   document IDs. The script also reports missing vectors, expected on
+   keyword-only bases. It cannot verify raw files, pending snapshots, Graph
+   publication or the host catalog.
+3. If metadata is missing or counts changed unexpectedly, restore a complete
+   known-good snapshot into an isolated profile. Check source bindings, sample
+   documents, searches, citation originals, access restrictions and pending
+   jobs before scheduling a production restore. Check for changes since the
+   snapshot so that a rollback does not silently lose newer work.
+4. If the inventory agrees but the warning remains, or there is no good
+   snapshot, preserve the backup and escalate to the plugin maintainer with
+   the counts and redacted diagnostics. Leave the originals and database
+   rows intact. A staged import may still require those files.
+
 ## Install into a separate profile
 
 Source builds need the matching host SDK and Zod installation in a sibling

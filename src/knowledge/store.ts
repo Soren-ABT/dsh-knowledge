@@ -1231,7 +1231,7 @@ class DomainStore implements Store {
     // largest deleter in the library.
     const cap = Math.max(50, Math.floor(documents.length * 0.1))
     if (orphaned.length > cap) {
-      console.warn(`dsh-knowledge: refusing to remove ${orphaned.length} orphaned raw source file(s) in one pass (limit ${cap}); run an explicit cleanup`)
+      console.warn(`dsh-knowledge: refusing to remove ${orphaned.length} orphaned raw source file(s) in one pass (limit ${cap}). See docs/it-runbook.md#when-orphan-cleanup-stops`)
       return 0
     }
     let removed = 0
@@ -1284,7 +1284,7 @@ class DomainStore implements Store {
     }
     const cap = Math.max(50, Math.floor(documents.length * 0.1))
     if (orphaned.length > cap) {
-      console.warn(`dsh-knowledge: refusing to remove ${orphaned.length} orphaned chunk set(s) in one pass (limit ${cap}); run an explicit cleanup`)
+      console.warn(`dsh-knowledge: refusing to remove ${orphaned.length} orphaned chunk set(s) in one pass (limit ${cap}). See docs/it-runbook.md#when-orphan-cleanup-stops`)
       return 0
     }
     let removed = 0

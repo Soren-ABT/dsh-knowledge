@@ -1416,7 +1416,7 @@ These guards refuse destructive or surprising actions instead of repairing them 
 | Incomplete restore or mismatched database | Library startup stops if any indexed base lacks matching metadata, except for a recorded deletion | Restore the matching profile and database together |
 | Recovery removal cap | Stops after `max(50, 10% of documents)` removals | A recovery pass must not become the largest deleter in the database |
 | Orphan-chunk cleanup with empty document metadata | Refuses to remove chunks | A metadata hiccup would otherwise wipe the index |
-| Orphan-chunk cleanup cap | Refuses to remove more than `max(50, 10% of documents)` chunk sets in one pass | Larger cleanup needs an explicit operator decision |
+| Orphan cleanup cap | Skips the entire pass if more than `max(50, 10% of documents)` raw files or chunk sets qualify in that pass | [Back up, verify and recover or escalate](it-runbook.md#when-orphan-cleanup-stops) |
 | Per-base document recovery ceiling | Defers a base if the number of unfinished rows exceeds its effective `autoRepairMaxDocuments` | Use a manual repair to control when that base runs |
 | Profile document recovery ceiling | Defers all eligible rows if their combined count exceeds the profile limit | Prevents an unexpected full-library recovery on startup |
 | Directory-import resume path | Drops a record with a relative path or a path that exists but is not a directory | A stored path is canonical at write; a non-directory can never re-enter the import |
