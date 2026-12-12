@@ -1798,7 +1798,7 @@ never as filesystem paths.
 | `GET /knowledge/documents/:id/raw` | `read` + document access | query `inline=1` | Original bytes. See section 5.3. |
 | `GET /knowledge/documents/:id/citation-view` | `read` + document access | query `chunkId?`, `page?`, `quote?` | View kind, zero-based page, page count, dimensions, boxes, optional reason, image URL and revision. |
 | `GET /knowledge/documents/:id/page-image` | `read` + document access | query `page?`, `revision?` | PNG page image. A stale version returns HTTP 409. |
-| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. |
+| `GET /knowledge/documents/:id/text-window` | `read` + document access | query `chunkId?`, `quote?` or `before`/`after` with `revision` | Text, title, bounds, line, total length, revision and optional cited range. Without a passage ID, a quote must have exactly one literal match. A stale ID never falls back to a different passage. |
 
 ### 7.6 Search, import, pipeline, jobs, notifications
 

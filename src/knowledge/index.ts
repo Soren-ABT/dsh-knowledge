@@ -7719,6 +7719,13 @@ export class KnowledgeService extends Service {
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
       } else focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
+    } else if (!adjacent && chunkId === undefined && options.quote?.trim()) {
+      // No passage ID to disambiguate repeated text. Preserve literal offsets
+      // and never use this fallback for a stale or foreign passage ID.
+      const start = source.indexOf(options.quote)
+      if (start >= 0 && source.indexOf(options.quote, start + 1) === -1) {
+        focus = { start, end: start + options.quote.length }
+      }
     }
     const key = documentId + ':' + revision
     const index = this.citationLines.get(key) ?? new CitationLineIndex()

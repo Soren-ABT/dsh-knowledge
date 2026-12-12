@@ -137,7 +137,7 @@ describe('bounded citation text', () => {
     const base = await service.createBase({ name: 'text' })
     const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
     const passage = 'the same paragraph about the grant'
-    const source = passage + '\n\n' + 'z'.repeat(5_010_000) + '\n\n' + passage + '\n\n' + 'q'.repeat(100_000)
+    const source = passage + '\n\n' + 'z'.repeat(5_010_000) + '\n\n' + passage + '\n\n' + 'q'.repeat(100_000) + 'unique phrase at end'
     await store.putDocument({ id: 'long', baseId: base.id, title: 'Manual', sourceType: 'text', rawText: source,
       charCount: source.length, chunkCount: 2, createdAt: 1 })
     await store.putChunks([0, 1].map(index => ({ id: 'copy' + index, baseId: base.id, docId: 'long', index, text: passage })))
@@ -149,6 +149,12 @@ describe('bounded citation text', () => {
     expect(window.focus?.start).toEqual(source.lastIndexOf('the grant'))
     expect(window.focus?.end).toEqual(source.lastIndexOf('the grant') + 9)
     expect(window.line).toBe(3)
+    const quote = 'unique phrase at end'
+    const literal = await service.getCitationText('long', { quote })
+    expect(literal.focus).toEqual({ start: source.indexOf(quote), end: source.length })
+    expect(literal.text.endsWith(quote)).toBe(true)
+    expect((await service.getCitationText('long', { quote, chunkId: 'stale' })).focus).toBeUndefined()
+    expect((await service.getCitationText('long', { quote: 'the grant' })).focus).toBeUndefined()
     const prior = await service.getCitationText('long', { before: window.start, revision: window.revision })
     const next = await service.getCitationText('long', { after: window.end, revision: window.revision })
     expect(prior.text + window.text + next.text).toBe(source.slice(prior.start, next.end))

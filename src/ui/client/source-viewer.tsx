@@ -262,7 +262,7 @@ function TextDocument({ target, title, revision, reload }: {
       </header>
       {error && <p role="alert" className="kb-original-note">{error} <button type="button" onClick={reload}>Reload citation</button></p>}
       {first && first.total === 0 && <p>This document has no stored text to preview.</p>}
-      {first && first.total > 0 && target.chunkId && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
+      {first && first.total > 0 && (target.chunkId || target.quote) && !focus && <p className="kb-original-note">The cited passage could not be located.</p>}
       <div ref={scroller} onScroll={() => loadAtEdge(true)} role="region" aria-label="Extracted text" tabIndex={0}
         style={{ overflow: 'auto', overflowAnchor: 'none', padding: '14px 18px 32px 64px', flex: 1, minHeight: 0, font: '14px/1.7 system-ui,sans-serif' }}>
         {parts.map(part => <TextSegment key={part.start} part={part} focus={focus} />)}
