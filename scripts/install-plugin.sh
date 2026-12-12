@@ -21,13 +21,27 @@ fi
 case $TARBALL in /*) ;; *) TARBALL=./$TARBALL ;; esac
 TARBALL=$(cd "$(dirname "$TARBALL")" && pwd)/$(basename "$TARBALL")
 
-# With a reviewed digest, reject stale archives before creating a profile.
-if [ "${KB_ARCHIVE_SHA256+x}" = x ]; then
-  node - "$TARBALL" <<'JS'
-const digest = require('node:crypto').createHash('sha256').update(require('node:fs').readFileSync(process.argv[2])).digest('hex')
-if (digest !== process.env.KB_ARCHIVE_SHA256) throw new Error('Archive differs from the verified SHA-256')
+# Check the selected build before changing the profile. Keep the exact file
+# inventory for the post-install comparison, even on same-version upgrades.
+command -v tar >/dev/null || { echo "The installer requires tar" >&2; exit 1; }
+REVIEW=$(mktemp -d)
+cleanup_review() {
+  node -e 'require("node:fs").rmSync(process.argv[1], {recursive:true,force:true})' "$REVIEW"
+}
+trap cleanup_review EXIT
+node - "$TARBALL" "$REVIEW" <<'JS'
+const fs = require('node:fs')
+const bytes = fs.readFileSync(process.argv[2])
+const digest = require('node:crypto').createHash('sha256').update(bytes).digest('hex')
+if (process.env.KB_ARCHIVE_SHA256 !== undefined && digest !== process.env.KB_ARCHIVE_SHA256) {
+  throw new Error('Archive differs from the verified SHA-256')
+}
+const dir = process.argv[3]
+require('node:child_process').execFileSync('tar', ['-xzf', '-', '-C', dir], { input: bytes })
+if (JSON.parse(fs.readFileSync(dir + '/package/package.json', 'utf8')).name !== 'dsh-knowledge') {
+  throw new Error('Expected a dsh-knowledge package archive')
+}
 JS
-fi
 
 DSH_HOME_DIR=${DSH_HOME:-$HOME/.dsh}
 PROFILE_DIR=$DSH_HOME_DIR/profiles/$PROFILE
@@ -82,7 +96,7 @@ JS
 dsh plugin --profile "$PROFILE" add "$TARBALL"
 
 # The plugin needs the web bundle to render its sidebar panel.
-node - "$PROFILE_DIR/package.json" <<'JS'
+node - "$PROFILE_DIR/package.json" "$REVIEW/package" <<'JS'
 const fs = require('node:fs')
 const file = process.argv[2]
 if (!fs.existsSync(file) || !fs.lstatSync(file).isFile()) throw new Error('Expected a regular profile manifest')
@@ -99,6 +113,16 @@ if (manifest.name !== name) throw new Error('Installed package is not dsh-knowle
 const entry = require('node:module').createRequire(path.resolve(file)).resolve(name + '/knowledge')
 if (!fs.realpathSync(entry).startsWith(root + path.sep) || !fs.statSync(entry).isFile()) {
   throw new Error('Invalid dsh-knowledge/knowledge entry')
+}
+const reviewed = process.argv[3]
+for (const relative of fs.readdirSync(reviewed, { recursive: true })) {
+  const source = path.join(reviewed, relative)
+  const target = path.join(root, relative)
+  const stat = fs.lstatSync(source)
+  if (stat.isDirectory()) continue
+  if (!stat.isFile() || !fs.lstatSync(target).isFile() || !fs.readFileSync(source).equals(fs.readFileSync(target))) {
+    throw new Error('Installed file differs from the selected archive: ' + relative)
+  }
 }
 pkg.dsh = pkg.dsh || {}
 pkg.dsh.profile = pkg.dsh.profile || {}

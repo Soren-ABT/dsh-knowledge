@@ -86,6 +86,8 @@ export DSH_HOME="$HOME/.dsh-kb-staging"
 export KB_PROFILE=web
 ```
 
+The shell installer needs `tar` and `mktemp`. It compares the installed files with the selected archive before enabling bundles, including when two builds have the same version.
+
 For a fresh profile the installer sets the required build approvals and adds the
 profile bundles. It preserves existing workspace settings and unrelated build
 decisions. An explicit conflict or unsupported policy syntax stops the installer

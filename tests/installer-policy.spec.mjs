@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
@@ -31,10 +32,13 @@ profile="$DSH_HOME/profiles/$3"
 root="$profile/node_modules/dsh-knowledge"
 mkdir -p "$root"
 [ -f "$profile/package.json" ] || echo '{"dependencies":{"dsh-knowledge":"file:plugin.tgz"}}' > "$profile/package.json"
-echo '{"name":"dsh-knowledge","exports":{"./knowledge":"./index.js"}}' > "$root/package.json"
-touch "$root/index.js"
+cp "$DSH_HOME/package/"* "$root/"
 `, { mode: 0o700 })
-    writeFileSync(join(home, 'plugin.tgz'), '')
+    mkdirSync(join(home, 'package'))
+    writeFileSync(join(home, 'package', 'package.json'), '{"name":"dsh-knowledge","version":"1.0.0","exports":{"./knowledge":"./index.js"}}')
+    writeFileSync(join(home, 'package', 'index.js'), 'export default 1')
+    writeFileSync(join(home, 'package', 'worker.js'), 'const revision = 2')
+    expect(spawnSync('tar', ['-czf', 'plugin.tgz', 'package'], { cwd: home }).status).toBe(0)
   })
   afterEach(() => rmSync(home, { recursive: true, force: true }))
   it('checks the reviewed archive digest before changing the profile', () => {
@@ -44,7 +48,7 @@ touch "$root/index.js"
     for (const bad of ['', '0'.repeat(64)]) expect(run(bad).status).not.toBe(0)
     expect(existsSync(workspace)).toBe(false)
     expect(existsSync(join(home, 'invoked'))).toBe(false)
-    expect(run('e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855').status).toBe(0)
+    expect(run(createHash('sha256').update(readFileSync(join(home, 'plugin.tgz'))).digest('hex')).status).toBe(0)
   })
   it('keeps other settings, user comments and approved builds across repeat installs', () => {
     writeFileSync(workspace, 'packages:\n  - projects/*\n# custom\nallowBuilds:\n  unrelated: true\n  sharp: true\nnodeLinker: isolated\n')
@@ -70,7 +74,7 @@ touch "$root/index.js"
     expect(existsSync(join(home, 'invoked'))).toBe(false)
   })
   it('auto-selects an archive only when the archive argument is absent', () => {
-    writeFileSync(join(home, 'dsh-knowledge-old.tgz'), '')
+    writeFileSync(join(home, 'dsh-knowledge-old.tgz'), readFileSync(join(home, 'plugin.tgz')))
     const run = (...args) => spawnSync('sh', [resolve('scripts/install-plugin.sh'), 'web', ...args], {
       cwd: home, env: { ...process.env, PATH: home + ':' + process.env.PATH, DSH_HOME: home }, encoding: 'utf8',
     })
@@ -101,6 +105,15 @@ touch "$root/index.js"
     expect(result.status).not.toBe(0)
     expect(result.stdout).not.toContain('start it with')
     expect(readFileSync(join(profile, 'package.json'), 'utf8')).toBe(original)
+  })
+  it.each(['index.js', 'worker.js'])('rejects a stale %s in a same-version upgrade', file => {
+    expect(install().status).toBe(0)
+    writeFileSync(join(home, 'dsh'), '#!/bin/sh\nexit 0\n')
+    writeFileSync(join(home, 'profiles', 'web', 'node_modules', 'dsh-knowledge', file), 'const revision = 1')
+    const result = install()
+    expect(result.status).not.toBe(0)
+    expect(result.stderr).toContain('differs from the selected archive: ' + file)
+    expect(result.stdout).not.toContain('start it with')
   })
   it('creates a fresh profile with only reviewed build decisions', () => {
     expect(install('new-profile').status).toBe(0)
