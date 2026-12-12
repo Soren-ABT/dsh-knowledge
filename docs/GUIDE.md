@@ -631,8 +631,8 @@ the base is open.
 - Expand a hit to see its exact before → anchor → after context window.
 - **Copy citation** copies a Markdown quote + source line; paste it into chat to
   keep the source traceable.
-- A degraded reranker shows a warning and returns the original retrieval order;
-  a skipped reranker means a readiness/queue gate refused it, not that it failed.
+- Recall Test explains when reranking failed or was skipped. A skipped
+  reranker was unavailable or busy. In both cases you can read the original matches.
 
 ### 4.9 Settings panel
 

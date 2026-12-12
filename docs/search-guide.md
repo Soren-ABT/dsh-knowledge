@@ -21,7 +21,9 @@ The importer breaks long documents into passages. It includes the document title
 | Hybrid | Runs both searches when available and combines the positions of the results. | A policy question containing a product name or acronym. |
 | Auto | Uses the available search methods. With usable embeddings it can combine word matches and meaning. If vectors are unavailable it can still return word matches. | Ordinary questions when you do not know how the base was indexed. |
 
-An optional *reranker* reads a shortlist of passages alongside the question and changes their order. Administrators control whether it runs locally or at a configured service. Recall Test shows the mode used, the scoring method and any search failures. For example, **Hybrid → Lexical** means that only word matches were used. If you see `embedding_unavailable`, ask an administrator to check that the embedding model is installed and running. A high score means the search considers the passage relevant. It gives no probability that a claim is true. Scores produced by different methods use different scales.
+An optional *reranker* reads a shortlist of passages alongside the question and changes their order. Administrators control whether it runs locally or at a configured service. Recall Test shows the mode used, the scoring method and any search failures. For example, **Hybrid → Lexical** means that only word matches were used. If you see `embedding_unavailable`, ask an administrator to check that the embedding model is installed and running. If Recall Test says **No search ran**, check the library’s search settings and model availability. A completed search with zero results means no matches were returned. Try a shorter phrase or check your file access. If reranking was skipped or failed, you can still read the original matches.
+
+A high score means the search considers the passage relevant. It gives no probability that a claim is true. Scores produced by different methods use different scales.
 
 ## Ways to narrow or broaden the question
 

@@ -21,6 +21,7 @@
 
 - Show the actual search mode for each evaluation question and stop forced comparisons on fallback.
 - Score evaluation sentences inside individual passages. Keep decimal points, signs and units intact when checking evidence.
+- Recall Test distinguishes a search that never ran from one with zero matches. It explains skipped and failed reranking in the panel language.
 - Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.
 - Keep unchanged Graph files out of recent-content searches after permission refreshes. Permission checks still invalidate older viewer requests.
 - Preserve suspended jobs across repeated AD sign-outs. Readers can distinguish a partial run from a successful one when counts are hidden.

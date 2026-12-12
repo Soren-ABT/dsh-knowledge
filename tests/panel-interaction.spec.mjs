@@ -746,7 +746,11 @@ describe('desktop knowledge panel (#83)', () => {
         vector: { errorCode: 'embedding_unavailable' } },
     }
     let finish
-    const search = vi.fn().mockResolvedValueOnce(result)
+    const idle = { attempted: false, succeeded: false, returnedCount: 0 }
+    const empty = { ...result, hits: [], retrieval: { ...result.retrieval, lexical: idle, vector: idle } }
+    const search = vi.fn().mockResolvedValueOnce(empty)
+      .mockResolvedValueOnce({ ...empty, retrieval: { ...empty.retrieval, lexical: { ...idle, attempted: true, succeeded: true } } })
+      .mockResolvedValueOnce({ ...result, rerank: { status: 'skipped', error: { code: 'busy', message: 'Queue busy' } } })
       .mockRejectedValueOnce(new Error('too long'))
       .mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve(result) }))
     Object.assign(page.window.panelApi, { search, listDocuments: async () => [],
@@ -766,8 +770,15 @@ describe('desktop knowledge panel (#83)', () => {
       await vi.waitFor(() => expect(button('searchButton')?.disabled).toBe(false))
       button('searchButton').click()
     }
-    await submit('first')
+    await submit('unconfigured')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('recallNotRun'))
+    expect(doc.body.textContent).not.toMatch(/recallScoreKind|recallTopScore|modeHybrid → modeLexical/)
+    await submit('missing')
     await vi.waitFor(() => expect(doc.body.textContent).toContain('modeHybrid → modeLexical'))
+    expect(doc.body.textContent).not.toMatch(/recallNotRun|recallTopScore/)
+    await submit('first')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('recallRerankSkipped rerank_busy'))
+    expect(doc.body.textContent).toContain('modeHybrid → modeLexical')
     expect(doc.body.textContent).toContain('embedding_unavailable')
     const link = [...doc.links].find(anchor => anchor.textContent === 'notes.txt')
     expect(link.href).toBe(new URL(result.hits[0].citationPath, page.window.location.origin).href)

@@ -393,6 +393,21 @@ export type KnowledgeKey =
   | 'recallSearching'
   | 'recallResultsSuffix'
   | 'recallScoreKind'
+  | 'recallFailed'
+  | 'recallNotRun'
+  | 'recallRerankSkipped'
+  | 'recallRerankFailed'
+  | 'rerank_model_not_downloaded'
+  | 'rerank_model_checking'
+  | 'rerank_model_unhealthy'
+  | 'rerank_unsupported_model'
+  | 'rerank_timeout'
+  | 'rerank_invalid_response'
+  | 'rerank_runtime_error'
+  | 'rerank_process_crash'
+  | 'rerank_circuit_open'
+  | 'rerank_busy'
+  | 'rerank_provider_error'
   | 'recallIncomplete'
   | 'recallTopScore'
   | 'recallRelevance'
@@ -981,6 +996,21 @@ export const zh: Record<KnowledgeKey, string> = {
   recallSearching: '正在检索...',
   recallResultsSuffix: '个结果',
   recallScoreKind: '评分方式',
+  recallFailed: '检索未成功。',
+  recallNotRun: '未执行检索。',
+  recallRerankSkipped: '已跳过重排。',
+  recallRerankFailed: '重排失败。',
+  rerank_model_not_downloaded: '尚未下载重排模型。',
+  rerank_model_checking: '正在下载或验证模型，请稍后重试。',
+  rerank_model_unhealthy: '模型未通过健康检查，请重新验证。',
+  rerank_unsupported_model: '请检查配置，当前模型不受支持。',
+  rerank_timeout: '重排超时。',
+  rerank_invalid_response: '重排分数无效。',
+  rerank_runtime_error: '模型运行时出错。',
+  rerank_process_crash: '重排进程异常退出。',
+  rerank_circuit_open: '连续失败后已临时暂停，请稍后重试。',
+  rerank_busy: '重排队列繁忙，请稍后重试。',
+  rerank_provider_error: '无法完成重排服务请求。',
   recallIncomplete: '部分或全部检索失败',
   recallTopScore: '最高',
   recallRelevance: '相关度',
@@ -1576,6 +1606,21 @@ export const en: Record<KnowledgeKey, string> = {
   recallSearching: 'Searching...',
   recallResultsSuffix: 'results',
   recallScoreKind: 'Scoring',
+  recallFailed: 'No search completed successfully.',
+  recallNotRun: 'No search ran.',
+  recallRerankSkipped: 'Reranking was skipped.',
+  recallRerankFailed: 'Reranking failed.',
+  rerank_model_not_downloaded: 'The reranking model has not been downloaded.',
+  rerank_model_checking: 'The model is downloading or being checked. Try again shortly.',
+  rerank_model_unhealthy: 'The model failed its health check. Run the self-test again.',
+  rerank_unsupported_model: 'The configured model is unsupported.',
+  rerank_timeout: 'The time limit expired.',
+  rerank_invalid_response: 'The reranker returned invalid scores.',
+  rerank_runtime_error: 'The model encountered a runtime error.',
+  rerank_process_crash: 'The reranking process stopped unexpectedly.',
+  rerank_circuit_open: 'Repeated failures paused reranking. Try again later.',
+  rerank_busy: 'The reranking queue is busy. Try again shortly.',
+  rerank_provider_error: 'The reranking service could not complete the request.',
   recallIncomplete: 'Some or all searches failed',
   recallTopScore: 'Top',
   recallRelevance: 'Relevance',

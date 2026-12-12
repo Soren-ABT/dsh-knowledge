@@ -2389,13 +2389,15 @@ Copied citations include document and chunk IDs, the available revision
 and a link resolved against the current listener.
 
 The Recall panel searches only the selected base, with no explicit Top K or
-mode, so it uses the base's effective config. It shows:
+mode, so it uses the base's effective config. The panel shows the following details.
 
-- result count, elapsed milliseconds, rerank time when applied, and top score
-  as a percentage;
-- a degraded-rerank warning when the rerank status is `degraded`;
+- result count, elapsed milliseconds, rerank time when applied, and the top
+  score as a percentage when there are hits
+- the search method and scoring method, or a notice when no search ran or
+  all attempted searches failed
+- a warning if reranking failed or was skipped and the reason when available
 - one card per hit with title, chunk index, relevance percentage, a copy
-  citation button, an expand control, and source-reference links;
+  citation button, an expand control, and source-reference links
 - the last 20 queries, with controls to replay, remove or clear them.
   History stays in memory while the Knowledge section remains open, even
   when you close Recall or switch bases. Replay searches the current base.

@@ -2641,7 +2641,8 @@ function RecallPanel(props: {
   const { result } = props
   const retrieval = result?.retrieval
   const mode = retrieval?.effectiveMode ?? result?.mode
-  const topScore = result?.hits.length ? Math.max(...result.hits.map(hit => hit.score)) : 0
+  const noSearch = retrieval && !retrieval.lexical.succeeded && !retrieval.vector.succeeded
+  const topScore = result?.hits.length ? Math.max(...result.hits.map(hit => hit.score)) : null
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, flex: 1 }}>
@@ -2700,7 +2701,11 @@ function RecallPanel(props: {
         </div>
       ) : (
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }} className="kb-scroll">
-          {mode && <div style={{ fontSize: 12, marginBottom: 8, color: C.muted }}>
+          {noSearch ? (
+            <div role="status" style={{ fontSize: 12, marginBottom: 8 }}>
+              {t(retrieval.lexical.attempted || retrieval.vector.attempted ? 'recallFailed' : 'recallNotRun')}
+            </div>
+          ) : mode && <div style={{ fontSize: 12, marginBottom: 8, color: C.muted }}>
             {t('searchMode')}: {retrieval && retrieval.requestedMode !== mode && <>{t(SEARCH_MODE_LABEL[retrieval.requestedMode])} → </>}
             {t(SEARCH_MODE_LABEL[mode])}
             {result.scoreKind && <> · {t('recallScoreKind')}: {result.scoreKind.replaceAll('_', ' ')}</>}
@@ -2710,16 +2715,17 @@ function RecallPanel(props: {
               {t(SEARCH_MODE_LABEL[lane])} · {t('recallIncomplete')} ({retrieval[lane].errorCode})
             </div>
           ))}
-          {result.rerank?.status === 'degraded' && (
+          {(result.rerank?.status === 'degraded' || result.rerank?.status === 'skipped') && (
             <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid #d9a441', background: 'color-mix(in srgb, #d9a441 12%, transparent)', color: C.text, fontSize: 12, lineHeight: 1.5 }}>
-              ⚠ {result.rerank.error?.message ?? 'Rerank unavailable; using the original retrieval order.'}
+              {t(result.rerank.status === 'skipped' ? 'recallRerankSkipped' : 'recallRerankFailed')}
+              {result.rerank.error && <> {t(`rerank_${result.rerank.error.code}`)}</>}
             </div>
           )}
           <div style={{ display: 'flex', gap: 12, fontSize: 12, color: C.muted, paddingBottom: 8, borderBottom: `1px solid ${C.border}`, marginBottom: 8 }}>
             <span>✨ {result.hits.length} {t('recallResultsSuffix')}</span>
             <span>⏱ {result.elapsedMs}ms</span>
             {result.rerank?.status === 'applied' && <span>{t('reranked')} · {result.rerank.elapsedMs ?? 0}ms</span>}
-            <span>{t('recallTopScore')}: {Math.round(topScore * 100)}%</span>
+            {topScore !== null && <span>{t('recallTopScore')}: {Math.round(topScore * 100)}%</span>}
           </div>
           {result.hits.map((hit, index) => (
             <RecallResultCard key={hit.chunkId} hit={hit} index={index} t={t} />
