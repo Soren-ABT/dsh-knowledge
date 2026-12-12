@@ -97,6 +97,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   await input.gate?.wait(input.baseId, input.signal)
   input.signal?.throwIfAborted()
   const { config, bytes, artifacts, baseId, documentId } = input
+  const scope = { baseId, gate: input.gate, signal: input.signal }
   const sourceHash = hash(bytes)
   const fingerprint = processorFingerprint(config)
   const pdf = extensionOf(input.fileName) === 'pdf'
@@ -186,7 +187,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
           tier: config.mineruTier ?? 'basic',
           timeoutMs: config.documentProcessingTimeoutMs ?? 1_800_000,
         }, {
-          signal: input.signal, shutdown: input.shutdown, gate: input.gate, onProgress: progress, beforeSubmit,
+          ...scope, shutdown: input.shutdown, onProgress: progress, beforeSubmit,
           ...(resumeJobId !== undefined ? { resumeJobId } : {}),
         })
       } catch (error) {
@@ -208,7 +209,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
         try {
           progress({ stage: 'parsing' })
           await beforeSubmit()
-          const text = await extractPdfWithMineru(bytes, input.fileName, { apiHost: config.mineruApiHost, apiKey: config.mineruApiKey }, input.signal, input.gate)
+          const text = await extractPdfWithMineru(bytes, input.fileName, { apiHost: config.mineruApiHost, apiKey: config.mineruApiKey }, scope)
           output = parsedTextDocument(text, bytes, 'mineru', fingerprint)
         } catch (error) {
           input.signal?.throwIfAborted()
@@ -245,7 +246,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
           provider: config.imageCaptionProvider, model: config.imageCaptionModel,
           baseUrl: config.imageCaptionBaseUrl, apiKey: config.imageCaptionApiKey,
           embeddingBaseUrl: config.embeddingBaseUrl,
-        }, input.signal, input.gate)
+        }, scope)
         input.signal?.throwIfAborted()
         if (failures) {
           output = { ...output, document: { ...output.document, warnings: [...output.document.warnings,

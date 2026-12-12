@@ -8,6 +8,12 @@ export class ProcessingPausedError extends Error {
   }
 }
 
+export interface ProcessingScope {
+  readonly baseId?: string
+  readonly gate?: ProcessingGate
+  readonly signal?: AbortSignal
+}
+
 interface JobOwner { readonly baseId: string; cancelled: boolean; stopInFlight?: boolean }
 
 /**
@@ -136,7 +142,7 @@ export class ProcessingGate {
 
   /** A library call may be in native code when its epoch is cancelled.
    * Track the attempt itself, never the job waiting for the next epoch. */
-  parse<T>(baseId: string, signal: AbortSignal | undefined, work: (attempt: AbortSignal) => Promise<T>): Promise<T> {
+  parse<T>(baseId: string | undefined, signal: AbortSignal | undefined, work: (attempt: AbortSignal) => Promise<T>): Promise<T> {
     return this.run(baseId, signal, async attempt => {
       const task = work(attempt)
       this.parsers.add(task)

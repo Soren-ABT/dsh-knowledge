@@ -1,3 +1,4 @@
+import { latch } from './helpers/latch.js'
 import { cpuCache } from './helpers/cpu-cache.js'
 /**
  * Global processing pause/resume.
@@ -25,12 +26,6 @@ vi.mock('node:child_process', async original => {
   const module = await original<typeof import('node:child_process')>()
   return { ...module, fork: vi.fn(module.fork) }
 })
-
-function latch() {
-  let resolve!: () => void
-  const promise = new Promise<void>(done => { resolve = done })
-  return { promise, resolve }
-}
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {
@@ -866,6 +861,47 @@ describe('processing pause (service)', () => {
     expect(doc.embeddingError).toBeUndefined()
     expect(doc.chunkCount).toBeGreaterThan(2)
     expect(service.listChunks(doc.id).every(row => row.embedding?.length === 2)).toBe(true)
+  })
+
+  it('drains caption extraction before releasing and resumes without rerunning the PDF text parser', async () => {
+    const service = await mountService()
+    const { processingGate: gate } = service as unknown as { processingGate: ProcessingGate }
+    const { processDocumentFile } = await import('../src/knowledge/document-processing.js')
+    const { ArtifactRepository } = await import('../src/knowledge/artifacts.js')
+    const base = await service.createBase({ name: 'captions' })
+    const started = latch(), cleanup = latch()
+    const parse = vi.spyOn(await import('../src/knowledge/parse.js'), 'parseDocumentBuffer').mockResolvedValue('Body')
+    const extract = vi.spyOn(await import('../src/knowledge/ocr.js'), 'extractPdfImages')
+      .mockImplementationOnce(async (_, signal) => {
+        started.resolve()
+        await cleanup.promise
+        signal?.throwIfAborted()
+        return []
+      }).mockResolvedValue([])
+    const result = processDocumentFile({
+      config: { ...service.getConfig(), imageCaptionProvider: 'openai', imageCaptionModel: 'test' },
+      artifacts: new ArtifactRepository(), baseId: base.id, documentId: 'doc', gate,
+      fileName: 'report.pdf', bytes: new TextEncoder().encode('test'),
+    })
+    try {
+      await started.promise
+      const pause = service.pauseAllProcessing()
+      await new Promise(resolve => setImmediate(resolve))
+      expect(service.processingStatus().phase).toBe('draining')
+      cleanup.resolve()
+      await pause
+      expect(extract).toHaveBeenCalledTimes(1)
+      await service.resumeAllProcessing()
+      expect((await result).text).toBe('Body')
+      expect(extract).toHaveBeenCalledTimes(2)
+      expect(parse).toHaveBeenCalledTimes(1)
+    } finally {
+      cleanup.resolve()
+      await service.resumeAllProcessing()
+      await result.catch(() => {})
+      extract.mockRestore()
+      parse.mockRestore()
+    }
   })
 
   it('waits for a real parser to unwind before reporting pause, then retries just that step', async () => {

@@ -11,7 +11,7 @@
  */
 
 import { checkSubmissionResponse, processingBudget, processingDelay, ProcessorError } from './processor-transport.js'
-import type { ProcessingGate } from './processing-gate.js'
+import type { ProcessingScope } from './processing-gate.js'
 import JSZip from 'jszip'
 import { httpFetchPinned, httpFetchPinnedNoRedirect, errorBodyText, resolveAllAddresses, withValidatedHost, normalizeHostname, providerEndpoint } from './net.js'
 import { isBlockedUrlHost } from './url-document.js'
@@ -116,9 +116,9 @@ export async function extractPdfWithMineru(
   bytes: Uint8Array,
   fileName: string,
   settings: MineruSettings,
-  signal?: AbortSignal,
-  gate?: ProcessingGate,
+  scope: ProcessingScope = {},
 ): Promise<string> {
+  const { signal, gate, baseId } = scope
   const host = settings.apiHost.trim() === '' ? 'https://mineru.net' : settings.apiHost.trim()
   // A self-hosted MinerU can be configured by DNS name (mineru.internal) that
   // resolves to a private address. Resolve once so its signed upload/result
@@ -135,7 +135,7 @@ export async function extractPdfWithMineru(
   }
 
   // 1. Create the batch task and get a signed upload URL.
-  await gate?.wait(undefined, signal)
+  await gate?.wait(baseId, signal)
   const batch = await apiJson<BatchData>(providerEndpoint(host, 'api/v4/file-urls/batch'), settings, {
     method: 'POST',
     body: JSON.stringify({
@@ -152,7 +152,7 @@ export async function extractPdfWithMineru(
     throw Object.assign(new Error('MinerU batch acknowledgement is incomplete'), { code: 'submission_unknown' })
   }
   try {
-    return await collectBatch(host, hostPrivate, settings, batch.data, uploadUrl, bytes, signal, gate)
+    return await collectBatch(host, hostPrivate, settings, batch.data, uploadUrl, bytes, scope)
   } catch (error) {
     signal?.throwIfAborted()
     if (error instanceof ProcessorError && error.code === 'processing_failed') throw error
@@ -164,12 +164,12 @@ export async function extractPdfWithMineru(
 
 async function collectBatch(
   host: string, hostPrivate: boolean, settings: MineruSettings, batch: BatchData,
-  uploadUrl: string, bytes: Uint8Array, signal?: AbortSignal, gate?: ProcessingGate,
+  uploadUrl: string, bytes: Uint8Array, { signal, gate, baseId }: ProcessingScope,
 ): Promise<string> {
   const safeUploadUrl = await safeProcessorUrl(uploadUrl, 'upload URL', hostPrivate)
 
   // 2. PUT the file bytes to the signed URL.
-  await gate?.wait(undefined, signal)
+  await gate?.wait(baseId, signal)
   const upload = await withValidatedHost(safeUploadUrl.url, safeUploadUrl.addresses, () => httpFetchPinnedNoRedirect(safeUploadUrl.url, {
     method: 'PUT',
     headers: batch.headers?.[0],
@@ -187,7 +187,7 @@ async function collectBatch(
   try {
     for (;;) {
       await processingDelay(POLL_INTERVAL_MS, budget.signal)
-      const result = gate ? await gate.run(undefined, budget.signal, poll) : await poll(budget.signal)
+      const result = gate ? await gate.run(baseId, budget.signal, poll) : await poll(budget.signal)
       if (result.code !== 0) throw new Error(`mineru poll failed: ${result.msg ?? 'non-zero code'}`)
       const fileResult = result.data.extract_result?.[0]
       if (fileResult === undefined) continue
@@ -211,16 +211,21 @@ async function collectBatch(
             () => new Error('mineru result archive exceeds the 64 MiB limit'),
           )
         }
-        const zipBytes = gate ? await gate.run(undefined, budget.signal, download) : await download(budget.signal)
-        const zip = await JSZip.loadAsync(zipBytes)
-        const markdownEntry = Object.values(zip.files).find(
-          entry => !entry.dir && /\.md$/i.test(entry.name) && !entry.name.includes('__assets__'),
-        )
-        if (markdownEntry === undefined) throw new Error('mineru result zip contains no markdown')
-        await gate?.wait(undefined, budget.signal)
-        const markdown = await readZipEntryText(markdownEntry)
-        if (markdown.trim().length === 0) throw new Error('mineru returned empty markdown')
-        return markdown
+        const zipBytes = gate ? await gate.run(baseId, budget.signal, download) : await download(budget.signal)
+        // Only local parsing may repeat. Retain the downloaded archive so
+        // resume never submits, polls or downloads this job a second time.
+        const parse = async (attempt: AbortSignal) => {
+          const zip = await JSZip.loadAsync(zipBytes)
+          const markdownEntry = Object.values(zip.files).find(
+            entry => !entry.dir && /\.md$/i.test(entry.name) && !entry.name.includes('__assets__'),
+          )
+          if (markdownEntry === undefined) throw new Error('mineru result zip contains no markdown')
+          attempt.throwIfAborted()
+          const markdown = await readZipEntryText(markdownEntry)
+          if (markdown.trim().length === 0) throw new Error('mineru returned empty markdown')
+          return markdown
+        }
+        return await (gate ? gate.parse(baseId, budget.signal, parse) : parse(budget.signal))
       }
     }
   } finally { budget.dispose() }

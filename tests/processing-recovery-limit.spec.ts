@@ -1,3 +1,6 @@
+import JSZip from 'jszip'
+import { latch } from './helpers/latch.js'
+import { ProcessingGate } from '../src/knowledge/processing-gate.js'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -8,8 +11,9 @@ import { processDocumentFile, processorFingerprint } from '../src/knowledge/docu
 import type { KnowledgeConfig } from '../src/knowledge/types.js'
 
 const parse = vi.hoisted(() => vi.fn())
+const inflate = vi.hoisted(() => vi.fn())
 vi.mock('../src/knowledge/parse.js', () => ({
-  extensionOf: (name: string) => name.split('.').at(-1), parseDocumentBuffer: parse,
+  extensionOf: (name: string) => name.split('.').at(-1), parseDocumentBuffer: parse, readZipEntryText: inflate,
 }))
 const config = { documentProcessorProvider: 'builtin', imageCaptionProvider: 'off' } as KnowledgeConfig
 const bytes = new TextEncoder().encode('local source')
@@ -98,17 +102,23 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { post.mockRestore() }
   })
 
-  it.each(['upload', 'poll', 'download', 'failed'])('guards accepted cloud jobs through %s', async stage => {
+  it.each(['upload', 'poll', 'download', 'failed', 'inflate'])('guards accepted cloud jobs through %s', async stage => {
     const input = await interrupted(0)
     const host = 'http://127.0.0.1'
     const config = { ...input.config, documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', mineruApiHost: host } as KnowledgeConfig
-    const args = { ...input, config, sourceIdentity: 'drive:item' }
+    const gate = new ProcessingGate(new AbortController().signal, new Set())
+    const args = { ...input, config, gate, sourceIdentity: 'drive:item' }
+    const started = latch(), finish = latch()
     const delay = vi.spyOn(await import('../src/knowledge/processor-transport.js'), 'processingDelay').mockResolvedValue()
     const calls: string[] = []
     const request = vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
       const path = String(url)
       calls.push(path)
       if (path.endsWith('/file-urls/batch')) return Response.json({ code: 0, data: { batch_id: 'job', file_urls: [host + '/upload'] } })
+      if (path.endsWith('/download') && stage === 'inflate') {
+        const zip = new JSZip().file('result.md', 'parsed text')
+        return new Response(await zip.generateAsync({ type: 'arraybuffer' }))
+      }
       if (path.endsWith('/upload') && stage !== 'upload') return new Response(null)
       if (path.endsWith('/batch/job') && stage !== 'poll') {
         return Response.json({ code: 0, data: { extract_result: [{ state: stage === 'failed' ? 'failed' : 'done', full_zip_url: host + '/download' }] } })
@@ -116,7 +126,32 @@ describe('bounded automatic startup recovery (#37)', () => {
       return new Response(null, { status: 400 })
     })
     try {
-      if (stage === 'failed') {
+      if (stage === 'inflate') {
+        inflate.mockImplementationOnce(async () => {
+          started.resolve()
+          await finish.promise
+          return 'parsed text'
+        })
+        const task = processDocumentFile(args)
+        try {
+          await started.promise
+          gate.pause()
+          let drained = false
+          const pause = gate.drainParsers().then(() => { drained = true })
+          await new Promise(resolve => setImmediate(resolve))
+          expect(drained).toBe(false)
+          finish.resolve()
+          await pause
+          gate.resume()
+          expect((await task).text).toBe('parsed text')
+          expect(inflate).toHaveBeenCalledOnce()
+          expect(calls.filter(url => url.endsWith('/download'))).toHaveLength(1)
+        } finally {
+          finish.resolve()
+          gate.resume()
+          await task.catch(() => {})
+        }
+      } else if (stage === 'failed') {
         expect((await processDocumentFile(args)).text).toBe('complete local text')
         expect(parse).toHaveBeenCalledOnce()
       } else {

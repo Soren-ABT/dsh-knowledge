@@ -42,12 +42,12 @@ const MIN_CAPTION_EDGE = 160
 const MAX_CAPTION_PIXELS = 4_000_000
 const CAPTION_PROMPT = '请用简洁的中文描述这张图片/图表的内容：说明它展示的主题、数据趋势或关键结论。若信息不足请直接说无法判断。'
 
-export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig, signal?: AbortSignal,
-  gate?: import('./processing-gate.js').ProcessingGate): Promise<{ text: string; failures: number; attempted: number }> {
+export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig,
+  { signal, gate, baseId }: import('./processing-gate.js').ProcessingScope = {}): Promise<{ text: string; failures: number; attempted: number }> {
   if (config.provider === 'off') return { text: '', failures: 0, attempted: 0 }
   if (!config.model.trim()) throw new Error('Missing image caption model')
   const extract = (attempt?: AbortSignal) => extractPdfImages(bytes, attempt)
-  const extracted = gate ? await gate.run(undefined, signal, extract) : await extract(signal)
+  const extracted = gate ? await gate.parse(baseId, signal, extract) : await extract(signal)
   const images = extracted
     .filter(image => image.width >= MIN_CAPTION_EDGE && image.height >= MIN_CAPTION_EDGE
       && image.width * image.height <= MAX_CAPTION_PIXELS)
@@ -56,7 +56,7 @@ export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig,
   for (const { page, width, height, data } of images) {
     try {
       const describe = (attempt?: AbortSignal) => captionImage(rgbaToPng(width, height, data), config, attempt)
-      const text = gate ? await gate.once(undefined, signal, describe) : await describe(signal)
+      const text = gate ? await gate.once(baseId, signal, describe) : await describe(signal)
       if (text.trim()) descriptions.push(`（第 ${page} 页图表描述）${text.trim()}`)
     } catch {
       // Never persist a provider response, URL or credentials in a warning.

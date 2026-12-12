@@ -1,13 +1,12 @@
 /** MinerU 4.0.6 V1 adapter. This never calls the cloud adapter or installs models. */
+import type { ProcessingScope } from './processing-gate.js'
 import type { MineruTier, ProcessingOutput, ProcessingProgress, ProcessorCapabilities } from './processing-types.js'
 import { MINERU_ARCHIVE_LIMITS, normalizeMineruArchive, processingHash } from './parsed-document.js'
 import { checkProcessingAbort, identifier, object, processingBudget, processingDelay, ProcessorError, ProcessorTransport, processorUrl, stringList } from './processor-transport.js'
 
 export { ProcessorError } from './processor-transport.js'
 export interface MineruLocalSettings { apiUrl: string; apiKey?: string; tier?: MineruTier; timeoutMs?: number }
-export interface MineruLocalOptions {
-  gate?: import('./processing-gate.js').ProcessingGate
-  signal?: AbortSignal
+export interface MineruLocalOptions extends ProcessingScope {
   shutdown?: AbortSignal
   beforeSubmit?: () => Promise<void>
   onProgress?: (progress: ProcessingProgress) => void
@@ -152,7 +151,7 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
     if (archive.byteLength !== output.bytes) throw new ProcessorError('invalid_response', 'MinerU ZIP download size does not match the output manifest.')
     progress('normalizing')
     const normalize = (signal: AbortSignal) => normalizeMineruArchive(archive, bytes, { tier, processorVersion: supported.version, partial: state === 'partial', signal })
-    const normalized = options.gate ? await options.gate.run(undefined, budget.signal, normalize) : await normalize(budget.signal)
+    const normalized = options.gate ? await options.gate.parse(options.baseId, budget.signal, normalize) : await normalize(budget.signal)
     checkProcessingAbort(budget.signal)
     progress('completed')
     return normalized

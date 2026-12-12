@@ -1,3 +1,4 @@
+import { latch } from './helpers/latch.js'
 import { setAddressResolver } from '../src/knowledge/net.js'
 import { ProcessingGate } from '../src/knowledge/processing-gate.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -212,6 +213,39 @@ describe('self-hosted MinerU V1', () => {
     await expect(result).resolves.toHaveProperty('document')
     expect(calls.filter(c => c.method === 'POST' && c.url.includes('/parse/jobs'))).toHaveLength(1)
     expect(calls.some(c => c.method === 'DELETE')).toBe(false)
+  })
+
+  it('waits for local ZIP parsing on pause and keeps the downloaded result', async () => {
+    const { calls } = await mockService()
+    const gate = new ProcessingGate(new AbortController().signal, new Set())
+    const started = latch()
+    const finish = latch()
+    const load = JSZip.loadAsync.bind(JSZip)
+    const parser = vi.spyOn(JSZip, 'loadAsync').mockImplementationOnce(async (...args) => {
+      started.resolve()
+      await finish.promise
+      return load(...args)
+    })
+    const result = extractWithMineruLocal(source, 'doc.pdf', { apiUrl: 'http://mineru.test', tier: 'basic' }, { gate })
+    try {
+      await started.promise
+      gate.pause()
+      let drained = false
+      const pause = gate.drainParsers().then(() => { drained = true })
+      await new Promise(resolve => setImmediate(resolve))
+      expect(drained).toBe(false)
+      finish.resolve()
+      await pause
+      gate.resume()
+      await expect(result).resolves.toHaveProperty('document')
+      expect(calls.filter(c => c.url.endsWith('/content'))).toHaveLength(1)
+      expect(calls.filter(c => c.method === 'POST' && c.url.endsWith('/parse/jobs'))).toHaveLength(1)
+    } finally {
+      finish.resolve()
+      gate.resume()
+      await result.catch(() => {})
+      parser.mockRestore()
+    }
   })
 
   it('retains the known job across a failure to save its result', async () => {
