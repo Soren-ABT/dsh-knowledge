@@ -53,6 +53,22 @@ describe('document reading order', () => {
     expect(worksheetText(xml, [], 100)).toBe('=SUM(A2:A4)\t8\t東京')
   })
 
+  it.each(['Count 5', 'Obsolete'])('indexes only one slide rendition for a fallback reading %s', fallback => {
+    const paragraph = (text: string) => `<a:p><a:r><a:t>${text}</a:t></a:r></a:p>`
+    const xml = `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+      <mc:AlternateContent>
+        <mc:Choice Requires="newFeature">${paragraph('Unavailable')}</mc:Choice>
+        <mc:Choice Requires="a">${paragraph('Count 5')}</mc:Choice>
+        <mc:Fallback>${paragraph(fallback)}</mc:Fallback>
+      </mc:AlternateContent>
+      <mc:AlternateContent>
+        <mc:Choice Requires="a" xmlns:a="urn:unsupported">${paragraph('Incompatible')}</mc:Choice>
+        <mc:Fallback>${paragraph('Next')}</mc:Fallback>
+      </mc:AlternateContent>
+    </p:sld>`
+    expect(presentationText(xml)).toBe('Count 5\nNext')
+  })
+
   it('reads text runs and distinct paragraphs in a slide table', () => {
     expect(presentationText('<a:tbl><a:tc><a:p><a:t>First</a:t><a:t> cell</a:t></a:p></a:tc><a:tc><a:p><a:t>Next</a:t></a:p></a:tc></a:tbl>')).toBe('First cell\nNext')
   })

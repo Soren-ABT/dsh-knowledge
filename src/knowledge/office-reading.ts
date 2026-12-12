@@ -5,6 +5,7 @@ type Archive = { files: Record<string, { async(type: 'string'): Promise<string> 
 type Attributes = Record<string, string>
 interface Events { open?(name: string, attrs: Attributes): void; close?(name: string): void; text?(value: string): void }
 function readXml(xml: string, events: Events): void {
+  if (xml.includes('AlternateContent')) events = selectOfficeBranches(events)
   const parser = new SaxesParser({ xmlns: false })
   const local = (name: string) => name.slice(name.lastIndexOf(':') + 1)
   parser.on('opentag', tag => events.open?.(local(tag.name), tag.attributes))
@@ -12,6 +13,47 @@ function readXml(xml: string, events: Events): void {
   parser.on('text', value => events.text?.(value))
   parser.on('cdata', value => events.text?.(value))
   parser.write(xml).close()
+}
+
+// Compatibility branches describe alternative renditions of one object.
+// Select the first choice requiring only core Office vocabularies, otherwise
+// consume its fallback. Keep nested choices and prefix bindings local.
+function selectOfficeBranches(events: Events): Events {
+  const core = /^http:\/\/(?:schemas\.openxmlformats\.org\/(?:drawingml|presentationml|spreadsheetml)\/2006|purl\.oclc\.org\/ooxml\/(?:drawingml|presentationml|spreadsheetml))\/main$/
+  const scopes: Set<string>[] = [new Set()]
+  const alternatives: { depth: number; selected: boolean }[] = []
+  let skipped = 0
+  return {
+    open(name, attrs) {
+      if (skipped) { skipped++; return }
+      let supported = scopes.at(-1)!
+      for (const [key, uri] of Object.entries(attrs)) {
+        if (!key.startsWith('xmlns:')) continue
+        if (supported === scopes.at(-1)) supported = new Set(supported)
+        if (core.test(uri)) supported.add(key.slice(6))
+        else supported.delete(key.slice(6))
+      }
+      const branch = alternatives.at(-1)
+      if (branch?.depth === scopes.length && (name === 'Choice' || name === 'Fallback')) {
+        const required = attrs.Requires?.trim().split(/\s+/)
+        if (branch.selected || (name === 'Choice' && !required?.every(prefix => supported.has(prefix)))) {
+          skipped = 1
+          return
+        }
+        branch.selected = true
+      }
+      scopes.push(supported)
+      if (name === 'AlternateContent') alternatives.push({ depth: scopes.length, selected: false })
+      events.open?.(name, attrs)
+    },
+    close(name) {
+      if (skipped) { skipped--; return }
+      if (name === 'AlternateContent') alternatives.pop()
+      scopes.pop()
+      events.close?.(name)
+    },
+    text(value) { if (!skipped) events.text?.(value) },
+  }
 }
 
 const has = (zip: Archive, name: string): boolean => Object.hasOwn(zip.files, name)
