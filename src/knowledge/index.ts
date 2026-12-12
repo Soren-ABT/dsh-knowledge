@@ -5768,7 +5768,15 @@ export class KnowledgeService extends Service {
     if (admin && document.sourcePath && options.mode !== 'rechunk' && !admin.permissions.includes('sync')) {
       throw new AuthError(403, 'forbidden', 'Reading a live source requires sync permission. Use rechunk for saved text.')
     }
-    if (account && (operator?.id !== account || !this.authService.sessionActive(operator)
+    // A failed first submission has no published generation to resume.
+    // A fresh, explicit administrative reparse reads the named live source
+    // under the administrator's own authority. Never inherit the delegation.
+    const recoverSubmission = account && !document.processingAsAdmin && document.sourceType === 'file'
+      && document.sourcePath && document.incomplete === false && document.errorCode === 'parse_failed'
+      && document.chunkCount === 0 && document.rawText === undefined
+      && options.mode === 'reparse' && options.retrySubmission === true
+      && admin?.permissions.includes('settings') && admin.permissions.includes('sync') && this.authService.sessionActive(admin)
+    if (account && !recoverSubmission && (operator?.id !== account || !this.authService.sessionActive(operator)
       || (document.processingAsAdmin && (!operator.permissions.includes('settings')
         || (!document.processingRechunk && !operator.permissions.includes('sync')))))) {
       throw new AuthError(403, 'forbidden', 'The original account must resume this source')
@@ -5871,6 +5879,9 @@ export class KnowledgeService extends Service {
         // Only a general recovery/reindex may reuse previous evidence.
         const strict = path !== undefined || options.strictSource === true
           || (target.sourceType === 'file' && options.mode === 'reparse')
+        if (recoverSubmission) {
+          this.ctx.logger.warn(`knowledge: explicit submission recovery ${JSON.stringify({ documentId: id, admin: admin.id, original: account })}`)
+        }
         rebuilt = await this.sourceTextOf(target, signal, strict, options.snapshot, options.retrySubmission)
         if (path !== undefined) rebuilt.replacementPath = path
       }

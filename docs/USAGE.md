@@ -892,6 +892,14 @@ model pulls and installation jobs separately. An explicitly cancelled job stays 
 pause lasts until resume or process shutdown. Normal durable import recovery
 applies after a restart.
 
+If MinerU loses the reply to a submission, first check the provider for a
+job that may already have run. Automatic rescans avoid submitting the same
+PDF twice. To authorize a new submission, choose **Reparse source** on the
+failed document. For a first import from an AD share, an administrator
+with both `settings` and `sync` can do this under their own identity.
+The service reads the live file and logs the administrator, original
+importer and document ID under `explicit submission recovery`.
+
 The status route and both controls require `settings`. These examples use an
 isolated trusted-local instance. The panel supplies the management header.
 

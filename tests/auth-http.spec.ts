@@ -1204,6 +1204,35 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(probe.mock.calls.some(([, files]) => files.some(file => file.digest === liveDigest))).toBe(true)
   }, 15_000)
 
+  it('permits explicit administrator recovery of a delegated PDF with a lost submission reply', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-retry-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const path = join(dir, 'scan.pdf')
+    await writeFile(path, '%PDF-1.7')
+    const { root, service, engineeringBaseId: base } = await adFixture(dir)
+    await service.setConfig({ documentProcessorProvider: 'mineru', mineruApiKey: 'fixture', imageCaptionProvider: 'off' })
+    const remote = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru')
+      .mockRejectedValueOnce(Object.assign(new Error('lost reply'), { code: 'submission_unknown' }))
+      .mockResolvedValue('verified response')
+    try {
+      const sync = await login(root, 'dave', 'dave-pw')
+      const settings = await login(root, 'editor', 'editor-pw')
+      const admin = await login(root, 'bob', 'bob-pw')
+      await call(root, 'POST', `/bases/${base}/import-path`, { cookie: sync, body: { path } })
+      expect(remote).toHaveBeenCalledTimes(1)
+      const row = service.listDocuments(base).find(doc => doc.title === 'scan.pdf')!
+      const retry = (cookie: string, body = { mode: 'reparse' } as Record<string, string>) =>
+        call(root, 'POST', `/documents/${row.id}/reindex`, { cookie, body })
+      for (const cookie of [settings, sync]) expect((await retry(cookie)).status).toBe(403)
+      expect((await retry(admin, {})).status).toBe(403)
+      expect(remote).toHaveBeenCalledTimes(1)
+      const result = await retry(admin)
+      expect(result.status, JSON.stringify(result.body)).toBe(200)
+      expect(remote).toHaveBeenCalledTimes(2)
+      expect(service.getDocument(row.id).rawText).toBe('verified response')
+    } finally { remote.mockRestore() }
+  }, 15_000)
+
   it('preserves the unknown provider submission barrier on automatic AD path recovery', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-ad-processor-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
