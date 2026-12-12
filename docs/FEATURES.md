@@ -219,7 +219,7 @@ Imports can arrive from:
 | Entry | Surface | Target base |
 |---|---|---|
 | Panel file picker or drag and drop | `POST /knowledge/bases/:id/files-batch` | With no selection the panel creates a base from the first accepted filename. Reader-created bases start private. |
-| Panel Dir tab | `POST /knowledge/bases/:id/directories` for each folder, then `files-batch` into each directory id | Chosen base. |
+| Panel Dir tab | `POST /knowledge/bases/:id/directories` for each folder, then one `POST /knowledge/bases/:id/documents` request per file with the parent directory id | Chosen base. |
 | Panel URL, Text, and Path tabs | `POST /knowledge/bases/:id/documents` with `url`, `POST /knowledge/bases/:id/documents` with `content`, and `POST /knowledge/bases/:id/import-path` | Chosen base. |
 | HTTP import endpoints | Same routes plus `import-directory-tree` and `import-directory` | Chosen base. |
 | Model tools | `knowledge_add_document`, `knowledge_import_url` | Chosen base. |
@@ -1606,9 +1606,10 @@ A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
   Disabling an AD account ends existing sessions and releases its tickets.
   A local password change invalidates local sessions.
 - A storage limit is enforced on `POST /bases/:id/files-batch` when the caller
-  lacks `settings` and owns the base, and on server-side path imports for
-  non-settings sync operators. The pre-checks are fast rejects under the
-  per-user quota lock: the batch estimate covers the decoded upload bytes plus
+  lacks `settings` and owns the base. Server-side path imports charge actual
+  storage to the importing account even with `settings`. Only operators
+  without `settings` require a path estimate before work starts.
+  The pre-checks run under the per-user quota lock. The batch estimate covers the decoded upload bytes plus
   extracted text, its chunks (`estimated chunks * (1024 * 4 + 256)`) and a
   512-byte document row per file. Because `chunkSize` is a token budget, chunks
   are estimated from characters (`ceil(bytes / (3.5 * chunkSize))`). A path
@@ -1779,7 +1780,7 @@ never as filesystem paths.
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
 | `GET /knowledge/bases` | `read` | none | `BaseSummary[]` visible to the caller. Includes counts, config, `canImportPath`, `canUploadFiles`, `canSyncDrive`, `sourceInfo` (up to 4 top-level sources), and `isDefault`. |
-| `POST /knowledge/bases` | `read` | `{name, description?, group?, config?, sharepoint?}` | `KnowledgeBase`. Non-settings callers get only `{shared:false, ownerId:user.id}` as config. Graph targets require `settings` and configured credentials. |
+| `POST /knowledge/bases` | `read` | `{name, description?, group?, config?, sharepoint?, forUpload?}` | `KnowledgeBase`. The panel sets `forUpload: true` on first drop so a processing pause blocks automatic creation. Non-settings callers get only `{shared:false, ownerId:user.id}` as config. Graph targets require `settings` and configured credentials. |
 | `PATCH /knowledge/bases/:id` | `settings` | `{name?, description?, group?, config?}` | Updated base. `ownerId` in the patch is rejected. `shared` and `smb` are honored here. |
 | `DELETE /knowledge/bases/:id` | `settings` | none | `{deleted: true}`. Cancels base work before deleting. |
 | `GET /knowledge/bases/:id/stats` | `read` + base access | none | Per-base `BaseStats`, including chunkless count and stale embedding count when applicable. |
@@ -1825,7 +1826,7 @@ never as filesystem paths.
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
 | `POST /knowledge/search` | `read` | `SearchRequest`: `query` (1 to 2,000 chars), `queries[]` (up to 16, each 2,000), `baseId?`, `baseIds?`, `topK?`, `mode?`, `threshold?`, `mmr?`, `filter?` | `SearchResult`: query, mode, scoreKind, retrieval status, total, reranked, rerank status, ACL status, elapsedMs, hits. |
-| `POST /knowledge/import` | `settings` | `{files[], baseId?, conflict?, parentDirectoryId?}` | `DefaultImportResult` with `baseId`, `baseName`, `baseCreated`. Creates the default base when needed. |
+| `POST /knowledge/import` | `settings` | `{files[], baseId?, conflict?, parentDirectoryId?}` | `DefaultImportResult` with `baseId`, `baseName`, `baseCreated`. Validates every filename and requires `contentBase64` outside conflict detection before creating the default base if needed. |
 | `GET /knowledge/default-base` | `read` + base access | none | `{baseId: string or null, base: BaseSummary or null}`. Returns nulls when the default base is not readable by the caller. |
 | `PUT /knowledge/default-base` | `settings` | `{baseId: string or null}` | Same shape. |
 | `POST /knowledge/default-base/ensure` | `settings` | `{nameHint?}` | `{baseId, baseName, baseCreated, base}`. |

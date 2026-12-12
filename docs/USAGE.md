@@ -112,6 +112,12 @@ on a conflicting value.
 - `protobufjs` is a transitive dependency of the ONNX and Transformers stack.
 - `tesseract.js` stays `false`. It is a dev dependency, and the runtime OCR path is OvisOCR3. Its install script is not needed.
 
+The host provides Zod at runtime. With `autoInstallPeers: false`, running
+`pnpm peers check` in the profile can report a missing `zod` peer even
+though the plugin loads. Check that the installed plugin serves the base
+list from the intended test profile. If it fails to resolve Zod, verify
+the Harness version and its runtime dependencies before deployment.
+
 pnpm blocks package lifecycle scripts unless it has an explicit decision. Without the map, `dsh plugin add` can stop after creating the profile and leave the package dependency unresolved. The two errors seen in this repository's history are:
 
 - `ERR_PNPM_IGNORED_BUILDS`, which names the package whose build script needs a decision;

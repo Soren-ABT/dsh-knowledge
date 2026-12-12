@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Reject incomplete batches before creating a library. Stop folder uploads on pause and show the number of files left.
+- Show rescan status without misleading counts for delegated users. Preserve signed leading decimals when matching citations.
+
 - Keep quota exemptions through restart, distinguish POSIX backslashes in source names and cancel PDF fallback page counts during pause.
 - Preserve list numbering and tabular rows while scrolling. Match complete OCR amounts even when punctuation has its own box.
 - Reserve room for automatic search excerpts and remember only passages that appeared in the message.
