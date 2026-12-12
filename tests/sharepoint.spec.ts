@@ -891,6 +891,32 @@ describe('SharePoint Graph vocabulary', () => {
     expect(host.ingest).not.toHaveBeenCalled()
   })
 
+  it.each(['metadata', 'download'])('renews an expired token after pause before %s', async kind => {
+    const clock = vi.spyOn(Date, 'now')
+    let grants = 0
+    let gates = 0
+    const headers: string[] = []
+    const client = new GraphClient(
+      { tenantId: 'tenant', clientId: 'client', clientSecret: 'fixture' },
+      async (url, init) => {
+        if (String(url).endsWith('/token')) return Response.json({ access_token: `test-${++grants}`, expires_in: 3600 })
+        headers.push(new Headers(init?.headers).get('authorization')!)
+        return Response.json({})
+      },
+      async () => {
+        if (++gates === 2) clock.mockReturnValue(Date.now() + 3_601_000)
+      },
+    )
+    try {
+      if (kind === 'metadata') await client.get('/drives')
+      else await client.downloadItem('drive', 'file')
+      expect(headers).toEqual(['Bearer test-2'])
+      expect(gates).toBe(4)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   it('rejects a download larger than the configured file cap', async () => {
     const client = new GraphClient(
       { tenantId: 'tenant', clientId: 'client', clientSecret: 'secret', baseUrl: 'https://graph.test/v1.0' },

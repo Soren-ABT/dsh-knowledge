@@ -199,8 +199,20 @@ export class GraphClient {
       throw new Error('SharePoint sign-in returned no access token')
     }
     const expiresIn = typeof body.expires_in === 'number' && Number.isFinite(body.expires_in) ? body.expires_in : 3600
+    if (expiresIn <= 0) throw new Error('SharePoint sign-in returned an expired access token')
     this.cached = { token: body.access_token, expiresAt: Date.now() + expiresIn * 1000 }
     return body.access_token
+  }
+
+  /** A pause can outlast the token obtained before the request gate. */
+  private async requestToken(): Promise<string> {
+    for (;;) {
+      await this.token()
+      await this.beforeRequest?.()
+      // Use the latest cache entry, including a concurrent refresh. Allow
+      // short-lived grants that are inside the normal early refresh window.
+      if (this.cached && this.cached.expiresAt > Date.now()) return this.cached.token
+    }
   }
 
   /** Check the authority before reading or committing an opaque server cursor. */
@@ -217,8 +229,7 @@ export class GraphClient {
   /** GET a Graph path (relative) or an absolute next/delta link. */
   async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     if (/^https?:\/\//i.test(path)) this.validateCursor(path)
-    const token = await this.token()
-    await this.beforeRequest?.()
+    const token = await this.requestToken()
     const url = /^https?:\/\//i.test(path)
       ? path
       : `${this.graphRoot()}${path.startsWith('/') ? path : `/${path}`}`
@@ -244,8 +255,7 @@ export class GraphClient {
     maximum = SHAREPOINT_MAX_FILE_BYTES,
     reserved = false,
   ): Promise<Uint8Array> {
-    const token = await this.token()
-    await this.beforeRequest?.()
+    const token = await this.requestToken()
     // Bound the request and the body: Graph redirects to a storage host and an
     // unbounded arrayBuffer would let one huge file exhaust the process.
     const timeout = AbortSignal.timeout(120_000)
