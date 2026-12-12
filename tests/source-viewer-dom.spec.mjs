@@ -175,6 +175,24 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each([true, false])('checks the session after an image fails, signed in %s', async signedIn => {
+    let checks = 0
+    const { window, doc, close } = browser(url => {
+      if (url.pathname === '/knowledge/auth/status') { checks++; return { signedIn } }
+      return { kind: 'pdf', page: 1, pageCount: 3, revision: 'r1', width: 500, height: 690, imageUrl: 'page-image', boxes: [] }
+    })
+    try {
+      window.show()
+      const images = () => [...doc.querySelectorAll('.kb-original-page img')]
+      await vi.waitFor(() => expect(images()).toHaveLength(3))
+      for (const img of images().slice(1)) img.dispatchEvent(new window.Event('error'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(signedIn ? 'Retry page' : 'Sign in to view this source'))
+      expect(checks).toBe(1)
+      expect(images()).toHaveLength(signedIn ? 1 : 0)
+      if (!signedIn) expect(doc.body.textContent).not.toContain('Retry page')
+    } finally { close() }
+  })
+
   it('unmounts protected pages on same-window and sibling-tab sign-out', async () => {
     const { window, doc, close } = browser(() => ({
       kind: 'pdf', page: 1, pageCount: 1, revision: 'r1', width: 500, height: 690, imageUrl: 'page-image', boxes: [],

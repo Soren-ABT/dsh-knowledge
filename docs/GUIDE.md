@@ -501,9 +501,9 @@ Use a disposable profile and a small, non-sensitive corpus.
   403 (see the review for the UI polish issue).
 - On first run the client polls `/knowledge/setup-status` every 3 seconds and
   shows a small banner until the required local embedding/reranker models are
-  ready. The managed OCR pipeline is optional and does not keep the banner (or
-  the poll) alive; a 401/403 stops polling until the page is reloaded
-  (`src/ui/client/source-viewer.tsx`).
+  ready. On Linux x86-64, setup also waits for the OCR pipeline. On other
+  platforms OCR is optional. A 401 or 403 response stops the check. Signing
+  in starts it again.
 
 ### 4.2 The navigation pane
 

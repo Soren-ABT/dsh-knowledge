@@ -1,6 +1,6 @@
 import { Capacity } from '../../knowledge/shared-work.js'
 import { citationFragmentIndex } from '../../knowledge/citations.js'
-import { checkSession, watchSession } from './session-events.js'
+import { checkSession, sessionChanged, watchSession } from './session-events.js'
 /**
  * Right-sidebar source viewer: a citation click opens the cited document,
  * scrolls to the passage and keeps the highlight attached to its source.
@@ -444,6 +444,23 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const [pageWidth, setPageWidth] = useState(0)
   const [error, setError] = useState<string | undefined>()
   const scroller = useRef<HTMLDivElement | null>(null)
+  // Image error events hide HTTP status. Coalesce failures from adjacent
+  // pages and discard the result if the document or session changes.
+  const checkingSession = useRef<AbortController | undefined>(undefined)
+  useLayoutEffect(() => () => checkingSession.current?.abort(), [])
+  const verifySession = (): void => {
+    if (checkingSession.current) return
+    const owner = new AbortController()
+    checkingSession.current = owner
+    const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(10_000)])
+    void fetch('/knowledge/auth/status', { credentials: 'same-origin', cache: 'no-store', signal })
+      .then(async response => {
+        const expired = response.status === 401 || (response.ok && (await response.json()).value?.signedIn === false)
+        if (!signal.aborted && expired) sessionChanged('clear')
+      })
+      .catch(() => { /* A network error leaves the page retry available. */ })
+      .finally(() => { checkingSession.current = undefined })
+  }
   const displayPageRef = useRef(0)
   const pendingScrollPage = useRef<number | undefined>(undefined)
   useEffect(() => {
@@ -610,7 +627,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
         <p className="kb-original-note">{view.reason}</p>
       )}
-      <div ref={scroller} className="kb-original-scroll" role="region" aria-label="Original document" tabIndex={0} onScroll={event => {
+      <div ref={scroller} className="kb-original-scroll" role="region" aria-label="Original document" tabIndex={0} onErrorCapture={verifySession} onScroll={event => {
         // Programmatic jumps record the actual scrollTop synchronously.
         // Only a subsequent move by the reader releases the citation anchor.
         const panel = event.currentTarget
