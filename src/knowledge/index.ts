@@ -7478,7 +7478,8 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const generation = store.headerGeneration?.()
     const staged: Array<{ baseId: string; jobId: string; startedAt: number; attempts: number; plan: ReindexPlan }> = []
-    let value: T
+    let committing = false
+    let saved = false
     try {
       for (const baseId of baseIds) {
         // Rescanning an unchanged or offline directory cannot repair lexical rows.
@@ -7491,15 +7492,19 @@ export class KnowledgeService extends Service {
       if (staged.length && (this.indexing.size || store.headerGeneration?.() !== generation)) {
         throw new ConflictError('Documents changed while preparing embedding jobs. Retry the settings change.')
       }
-      value = await save()
-    } catch (error) {
-      if (store.raw) for (const job of staged) await this.forgetResumeJob(job.jobId)
-      throw error
+      committing = true
+      const value = await save()
+      saved = true
+      return value
+    } finally {
+      // Setting an encoder and clearing a now-ineligible default are separate
+      // writes. On a lost acknowledgement, use the same test as boot recovery.
+      for (const job of staged) {
+        if (saved || (committing && store.getBase(job.baseId) && hasEncoder(this.getConfigFor(job.baseId)))) {
+          this.runBackground('in-place embedding backfill', this.launchReindex(job.baseId, job.plan, job))
+        } else if (store.raw) await this.forgetResumeJob(job.jobId)
+      }
     }
-    for (const job of staged) {
-      this.runBackground('in-place embedding backfill', this.launchReindex(job.baseId, job.plan, job))
-    }
-    return value
   }
 
   private async persistReindex(jobId: string, baseId: string, plan: ReindexPlan, startedAt: number, attempts: number, importedBy?: string): Promise<void> {

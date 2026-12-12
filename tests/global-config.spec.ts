@@ -133,6 +133,19 @@ describe('global embedding configuration', () => {
     expect(service.listDocuments(disabled.id)[0]?.id).toBe(documents[2]!.id)
   })
 
+  it('finishes the saved embedding job if clearing a newly private upload default fails', async () => {
+    const { service, store } = await mount()
+    const base = await service.createBase({ name: 'owner', config: { ownerId: 'alice', shared: true } })
+    await service.addTextDocument({ baseId: base.id, title: 'policy', content: 'policy evidence' })
+    expect(service.getDefaultBaseId()).toBe(base.id)
+    vi.spyOn(store, 'setDefaultBaseId').mockRejectedValueOnce(new Error('default write failed'))
+    await expect(service.renameBase(base.id, { config: { ...EMBEDDING, shared: false } })).rejects.toThrow('default write failed')
+    expect(service.getDefaultBaseId()).toBeUndefined()
+    expect(service.getConfigFor(base.id).embeddingProvider).toBe(EMBEDDING.embeddingProvider)
+    await service.waitForIdle()
+    expect(store.listChunks(base.id)[0]?.embedding).toEqual([0, 1])
+  })
+
   it.each(['global', 'base'])('keeps %s settings retryable if a backfill record cannot be saved', async scope => {
     const { service, store } = await mount()
     const bases = await Promise.all(['first', 'second'].map(name => service.createBase({ name })))
