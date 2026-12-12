@@ -82,13 +82,16 @@ function splitsQuantity(source: string, left: number, right: number): boolean {
 // around a proposed boundary, including powers in the numerator or denominator.
 // Whitespace between ordinary words still separates units from nearby prose.
 const unitFactor = /[°\p{L}][°\p{L}\p{M}]*(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(?:\^|\*\*)\s*[({]?\s*[+-]?\s*\d+(?:\s*[)}])?)?/u.source
-const unitExpression = new RegExp('\\p{N}\\s*' + unitFactor + '(?:\\s*[/⁄∕·⋅×*]\\s*' + unitFactor + ')*', 'gu')
+const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
+const unitChain = (factor: string) => factor + '(?:' + unitOperator + factor + ')*'
+const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])`
+const unitExpression = new RegExp(/\p{N}\s*/u.source + unitChain('(?:' + unitFactor + '|' + groupedUnit + ')'), 'gu')
 
 function splitsUnit(source: string, left: number, right: number, before: string, suffix: string): boolean {
   if (left === right && /\p{N}$/u.test(before) && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(suffix)) return true
-  if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}-]$/u.test(before)) return false
+  if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
-  if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}-]/u.test(next)) return false
+  if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
   // Keep indices in this bounded copy. Never move the actual source offsets.
   const end = prefix.length + Number(left !== right)
@@ -109,7 +112,7 @@ export function splitsNumber(source: string, at: number): boolean {
   while (left && /\s/u.test(source[left - 1]!)) left--
   while (right < source.length && /\s/u.test(source[right]!)) right++
   const before = boundaryText(source.slice(Math.max(0, left - 4), left))
-  const suffix = source.slice(right, right + 24)
+  const suffix = source.slice(right, right + 96)
   // Inspect raised and lowered signs before NFKC makes them ordinary signs.
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true

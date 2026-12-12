@@ -1,3 +1,4 @@
+import { partialUnitQuotes } from './helpers/citation-quotes.js'
 import { describe, expect, it } from 'vitest'
 import { chunkText, mergeSemanticSegments, splitSemanticSegments } from '../src/knowledge/chunk.js'
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
@@ -98,11 +99,7 @@ describe('citation text offsets', () => {
     ['Limit ≤ . 50', '. 50'], ['Limit > , 25', ', 25'],
     ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
     ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
-    ['5 m²/s', '5 m²'], ['5 m^2 / s', '5 m^2'], ['5 m ^ 2 / s', '5 m ^ 2'],
-    ['5 m² / s', '5 m² /'], ['5 m⁻²·K', '5 m⁻²'], ['5 m^{2}/s', '5 m^{2}'],
-    ['5 cm**2 / s', '5 cm**2'], ['5 kg/m²/s', '5 kg/m²'],
-    ['Acceleration 5 m / s²', 'Acceleration 5 m / s'], ['Acceleration 5 m/s²', 'Acceleration 5 m/s'],
-    ['5 kg · m / s²', '5 kg · m / s'], ['5 m ／ s ⁻ ²', '5 m ／ s'],
+    ...partialUnitQuotes,
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
     ['Fee 5 1/2%', 'Fee 5'], ['Fee 5 1/2%', '1/2%'], ['Fee 5 ½%', 'Fee 5'], ['Fee 5 ½%', '½%'],
     ['Fee 5½%', 'Fee 5'], ['Fee 5½%', 'Fee 51⁄2%'], ['Fee 5 1 / 2%', 'Fee 5'],

@@ -1,3 +1,4 @@
+import { partialUnitQuotes } from './helpers/citation-quotes.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CitationOcrRuntime, selectedTesseractLanguages, matchOcrCitation, ocrLanguageKey, ocrLanguageKeyFrom, ocrPageWords, parseOcrTsv, resetTesseractCaches, resetTesseractLanguageCache, resetTesseractProbeCache, selectTesseractLanguages } from '../src/knowledge/citation-ocr.js'
 import { matchCitation } from '../src/knowledge/citation-pdf.js'
@@ -133,11 +134,7 @@ describe('citation OCR boxes', () => {
     ['Limit ≤ . 50', '. 50'], ['Limit > , 25', ', 25'],
     ['Count was 10^6', 'Count was 10'], ['Value 10 ^ − 2', 'Value 10'], ['10 ^ -2', '-2'],
     ['Value 10^(+2)', 'Value 10'], ['Value 10**6', 'Value 10'],
-    ['5 m²/s', '5 m²'], ['5 m^2 / s', '5 m^2'], ['5 m ^ 2 / s', '5 m ^ 2'],
-    ['5 m² / s', '5 m² /'], ['5 m⁻²·K', '5 m⁻²'], ['5 m^{2}/s', '5 m^{2}'],
-    ['5 cm**2 / s', '5 cm**2'], ['5 kg/m²/s', '5 kg/m²'],
-    ['Acceleration 5 m / s²', 'Acceleration 5 m / s'], ['Acceleration 5 m/s²', 'Acceleration 5 m/s'],
-    ['5 kg · m / s²', '5 kg · m / s'], ['5 m ／ s ⁻ ²', '5 m ／ s'],
+    ...partialUnitQuotes,
     ['Value 10⁻²', 'Value 10'], ['Value 10 ⁻ ²', 'Value 10'], ['Value 10⁺²', 'Value 10'],
     ['Value 10²', 'Value 102'], ['Value 10₂', 'Value 102'], ['Value 10²', 'Value 10₂'],
     ['Scale 12 × 3', 'Scale 12 ÷ 3'], ['Scale 12 * 3', 'Scale 12 3'], ['Scale 12 ^ 3', 'Scale 12 3'],
