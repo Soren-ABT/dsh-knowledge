@@ -1296,10 +1296,10 @@ export class MultiLaneEmbedder {
         continue
       }
       // Some Intel drivers cannot keep two static graphs resident. If the
-      // other full-width workers fail, replace the short graph in place
-      // before taking more work, even when CUDA is parked or memory blocked.
+      // other full-width workers fail, replace the short graph in place.
+      // Temporary preemption clears qualification but keeps the lane enabled.
       if (lane.shortNpu && !this.lanes.some(other =>
-        other.enabled && other.qualified && (other.kind === 'cpu' || other.kind === 'igpu'))) {
+        other.enabled && (other.kind === 'cpu' || other.kind === 'igpu'))) {
         await this.restoreFullNpu(lane)
         if (!lane.enabled && !this.lanes.some(other => other.enabled)) {
           this.failQueued(new Error(lane.lastError ?? 'no live embedding lanes'))

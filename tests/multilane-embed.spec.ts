@@ -498,6 +498,28 @@ describe('MultiLaneEmbedder', () => {
     expect(pool.status().lanes.find(l => l.device === 'NPU')).toMatchObject({ enabled: true, completed: 1 })
   })
 
+  it.each(['interactive', 'search'])('keeps the short NPU graph across %s CPU preemption', async kind => {
+    const { pool, log } = await poolFor('cpu:1,npu', { env: { FAKE_EMBED_HOLD_DEVICE: 'cpu' } })
+    await pool.embed(['warm'])
+    const pending = pool.embed(['text-1__hold__'])
+    // A short input may be claimed by either device. Queue a full-length
+    // input as well so the CPU is guaranteed to be holding a batch.
+    const full = pool.embed(['text-2__long____hold__'])
+    await vi.waitFor(() => expect(recordedTexts(log).some(row => row.device === 'cpu')).toBe(true))
+    if (kind === 'search') pool.setSearchActive(true)
+    else pool.preemptForInteractive()
+    try {
+      await pool.embed(['text-3'])
+    } finally {
+      if (kind === 'search') pool.setSearchActive(false)
+      else pool.resumeAfterInteractive()
+    }
+    await Promise.all([pending, full])
+    const probe = 'text-8__long__'
+    await pool.embed([probe], 'query')
+    expect(recordedTexts(log).filter(row => row.texts.includes(probe)).map(row => row.device)).toEqual(['npu', 'cpu'])
+  }, 15_000)
+
   it('recovers full-width NPU inference if the companion lane fails', async () => {
     const { pool, log } = await poolFor('igpu,npu')
     const text = 'text-8__long____fail_igpu__'
