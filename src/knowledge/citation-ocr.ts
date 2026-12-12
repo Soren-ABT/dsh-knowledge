@@ -239,7 +239,7 @@ function normalizeExact(text: string): string {
 }
 
 function* exactSpans(normalized: string, characters: boolean) {
-  const pattern = /(?:[+±-][ \t]*)?(?:\p{Sc}[ \t]*)?\p{N}+(?:[ \t]*[.,][ \t]*\p{N}+)*(?:[ \t]*(?:%|\p{Sc}(?![ \t]*\p{N})))?|\p{L}+|[+±-]/gu
+  const pattern = /(?:[+±-][ \t]*)?(?:\p{Sc}[ \t]*)?(?:\p{N}+(?:[ \t]*[.,][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*(?:%|\p{Sc}(?![ \t]*\p{N})))?|\p{L}+|[+±-]/gu
   for (const match of normalized.matchAll(pattern)) {
     const unit = match[0].replace(/[ \t]/g, '')
     const tokens = characters && /^\p{L}/u.test(unit) ? [...unit] : [unit]

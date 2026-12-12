@@ -30,8 +30,12 @@ function splitsNumber(source: string, at: number): boolean {
   const before = source.slice(Math.max(0, left - 4), left).normalize('NFKC')
   const after = source.slice(right, right + 4).normalize('NFKC')
   // The separator and the following digits can occupy separate boxes.
-  if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)
-    && /\p{N}$/u.test(source.slice(Math.max(0, left - 32), left - 1).trimEnd().normalize('NFKC'))) return true
+  if (/[.,]$/u.test(before) && /^\p{N}/u.test(after)) {
+    const prefix = source.slice(Math.max(0, left - 32), left - 1).normalize('NFKC')
+    if (left === right || !prefix || /\s$/u.test(prefix) || /[\p{N}+±−\p{Sc}-]$/u.test(prefix.trimEnd())) return true
+  }
+  if (/^[.,]/u.test(after) && /[+±−\p{Sc}-]$/u.test(before)
+    && /^\p{N}/u.test(source.slice(right + 1, right + 32).trimStart().normalize('NFKC'))) return true
   if (/\p{N}$/u.test(before) && /^[.,]/.test(after)
     && /^\p{N}/u.test(source.slice(right + 1, right + 32).trimStart().normalize('NFKC'))) return true
   if (/^\p{N}/u.test(after)) {
