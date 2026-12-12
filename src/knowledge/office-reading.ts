@@ -123,12 +123,21 @@ function relativeFormula(master: SharedFormula, column: number, row: number): st
   const rect = /^([A-Z]{1,3})([1-9]\d{0,6}):([A-Z]{1,3})([1-9]\d{0,6})$/i.exec(master.range)
   if (!rect || [column, master.column].some(c => c < columnNumber(rect[1]!) || c > columnNumber(rect[3]!))
     || [row, master.row].some(r => r < Number(rect[2]) || r > Number(rect[4]))) return undefined
-  const token = /"(?:""|[^"])*"|[A-Z_][A-Z0-9_.]*(?=\s*\()|(\$?)([A-Z]{1,3})(\$?)([1-9]\d{0,6})(?![A-Z0-9_.$])|(?:TRUE|FALSE)\b|(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[\s:,+\-*/^&%=<>()]/giy
+  const token = /"(?:""|[^"])*"|[A-Z_][A-Z0-9_.]*(?=\s*\()|(\$?)([A-Z]{1,3})(\$?)([1-9]\d{0,6})(?![A-Z0-9_.$])|(\$?)([1-9]\d{0,6})(\s*:\s*)(\$?)([1-9]\d{0,6})(?![A-Z0-9_.$])|(?:TRUE|FALSE)\b|(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[\s:,+\-*/^&%=<>()]/giy
   const out: string[] = []
   for (let pos = 0; pos < master.text.length;) {
     const match = token.exec(master.text)
     if (!match || match.index !== pos) return undefined
     pos = token.lastIndex
+    // Excel whole-row references move with a shared formula unless
+    // anchored. Match both endpoints before the numeric literal branch.
+    if (match[6]) {
+      const first = Number(match[6]) + (match[5] ? 0 : row - master.row)
+      const last = Number(match[9]) + (match[8] ? 0 : row - master.row)
+      if (first < 1 || first > 1048576 || last < 1 || last > 1048576) return undefined
+      out.push(match[5]! + first + match[7]! + match[8]! + last)
+      continue
+    }
     if (!match[2]) { out.push(match[0]); continue }
     const c = columnNumber(match[2]) + (match[1] ? 0 : column - master.column)
     const r = Number(match[4]) + (match[3] ? 0 : row - master.row)

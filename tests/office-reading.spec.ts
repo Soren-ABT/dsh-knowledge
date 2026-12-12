@@ -40,6 +40,14 @@ describe('document reading order', () => {
     expect(worksheetText(external, [], 1000)).toBe('=Table1[Amount]\n[Unresolved shared formula at A2]')
   })
 
+  it('shifts relative whole rows and preserves absolute rows and quoted ranges', () => {
+    const sheet = (expression: string) => '<worksheet><row r="2"><c r="B2"><f t="shared" si="0" ref="B2:B3">'
+      + expression + '</f></c></row><row r="3"><c r="B3"><f t="shared" si="0"/></c></row></worksheet>'
+    const xml = sheet('SUM(1:1,$1:2,3:$4,$1:$5, 5 : 8)+COUNTIF(A1:A2,"1:1")')
+    expect(worksheetText(xml, [], 1000)).toContain('=SUM(2:2,$1:3,4:$4,$1:$5, 6 : 9)+COUNTIF(A2:A3,"1:1")')
+    expect(worksheetText(sheet('SUM(1:1048576)'), [], 1000)).toContain('[Unresolved shared formula at B3]')
+  })
+
   it('preserves unevaluated formulas and excludes inline phonetic annotations', () => {
     const xml = '<worksheet><row r="1"><c><f>SUM(A2:A4)</f></c><c><f>A1+1</f><v>8</v></c><c t="inlineStr"><is><t>東京</t><rPh><t>とうきょう</t></rPh></is></c></row></worksheet>'
     expect(worksheetText(xml, [], 100)).toBe('=SUM(A2:A4)\t8\t東京')
