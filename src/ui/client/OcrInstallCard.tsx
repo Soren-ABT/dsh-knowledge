@@ -68,6 +68,9 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   const [readError, setReadError] = useState<string | null>(null)
   const error = operationError ?? readError
   const active = status !== null && ACTIVE.has(status.state)
+  // Older servers supplied a revision for ready managed releases but no
+  // removable flag. Partial cleanup always requires explicit confirmation.
+  const removable = !active && status?.revision && (status.removable ?? (status.state === 'ready' && status.managed))
 
   // Polling can clear a transient read error. It must never erase a failed
   // install, cancellation or removal before the operator can read it.
@@ -132,7 +135,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   }
 
   const remove = async (): Promise<void> => {
-    if (!status?.revision || !status.removable) return
+    if (!removable || !status?.revision) return
     if (!confirmRemove) {
       review(status)
       return
@@ -242,7 +245,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
             {busy ? `${t('ocrInstall')}…` : t('ocrInstall')}
           </button>
         )}
-        {!active && status?.removable && status.revision && (
+        {removable && (
           <button className="kb-btn" style={style.button} disabled={busy} onClick={() => void remove()}>
             <IconTrash size={13} /> {confirmRemove ? t('ocrConfirmRemove') : t(status.managed ? 'ocrRemovePipeline' : 'ocrRemovePartial')}
           </button>

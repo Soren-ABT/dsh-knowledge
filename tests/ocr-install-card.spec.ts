@@ -149,6 +149,13 @@ describe('managed OCR settings card', () => {
     expect(api.cancelOcrInstall).toHaveBeenCalledTimes(1)
   })
 
+  it('honors an explicit refusal to remove even when a ready revision is present', async () => {
+    const panel = renderer(apiFixture(status({ state: 'ready', managed: true, revision: 'first', removable: false })))
+    panel.render()
+    await settle()
+    expect(button(panel.render(), t('ocrRemovePipeline'))).toBeUndefined()
+  })
+
   it('requires a second click before removing the managed install', async () => {
     const api = apiFixture(status({ state: 'ready', progress: 100, managed: true, revision: 'first' }))
     const panel = renderer(api)
