@@ -307,6 +307,7 @@ export class KnowledgeSearch {
       threshold: 0,
       mmr: request.mmr ?? config.mmrDiversity > 0,
       mmrLambda: config.mmrDiversity,
+      rrfVectorWeight: config.rrfVectorWeight,
       queryVector,
     })
     throwIfAborted(signal)

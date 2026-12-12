@@ -68,6 +68,15 @@ describe('rank', () => {
     expect(hits[0].id).toBe('a')
   })
 
+  it('weights the vector order and its maximum score in memory', () => {
+    const hits = rank('fox', [
+      { id: 'lexical', text: 'fox fox fox', embedding: [0, 1] },
+      { id: 'vector', text: 'the fox runs away quickly', embedding: [1, 0] },
+    ], { mode: 'hybrid', topK: 2, threshold: 0, mmr: false, mmrLambda: 0, queryVector: [1, 0], rrfVectorWeight: 5 })
+    expect(hits.map(hit => hit.id)).toEqual(['vector', 'lexical'])
+    expect(hits[0]!.score).toBeCloseTo((5 / 61 + 1 / 62) / (6 / 61))
+  })
+
   it('hybrid fuses both signals', () => {
     const hits = rank('fox', candidates, {
       mode: 'hybrid', topK: 3, threshold: 0, mmr: false, mmrLambda: 0, queryVector: normalize([1, 0, 0]),

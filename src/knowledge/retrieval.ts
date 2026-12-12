@@ -193,6 +193,7 @@ export interface RankOptions {
   threshold: number
   mmr: boolean
   mmrLambda: number
+  rrfVectorWeight?: number
   queryVector?: number[]
 }
 
@@ -242,8 +243,9 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   } else {
     const vectorOrder = [...vector.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
     const lexicalOrder = [...lexical.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
-    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder])
-    const maxFused = 2 / (RRF_K + 1)
+    const vectorWeight = options.rrfVectorWeight ?? 1
+    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [vectorWeight, 1])
+    const maxFused = (vectorWeight + 1) / (RRF_K + 1)
     ranked = candidates.filter(candidate => fused.has(candidate.id)).map(candidate => ({
       id: candidate.id,
       score: (fused.get(candidate.id) ?? 0) / maxFused,
