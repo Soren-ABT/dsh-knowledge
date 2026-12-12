@@ -764,7 +764,8 @@ Use `null` to clear the limit. The value must be zero or a positive finite numbe
 
 The following rules apply.
 
-- A quota applies when a user without `settings` adds files through `POST /knowledge/bases/<id>/files-batch` to a base that user owns, and when a non-settings sync operator starts a server-side path import (the directory is pre-scanned before a job is registered);
+- Uploads through `POST /knowledge/bases/<id>/files-batch` count against the owner's limit when the owner lacks `settings`. The single-file handler at `POST /knowledge/bases/<id>/documents` uses the same ownership and role check, but the HTTP route itself requires `settings`. Readers should use the batch route even for a single file.
+- Server-side path imports charge the importing account for actual storage, including accounts with `settings`. A sync operator without `settings` also has to pass a source estimate before the job starts. An administrator skips that estimate and can still reach the limit during the import.
 - the incoming estimate is decoded upload bytes plus extracted text, a per-chunk vector/row term `chunks * (1024 * 4 + 256)` with the chunk count estimated from characters (`ceil(bytes / (3.5 * chunkSize))`), and the 512-byte document row per file; a path pre-scan charges only new/changed files, adds 512 bytes per new directory, and sums a per-file chunk ceiling;
 - the used value is the same storage estimate shown in the usage dashboard;
 - Uploads reserve the raw file and 512-byte row before parsing. A failed upload keeps its source for reindexing and counts against the same limit. Extracted text is charged when it is saved. Publication charges the additional chunk storage. A quota rejection removes the candidate and returns the bytes released.
@@ -773,7 +774,7 @@ The following rules apply.
 - a same-name replacement reserves only the additional charge against the old row's marker. A rejected upload leaves the old file, chunks and charge intact. Successful replacement issues a new document ID. Conflict detection without content consumes no quota.
 - the batch pre-check runs before anything is added; a queued upload's actual-bytes rejection happens in the background and removes the placeholder and notifies the uploader.
 
-The current check does not cover URL imports, administrator uploads, or SharePoint sync. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
+URL imports, administrator file uploads and SharePoint sync are exempt from the ceiling. Their stored bytes still contribute to usage. Recovery preserves the original quota decision. Path imports into an unowned base are covered because their documents are attributed to the importer. The panel shows the limit and the current estimate but has no input to set the limit; use the API.
 
 ### 4.10 Private and shared bases
 
@@ -1367,7 +1368,9 @@ Use the HTTP envelope to tell an application error from a transport error. Every
 | 404 `not_found` on a document | Deleted, private, or ACL-hidden | Base and account; `GET /knowledge/bases` | Confirm ownership and ACL; a hidden document is intentionally indistinguishable from missing |
 | `document_generation_target_missing` in an import error | Base or document row disappeared during ingest | Base still exists? Was it deleted? | Retry the import; do not delete during import |
 | `ocr_incomplete` | OCR could not verify every scan or returned an invalid result | Worker status and source page count | Verify the OCR installation or use MinerU, then rebuild |
-| `ocr_busy` | Local OCR queue is full | Active document count | Wait and retry; reduce `importConcurrency` |
+| `ocr_busy` during import | Local processing queue is full or the OCR installation is changing | Active documents and installation status | Wait for installation or processing to finish and retry the document. Reduce `importConcurrency` if the import queue repeatedly fills. |
+| 429 `ocr_busy` opening a citation | The separate page recognition queue is full | Open citation requests | Let those requests finish and retry the page. |
+| 409 `ocr_busy` when changing the OCR installation | A request or another installation change is active | OCR worker and installer status | Wait for the active operation to finish before retrying installation or removal. |
 | `busy` | Processor queue or MinerU deployment has an operation in flight | `/knowledge/processors/managed/status`, active imports | Wait for the operation, then retry |
 | `model_not_downloaded` or local model load error | Model files absent or runtime failed | Local Models status and message | Download the model; if files are present, restart or check the runtime |
 | `embedding dimension mismatch` | Base vectors were built with a different model | Base stats and embedding model | Rebuild the base with the current model |
