@@ -5,7 +5,7 @@ import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { FakeTable } from './helpers/memory-kv-table.js'
 import { Context } from '@deepseek-ai/cordis'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -1188,6 +1188,32 @@ describe('local-path import source tracking', () => {
       service = await mount(dir, domain)
       expect(storeOf(service).listDocuments(baseId)).toEqual([])
       expect((await service.beginStorageQuota('alice'))!.usedBytes).toBe(0)
+    } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('uses the target format through reparse and preserves the chosen link title', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const base = await service.createBase({ name: 'alias' })
+      const target = join(dir, 'page.html'), alias = join(dir, 'notes.txt')
+      await writeFile(target, '<h1>Heading</h1><p>Original content</p>')
+      await symlink(target, alias)
+      await service.importFileFromPath(base.id, alias)
+      const id = service.listDocuments(base.id)[0]!.id
+      const original = storeOf(service).getDocument(id)!
+      expect(original).toMatchObject({ title: 'notes.txt', fileName: 'page.html', sourcePath: await realpath(target) })
+      expect(original.rawText).toContain('Heading')
+      expect(original.rawText).not.toContain('<h1>')
+      await service.reindexDocument(id, { mode: 'reparse' })
+      expect(storeOf(service).getDocument(id)).toMatchObject({
+        title: original.title, fileName: original.fileName, rawText: original.rawText, sourceHash: original.sourceHash,
+      })
+      const binary = join(dir, 'archive.zip'), disguised = join(dir, 'archive.txt')
+      await writeFile(binary, 'unsupported')
+      await symlink(binary, disguised)
+      await expect(service.importFileFromPath(base.id, disguised)).rejects.toThrow('Unsupported knowledge file type')
+      expect(service.listDocuments(base.id)).toHaveLength(1)
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 

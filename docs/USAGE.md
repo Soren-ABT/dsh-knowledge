@@ -387,7 +387,10 @@ Directory and Path are different operations:
 
 Server path imports require `sync`. Administrators with `settings` may
 select or repoint to any path the host can read, including outside a configured
-mount. The same rule applies when their job resumes after sign-in. This does
+mount. For an administrator importing a single file through a symbolic link,
+both the link and the target must have supported extensions. The link name
+becomes the title. Import, download and reparse use the target file name.
+The same path permissions apply when the job resumes after sign-in. This does
 not grant readers access to files outside the mount. Other operators can import only from
 a restricted SMB base with an administrator-configured, canonical
 `smb.localRoot`. The service checks the target with the operator's ticket

@@ -12,6 +12,7 @@
 - Keep trusted-local access on loopback. Check the proxy Host and `DSH_KNOWLEDGE_TRUSTED_HOSTS` if applicable. Include `x-dsh-knowledge-management: 1` on management writes. The [IT runbook](docs/it-runbook.md) covers staging, sign-in, API use, auditing and recovery.
 
 - Account limits above 9,007,199,254,740,991 bytes now return HTTP 400. Previously stored oversized limits remain editable and are displayed at the maximum.
+- Use the resolved target format for administrator file imports through symbolic links. Both names must have supported extensions.
 - Folder scans and storage estimates include supported host filenames such as `.xlsx`. Browser folder selection continues to skip hidden paths.
 
 - Continue a suspended AD directory import when its owner signs back in, even if automatic recovery on startup is disabled.

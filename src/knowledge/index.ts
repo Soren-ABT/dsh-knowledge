@@ -5358,8 +5358,8 @@ export class KnowledgeService extends Service {
     const sourcePath = await this.canonicalSourcePath(filePath)
     this.checkSourceMount(baseId, sourcePath)
     if (this.sourceActor.getStore() && !this.sameSourcePath(filePath, sourcePath)) throw new AuthError(403, 'forbidden', 'Source changed')
-    if (!supportsDocument(name)) {
-      throw new Error(`Unsupported knowledge file type: ${name}`)
+    for (const file of new Set([name, basename(sourcePath)])) {
+      if (!supportsDocument(file)) throw new Error(`Unsupported knowledge file type: ${file}`)
     }
     await this.pathAdmissions.get(this.fileAdmissionKey(baseId, sourcePath))
     const existing = store.findDocumentBySourcePath(baseId, sourcePath)
@@ -7180,7 +7180,7 @@ export class KnowledgeService extends Service {
   private async ingestPathFile(
     baseId: string,
     sourcePath: string,
-    fileName: string,
+    title: string,
     parentDirectoryId?: string,
     prefetched?: Awaited<ReturnType<typeof readPathSnapshot>>,
     importedBy?: string,
@@ -7221,7 +7221,7 @@ export class KnowledgeService extends Service {
         }
         return { document: current, action }
       }
-      const document = await this.ingestCapturedFile(store, source, baseId, sourcePath, fileName, parentDirectoryId, importedBy, quota)
+      const document = await this.ingestCapturedFile(store, source, baseId, sourcePath, title, parentDirectoryId, importedBy, quota)
       return { document, action: 'created' }
     }
     const task = (previous ?? Promise.resolve()).then(admit)
@@ -7233,9 +7233,12 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async ingestCapturedFile(store: Store, source: PathSnapshot, baseId: string, sourcePath: string, fileName: string,
+  private async ingestCapturedFile(store: Store, source: PathSnapshot, baseId: string, sourcePath: string, title: string,
     parentDirectoryId?: string, importedBy?: string, quota?: ImportQuota): Promise<KnowledgeDocument> {
     const { sourceHash, fileSize, fileMtime } = source
+    // Keep the chosen title. The original, parser and future reparses all use
+    // the actual source name, including when an administrator chose an alias.
+    const fileName = basename(sourcePath)
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const controller = new AbortController()
@@ -7253,7 +7256,7 @@ export class KnowledgeService extends Service {
         if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
         this.assertFileOwner(baseId, sourcePath, documentId)
         const initial = storedDocumentBytes(rawFilePath ? fileSize : undefined, 0, 0)
-        const placeholder: KnowledgeDocument = { id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
+        const placeholder: KnowledgeDocument = { id: documentId, baseId, title, fileName, sourceType: 'file',
           ...(mimeType !== undefined ? { mimeType } : {}),
           sourcePath, rawFilePath, sourceHash, fileSize, fileMtime, parentDirectoryId,
           ...(importedBy !== undefined ? { importedBy } : {}),
@@ -7270,12 +7273,12 @@ export class KnowledgeService extends Service {
           throw error
         }
       }, grant?.current)
-      this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
+      this.indexing.set(documentId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal, grant })
       source.release()
       return await this.ingestDocument({
         baseId, authorize: grant?.authorize, validate: grant?.validate, current: grant?.current,
-        title: fileName,
+        title,
         sourceType: 'file',
         fileName,
         ...(mimeType !== undefined ? { mimeType } : {}),
