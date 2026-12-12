@@ -9051,15 +9051,19 @@ export class KnowledgeService extends Service {
       execution = { ...execution, lexicalOnly: true, rerank: 'skip' }
     }
     const epoch = this.processingGate.signal
-    if (!epoch.aborted) {
-      // A pause may arrive during an ACL probe, before vector or rerank work.
-      // Abort that inference attempt before it can reload a disposed worker.
-      const signal = execution.signal === undefined ? epoch : AbortSignal.any([epoch, execution.signal])
-      execution = { ...execution, signal }
-    }
+    const readOnly = (execution.lexicalOnly || request.mode === 'lexical') && execution.rerank === 'skip'
+    const lifetime = execution.signal ? AbortSignal.any([this.shutdown.signal, execution.signal]) : this.shutdown.signal
+    const signal = readOnly ? lifetime : AbortSignal.any([epoch, lifetime])
     try {
-      const result = await this.searchAuthorizedInner(user, request, execution)
-      execution.signal?.throwIfAborted()
+      const result = await this.searchAuthorizedInner(user, request, { ...execution, signal })
+      signal.throwIfAborted()
+      return result
+    } catch (error) {
+      // If pause interrupts inference or its access checks, repeat once with
+      // the caller's original deadline and no inference workers.
+      if (readOnly || !epoch.aborted || lifetime.aborted || !(epoch.reason instanceof ProcessingPausedError)) throw error
+      const result = await this.searchAuthorizedInner(user, request, { ...execution, signal: lifetime, lexicalOnly: true, rerank: 'skip' })
+      lifetime.throwIfAborted()
       return result
     } finally {
       this.store?.recordUsage(user?.id ?? 'service', 'search', Math.ceil(request.query.length / 4), Date.now() - startedAt)

@@ -384,6 +384,26 @@ describe('processing pause (service)', () => {
     } finally { post.mockRestore() }
   })
 
+  it.each(['lexical', 'hybrid'] as const)('keeps a %s read available when paused mid-query', async mode => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'concurrent read' })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'seed', content: 'identifiable lexical passage' })
+    const { searchEngine } = service as unknown as { searchEngine: import('../src/knowledge/search.js').KnowledgeSearch }
+    const original = searchEngine.search.bind(searchEngine)
+    const started = latch(), release = latch()
+    const search = vi.spyOn(searchEngine, 'search').mockImplementationOnce(async (...args) => {
+      started.resolve()
+      await release.promise
+      return original(...args)
+    })
+    const result = service.search({ baseId: base.id, query: 'identifiable', mode }, { rerank: 'skip' })
+    await started.promise
+    await service.pauseAllProcessing()
+    release.resolve()
+    expect((await result).hits[0]?.docId).toBe(doc.id)
+    expect(search).toHaveBeenCalledTimes(mode === 'lexical' ? 1 : 2)
+  })
+
   it('blocks imports, uploads, directory jobs and reindexes while paused', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'paused' })
