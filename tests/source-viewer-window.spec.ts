@@ -7,6 +7,7 @@
 import { readFile } from 'node:fs/promises'
 import { describe, expect, it } from 'vitest'
 import {
+  STRIP_EXTENT, stripOrigin,
   PAGE_GAP,
   PAGE_WINDOW_RADIUS,
   clampPage, citationTop, restorePageMarker, visiblePages,
@@ -62,6 +63,19 @@ describe('original page strip geometry', () => {
     expect(citationTop(actual, 2, 200, [{ y: 0.75, h: 0.1 }])).toBe(628 + 220)
     expect(citationTop(actual, 2, 100, [{ y: 0.25, h: 0.6 }])).toBe(628 + 88)
     expect(citationTop(actual, 2, 100, [])).toBe(628)
+  })
+
+  it('moves the physical scroll window without changing logical page distances', () => {
+    const total = STRIP_EXTENT * 12
+    let previous = 0
+    for (const top of [0, 7_500_000, 7_500_001, total - 500, total / 2, 100, 0]) {
+      const origin = stripOrigin(total, top, previous)
+      expect(top - origin).toBeGreaterThanOrEqual(0)
+      expect(top - origin).toBeLessThan(STRIP_EXTENT)
+      if (top === 7_500_001) expect(origin).toBe(previous)
+      previous = origin
+    }
+    expect(stripOrigin(1200, 400, 2000)).toBe(0)
   })
 
   it('keeps a sane height for missing or invalid image dimensions', () => {

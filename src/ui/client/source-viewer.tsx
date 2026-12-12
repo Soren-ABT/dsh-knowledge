@@ -69,7 +69,7 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 
 import { renderMarkdown } from './source-markdown.js'
 import { quoteBefore } from './citation-quote.js'
-import { citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
+import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
 
 import type { CitationTextWindow, TextRange } from '../../knowledge/citation-text.js'
 
@@ -396,7 +396,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const chunkId = params.chunkId ?? target?.chunkId
   const [view, setView] = useState<CitationViewResponse | undefined>()
   const [displayPage, setDisplayPageState] = useState(0)
-  const [mounted, setMounted] = useState({ start: 0, end: 0 })
+  const [mounted, setMounted] = useState({ start: 0, end: 0, origin: 0 })
+  const origin = useRef(0)
   const [reload, setReload] = useState(0)
   const retry = useCallback(() => setReload(current => current + 1), [])
   const [showText, setShowText] = useState(false)
@@ -427,7 +428,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         setView(next)
         displayPageRef.current = next.page
         setDisplayPageState(next.page)
-        setMounted(pageWindow(next.page, next.pageCount))
+        origin.current = 0
+        setMounted({ ...pageWindow(next.page, next.pageCount), origin: 0 })
         pendingScrollPage.current = next.page
       })
       .catch((failure: unknown) => { if (!request.signal.aborted) setError(failure instanceof Error ? failure.message : String(failure)) })
@@ -445,22 +447,36 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   // its spacers. Retain the last position observed with the old geometry.
   const position = useRef({ top: 0, height: 0, width: 0 })
   const anchoredToCitation = useRef(true)
+  const moveStrip = useCallback((container: HTMLDivElement, logical: number): void => {
+    origin.current = stripOrigin(layoutRef.current.total, logical, origin.current)
+    container.scrollTop = logical - origin.current
+  }, [])
   const onScroll = useCallback((): void => {
     const container = scroller.current
     if (container === null) return
     const width = container.clientWidth - 24
     if (position.current.width && width !== position.current.width) return
-    const top = container.scrollTop - 12 // strip padding
-    const height = container.clientHeight
-    position.current = { top: top + 12, height, width }
     const current = layoutRef.current
+    const height = container.clientHeight
+    if (current.total > STRIP_EXTENT) {
+      // Home, End and dragging the scrollbar to an edge address the entire
+      // document. Ordinary scrolling re-centers before a local edge.
+      const y = container.scrollTop
+      const logical = y <= 0 ? 0 : y + height >= container.scrollHeight - 1
+        ? current.total + 36 - height : y + origin.current
+      moveStrip(container, logical)
+    }
+    const offset = origin.current
+    const top = offset + container.scrollTop - 12 // strip padding
+    position.current = { top: top + 12, height, width }
     const range = visiblePages(current, top, height)
-    setMounted(old => old.start === range.start && old.end === range.end ? old : range)
+    setMounted(old => old.start === range.start && old.end === range.end && old.origin === offset
+      ? old : { ...range, origin: offset })
     const next = anchoredToCitation.current && view ? view.page : pageAtOffset(current.offsets, top + height * 0.35)
     if (next === displayPageRef.current) return
     displayPageRef.current = next
     setDisplayPageState(next)
-  }, [view])
+  }, [view, moveStrip])
 
   useLayoutEffect(() => {
     const container = scroller.current
@@ -484,9 +500,9 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const container = scroller.current
     if (container === null || view === undefined) return
     anchoredToCitation.current = true
-    container.scrollTop = citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0)
+    moveStrip(container, citationTop(layoutRef.current, view.page, container.clientHeight, view.boxes) + (view.boxes.length ? 12 : 0))
     onScroll()
-  }, [view, onScroll])
+  }, [view, onScroll, moveStrip])
 
   useLayoutEffect(() => {
     const container = scroller.current
@@ -501,11 +517,11 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     } else if (previous !== layout) {
       if (saved.top > 0) {
         const marker = saved.top + saved.height * 0.35 - 12
-        container.scrollTop = restorePageMarker(previous, layout, marker) - container.clientHeight * 0.35 + 12
+        moveStrip(container, restorePageMarker(previous, layout, marker) - container.clientHeight * 0.35 + 12)
       }
       onScroll()
     }
-  }, [layout, view, pageWidth, toCitation, onScroll, showText])
+  }, [layout, view, pageWidth, toCitation, onScroll, showText, moveStrip])
 
   const onRatio = useCallback((page: number, ratio: number): void => {
     if (!Number.isFinite(ratio) || ratio <= 0) return
@@ -535,9 +551,11 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       </section>
     )
   }
-  const topSpacer = layout.offsets[mounted.start] ?? 0
+  const mountedStart = layout.offsets[mounted.start] ?? 0
   const mountedEnd = (layout.offsets[mounted.end] ?? 0) + (layout.heights[mounted.end] ?? 0)
-  const bottomSpacer = Math.max(0, layout.total - mountedEnd)
+  const spare = Math.max(0, Math.min(STRIP_EXTENT, layout.total) - (mountedEnd - mountedStart))
+  const topSpacer = Math.min(spare, Math.max(0, mountedStart - mounted.origin))
+  const bottomSpacer = spare - topSpacer
   return (
     <section style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0 }}>
       <div className="kb-original-bar">
@@ -554,7 +572,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         // Programmatic jumps record the actual scrollTop synchronously.
         // Only a subsequent move by the reader releases the citation anchor.
         const panel = event.currentTarget
-        if (panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop - position.current.top) > 0.5) {
+        if (panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop + origin.current - position.current.top) > 0.5) {
           anchoredToCitation.current = false
         }
         onScroll()

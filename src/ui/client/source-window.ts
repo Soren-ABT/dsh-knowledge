@@ -65,6 +65,18 @@ export function pageStripLayout(
   return { offsets, heights, total: top }
 }
 
+// Browsers clamp very tall elements. Keep a moving section of the full
+// strip in the DOM, with native pixel distances for the mounted pages.
+export const STRIP_EXTENT = 8_000_000
+
+export function stripOrigin(total: number, top: number, previous: number): number {
+  const last = Math.max(0, total - STRIP_EXTENT)
+  if (!last) return 0
+  const local = top - previous
+  if (previous <= last && local >= STRIP_EXTENT / 4 && local <= STRIP_EXTENT * .75) return previous
+  return Math.min(last, Math.max(0, Math.floor(top - STRIP_EXTENT / 2)))
+}
+
 /** Index of the page whose top is nearest above `marker` (binary search). */
 export function pageAtOffset(offsets: readonly number[], marker: number): number {
   if (offsets.length === 0) return 0

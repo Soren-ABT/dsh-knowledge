@@ -42,7 +42,7 @@ do not guarantee a literal phrase match.
 
 ## Reading citations
 
-Click the citation title to open the document at the cited passage. Scroll normally to read earlier and later pages. The page image and its highlight move together. A text document opens in one scrollable view as well. Long documents load in sections as you scroll. For a PDF over 100,001 pages, the viewer switches to extracted text. Use **Open original** to see the file itself.
+Click the citation title to open the document at the cited passage. Scroll normally to read earlier and later pages. The page image and its highlight move together. A text document opens in one scrollable view as well. Long documents load in sections as you scroll. In exceptionally long PDFs the scrollbar can recenter as more pages come into range. The page counter shows your position in the full file. For a PDF over 100,001 pages, the viewer switches to extracted text. Use **Open original** to see the file itself.
 
 On a scan, an outline can cover a whole detected block. A box indicates where the evidence came from. Its edges do not guarantee the exact shape of each printed word. The viewer uses the indexed revision and the available text or geometry to locate the evidence. For a quote from a later row in a split table, saved row offsets can identify the original occurrence even when the index repeated the header. An ambiguous quote, missing geometry, changed original, or unavailable source can leave the passage unmarked. Inspect the surrounding text or search again.
 
