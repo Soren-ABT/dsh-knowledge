@@ -1227,8 +1227,17 @@ describe('directory import resume', () => {
     service.setUserControls('importer', { storageLimitBytes: 1024 })
     const result = await service.importDirectoryTree(base.id, source, undefined, 'importer')
     expect(result.sync).toMatchObject({ status: 'partial', failed: 1, unprocessed: 3 })
-    const job = service.importJobs().find(job => job.baseId === base.id)!
+    const job = service.importJobs().find(job => job.jobId === result.jobId)!
     expect(job).toMatchObject({ partial: true, unprocessed: 3 })
+    const other = join(home, 'another-tree')
+    for (let i = 0; i < 4; i++) await writeSourceFile(other, i + '.md', 'different entry ' + i)
+    service.setUserControls('importer', { storageLimitBytes: 1536 })
+    const second = await service.importFromPath(base.id, other, 'importer')
+    expect(second.jobId).toBeTruthy()
+    expect(second.jobId).not.toBe(result.jobId)
+    expect(await pendingRecords()).toContain(job.jobId + '.json')
+    await service.cancelDirectoryImport(second.jobId!)
+    expect(await pendingRecords()).not.toContain(second.jobId + '.json')
     expect(await pendingRecords()).toContain(job.jobId + '.json')
     await service.cancelDirectoryImport(job.jobId)
     expect(await pendingRecords()).not.toContain(job.jobId + '.json')

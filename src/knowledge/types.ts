@@ -339,6 +339,8 @@ export interface DirectoryScanSnapshot {
 
 /** Additive result returned by the explicit directory-tree import endpoint. */
 export interface DirectoryImportResult {
+  /** Remaining work can be cancelled using this job ID. */
+  readonly jobId?: string
   /** Legacy file count retained for 0.3.x callers. */
   readonly imported: number
   /** Legacy directory count retained for 0.3.x callers. */
@@ -352,6 +354,7 @@ export interface DirectoryImportResult {
 
 /** Additive directory details returned by `importFromPath`. */
 export interface PathImportResult {
+  readonly jobId?: string
   readonly kind: 'directory' | 'file'
   readonly imported: number
   readonly errors: readonly { readonly file: string; readonly error: string }[]

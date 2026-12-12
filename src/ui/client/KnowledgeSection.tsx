@@ -938,7 +938,7 @@ function KnowledgeWorkspace(props: {
         const result = await api.importFromPath(selectedBaseId, trimmed)
         setDialog(null)
         if (result.sync !== undefined) {
-          notifySync(t('tabPath'), result.sync, result.errors.find(item => item.file === '.')?.error)
+          notifySync(result.jobId ? `${t('tabPath')} · ${result.jobId}` : t('tabPath'), result.sync, result.errors.find(item => item.file === '.')?.error)
         } else if (result.errors.length > 0) {
           notify('warning', t('pathImportPartial')
             .replace('{count}', String(result.imported))

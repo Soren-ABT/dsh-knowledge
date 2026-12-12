@@ -1037,6 +1037,7 @@ export class KnowledgeApi {
     imported: number
     directories: number
     errors: Array<{ file: string; error: string }>
+    jobId?: string
     sourceId: string
     mode: 'created' | 'synced'
     sync: DirectorySyncResult
@@ -1050,6 +1051,7 @@ export class KnowledgeApi {
     imported: number
     errors: Array<{ file: string; error: string }>
     directories?: number
+    jobId?: string
     sourceId?: string
     mode?: 'created' | 'synced'
     sync?: DirectorySyncResult
