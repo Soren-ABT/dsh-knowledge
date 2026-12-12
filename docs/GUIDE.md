@@ -945,13 +945,14 @@ the library. Authorized users make those changes in the signed-in panel.
 
 | Mode | Behaviour |
 |---|---|
-| `every` (default) | Runs on each user message, but a per-agent throttle limits injections to one per 5 minutes. A new topic inside the window injects a fresh block; a same-topic follow-up injects at most one new delta. |
-| `first` | Only the first retrieval-triggering message of the agent session; later turns rely on explicit `knowledge_search`. The flag is in memory and resets when the agent/service is disposed. |
-| `manual` | No automatic retrieval; the model must call `knowledge_search`. The optional usage prompt reflects a change of mode the next time it is assembled. |
+| `every` (default) | Checks each message. For five minutes after evidence is added, each follow-up on the same topic can add one new passage. A new topic uses the usual limits immediately. |
+| `first` | Keeps trying until evidence is added to the agent session. An empty search leaves the next message eligible. After the first success, use `knowledge_search` for more evidence. This state resets when the agent or service is disposed. |
+| `manual` | The model must call `knowledge_search`. The optional usage prompt reflects a change of mode the next time it is assembled. |
+
+See [Retrieval controls](retrieval-controls.md) for settings and examples.
 
 `autoRetrieve: false` disables the feature entirely. `autoRetrieveWeight`
-(0–5, default 3) is a per-base seat cap: 0 excludes that base from injections;
-the cap prevents one library from monopolising the block. A base can restrict
+(0–5, default 3) limits how many passages each base may contribute. Set it to 0 to exclude a base from automatic retrieval. A base can restrict
 the profile mode. A manual base cannot supply automatic evidence. A first-only
 base becomes ineligible after the first committed injection for that agent.
 `acknowledgeFirst` has a profile default and a per-base override. Only visible
