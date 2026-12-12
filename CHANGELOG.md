@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Keep Graph drive identity and access checks consistent across cursor failures, empty files, local upload conflicts and multiple events for the same item.
+- Apply managed-processor permissions to planning, expire idle viewer caches on read and require saved page geometry to agree with a highlighted quote.
+- Settle storage charges after publication even if journal acknowledgement must wait. Share the source memory limit across upload replacements and skip completed manual repairs during startup recovery.
+- Check relative TypeScript declaration dependencies in the package and document the full Wikipedia import and CUDA tuning trials.
+
 - Raise the native CUDA bulk default to 32, bound tokenizer parallelism and validate graph replay with real mixed-length batches. Keep the eight-input limit for warm OCR sharing.
 
 - Preserve previous documents and saved originals across interrupted reindexes, quota refusals and partial tree rescans. Verify mounted directories before removing missing files. Count completed markup-only files as unchanged on subsequent scans.

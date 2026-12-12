@@ -9,10 +9,10 @@ the [profile checks](GUIDE.md#34-smoke-test-checklist) and, for AD, the
 
 | Area | Evidence |
 |---|---|
-| Embedding and OCR | [Import results](performance.md) include repeated matched main-enabled and main-disabled pairs, a separate fused CUDA run, a full-export metadata test and mixed OCR with real worker counters. |
-| Fresh managed OCR installation | On Linux, a disposable profile with empty runtime and model caches downloaded the pinned worker and 1,706,030,528-byte model, verified their identities and passed the installer's readiness check in 1,585 seconds. The existing legacy installation was not used. |
+| Embedding and OCR | [Import results](performance.md) include repeated matched main-enabled and main-disabled pairs, a separate fused CUDA run, the complete 50,255-file export, a separate metadata test and mixed OCR with real worker counters. |
+| Fresh managed OCR installation | On Linux, a disposable profile with empty runtime and model caches downloaded the pinned worker and 1,706,030,528-byte model, verified their identities and passed the installer's readiness check in 1,585 seconds. Using the new installation offline, a real cold scan returned the exact sentence “Beacon 7301 recorded 32 centimeters at noon.” in 185.76 seconds. Removal succeeded. |
 | CPU allocation | During the `8c73af1` comparison the five OpenVINO CPU workers had disjoint affinity masks covering cores 4–7, 8–11, 12–15, 16–19 and 20–23. Cores 0–3 were outside those masks. |
-| GPU validation | The isolated native CUDA smoke test compared 67 vectors against eager attention. The minimum cosine was 0.99999455, including reordered, repeated, multilingual and long inputs. |
+| GPU validation | The batch-32 native CUDA check compared 131 vectors against eager attention. The minimum cosine was 0.99999653, including reordered, repeated, multilingual and long inputs. |
 | Pause | Pausing during an active scan released all inference children. The job cursor held. Lexical search worked, new indexing returned 409 and the same job finished on resume. A separate reindex paused and resumed. |
 | Viewer | Chromium opened an actual OCR match on page 12 of 24, with a box at 44.87% of the page height versus 44.89% expected. Scroll, resize, return to citation and the extracted-text view passed. A separate 90-page mixed-aspect test checked virtualization. |
 | Extracted text | Headless Chromium opened a repeated sentence at offset 5,904,943 of 6,405,496 characters using the real viewer and window logic with intercepted requests. Fourteen windows loaded across both directions. Returning to the citation restored the same vertical position. HTTP tests cover permissions and stale revisions. |

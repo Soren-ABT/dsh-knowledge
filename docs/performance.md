@@ -1,6 +1,51 @@
 # Local import performance
 
-## Wikipedia import
+## Full Wikipedia import
+
+The unmodified export contained 50,255 files and 1,170,749,378 bytes.
+Revision `29c5b31` published 2,938,319 chunks, with zero skips or failures.
+A separate inventory check found no missing, duplicate, extra or stale
+sources. Every chunk had a vector with the expected encoder and dimensions.
+The source manifest SHA-256 was
+`d77eeb4aa73e642ff35d437cd112932195bc6ffaa6da5e4eef93345c16d4b2fc`.
+
+The interval from base creation to the stored completion notice was
+11,907.53 seconds, or **253.23 documents/min and 14,805.68 chunks/min**.
+This includes setup. The benchmark client lost its final response. All
+eight workers contributed during sampling, but the final device split
+cannot be recovered. A later cold reopen at `1ae9923` took 43.32 seconds.
+Two lexical searches returned three hits each. These checks verify coverage
+and restart behavior. Retrieval comparisons use the labeled sample below.
+
+## CUDA batch and import concurrency
+
+Fourteen additional trials used the same 704 documents as the paired runs.
+Each stored 50,304 chunks and retrieved 40 of 40 labeled answers in the top
+three with 0.975 mean reciprocal rank. The table gives individual runs.
+File counts above eight were experimental builds only.
+
+| CUDA batch | Concurrent files | Last layer | Documents/min |
+|---:|---:|---|---|
+| 16 | 8 | Ordinary | 278.88, 273.84 |
+| 16 | 16 | Ordinary | 280.62 |
+| 16 | 24 | Ordinary | 281.67, 294.35 |
+| 16 | 32 | Ordinary | 267.24 |
+| 32 | 24 | Ordinary | 311.26, 303.66 |
+| 32 | 8 | Ordinary | 319.12, 296.83 |
+| 32 | 8 | Selected rows only | 313.66, 291.25 |
+| 32 | 24 | Selected rows only | 315.49, 310.78 |
+
+The 32-input trials used three tokenizer threads, explicit integer tensor
+types and 512-token graph buckets. Computing only the last token's final
+projection and MLP improved isolated inference from 532 to 546 passages/s
+but did not consistently improve eight-file import. The last two trials
+overlapped verification work on the four cores outside the CPU worker
+allocation. Differences of a few percent are inconclusive. The selected
+profile uses eight concurrent files, one native CUDA worker and batch 32.
+Larger file queues increased memory exposure without a repeatable enough
+benefit to raise the cap.
+
+## Earlier matched Wikipedia comparisons
 
 A fourth matched run at `b89fe54` checked the devices reported by the running
 workers, CPU affinity, encoder identity and CUDA graph replay. All five
@@ -149,7 +194,8 @@ and file metadata. They exclude parsing and embedding.
 - Use [local worker configuration](local-embeddings.md) with auto lanes, a
   four-core reserve and five four-thread CPU workers. For A, enable
   `localEmbeddingMainGpu` and provide the offline native CUDA interpreter
-  and model paths, batch 16 and one worker. For B, disable that option
+  and model paths, batch 32 and one worker. Use batch 16 for the earlier
+  comparisons. For B, disable that option
   and omit the CUDA environment variables. The current comparison requires
   the fused CUDA path in A. Leave `DSH_KNOWLEDGE_CUDA_FUSED` unset or set it
   to `1`. The historical unfused timings above used a different driver and
@@ -274,8 +320,8 @@ the ordered IDs, names, paths and character counts.
 | Metadata only | 2.41 s | 0.22 s | 265 MiB |
 
 The lightweight scan reduced peak resident memory by about 91%. This test
-covers metadata access on the full export. Embedding throughput and vector
-quality were measured on the 704-document sample above.
+measures metadata access only. The full import and sample comparisons
+above were separate runs.
 
 ## Scanned PDFs and mixed work
 
