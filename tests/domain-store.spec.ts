@@ -1881,6 +1881,26 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('explains the exact-copy requirement when binding a differently named file', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const base = await service.createBase({ name: 'binding' })
+      const doc = await service.addFileDocument({ baseId: base.id, fileName: 'a.txt', contentBase64: Buffer.from('original').toString('base64') })
+      await service.waitForIdle()
+      const path = join(dir, 'b.txt')
+      await writeFile(path, 'edited')
+      await expect(service.setBaseSourcePath(base.id, doc.id, path)).rejects.toThrow('same bytes as the original upload')
+      expect(service.getDocumentHeader(doc.id).sourcePath).toBeUndefined()
+      await writeFile(path, 'original')
+      await service.setBaseSourcePath(base.id, doc.id, path)
+      expect(service.getDocumentHeader(doc.id)).toMatchObject({ fileName: 'b.txt', sourcePath: path })
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('binds an uploaded tree to disk and updates its unique existing files in place', async () => {
     const dir = await tempDir()
     const source = join(dir, 'published')

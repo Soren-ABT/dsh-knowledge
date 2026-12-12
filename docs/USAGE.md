@@ -388,6 +388,10 @@ before the quota scan. Use a trusted mount with stable paths. Symlink
 aliases and paths outside that mount are rejected. Existing directory
 rescans require access to the bound source.
 
+For an uploaded file choose **Bind disk file** and select an exact copy of the
+original upload on the server. The filename can differ. If the contents have
+changed, import the edited file separately.
+
 For an uploaded folder choose **Bind disk directory** and then rescan to import
 the files on disk. **Edit source path** on an existing tracked folder reconciles
 the new tree, including removal of tracked files missing from the new location.

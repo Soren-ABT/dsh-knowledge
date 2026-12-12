@@ -4673,7 +4673,7 @@ export class KnowledgeService extends Service {
             try {
               const tracked = trackedId && store.getDocument(trackedId)
               if (tracked && tracked.sourceType === 'file') {
-                const action = await this.syncDirectoryFile(tracked, file, job.quota, undefined, undefined, prefetched)
+                const action = await this.syncDirectoryFile(tracked, file, { quota: job.quota, prefetched })
                 if (action === 'updated') job.imported += 1
                 else job.skipped += 1
                 failedByIndex[index] = undefined
@@ -5341,7 +5341,7 @@ export class KnowledgeService extends Service {
     const existing = store.findDocumentBySourcePath(baseId, sourcePath)
     const quota = await this.beginStorageQuota(importedBy)
     if (existing) {
-      const action = await this.syncDirectoryFile(existing, sourcePath, quota)
+      const action = await this.syncDirectoryFile(existing, sourcePath, { quota })
       return { imported: action === 'updated', title: name }
     }
     const snapshot = await this.importSnapshot(baseId, sourcePath)
@@ -5630,7 +5630,7 @@ export class KnowledgeService extends Service {
         throw new ConflictError('Another document is already bound to that path')
       }
       // Publication changes the bytes, source ACL identity and chunks together.
-      await this.syncDirectoryFile(source, canonical)
+      await this.syncDirectoryFile(source, canonical, { manualBinding: true })
     }
     await this.touchBase(baseId)
     return { set: 1 }
@@ -6983,7 +6983,7 @@ export class KnowledgeService extends Service {
           document = entry.document
           action = entry.action
         } else {
-          action = await this.syncDirectoryFile(document, fullPath, quota, reserveFileSlot, args.missingVectors?.has(document.id))
+          action = await this.syncDirectoryFile(document, fullPath, { quota, beforeRebuild: reserveFileSlot, missingVectors: args.missingVectors?.has(document.id) })
           if (action === 'unchanged' && args.rebuildTree && !this.recoveredDuringScan(document)) {
             // Replay the stored evidence on byte-identical leaves without
             // repeating OCR or consuming the changed-file scan budget.
@@ -7183,7 +7183,7 @@ export class KnowledgeService extends Service {
         if (parentDirectoryId && existing.parentDirectoryId && existing.parentDirectoryId !== parentDirectoryId) {
           throw new ConflictError('This source file is already tracked in another folder of the base')
         }
-        const action = await this.syncDirectoryFile(existing, sourcePath, quota, undefined, undefined, source, true)
+        const action = await this.syncDirectoryFile(existing, sourcePath, { quota, prefetched: source, ownsAdmission: true })
         let current = store.getDocument(existing.id)
         if (!current) throw new NotFoundError('document no longer exists')
         if (parentDirectoryId && !current.parentDirectoryId) {
@@ -7309,12 +7309,17 @@ export class KnowledgeService extends Service {
   private async syncDirectoryFile(
     document: KnowledgeDocument,
     sourcePath: string,
-    quota?: ImportQuota,
-    beforeRebuild?: () => void,
-    missingVectors?: boolean,
-    prefetched?: PathSnapshot,
-    ownsAdmission = false,
+    options: {
+      quota?: ImportQuota
+      beforeRebuild?: () => void
+      missingVectors?: boolean
+      prefetched?: PathSnapshot
+      ownsAdmission?: boolean
+      manualBinding?: boolean
+    },
   ): Promise<'updated' | 'unchanged'> {
+    const { quota, beforeRebuild, prefetched, ownsAdmission, manualBinding } = options
+    let { missingVectors } = options
     const other = !ownsAdmission && this.pathAdmissions.get(this.fileAdmissionKey(document.baseId, sourcePath))
     if (other) {
       await other
@@ -7334,6 +7339,7 @@ export class KnowledgeService extends Service {
     const adopting = document.sourcePath === undefined
     const verifyAdoption = (digest: string) => {
       if (adopting && (!storedHash || !matchesPublication || digest !== storedHash)) {
+        if (manualBinding) throw new DirectorySourceError('source_path_conflict', 'Choose a file with exactly the same bytes as the original upload. To use edited content, import it separately.')
         throw new DirectorySourceError('source_path_conflict', 'A manual upload has the same name but its original bytes could not be matched. Rename the file on disk and sync again. Editing the upload title does not change its filename.')
       }
     }

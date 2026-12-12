@@ -430,8 +430,10 @@ Interrupted import resume (`import-resume.ts`):
 - A relative path, an existing path that is not a directory, or a malformed
   record is rejected. A missing or unreadable path is treated as transient:
   the record is kept and the error is logged for the next boot.
-- Flat resume verifies the source digest, skips files already owned by
-  `indexing`, and skips a file whose source hash belongs to a COMPLETE document.
+- Flat resume reports a busy tracked file as a failed item, marks the run
+  partial and keeps the saved job for the next boot. For untracked files it
+  can skip a matching digest on a complete document. SMB paths with their
+  own access rules keep distinct source identities.
   If the same-hash row is incomplete or carries an embedding/parse error, resume
   reindexes it from the saved bytes and verifies the published digest. Changes
   to the other file on disk do not replace those bytes. A repair failure is
@@ -522,7 +524,8 @@ their existing children.
 `POST /bases/:id/source-path` repoints one top-level file or directory source.
 AD requires both `settings` and `sync` for this operation.
 The target must exist, be of the same kind, have a supported extension for a
-file, and be free of source conflicts. A file changes its source identity only
+file, and be free of source conflicts. The first binding of a manual file upload
+requires a verified byte-for-byte match. The filename can differ. A file changes its source identity only
 when the replacement raw copy, text and index are ready to publish together.
 Moving a tracked directory runs a rescan. It reconciles descendants by relative
 path and keeps an interrupted move retryable. A nested folder bound to a
