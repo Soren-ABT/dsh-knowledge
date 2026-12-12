@@ -47,6 +47,33 @@ benefit to raise the cap.
 
 ## Matched comparison with the selected settings
 
+At `9d37f08` each run used the same 704 unmodified Wikipedia files
+(21,264,660 bytes), model weights and fresh web profile settings. The only
+device change was enabling Blackwell CUDA in A. Both runs used eight file
+slots, five four-core CPU workers, Intel graphics and the NPU. The CUDA
+batch size was 32. Import time includes reading files, parsing, chunking,
+inference, storage and polling from warm submission through publication.
+
+| Run | Seconds | Documents/min | Chunks/min | GPU.1 share |
+|---|---:|---:|---:|---:|
+| A, Blackwell enabled | 125.94 | 335.40 | 23,965.89 | 96.73% |
+| B, Blackwell disabled | 3,597.14 | 11.74 | 839.07 | 0% |
+
+Enabling Blackwell increased throughput **28.56×** on this sample. Each
+run stored 50,304 passages and reused 69 vectors. Of the 50,235 new
+embeddings in A, CUDA handled 48,590, Intel graphics 529, the NPU 715 and
+the CPU 401. All eight workers made progress in 27 common polling intervals.
+In B the Intel GPU handled 16,292, the NPU 22,190 and the CPU 11,753.
+
+Both runs ranked all 40 labeled answers first. Across 256 sampled vector
+queries, the leading file agreed in every case and top-ten overlap was
+99.61%. Mean paired cosine was 0.999983 and the minimum was 0.999649.
+The encoder tags distinguish the two device layouts. The build, common
+model digest, settings digest and input manifest matched. Compare A and B
+within this pair. Earlier pairs used a different profile.
+
+### Previous matched run
+
 Revision `b37d1c8` used the same unmodified 704 files (21,264,660 bytes)
 in fresh bases on the same host. Both arms used eight file slots, five
 four-core CPU workers, the Intel GPU and the Intel NPU. A also enabled
