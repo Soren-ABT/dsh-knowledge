@@ -1652,15 +1652,15 @@ export class KnowledgeService extends Service {
 
   /** A source error after sign-in is not a request for a new session.
    * Keep the saved job visible and cancellable, including after restart. */
-  private showRecoveryFailure(record: ResumeRecord, exhausted: boolean): void {
+  private showRecoveryFailure(record: ResumeRecord, exhausted: boolean, detail?: string): void {
     const { jobId, baseId, sourceId, startedAt, importedBy } = record
     const existing = this.jobs.get(jobId)
     if (existing?.explicitCancel || existing?.done === false) return
     this.waitingForSignIn.delete(jobId)
     const total = record.plan?.roots.length ?? 0
-    const error = exhausted
+    const error = detail ?? (exhausted
       ? `Recovery failed. Automatic retries exhausted. Check the source, cancel saved job ${jobId} and start a new job.`
-      : `Recovery failed. Check the source path and permissions before the next restart or cancel saved job ${jobId}.`
+      : `Recovery failed. Check the source path and permissions before the next restart or cancel saved job ${jobId}.`)
     this.jobs.set(jobId, {
       baseId, sourceId, startedAt, importedBy, recursiveTree: record.kind === 'tree',
       kind: record.kind === 'reindex' ? 'reindex' : 'directory',
@@ -1854,12 +1854,30 @@ export class KnowledgeService extends Service {
     return this.recovery.run(true, () => this.recoverDirectoryJob(record, recovered))
   }
 
+  private async claimResume(record: ResumeRecord): Promise<ResumeRecord | undefined> {
+    try {
+      return await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+    } catch (error) {
+      // Only a failed journal claim should renew the sign-in wait. A missing
+      // source has separate recovery instructions and a bounded retry count.
+      if (!this.shutdown.signal.aborted && !this.jobs.get(record.jobId)?.explicitCancel) {
+        const account = this.authMode === 'ad' && record.plan?.mode !== 'backfill' ? record.importedBy : undefined
+        const retry = account ? 'sign in again' : 'restart to retry'
+        this.showRecoveryFailure(record, false, `Recovery failed. Check job storage and ${retry}, or cancel saved job ${record.jobId}.`)
+        if (account && this.jobs.get(record.jobId)?.retainResumeRecord) {
+          this.rememberSignInWait(record.jobId, account, record.baseId, record)
+        }
+      }
+      throw error
+    }
+  }
+
   private async recoverDirectoryJob(record: ResumeRecord, recovered?: ReadonlyMap<string, string>): Promise<void> {
     if (this.jobs.get(record.jobId)?.explicitCancel) return
     const store = this.requireStore()
     if (record.kind === 'reindex' && record.plan) {
       if (this.jobs.get(record.jobId)?.done === false) return
-      const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+      const next = await this.claimResume(record)
       if (next && !this.jobs.get(record.jobId)?.explicitCancel) await this.launchReindex(record.baseId, record.plan, next, recovered)
       return
     }
@@ -1920,7 +1938,7 @@ export class KnowledgeService extends Service {
       await this.recordResumeFailure(record, error)
       return
     }
-    const next = await this.updateResume(record.jobId, () => this.resumeStore.incrementAttempt(record))
+    const next = await this.claimResume(record)
     if (this.jobs.get(record.jobId)?.explicitCancel) return
     if (next === undefined) {
       this.ctx.logger.warn(`knowledge: could not claim the interrupted import record ${record.jobId}; leaving it for the next boot`)

@@ -227,14 +227,8 @@ export class DirectoryImportResumeStore {
   /** Resolve a saved ID for the same base authorization used by live jobs. */
   async owned(jobId: string): Promise<ResumeRecord | undefined> {
     if (!JOB_ID.test(jobId)) return undefined
-    let record: ResumeRecord | undefined
-    try {
-      record = parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
-    } catch (error) {
-      if (isErrno(error, 'ENOENT')) return undefined
-      throw new Error('Unable to verify the saved processing job')
-    }
-    return record?.jobId === jobId && this.matchesIdentity(record) ? record : undefined
+    const record = await this.readOne(jobId)
+    return record && this.matchesIdentity(record) ? record : undefined
   }
 
   /** Write (or rewrite) the intent for one job. */
@@ -574,9 +568,12 @@ export class DirectoryImportResumeStore {
 
   private async readOne(jobId: string): Promise<ResumeRecord | undefined> {
     try {
-      return parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
-    } catch {
-      return undefined
+      const record = parseRecord(JSON.parse(await readFile(join(this.directory, `${jobId}.json`), 'utf8')))
+      if (record?.jobId !== jobId) throw new Error('Invalid saved job')
+      return record
+    } catch (error) {
+      if (isErrno(error, 'ENOENT')) return undefined
+      throw new Error('Unable to verify the saved processing job', { cause: error })
     }
   }
 

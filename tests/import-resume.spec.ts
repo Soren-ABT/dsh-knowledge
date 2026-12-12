@@ -371,6 +371,58 @@ describe('directory import resume', () => {
     expect(service.reindexJobStatus('saved-index')).toMatchObject({ cancelled: true, skipped: 0 })
   })
 
+  it.each(['read', 'write'])('keeps a reindex visible and cancellable when the journal %s fails after listing', async failure => {
+    const { service } = await mountService()
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'claim failure' })
+    const { id } = await service.addTextDocument({ baseId, title: 'test', content: 'source' })
+    const jobId = 'claim-failed'
+    await records().remember({ jobId, baseId, path: chunkStorePath, kind: 'reindex', plan: { roots: [id], mode: 'full' } })
+    const internal = service as unknown as { queueResumePass(): Promise<void>; resumeStore: DirectoryImportResumeStore }
+    const claim = internal.resumeStore.incrementAttempt.bind(internal.resumeStore)
+    vi.spyOn(internal.resumeStore, 'incrementAttempt').mockImplementationOnce(async record => {
+      if (failure === 'write') throw new Error('storage offline')
+      const path = join(recordsDirectory(), jobId + '.json')
+      await rename(path, path + '.saved')
+      await mkdir(path)
+      try { return await claim(record) }
+      finally {
+        await rm(path, { recursive: true })
+        await rename(path + '.saved', path)
+      }
+    })
+    await internal.queueResumePass()
+    expect(service.reindexJobStatus(jobId)).toMatchObject({
+      done: true, partial: true, unprocessed: 1, warnings: [expect.stringContaining('job storage')],
+    })
+    expect(await records().list()).toMatchObject([{ jobId, attempts: 0 }])
+    await service.cancelReindexJob(jobId)
+    expect(await records().list()).toEqual([])
+  })
+
+  it('retries a failed AD reindex claim on the original account’s next sign-in', async () => {
+    const users = { anna: { password: 'user-pw', groups: ['Operators'] } }
+    const adMockFile = await writeSourceFile(home, 'users.json', JSON.stringify({ users }))
+    const adGroupPolicyFile = await writeSourceFile(home, 'policy.json', JSON.stringify({ read: ['Operators'], settings: ['Operators'] }))
+    const { service } = await mountService({ authMode: 'ad', adBackend: 'mock', adMockFile, adGroupPolicyFile })
+    await waitForBootResumePass()
+    const { id: baseId } = await service.createBase({ name: 'claim retry' })
+    const { id } = await service.addTextDocument({ baseId, title: 'test', content: 'source' })
+    const jobId = 'claim-retry'
+    await records().remember({ jobId, baseId, path: chunkStorePath, kind: 'reindex', importedBy: 'anna',
+      requiresAD: true, plan: { roots: [id], mode: 'full' } })
+    const internal = service as unknown as { queueResumePass(): Promise<void>; resumeStore: DirectoryImportResumeStore }
+    await internal.queueResumePass()
+    const claim = vi.spyOn(internal.resumeStore, 'incrementAttempt').mockRejectedValueOnce(new Error('disk busy'))
+    await service.login('anna', 'user-pw')
+    await waitFor(() => !!service.reindexJobStatus(jobId)?.warnings?.some(line => line.includes('job storage')))
+    expect(service.processingStatus().waitingForSignIn.jobs).toBe(1)
+    await service.login('anna', 'user-pw')
+    await waitFor(() => service.reindexJobStatus(jobId)?.imported === 1)
+    expect(claim).toHaveBeenCalledTimes(2)
+    expect(service.processingStatus().waitingForSignIn.jobs).toBe(0)
+  })
+
   it('prevents a racing recovery claim from restoring a cancelled import', async () => {
     const { service } = await mountService()
     await waitForBootResumePass()

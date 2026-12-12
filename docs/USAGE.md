@@ -1294,6 +1294,11 @@ The model-facing `knowledge_list_bases` tool returns the same ids. The system pr
 
 If the pipeline panel says **Waiting for sign-in**, sign back in with the original AD account. The panel counts jobs and documents separately across all bases. A document can also be part of a waiting job. Administrators should check that the account still has access to the base, settings permission for a reindex and sync permission for live files. Check that the source is reachable. Pause is a separate control. **Resume all** cannot restore a missing sign-in or permission.
 
+If a saved job reports a job storage failure, check available space and
+read/write access to the profile’s `storages/knowledge-resume` directory.
+After restoring access, sign in again if prompted or restart to retry.
+Cancel the saved job if you no longer need it.
+
 Imports are resumable when the document carries an `incomplete` marker and a raw text or raw file source. On startup:
 
 1. `openStore` and the SQLite recovery pass look for documents left mid-import.
