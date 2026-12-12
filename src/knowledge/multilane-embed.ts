@@ -757,7 +757,8 @@ export class MultiLaneEmbedder {
     }
   }
 
-  /** Frees the CPU lanes for a search rerank; iGPU, NPU and the main lane keep working. */
+  /** Free CPU lanes for reranking. Other lanes can continue in a warm pool.
+   * Bulk-only startup waits for the reservation to clear. */
   setSearchActive(active: boolean): void {
     // Searches can overlap; only the last one finishing may resume bulk work.
     this.searchHolders = Math.max(0, this.searchHolders + (active ? 1 : -1))

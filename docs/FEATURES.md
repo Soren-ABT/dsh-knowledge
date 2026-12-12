@@ -2616,8 +2616,9 @@ this machine. DSH emits `agent/request` before each model request; when the
 resolved provider is `ollama`, `local`, `llama.cpp`, `vllm`, or `lmstudio`, the
 plugin immediately parks the CPU and `GPU.1` lanes, kills their in-flight
 batches, and requeues those texts, so the model gets the cores and the card
-without waiting for a batch to finish. The iGPU and NPU lanes keep working, and
-`agent/status` going idle resumes the parked lanes. Remote providers such as
+without waiting for a batch to finish. In an initialized pool, eligible iGPU
+and NPU lanes keep working. When `agent/status` goes idle the parked
+lanes can resume. Remote providers such as
 DeepSeek's API do not interrupt indexing. `POST /knowledge/embeddings/interactive` body `{"active": true}`
 or `{"active": false}` exposes the same switch for OCR or other callers.
 Invalidated batches are retried; no result is silently dropped.
@@ -2628,8 +2629,14 @@ worker may share the card after a fresh memory check. Batches are limited to
 eight during sharing. Other discrete worker configurations remain parked.
 The local reranker temporarily reserves the CPU lanes while it runs.
 `searchActive` reports that reservation. A query without local reranking
-leaves CPU lanes available. The iGPU, NPU and discrete GPU can continue
-embedding during local reranking. The manual
+leaves CPU lanes available. In an initialized pool the iGPU, NPU and
+discrete GPU can continue embedding during local reranking.
+
+A cold pool needs a shared startup and calibration step. During a local
+model turn or local rerank, bulk-only startup waits or is interrupted
+across all lanes, including iGPU-only configurations. It restarts when
+the reservations clear. A pending query embedding can still start the
+pool. The manual
 `POST /knowledge/embeddings/main-gpu` pause still works independently.
 
 The model directory must be an OpenVINO IR export (`openvino_model.xml` plus
