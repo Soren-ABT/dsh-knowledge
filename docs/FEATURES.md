@@ -1334,12 +1334,12 @@ view for OCR text. A non-PDF document reports `unsupported` and points at the
 Markdown view. Page text and PNGs are cached per document revision and page;
 text keeps 60 entries/32 MB and images 24 entries/64 MB, both expire after ten
 minutes, and deleting or reindexing a document evicts its entries. Raw PDF
-bytes are read for a render but not retained. An initial citation click scans outward from the
-requested page in both directions, nearest page first, under a total budget of
-200 pages including the requested page. Pages load eight at a time, results are
-checked before the next batch, and each batch yields to the event loop; at most
-two scans run concurrently. When the passage is not inside that window the note
-says which pages were searched. The rest of the PDF remains scrollable.
+bytes are read for a render but not retained. A citation with a saved page checks that page.
+For older chunks and quote-only links without a specified page, the viewer
+checks for a unique location across the document. A hint alone cannot settle
+a tie. Each check allows up to 200 pages and four seconds, in batches of
+eight pages with at most two checks running at once. An incomplete or
+ambiguous check leaves the passage unmarked. The PDF remains scrollable.
 
 The fixed toolbar tracks the visible page and offers **Return to citation**,
 **Extracted text** and **Open file**. The scroll container represents all

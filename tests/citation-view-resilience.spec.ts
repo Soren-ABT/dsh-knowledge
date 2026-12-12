@@ -182,6 +182,21 @@ describe('citation view resilience', () => {
     } finally { pdfState.lines = undefined }
   })
 
+  it('requires a unique quote across pages unless an explicit page is supplied', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const quote = 'the exact amount'
+    pdfState.lines = [quote + ' remains disputed', quote + ' was paid on June 18']
+    try {
+      for (const hint of [undefined, 0, 1]) {
+        expect(await knowledge.getCitationView(docId, undefined, undefined, quote, undefined, hint))
+          .toMatchObject({ kind: 'no-match', boxes: [] })
+      }
+      expect(await knowledge.getCitationView(docId, undefined, 1, quote)).toMatchObject({ kind: 'pdf', page: 1 })
+      expect(await knowledge.getCitationView(docId, undefined, undefined, 'was paid on June 18'))
+        .toMatchObject({ kind: 'pdf', page: 1 })
+    } finally { pdfState.lines = undefined }
+  })
+
   it.each([false, true])('uses cross-page context for legacy chunks and leaves ties unmarked (tie %s)', async tie => {
     const { knowledge, docId } = await serviceFixture()
     const chunk = knowledge.listChunks(docId)[0]!

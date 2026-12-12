@@ -92,7 +92,6 @@ import {
   readPdfPagesText,
   renderPdfPage,
   validPageIndex,
-  type CitationMatch,
   type CitationRect,
   type PdfPageImage,
   type PdfPageText,
@@ -7855,7 +7854,7 @@ export class KnowledgeService extends Service {
       if (first === undefined) {
         return { kind: 'unsupported', page: 0, pageCount: 0, width: 0, height: 0, boxes: [], reason: 'The PDF page could not be rendered.' }
       }
-      let page = Math.max(0, Math.min(first.pageCount - 1, requested))
+      const page = Math.max(0, Math.min(first.pageCount - 1, requested))
       const show = (index: number, text: PdfPageText, boxes: readonly CitationRect[], reason?: string) => {
         this.assertCitationRevision(documentId, revision)
         return { kind: boxes.length ? 'pdf' as const : 'no-match' as const, page: index,
@@ -7869,74 +7868,25 @@ export class KnowledgeService extends Service {
       if (pageIndex !== undefined && spanPage !== undefined && !anchored.some(span => span.pageIndex === pageIndex)) {
         return show(page, first, [], 'The cited passage belongs to a different page.')
       }
-      if (chunkText && wanted && spanPage === undefined && first.pageCount > 1) {
+      if (wanted && (chunkText || pageIndex === undefined) && spanPage === undefined && first.pageCount > 1) {
         let found
         if (this.activeCitationScans < 2) {
           this.activeCitationScans++
-          try { found = await legacyCitationPage(first, page, wanted, chunkText, explicit, loadMany, signal) }
+          try { found = await legacyCitationPage(first, page, wanted, chunkText ?? wanted, explicit, loadMany, signal) }
           finally { this.activeCitationScans-- }
         }
         return found && (pageIndex === undefined || found.page === pageIndex)
           ? show(found.page, found.text, found.boxes)
-          : show(page, first, [], 'This older citation has no page reference. Its location could not be verified across the document.')
+          : show(page, first, [], 'The passage could not be verified uniquely across the document.')
       }
-      let match: CitationMatch = matchCitation(first, wanted, evidence(page))
-      // A scanned body can share a page with a native footer. Prefer a
-      // verified OCR hit on the cited page to a repeated quote elsewhere.
-      const knownPage = pageIndex !== undefined || spanPage !== undefined || pageHint !== undefined || first.pageCount === 1
-      const tryKnown = knownPage && !match.ambiguous && match.kind !== 'match' && !!wanted?.trim() && !this.processingGate.paused
-      const located = tryKnown ? await this.ocrCitationBoxes(documentId, page, revision, wanted!, signal, evidence(page)) : undefined
-      const onScan = !!located?.boxes.length
-      // Only an initial citation click (no explicit page) searches other pages.
-      // Explicit page links should never snap back to a different match.
-      if (!onScan && !match.ambiguous && !located?.ambiguous && pageIndex === undefined && spanPage === undefined && match.kind !== 'match' && wanted !== undefined && this.activeCitationScans < 2) {
-        // Search outward from the cited page in both directions, nearest page
-        // first, under one total budget (the current page counts toward it).
-        const limit = Math.min(first.pageCount, 200)
-        const order: number[] = []
-        for (let step = 1; order.length < limit - 1 && step < first.pageCount; step += 1) {
-          const forward = page + step
-          if (forward < first.pageCount) order.push(forward)
-          if (order.length >= limit - 1) break
-          const backward = page - step
-          if (backward >= 0) order.push(backward)
-        }
-        // Load a few pages at a time, check them, and yield to the event loop.
-        // Opening every candidate at once blocks other requests and mupdf work
-        // cannot be preempted once a batch is in flight.
-        const batchSize = 8
-        const scanDeadline = Date.now() + 4_000
-        let timedOut = false
-        this.activeCitationScans += 1
-        try {
-          for (let start = 0; start < order.length && match.kind !== 'match'; start += batchSize) {
-            if (Date.now() >= scanDeadline) { timedOut = true; break }
-            const batch = order.slice(start, start + batchSize)
-            const texts = await loadMany(batch)
-            for (let index = 0; index < batch.length; index += 1) {
-              const text = texts[index]
-              if (text === undefined) continue
-              const found = matchCitation(text, wanted, evidence(batch[index]!))
-              if (found.kind === 'match') { page = batch[index]!; match = found; break }
-            }
-            if (match.kind !== 'match' && start + batchSize < order.length) {
-              await new Promise<void>(resolve => setImmediate(resolve))
-            }
-          }
-        } finally {
-          this.activeCitationScans = Math.max(0, this.activeCitationScans - 1)
-        }
-        if (match.kind !== 'match' && timedOut) {
-          match = { ...match, reason: `The page scan reached its 4-second budget before finding the passage. Scroll to inspect the document.` }
-        } else if (match.kind !== 'match' && first.pageCount > limit) {
-          match = { ...match, reason: `The cited passage was not found in the ${limit} pages closest to page ${requested + 1}. Scroll to inspect the rest.` }
-        }
-      }
+      const match = matchCitation(first, wanted, evidence(page))
       let boxes = match.boxes
       let reason = match.reason
       let source: 'text' | 'ocr' | undefined = match.kind === 'match' ? 'text' : undefined
-      if (!match.ambiguous && (onScan || match.kind === 'scan' || (knownPage && match.kind === 'no-match')) && wanted !== undefined) {
-        const ocr = tryKnown ? located : this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted, signal, evidence(page))
+      // The cross-page case above requires conclusive evidence. A known
+      // page can use OCR when the native text is only a header or footer.
+      if (!match.ambiguous && match.kind !== 'match' && wanted?.trim()) {
+        const ocr = this.processingGate.paused ? undefined : await this.ocrCitationBoxes(documentId, page, revision, wanted, signal, evidence(page))
         if (ocr !== undefined && ocr.boxes.length > 0) {
           boxes = ocr.boxes
           source = 'ocr'
