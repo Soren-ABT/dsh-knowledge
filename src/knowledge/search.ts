@@ -571,11 +571,12 @@ function resolveSearchFilter(store: Store, request: SearchRequest): {
   const candidates = docIds ? documentHeadersByIds(store, docIds.filter(id => !excluded.has(id))) : scope.flatMap(baseId => documentHeaders(store, baseId))
   const matches = (doc: DocumentHeader) => {
     const normalizedTitle = doc.title.toLowerCase()
+    const updated = doc.sharePointContentUpdatedAt ?? doc.updatedAt ?? doc.createdAt
     return bases.has(doc.baseId) && !excludedTitles.some(term => normalizedTitle.includes(term))
       && (!hasTitle || normalizedTitle.includes(title!))
       && (!hasTypes || sourceTypes!.includes(doc.sourceType))
-      && (updatedAfter === undefined || (doc.updatedAt ?? doc.createdAt) >= updatedAfter)
-      && (updatedBefore === undefined || (doc.updatedAt ?? doc.createdAt) <= updatedBefore)
+      && (updatedAfter === undefined || updated >= updatedAfter)
+      && (updatedBefore === undefined || updated <= updatedBefore)
   }
   for (const doc of candidates) {
     if (excluded.has(doc.id)) continue

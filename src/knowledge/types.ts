@@ -437,6 +437,8 @@ export interface KnowledgeDocument {
   readonly sharePointWithheld?: boolean
   readonly sharePointReconciliation?: string
   readonly sharePointETag?: string
+  /** Last local publication of different source bytes, independent of grant refresh. */
+  readonly sharePointContentUpdatedAt?: number
   /** Drive-relative path recorded at the last sync. */
   readonly sharePointPath?: string
   /** Per-item permission snapshot fetched from Graph. Absent on non-graph documents. */

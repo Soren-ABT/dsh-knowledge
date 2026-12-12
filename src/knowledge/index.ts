@@ -3448,6 +3448,7 @@ export class KnowledgeService extends Service {
       restrict: async (_drive, item) => this.withBaseWriteLock(baseId, async () => {
         const doc = lookup(item)
         if (doc && !doc.sharePointWithheld) await store.putDocument({ ...doc, sharePointWithheld: true, acl: [],
+          sharePointContentUpdatedAt: doc.sharePointContentUpdatedAt ?? doc.updatedAt ?? doc.createdAt,
           updatedAt: nextPublicationTime(doc.updatedAt) })
       }),
       remove: (base, documentId) => this.removeSharePointDocument(base, documentId, driveId),
@@ -3459,10 +3460,7 @@ export class KnowledgeService extends Service {
    * pipeline. The drive and item IDs identify a document. A complete index
    * with matching bytes, filename and MIME type can reuse its chunks.
    */
-  private async ingestSharePointItem(input: SharePointIngestInput, existing?: KnowledgeDocument, documentId = existing?.id ?? crypto.randomUUID()): Promise<{
-    documentId: string
-    action: 'created' | 'updated' | 'unchanged'
-  }> {
+  private async ingestSharePointItem(input: SharePointIngestInput, existing?: KnowledgeDocument, documentId = existing?.id ?? crypto.randomUUID()): ReturnType<SharePointSyncHost['ingest']> {
     const store = this.requireStore()
     if (store.getBase(input.baseId) === undefined) {
       throw new Error('knowledge base no longer exists (deleted while syncing)')
@@ -3470,6 +3468,8 @@ export class KnowledgeService extends Service {
     const fileSize = input.bytes.byteLength
     const sourceHash = sharePointItemDigest(input.bytes)
     const stamp = { sharePointReconciliation: input.reconciliation, sharePointETag: input.eTag }
+    const previousContentTime = existing?.sharePointContentUpdatedAt ?? existing?.updatedAt ?? existing?.createdAt
+    let refreshReason: string | undefined
     if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
@@ -3496,7 +3496,8 @@ export class KnowledgeService extends Service {
         if (current && current.sourceHash === sourceHash && current.fileName === input.name && current.mimeType === mimeType && this.hasCurrentIndex(current)) {
           if (repair || current.fileSize !== fileSize || current.sharePointWithheld || !sameAcl(current.acl, grant) || current.sharePointPath !== input.relPath
             || current.sharePointETag !== input.eTag || current.sharePointReconciliation !== input.reconciliation) {
-            await this.writeExemptRevision(current, { ...current, fileSize, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, ...stamp,
+            refreshReason = repair ? 'Restored the local original without reindexing' : 'Refreshed metadata and permissions without reindexing'
+            await this.writeExemptRevision(current, { ...current, sharePointContentUpdatedAt: previousContentTime, fileSize, ...(repair ? { rawFilePath: candidatePath } : {}), sharePointWithheld: undefined, acl: grant, sharePointPath: input.relPath, ...stamp,
               updatedAt: nextPublicationTime(current.updatedAt) }, next => store.putDocument(next))
           }
           return undefined
@@ -3508,7 +3509,7 @@ export class KnowledgeService extends Service {
         const guarded: KnowledgeDocument = {
           ...(current ?? { id: documentId, baseId: input.baseId, title, fileName: input.name, sourceType: 'file', charCount: 0,
             chunkCount: 0, createdAt: now, sharePointDriveId: input.driveId, sharePointItemId: input.itemId }),
-          acl: [], sharePointWithheld: true, updatedAt: now,
+          acl: [], sharePointWithheld: true, sharePointContentUpdatedAt: previousContentTime, updatedAt: now,
         }
         await store.putDocument(guarded)
         // A withheld row from a stopped first sync owns the processor job
@@ -3519,7 +3520,7 @@ export class KnowledgeService extends Service {
       })
       if (!marker) {
         if (repair && existing?.rawFilePath) await store.raw?.delete(existing.rawFilePath).catch(() => {})
-        return { documentId, action: 'unchanged' }
+        return { documentId, action: 'unchanged', ...(refreshReason && { reason: refreshReason }) }
       }
       signal.throwIfAborted()
       // A versioned path lets the database pointer change atomically with
@@ -3540,12 +3541,13 @@ export class KnowledgeService extends Service {
         const contentHash = sha256(extracted.text)
         // Each Graph item has its own stable identity and ACL, even for identical content.
         const { incomplete: _incomplete, embeddingError: _error, errorCode: _code, ...rest } = marker
+        const updatedAt = nextPublicationTime(marker.updatedAt)
         await this.writeExemptRevision(marker, {
           ...rest, sharePointWithheld: undefined, title, fileName: input.name, mimeType, sourceHash, fileSize, rawFilePath: candidatePath,
           rawText: extracted.text, contentHash, processing: extracted.processing,
           charCount: extracted.text.length, tokenCount: estimateTokens(extracted.text),
           ...completedChunkState(chunks.length), sharePointPath: input.relPath, acl: grant, ...stamp,
-          updatedAt: nextPublicationTime(marker.updatedAt),
+          updatedAt, sharePointContentUpdatedAt: existing?.sourceHash === sourceHash ? previousContentTime : updatedAt,
         }, next => this.publishGeneration(store, next, chunks, { expectedUpdatedAt: marker.updatedAt }))
       })
       if (marker.rawFilePath) await store.raw?.delete(marker.rawFilePath).catch(() => {})

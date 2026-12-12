@@ -1642,7 +1642,7 @@ Request fields:
 | `filter.docIds`, `filter.excludeDocIds` | Document allow or deny list |
 | `filter.titleIncludes`, `filter.titleExcludes` | Title substrings |
 | `filter.sourceTypes` | `file`, `text`, `url`, `directory` |
-| `filter.updatedAfter`, `filter.updatedBefore` | Epoch milliseconds |
+| `filter.updatedAfter`, `filter.updatedBefore` | Inclusive epoch milliseconds. For Graph files these track when different bytes were published locally, so refreshing permissions alone leaves the date unchanged. |
 
 The response carries `query`, `mode`, `scoreKind`, `retrieval` (requested and effective mode, per-lane attempted/succeeded/returned counts), `total`, `reranked`, optional `rerank` diagnostics, optional `acl` diagnostics, `elapsedMs`, and `hits`. A hit has `chunkId`, `docId`, `baseId`, `documentTitle`, `heading`, `index`, `text`, `score`, optional lane scores, `sourceSpans`, and an optional `contextWindow`.
 

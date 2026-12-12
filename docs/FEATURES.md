@@ -1708,6 +1708,14 @@ is listable is not enforced unless `verifyFiles: true`.
 
 ### 6.6 Graph permission snapshots
 
+The search date filters use the time when this installation last published
+different file bytes (`sharePointContentUpdatedAt`). Older rows use the last
+known local update until the first refresh records that baseline.
+A permissions check can advance `updatedAt` and invalidate an open viewer
+even when the bytes are unchanged. Reopen the source to check access again.
+An `unchanged` item can include a `reason` for refreshing the permissions or
+repairing the original without rebuilding its index.
+
 A Graph-backed document carries `acl: SharePointAclEntry[]` copied from
 `GET /drives/{driveId}/items/{itemId}/permissions`:
 
@@ -2338,6 +2346,11 @@ identifies the displayed representation and can differ from the original's
 publication. If the file changed, the link asks you to reload the citation.
 
 ### 9.5 Recall test
+
+For stored uploads, search returns a relative `citationPath` when the hit
+still matches the original. Click the file title to open the passage.
+Copied citations include document and chunk IDs, the available revision
+and a link resolved against the current listener.
 
 The Recall panel searches only the selected base, with no explicit Top K or
 mode, so it uses the base's effective config. It shows:

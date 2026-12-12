@@ -192,6 +192,7 @@ const documentSchema = z.object({
   sharePointWithheld: z.boolean().optional(),
   sharePointReconciliation: z.string().optional(),
   sharePointETag: z.string().optional(),
+  sharePointContentUpdatedAt: z.number().int().gte(0).optional(),
   acl: z.array(sharePointAclEntrySchema).optional(),
   syncApproved: z.boolean().optional(),
   syncIntervalMinutes: z.union([z.literal(0), z.literal(5), z.literal(15), z.literal(60)]).optional(),

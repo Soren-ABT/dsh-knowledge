@@ -11,6 +11,10 @@
 
 ### Reading and search
 
+- Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.
+- Keep unchanged Graph files out of recent-content searches after permission refreshes. Permission checks still invalidate older viewer requests.
+- Preserve suspended jobs across repeated AD sign-outs. Readers can distinguish a partial run from a successful one when counts are hidden.
+
 - Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
 - Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions, ranges and case-sensitive units. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
 - Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking. Skip model startup for bases with no eligible passages.

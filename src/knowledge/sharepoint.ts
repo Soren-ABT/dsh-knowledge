@@ -145,6 +145,7 @@ export interface SharePointSyncHost {
   ingest(input: SharePointIngestInput): Promise<{
     readonly documentId: string
     readonly action: 'created' | 'updated' | 'unchanged'
+    readonly reason?: string
   }>
   remove(baseId: string, documentId: string): Promise<void>
   /** A failed refresh must not leave a previously granted item readable. */
@@ -733,7 +734,7 @@ export async function syncSharePoint(options: SharePointSyncOptions): Promise<Sh
         clearItem(item.id)
         if (!incremental && folderCheck === 'empty') folderCheck = 'files'
         counts[result.action]++
-        report.push({ path: itemPath, action: result.action, documentId: result.documentId })
+        report.push({ path: itemPath, action: result.action, documentId: result.documentId, ...(result.reason && { reason: result.reason }) })
       } catch (error) {
         if (error instanceof GraphDeltaExpired) throw error
         if (error instanceof GraphFileTooLarge) { await withdraw(error.message); continue }

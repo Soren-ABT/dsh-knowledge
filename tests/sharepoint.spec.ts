@@ -236,6 +236,16 @@ describe('SharePoint Graph ingestion', () => {
     const b = await ingest('B', 'separate.md', 'bob')
     expect(a.documentId).not.toBe(b.documentId)
     expect(host.reconciledFiles!('scan')).toContainEqual(expect.objectContaining({ id: 'A', eTag: 'v1' }))
+    const created = store.getDocument(a.documentId)!
+    await host.restrict!('drive', 'A')
+    expect(await ingest('A', 'private.md', 'alice')).toMatchObject({ action: 'unchanged', reason: expect.stringContaining('without reindexing') })
+    const refreshed = store.getDocument(a.documentId)!
+    expect(refreshed.updatedAt).toBeGreaterThan(created.updatedAt!)
+    expect(refreshed.sharePointContentUpdatedAt).toBe(created.updatedAt)
+    const search = (filter: { updatedAfter?: number; updatedBefore?: number }) =>
+      service.searchAuthorized(toUser('alice'), { baseId, query: 'identical', mode: 'lexical', filter })
+    expect((await search({ updatedAfter: created.updatedAt! + 1 })).hits).toEqual([])
+    expect((await search({ updatedBefore: created.updatedAt })).hits.map(hit => hit.docId)).toEqual([a.documentId])
     await ingest('A', 'private.md', 'alice', 'v2')
     expect(retry.reconciledFiles!('scan')).toContainEqual(expect.objectContaining({ id: 'A', eTag: 'v2' }))
     expect((await ingest('A', 'renamed.txt', 'bob')).action).toBe('updated')
@@ -272,6 +282,7 @@ describe('SharePoint Graph ingestion', () => {
     expect(spy).toHaveBeenCalledTimes(1)
     expect(sharePointAllows(toUser('bob'), live())).toBe(true)
     expect(sharePointAllows(toUser('alice'), live())).toBe(false)
+    expect(live().sharePointContentUpdatedAt).toBe(live().updatedAt)
     expect(live().rawText).toContain('Public replacement')
     expect(service.listChunks(id)[0]?.text).toContain('Public replacement')
     spy.mockRejectedValueOnce(new Error('disk unavailable'))
