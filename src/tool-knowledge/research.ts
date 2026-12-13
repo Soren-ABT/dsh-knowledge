@@ -373,7 +373,7 @@ export async function runResearch(service: KnowledgeService, input: {
       const index = source.hit.index + offset
       const focus = text(args.focus, 200) ?? question
       input.progress?.('Reading ' + shortTitle(source.hit.documentTitle))
-      const chunk = index >= 0 ? service.listChunks(source.hit.docId, 1, index, undefined, false)[0] : undefined
+      const chunk = index >= 0 ? service.chunkAtIndex(source.hit.docId, index) : undefined
       const id = chunk && chunk.index === index && add({ ...chunk, chunkId: chunk.id,
         documentTitle: source.hit.documentTitle, score: 0 }, source.current, focus, true)
       const read = id && sources.get(id)

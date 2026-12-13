@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep a text index available when a first import is renamed and embedding fails. Show the result of the final embedding attempt and give unnamed text imports a visible title.
+- Resolve research passages by their stored index. Stop paging and report an incomplete index if the saved chunk count exceeds the available rows.
+
 - Reject malformed bulk selections as a whole. Require exact settings and model routes so a stray path suffix cannot change global settings.
 - Preserve complete watt-hour and data rate units in citation highlights. Clarify where to import files in a split deployment.
 

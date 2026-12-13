@@ -3082,7 +3082,8 @@ function DocumentDetailPanel(props: {
     ? { color: '#10b981', icon: fileVisual('page').icon }
     : fileVisual(doc.fileName ?? 'text.txt')
   const DocIcon = visual.icon
-  const chunksTruncated = chunks.length < doc.chunkCount
+  const [exhausted, setExhausted] = useState(false)
+  const chunksTruncated = !exhausted && chunks.length < doc.chunkCount
   // PDF rows preview through an embedded viewer (Cherry's in-panel file
   // preview): the raw bytes are fetched and served to the browser's native
   // PDF viewer via a blob URL. Fetching the bytes (instead of pointing the
@@ -3095,7 +3096,7 @@ function DocumentDetailPanel(props: {
   const { id, publication } = doc
   useEffect(() => {
     const text = mode === 'preview' && !isPdfPreview && rawText === null
-    const page = mode === 'chunks' && chunks.length === offset
+    const page = mode === 'chunks' && !exhausted && chunks.length === offset
     if (!text && !page) return
     const owner = new AbortController()
     const { signal } = owner
@@ -3109,7 +3110,9 @@ function DocumentDetailPanel(props: {
           setRawTextTruncated(detail.rawTextTruncated === true)
         } else {
           const next = await api.listChunks(id, PREVIEW_CHUNK_LIMIT, offset, publication, signal)
-          if (!signal.aborted) setChunks(current => current.length === offset ? [...current, ...next] : current)
+          if (signal.aborted) return
+          setChunks(current => current.length === offset ? [...current, ...next] : current)
+          setExhausted(next.length === 0)
         }
       } catch (error) {
         if (signal.aborted) return
@@ -3120,7 +3123,7 @@ function DocumentDetailPanel(props: {
       }
     })
     return () => owner.abort()
-  }, [api, run, onStale, id, publication, cursor, mode, chunks.length, rawText, isPdfPreview])
+  }, [api, run, onStale, id, publication, cursor, mode, chunks.length, exhausted, rawText, isPdfPreview])
   const originalPdf = `/knowledge/documents/${encodeURIComponent(id)}/raw`
     + (publication ? '?publication=' + encodeURIComponent(publication) : '')
   const [pdfUrl, setPdfUrl] = useState<string | null>(null)
@@ -3242,6 +3245,9 @@ function DocumentDetailPanel(props: {
           )
         ) : (
           <>
+            {exhausted && chunks.length !== doc.chunkCount && (
+              <div style={style.warningHint}>{t('incompleteChunkIndex')}</div>
+            )}
             {chunksTruncated && (
               <div style={{ ...style.warningHint, marginBottom: 8 }}>
                 {t('chunksTruncated').replace('{loaded}', String(chunks.length)).replace('{total}', String(doc.chunkCount))}

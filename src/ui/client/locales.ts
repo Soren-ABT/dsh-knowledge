@@ -518,6 +518,7 @@ export type KnowledgeKey =
   | 'encoderUnverified'
   | 'rebuildHint'
   | 'previewTruncated'
+  | 'incompleteChunkIndex'
   | 'chunksTruncated'
   | 'firstUploadTitle'
   | 'emptyFolder'
@@ -1256,6 +1257,7 @@ export const zh: Record<KnowledgeKey, string> = {
   encoderUnverified: '尚未验证本地模型。仍可使用关键词搜索。',
   rebuildHint: '嵌入模型已更改，现有向量与新模型不匹配，请重建知识库以重新生成向量。',
   previewTruncated: '内容过大，仅显示前 {count} 字符。',
+  incompleteChunkIndex: '分块索引不完整，请重新索引文档。',
   chunksTruncated: '仅加载前 {loaded} 个分块（共 {total} 个）。',
   chunkExpand: '展开此分块',
   chunkCollapse: '收起此分块',
@@ -1968,6 +1970,7 @@ export const en: Record<KnowledgeKey, string> = {
   encoderUnverified: 'The local model has not been verified. Keyword search is available.',
   rebuildHint: 'The embedding model has changed; existing vectors no longer match. Rebuild the base to regenerate vectors.',
   previewTruncated: 'Content too large; showing the first {count} characters.',
+  incompleteChunkIndex: 'The chunk index is incomplete. Reindex this document to restore missing passages.',
   chunksTruncated: 'Showing the first {loaded} of {total} chunks.',
   chunkExpand: 'Expand chunk',
   chunkCollapse: 'Collapse chunk',

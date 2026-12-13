@@ -56,9 +56,8 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   const hits = req.kind === 'read' ? (() => {
       const doc = requireDocumentEnabled(service, req.documentId)
       if (!bases.includes(doc.baseId) || !accepts(doc.id)) return []
-      return service.listChunks(doc.id, 1, req.index, undefined, false).map(chunk => ({
-        ...chunk, chunkId: chunk.id, docId: doc.id, documentTitle: doc.title, baseId: doc.baseId, score: 1,
-      }))
+      const chunk = service.chunkAtIndex(doc.id, req.index)
+      return chunk ? [{ ...chunk, chunkId: chunk.id, docId: doc.id, documentTitle: doc.title, baseId: doc.baseId, score: 1 }] : []
     })() : result!.hits
   signal.throwIfAborted()
   const visible = new Set(scopeOf(service, bases).map(base => base.id))

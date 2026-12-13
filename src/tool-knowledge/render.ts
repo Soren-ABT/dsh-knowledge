@@ -38,6 +38,7 @@ export function renderKnowledgeDocumentPage(value: {
   processing?: DocumentProcessingInfo
   truncated: boolean
   nextChunkOffset?: number
+  incompleteIndex?: boolean
   contextWindow?: ContextWindow
 }): string {
   if (value.readMode === 'context' && value.contextWindow !== undefined) {
@@ -51,7 +52,8 @@ export function renderKnowledgeDocumentPage(value: {
   return ensureWellFormed(`document "${value.title}" (${value.chunkCount} chunks; returned ${value.chunks.length})\n`
     + (value.processing ? `[processor ${value.processing.provider}; completeness=${value.processing.completeness}]\n` : '')
     + value.chunks.map(chunk => `[chunk ${chunk.index}${chunk.heading !== undefined ? `; ${chunk.heading}` : ''}]\n${sourceSpanLabel(chunk.sourceSpans)}${chunk.text}`).join('\n\n')
-    + (value.truncated ? `\n\n[truncated; continue with chunkOffset=${value.nextChunkOffset}]` : '\n\n[complete]'))
+    + (value.incompleteIndex ? '\n\n[The index is incomplete. Reindex the document before continuing.]'
+      : value.truncated ? `\n\n[truncated; continue with chunkOffset=${value.nextChunkOffset}]` : '\n\n[complete]'))
 }
 
 export function renderKnowledgeEvidence(value: DocumentEvidence, selection: { pageIndex?: number; maxTokens?: number } = {}): string {

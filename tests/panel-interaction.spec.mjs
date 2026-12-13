@@ -858,6 +858,29 @@ describe('bound directory rescan (#84)', () => {
     expect(legacyCalls).toBe(0)
   })
 
+  it('stops offering an empty continuation when the index count exceeds the stored rows', async () => {
+    const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 2 }
+    const item = { id: 'a', title: 'Record', sourceType: 'text', baseId: 'b', status: 'completed', createdAt: 1, ...totals }
+    page.window.TextEncoder = TextEncoder
+    const listChunks = vi.fn(async (_id, _limit, offset) => offset ? [] : [{ id: 'first', text: 'Saved passage', index: 0 }])
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [item], stats: async () => totals, getIndexingStatus: async () => [],
+      getDocument: async () => ({ rawText: 'Saved passage' }), listChunks,
+    })
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('[aria-label="Record"]')).toBeTruthy())
+    doc.querySelector('[aria-label="Record"]').closest('.kb-row').click()
+    const button = name => [...doc.querySelectorAll('button')].find(b => b.textContent === name)
+    await vi.waitFor(() => expect(button('chunks (2)')).toBeTruthy())
+    button('chunks (2)').click()
+    await vi.waitFor(() => expect(button('loadMoreChunks')?.disabled).toBe(false))
+    button('loadMoreChunks').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('incompleteChunkIndex'))
+    expect(button('loadMoreChunks')).toBeUndefined()
+    expect(doc.body.textContent).toContain('Saved passage')
+    expect(listChunks).toHaveBeenCalledTimes(2)
+  })
+
   it('discards earlier chunks and restarts at zero after a same-ID publication conflict', async () => {
     const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 2 }
     const item = { id: 'a', title: 'Record', sourceType: 'text', baseId: 'b', status: 'completed', createdAt: 1, ...totals }

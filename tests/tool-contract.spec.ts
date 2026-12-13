@@ -292,6 +292,16 @@ describe('model-facing knowledge tool contracts', () => {
           expect(failure).toContain('vector (offline)')
         } finally { search.mockRestore() }
         expect(await client.request(name, signal, { kind: 'read', documentId: primaryDoc.id, index: 1 })).toContain('needle')
+        // Row offsets drift after a gap. Only the exact stored index can identify a passage.
+        const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+        const all = knowledge.listChunks(primaryDoc.id)
+        try {
+          await store.deleteChunks(primaryDoc.id)
+          await store.putChunks(all.filter(row => row.index !== 1))
+          const readAt = (index: number) => client.request(name, signal, { kind: 'read', documentId: primaryDoc.id, index })
+          expect.soft(await readAt(1)).toBe('No matching passages.')
+          expect.soft(await readAt(2)).toContain('alpha continuation evidence')
+        } finally { await store.putChunks(all) }
         await expect(client.request(name, signal, { kind: 'read', documentId: foreignDoc.id, index: 0 })).rejects.toThrow()
         const confirm = vi.fn(async () => true)
         const decide = vi.fn(async (turn: ResearchTurn) => plan(turn))
@@ -1309,6 +1319,22 @@ describe('model-facing knowledge tool contracts', () => {
     expect(text).not.toContain('foreign')
     expect(harness.knowledge.enabledBases().map(base => base.id)).toContain(harness.foreignBase.id)
     await harness.knowledge.renameBase(harness.foreignBase.id, { config: harness.foreignBase.config })
+  })
+
+  it('stops paging when the physical index ends before the advertised count', async () => {
+    const { knowledge, primaryDoc: doc, ctx } = harness
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const rows = knowledge.listChunks(doc.id).filter(c => c.index !== 1)
+    const list = vi.spyOn(store, 'listChunksByDoc').mockImplementation((_id, limit, offset = 0) =>
+      rows.slice(offset, limit === undefined ? undefined : offset + limit))
+    try {
+      for (const chunkOffset of [1, 3]) {
+        const result = await execute(ctx, 'knowledge_get_document', { documentId: doc.id, chunkOffset, chunkLimit: 2 })
+        expect(valueOf<{ nextChunkOffset?: number }>(result).nextChunkOffset).toBeUndefined()
+        expect(resultText(result)).toContain('incomplete')
+        expect(resultText(result)).not.toContain('continue with')
+      }
+    } finally { list.mockRestore() }
   })
 
   it('keeps legacy chunk pagination bounded and reports page continuation', async () => {

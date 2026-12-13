@@ -9165,6 +9165,11 @@ export class KnowledgeService extends Service {
     return this.requireStore().listChunksByDoc(documentId, count, start, includeEmbeddings)
   }
 
+  /** Chunk numbers identify passages even when an earlier index row is missing. */
+  chunkAtIndex(documentId: string, index: number): KnowledgeChunk | undefined {
+    return this.requireStore().listChunksByIndexRange(documentId, index, index, false)[0]
+  }
+
   /** Read a bounded ordered context window around one current chunk anchor. */
   getDocumentContext(
     documentId: string,
@@ -9202,8 +9207,7 @@ export class KnowledgeService extends Service {
       if (!Number.isInteger(requestedIndex) || requestedIndex < 0 || requestedIndex >= doc.chunkCount) {
         throw new Error('anchorIndex is outside this document')
       }
-      const index = requestedIndex
-      anchor = store.listChunksByIndexRange(documentId, index, index, false)[0]
+      anchor = this.chunkAtIndex(documentId, requestedIndex)
       if (anchor === undefined) throw new Error('anchorIndex is outside this document')
     }
     if (anchor.docId !== documentId || anchor.baseId !== doc.baseId) {

@@ -110,6 +110,7 @@ export function registerDocumentTools(ctx: Context): void {
           charCount: { type: 'number', required: true },
           chunkCount: { type: 'number', required: true },
           nextChunkOffset: { type: 'number' },
+          incompleteIndex: { type: 'boolean' },
           truncated: { type: 'boolean', required: true },
           contextWindow: contextWindowSchema,
           processing: processingInfoSchema,
@@ -192,8 +193,12 @@ export function registerDocumentTools(ctx: Context): void {
       const limit = clampInt(args.chunkLimit, 1, 50, 20)
       // Real LIMIT/OFFSET on SQLite: page mode no longer materialises the
       // document's entire chunk collection before slicing it in JavaScript.
-      const chunks = knowledge.listChunks(args.documentId, limit, offset, undefined, false)
+      // A stale count cannot prove another page exists. Look one row ahead.
+      const rows = knowledge.listChunks(args.documentId, limit + 1, offset, undefined, false)
+      const chunks = rows.slice(0, limit)
       const nextChunkOffset = offset + chunks.length
+      const more = rows.length > limit && nextChunkOffset < doc.chunkCount
+      const incomplete = !more && (nextChunkOffset !== doc.chunkCount || rows.length > limit)
       return toolOutput({
         ...readCitations(knowledge, doc, chunks),
         readMode: 'page' as const,
@@ -203,8 +208,9 @@ export function registerDocumentTools(ctx: Context): void {
         charCount: doc.charCount,
         chunkCount: doc.chunkCount,
         ...(doc.processing !== undefined ? { processing: doc.processing } : {}),
-        ...(nextChunkOffset < doc.chunkCount ? { nextChunkOffset } : {}),
-        truncated: nextChunkOffset < doc.chunkCount,
+        ...(more ? { nextChunkOffset } : {}),
+        ...(incomplete ? { incompleteIndex: true } : {}),
+        truncated: more || incomplete,
         chunks: chunks.map(chunk => ({
           index: chunk.index,
           ...(chunk.heading !== undefined ? { heading: chunk.heading } : {}),
