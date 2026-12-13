@@ -354,7 +354,10 @@ describe('bound directory rescan (#84)', () => {
     await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
     doc.querySelector('.kb-card').click()
     const button = key => Array.from(doc.querySelectorAll('button')).find(b => b.textContent.trim() === key)
-    await vi.waitFor(() => expect(button('rebuildBase')?.title).toBe(staleEmbeddings ? 'rebuildHint' : 'restoreHint'))
+    await vi.waitFor(() => {
+      expect(button('rebuildBase')?.title).toBe(staleEmbeddings ? 'rebuildHint' : 'restoreHint')
+      expect(button('rebuildBase')?.disabled).toBe(false)
+    })
     expect(button('syncNow')).toBeTruthy()
     expect(button('recallTest')).toBeTruthy()
     expect(doc.querySelector('button[aria-label="settings"]')).toBeTruthy()
