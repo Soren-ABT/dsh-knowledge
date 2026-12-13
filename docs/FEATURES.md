@@ -17,6 +17,8 @@ distinguishes previously published empty files from unfinished new imports.
 The text and PDF citation endpoints reject exact quotes over 2,000 UTF-16
 units. They never verify a shortened prefix on behalf of the caller.
 Explicit quotes preserve case, including unit prefixes (`mW` and `MW`).
+A quote ending before “percent” or halfway through “basis points” does
+not receive a verified highlight.
 An isolated endpoint of a numeric range such as `10–20%` can be left unmarked.
 
 Recall, Evidence and Chunks page links include the processing revision.

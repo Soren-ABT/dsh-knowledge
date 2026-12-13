@@ -44,11 +44,8 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
   const block = before.trim().startsWith('>') ? before.trim().slice(1).trim().replaceAll('**', '') : undefined
   const literal = quoteAfterLabel(after) ?? [...before.matchAll(/["“]([^"”\n]{8,600})["”]/g)].at(-1)?.[1] ?? block
   if (literal) {
-    // An embedded quotation may lowercase a sentence's initial capital.
-    // Keep the source spelling and require a unique range across pages.
-    const initial = literal[0]!.toUpperCase()
-    const variants = initial !== literal[0] && initial.length === 1 ? [literal, initial + literal.slice(1)] : [literal]
-    const found = related.flatMap(s => variants.flatMap(phrase => match(s, phrase) ?? []))
+    // Case is part of the evidence, especially for units such as MW and mW.
+    const found = related.flatMap(s => match(s, literal) ?? [])
     // Overlapping search crops can resolve to the same publication and span.
     const hits = [...new Map(found.map(hit => [hit.href, hit])).values()]
     return hits.length === 1 ? { ...hits[0]!, quoted: true } : source
@@ -61,7 +58,13 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
     const phrase = words.slice(start).join(' ')
     if (phrase.length < 18 || !/\p{L}{3,}.*\p{L}{3,}/u.test(phrase)) continue
     const hits = passages.flatMap(({ source, text }) => {
-      const at = text.toLowerCase().indexOf(phrase.toLowerCase())
+      // Unquoted prose may start mid-sentence. Match a capitalized
+      // opening word but preserve symbols, abbreviations and the rest.
+      let at = text.indexOf(phrase)
+      if (at < 0 && /^\p{Lu}\p{Ll}{3,}\s/u.test(phrase)) {
+        const initial = phrase[0]!.toLowerCase()
+        if (initial.length === 1) at = text.indexOf(initial + phrase.slice(1))
+      }
       if (at < 0) return []
       return match(source, text.slice(at, at + phrase.length)) ?? []
     })

@@ -50,6 +50,15 @@ describe('shared chat citations', () => {
     expect(answer).not.toContain('doc-1/')
   })
 
+  it.each(['demo', 'split'])('requires the literal case of quoted unit prefixes on %s', async provider => {
+    const fact = 'MW output limit is 20'
+    const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=rule]',
+      fact, { start: 0, end: fact.length }, { href: href(0), label: files[0] })
+    const cite = (quote: string) => run([question, ...read(3, 'knowledge_search', result)], '“' + quote + '” [K1]', [fact], provider)
+    expect((await cite(fact)).streamed).toContain('excerpt=0-' + fact.length)
+    expect((await cite('mW output limit is 20')).streamed).not.toContain('excerpt=')
+  })
+
   it('matches a short quote inside overlapping remote crops without highlighting a whole search result', async () => {
     const fact = 'The Cedar clearance takes effect on May 16, 2026.'
     const text = 'Unrelated text. '.repeat(43) + fact + ' More notes.'.repeat(70)
@@ -370,7 +379,7 @@ describe('shared chat citations', () => {
       expect(streamed.split('excerpt=' + start + '-' + (start + phrase.length) + '#page=' + (i + 1))).toHaveLength(3)
     }
     const embedded = await run(messages, 'The record says “the Aster site handover was signed on May 10, 2026” [K1].', passages)
-    expect(embedded.streamed.match(/excerpt=/g)).toHaveLength(2)
+    expect(embedded.streamed).not.toContain('excerpt=')
     const bare = await run(messages, 'The Aster site handover was signed on **May 10, 2026** (Handover.txt, p.1 [K1]).', passages)
     expect(bare.streamed.match(/excerpt=/g)).toHaveLength(2)
     expect(bare.streamed).not.toContain(', p.1')
