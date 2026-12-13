@@ -317,6 +317,10 @@ describe('single base export', () => {
     expect(tar.includes('other-base-marker')).toBe(false)
     const members = new Map<string, Buffer>()
     for (let at = 0; tar[at];) {
+      const header = Buffer.from(tar.subarray(at, at + 512))
+      const checksum = parseInt(header.toString('ascii', 148, 154), 8)
+      header.fill(0x20, 148, 156)
+      expect(header.reduce((sum, byte) => sum + byte, 0)).toBe(checksum)
       const name = tar.toString('utf8', at, tar.indexOf(0, at))
       const size = parseInt(tar.toString('ascii', at + 124, at + 135), 8)
       members.set(name, tar.subarray(at + 512, at + 512 + size))
