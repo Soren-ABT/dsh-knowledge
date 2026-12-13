@@ -326,6 +326,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const embeddingChanged = values.embeddingProvider !== initial.embeddingProvider
     || values.embeddingModel !== initial.embeddingModel
   const modelId = (config: KnowledgeConfig) => config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? defaultEncoder : '')
+  // A saved blank local ID follows the runtime default. Keep an unfilled
+  // choice blank when the user has just switched providers.
+  const localSelection = embeddingChanged ? values.embeddingModel : modelId(values)
   const endpoint = (config: KnowledgeConfig) => encoderAddress({ ...config,
     embeddingBaseUrl: config.embeddingBaseUrl.trim() || (scope === 'base' ? globalConfig.embeddingBaseUrl : '') })
   const encoderChanged = values.embeddingProvider !== initial.embeddingProvider || modelId(values) !== modelId(initial)
@@ -486,7 +489,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         {scope === 'base' && (
           <div style={{ ...style.hint, marginTop: 0, marginBottom: 16, lineHeight: 1.6 }}>
             {t('effectiveConfig')}: {t(EMBEDDING_PROVIDER_LABEL[baseInitial.embeddingProvider])}
-            {baseInitial.embeddingModel.trim() !== '' ? ` · ${baseInitial.embeddingModel}` : ''}
+            {modelId(baseInitial) !== '' ? ` · ${modelId(baseInitial)}` : ''}
             {' · '}{t('searchMode')}: {t(SEARCH_MODE_LABEL[baseInitial.searchMode])}
             {' · '}{t('threshold')}: {baseInitial.similarityThreshold.toFixed(2)}
           </div>
@@ -702,10 +705,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 <input style={style.input} aria-label={t('embeddingModel')} value={values.embeddingModel} onChange={e => patch({ embeddingModel: e.target.value })} />
               ) : <select
                 style={style.input}
-                value={readyLocalEmbeddings.includes(values.embeddingModel) ? values.embeddingModel : ''}
+                value={readyLocalEmbeddings.includes(localSelection) ? localSelection : ''}
                 onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
               >
-                {fallbackOption(values.embeddingModel, readyLocalEmbeddings, localUnavailable ? t('pipelineUnavailable') : t('noLocalModelsReady'), localUnavailable)}
+                {fallbackOption(localSelection, readyLocalEmbeddings, localUnavailable ? t('pipelineUnavailable') : t('noLocalModelsReady'), localUnavailable)}
                 {readyLocalEmbeddings.map(id => <option key={id} value={id}>{id}</option>)}
               </select>}
               {localStatus !== null && (

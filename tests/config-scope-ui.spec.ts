@@ -163,6 +163,19 @@ describe('issue #59 config scope UI', () => {
     await vi.waitFor(() => expect(sharing().props.disabled).toBe(false))
   })
 
+  it('shows the default encoder for a saved blank local model without changing the stored ID', async () => {
+    const api = makeApi()
+    const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    api.getLocalModelStatus.mockResolvedValue({ model, status: 'ready', progress: 100, message: '', runtimeState: 'unloaded' })
+    const ui = renderer('RagConfigPanel', baseProps({ embeddingProvider: 'local', embeddingModel: '' }, api))
+    ui.render()
+    await Promise.resolve()
+    const tree = ui.render()
+    expect(elements(tree).some(el => el.type === 'select' && el.props.value === model)).toBe(true)
+    expect(text(tree)).toContain(' · ' + model)
+    expect(api.updateBase).not.toHaveBeenCalled()
+  })
+
   it('includes a watched ready encoder even when the inventory is still empty', async () => {
     const api = makeApi()
     const model = 'test/encoder'
