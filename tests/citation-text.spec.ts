@@ -186,12 +186,15 @@ describe('citation text offsets', () => {
   })
 
   it.each(['-123', '+123', '−123', '$123'])('treats the signed or priced cell %s as independent', cell => {
-    const text = '42\t' + cell
-    const locate = (quote: string) => locateCitationText(text, text, () => [], quote)
-    expect(locate('42 ' + cell)).toBeUndefined()
-    expect(locate('42')).toEqual({ start: 0, end: 2 })
-    expect(locate(cell)).toEqual({ start: 3, end: text.length })
-    expect(locate('123')).toBeUndefined()
+    for (const gap of ['\t', '\n', '\r\n', '\u2028', '\u2029']) {
+      const text = '42' + gap + cell
+      const locate = (quote: string) => locateCitationText(text, text, () => [], quote)
+      expect(locate('42 ' + cell)).toBeUndefined()
+      expect(locate('42')).toEqual({ start: 0, end: 2 })
+      expect(locate(cell)).toEqual({ start: 2 + gap.length, end: text.length })
+      expect(locate('123')).toBeUndefined()
+      expect(locate(text)).toEqual({ start: 0, end: text.length })
+    }
   })
 
   it('does not highlight a whole chunk or guess within it when an explicit quote cannot be located uniquely', () => {

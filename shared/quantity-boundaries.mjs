@@ -4,7 +4,9 @@
 // rows or columns is not a single grouped amount. Keep offsets in PDF/OCR runs stable.
 /** @param {string} text */
 export function joinCitationRows(text) {
-  return text.replace(/(?<!\p{N})\n|\n(?!\p{N})/gu, ' ')
+  // A decimal continuation (.01) or a tolerance (±1) can wrap across
+  // lines. Preserve a break before a new number with its own sign or price.
+  return text.replace(/(?<![\p{N}%‰‱٪])\n|\n(?!\p{N}|(?:[+−\p{Pd}] *\p{Sc}?|\p{Sc} *[+−\p{Pd}]?) *[.,]?\p{N})/gu, ' ')
 }
 
 /** @param {string} text */
@@ -67,8 +69,8 @@ const magnitude = new RegExp('^(?:' + scaleWord + '|' + scaledCurrency + ')(?![\
 const currencyAmount = new RegExp('^' + currencyWord + /\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.source, 'iu')
 const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + currencyWord + '$', 'iu')
 const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi)(?![\p{L}\p{M}])/u
-const duration = /(?:business|working|calendar|banking|trading|school|fiscal)\s+(?:hours?|days?|weeks?|months?|quarters?|years?)(?![\p{L}\p{M}])/iu.source
-const percentage = /(?:per\s*cent(?:age)?(?:\s+points?)?|basis\s+points?|bps?)(?![\p{L}\p{M}])/iu.source
+const duration = /(?:business|working|calendar|banking|trading|school|fiscal)(?:\s+|\s*-\s*)(?:hours?|days?|weeks?|months?|quarters?|years?)(?![\p{L}\p{M}])/iu.source
+const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?|basis(?:\s+|\s*-\s*)points?|bps?)(?![\p{L}\p{M}])/iu.source
 const namedUnit = new RegExp('^(?:' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|days?|weeks?|months?|years?|inches|feet|miles?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|' + unitName + '|' + wordUnit + ')' + unitPower
@@ -77,10 +79,10 @@ const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
 const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])` + unitPower
 const compoundUnit = unitChain('(?:' + unitFactor + '|' + groupedUnit + ')')
-const unitExpression = new RegExp(/\p{N}\s*/u.source + compoundUnit, 'giu')
+const unitExpression = new RegExp(/\p{N}\s*(?:-\s*)?/u.source + compoundUnit, 'giu')
 // At a range or tolerance sign, the entire preceding measure belongs to
 // the same quantity, including grouped denominators and symbolic suffixes.
-const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:${compoundUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'iu')
+const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:-\s*)?(?:${compoundUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'iu')
 
 // Look for a numeric operator first. A compound unit can occupy many OCR
 // boxes, so a quote may stop well before the sign (5 mg/kg/day ± 1 mg/kg/day).
@@ -110,7 +112,8 @@ function splitsUnit(source, left, right, before, suffix) {
   if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
   // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
-  if (/\p{N}$/u.test(before) && (recognizedUnit.test(next) || spacedUnit.test(next) || namedUnit.test(next) || magnitude.test(next)
+  const unit = next.replace(/^-\s*/u, '')
+  if (/\p{N}$/u.test(before) && (recognizedUnit.test(unit) || spacedUnit.test(unit) || namedUnit.test(unit) || magnitude.test(unit)
     || (left === right && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next)))) return true
   if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
@@ -135,10 +138,18 @@ export function splitsNumber(source, at) {
   while (right < source.length && /\s/u.test(source[right])) right++
   // Office extraction uses tabs between cells. A sign, unit or currency
   // in a neighboring column cannot qualify the value in this cell.
-  if (source.slice(left, right).includes('\t')) return false
+  const gap = source.slice(left, right)
+  if (gap.includes('\t')) return false
+  // Only numeric row breaks survive whitespace folding. Raw PDF and OCR
+  // runs can still contain ordinary wraps, so use the same test here.
+  if (/[\r\n\u2028\u2029]/u.test(gap)) {
+    const prior = source.slice(Math.max(0, left - 2), left)
+    if (joinCitationRows(prior + '\n' + source.slice(right, right + 24))[prior.length] === '\n') return false
+  }
   const start = Math.max(0, left - 96)
-  const columnStart = source.slice(start, left).lastIndexOf('\t')
-  const columnEnd = source.slice(right, right + 96).indexOf('\t')
+  const prefix = source.slice(start, left)
+  const columnStart = Math.max(prefix.lastIndexOf('\t'), prefix.lastIndexOf('\n'))
+  const columnEnd = source.slice(right, right + 96).search(/[\n\t]/u)
   if (columnStart >= 0 || columnEnd >= 0) {
     const offset = columnStart < 0 ? 0 : start + columnStart + 1
     source = source.slice(offset, columnEnd < 0 ? undefined : right + columnEnd)
