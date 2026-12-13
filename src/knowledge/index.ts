@@ -6227,8 +6227,10 @@ export class KnowledgeService extends Service {
         if (child.parentDirectoryId !== document.id) continue
         await this.processingGate.wait(document.baseId)
         if (children && documentHeaderById(store, child.id)?.parentDirectoryId !== document.id) continue
-        if (this.indexing.has(child.id)) continue
         try {
+          // A manual selection can fold explicit children into this root.
+          // Report a partial rebuild instead of silently losing a busy child.
+          if (this.indexing.has(child.id)) throw new Error('Still being indexed. Retry the rebuild when indexing finishes.')
           const payer = this.storagePayer(child)
           const quota = child.sourceType === 'directory' || options.quota?.userId === payer
             ? options.quota : await this.beginStorageQuota(payer)

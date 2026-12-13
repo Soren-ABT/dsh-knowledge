@@ -679,6 +679,21 @@ describe('processing pause (service)', () => {
     for (const doc of [note, matched, local]) expect(calls.mock.calls.filter(([id]) => id === doc.id)).toHaveLength(1)
   })
 
+  it('reports a busy leaf folded into a manual folder rebuild', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'busy leaf' })
+    const parent = await service.createDirectory(base.id, 'folder')
+    const child = await service.addTextDocument({ baseId: base.id, parentDirectoryId: parent.id, title: 'note', content: 'Body' })
+    await service.waitForIdle()
+    const indexing = (service as unknown as { indexing: Map<string, unknown> }).indexing
+    indexing.set(child.id, { baseId: base.id, title: 'note', phase: 'parsing', progress: 0, total: 1 })
+    try {
+      const result = await service.reindexDocuments([parent.id, child.id])
+      expect(result).toMatchObject({ reindexed: 0, failed: 1, items: [{ documentId: child.id, action: 'failed' }] })
+    } finally { indexing.delete(child.id) }
+    expect(await service.reindexDocuments([parent.id, child.id])).toMatchObject({ reindexed: 1, failed: 0 })
+  })
+
   it.each(['base', 'selection', 'single'])('reports each failed leaf in nested manual folders for %s reindex', async mode => {
     const service = await mountService()
     const base = await service.createBase({ name: 'manual' })
