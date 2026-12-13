@@ -1330,7 +1330,8 @@ applies before search and again before any hit goes to a reranker.
 
 | Path | Deadline |
 |---|---|
-| Explicit `knowledge_search` model tool | No overall plugin deadline. Remote reranking has a 60-second limit. Local reranking uses `localRerankTimeoutMs`. |
+| Split `knowledge_search` model tool | The indexer allows 60 seconds for the search. The chat bridge allows 65 seconds for the response. |
+| Combined `knowledge_search` model tool | No overall plugin deadline. Remote reranking has a 60-second limit. Local reranking uses `localRerankTimeoutMs`. |
 | `POST /knowledge/search` | 60 seconds overall, including access checks, retrieval and reranking. A timeout returns HTTP 504. |
 | Automatic retrieval | 4 s total, including optional remote rerank. |
 | SQL retrieval lanes | Accept an optional absolute deadline. HTTP search and automatic retrieval pass their overall deadline to SQLite. |

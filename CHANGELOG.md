@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Discard stale deletion previews and canceled rebuild probes. Keep Recall Test independent of processing and preserve the current library when an earlier rebuild finishes.
+- Keep verified research available if the usage log fails. Retry with the same run ID and show a warning when recording cannot be confirmed.
+- Lock the scope during settings saves, allow OCR setup status retries and explain how to restore scheduled folder sync after a rebuild.
+
 - Preserve prices per period, rates and grouped units when verifying quotations.
 - Preserve pending reindex progress across duplicate clicks and keep newer selections when a bulk request finishes.
 - Allow setup polling and manual retry to recover from stalled browser requests.
