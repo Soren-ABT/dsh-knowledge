@@ -452,6 +452,8 @@ interface BackgroundJob {
   readonly damagedOnly?: boolean
 }
 
+type DirectoryScanPurpose = 'manual' | 'scheduled' | 'rebuild'
+
 interface DirectoryScan {
   readonly runId: string
   readonly items: DirectorySyncItem[]
@@ -3330,6 +3332,9 @@ export class KnowledgeService extends Service {
    * each file, so cancellation takes effect at the next file boundary.
    */
   private cancelWorkForBase(id: string): void {
+    // The integrity worker can hold the directory lock while waiting for
+    // source bytes, before it has an indexing task to cancel.
+    if (this.integrityCheck?.base === id) this.integrityCheck.controller.abort()
     this.processingGate.wake()
     for (const job of this.jobs.values()) {
       if (job.baseId === id && !job.done) job.cancelled = true
@@ -6366,7 +6371,11 @@ export class KnowledgeService extends Service {
     const ownsTask = !this.indexing.has(id)
     if (ownsTask) this.indexing.set(id, { baseId, title: next.title, phase: 'embedding', total: chunks.length, progress: 0, controller })
     try {
-      const rebuilt = await this.retitleChunks(next, chunks, config, signal)
+      // A title edit must not restart an explicitly cancelled vector repair.
+      // Keep the lexical index current until the user retries the repair.
+      const deferred = existing.errorCode === 'interrupted' && store.vectorProgress(baseId, [id]).vectors < chunks.length
+      const rebuilt = await this.retitleChunks(next, chunks,
+        deferred ? { ...config, embeddingProvider: 'none' } : config, signal)
       return await this.withProcessingPublication(baseId, signal, () => undefined, async () => {
         check()
         const embedded = rebuilt.every(chunk => chunk.embedding?.length)
@@ -7077,7 +7086,8 @@ export class KnowledgeService extends Service {
       // New files discovered by a rescan keep the source root's importer so a
       // scheduled tree sync cannot move their storage back to the owner row.
       const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId,
-        source.directorySyncUserId ?? source.importedBy, undefined, rebuildTree)
+        source.directorySyncUserId ?? source.importedBy, undefined,
+        scheduleCurrent ? 'scheduled' : rebuildTree ? 'rebuild' : 'manual')
       const current = this.requireStore().getDocument(source.id) ?? source
       return { ...current, sync }
     })
@@ -7189,7 +7199,7 @@ export class KnowledgeService extends Service {
     runId?: string,
     importedBy?: string,
     quota?: ImportQuota,
-    rebuildTree = false,
+    purpose: DirectoryScanPurpose = 'manual',
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
     // The timestamp and history describe one scan. Publish them together so
@@ -7216,7 +7226,7 @@ export class KnowledgeService extends Service {
       const payer = importedBy || root.directorySyncUserId || root.importedBy
         || this.requireStore().getBase(root.baseId)?.config?.ownerId || 'public'
       const jobQuota = quota ?? await this.beginStorageQuota(payer)
-      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, rebuildTree)
+      const result = await this.performDirectorySync(root, sourcePath, mode, items, importedBy, jobQuota, purpose)
       const { items: _items, sourceId: _sourceId, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
@@ -7240,7 +7250,7 @@ export class KnowledgeService extends Service {
     items: DirectorySyncItem[],
     importedBy?: string,
     quota?: ImportQuota,
-    rebuildTree = false,
+    purpose: DirectoryScanPurpose = 'manual',
   ): Promise<DirectorySyncResult> {
     const store = this.requireStore()
     if (root.sourceType !== 'directory') throw new Error('directory sync requires a directory source')
@@ -7289,7 +7299,7 @@ export class KnowledgeService extends Service {
         childrenByParent, directoryPaths,
         items,
         budget,
-        rebuildTree, rebind: mode === 'rebound',
+        purpose, rebind: mode === 'rebound',
         missingVectors: this.getConfigFor(root.baseId).embeddingProvider === 'none'
           ? undefined : store.docChunkStatus(root.baseId).missingEmbedding,
         ...(importedBy !== undefined ? { importedBy } : {}),
@@ -7391,7 +7401,7 @@ export class KnowledgeService extends Service {
     directoryPaths: Map<string, string>
     /** Trust a new identity at the same path only during explicit confirmation. */
     rebind: boolean
-    rebuildTree?: boolean
+    purpose: DirectoryScanPurpose
     missingVectors?: ReadonlySet<string>
     items: DirectorySyncItem[]
     /** Shared file ceiling for the whole tree pass. */
@@ -7523,8 +7533,11 @@ export class KnowledgeService extends Service {
           document = entry.document
           action = entry.action
         } else {
-          action = await this.syncDirectoryFile(document, fullPath, { quota, beforeRebuild: reserveFileSlot, missingVectors: args.missingVectors?.has(document.id) })
-          if (action === 'unchanged' && args.rebuildTree && !this.recoveredDuringScan(document)) {
+          action = await this.syncDirectoryFile(document, fullPath, {
+            quota, beforeRebuild: reserveFileSlot, missingVectors: args.missingVectors?.has(document.id),
+            scheduled: args.purpose === 'scheduled',
+          })
+          if (action === 'unchanged' && args.purpose === 'rebuild' && !this.recoveredDuringScan(document)) {
             // Replay the stored evidence on byte-identical leaves without
             // repeating OCR or consuming the changed-file scan budget.
             await this.processingGate.nextItem(directory.baseId)
@@ -7660,7 +7673,7 @@ export class KnowledgeService extends Service {
         args.directoryPaths.set(key, bound.id)
         if (bound !== child && action === 'unchanged') action = 'updated'
         items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-        await this.syncDirectoryNode({ rootBinding: args.rootBinding ?? binding, rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebind: args.rebind, rebuildTree: args.rebuildTree, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
+        await this.syncDirectoryNode({ rootBinding: args.rootBinding ?? binding, rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, directoryPaths: args.directoryPaths, items, budget, rebind: args.rebind, purpose: args.purpose, missingVectors: args.missingVectors, ...(importedBy !== undefined ? { importedBy } : {}), ...(quota !== undefined ? { quota } : {}) })
       } catch (error) {
         if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
         stopOnQuota(error)
@@ -7875,6 +7888,7 @@ export class KnowledgeService extends Service {
       prefetched?: PathSnapshot
       ownsAdmission?: boolean
       manualBinding?: boolean
+      scheduled?: boolean
       integritySignal?: AbortSignal
     },
   ): Promise<'updated' | 'unchanged'> {
@@ -7906,7 +7920,11 @@ export class KnowledgeService extends Service {
     verifyAdoption(info.sourceHash)
     const moved = document.sourcePath !== sourcePath
     if (moved) this.assertFileOwner(document.baseId, sourcePath, document.id)
-    const unchanged = !moved && info.fileSize > 0 && matchesPublication && info.sourceHash === storedHash
+    const sameSource = !moved && matchesPublication && info.sourceHash === storedHash
+    // A timer cannot opt a cancelled file back into repair. A new revision
+    // or an explicit sync still goes through normal publication checks.
+    if (sameSource && options.scheduled && document.errorCode === 'interrupted') return 'unchanged'
+    const unchanged = sameSource && info.fileSize > 0
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a

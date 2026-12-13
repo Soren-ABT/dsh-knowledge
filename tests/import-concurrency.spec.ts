@@ -10,10 +10,11 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { inflateRawSync } from 'node:zlib'
 import { createHash, randomUUID } from 'node:crypto'
-import { link, open, readFile, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
+import { link, mkdir, open, readFile, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { recordExport, recoverExports } from '../src/knowledge/export-recovery.js'
+import { sourceBufferBudget } from '../src/knowledge/source-files.js'
 import { hashEmbeddingText } from '../src/knowledge/chunkdb.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { Config } from '../src/knowledge/config.js'
@@ -523,6 +524,31 @@ describe('file integrity sweeps', () => {
     expect(integrity.status()).toMatchObject({ verified: 1 })
   })
 
+  it('interrupts a blocked integrity read when deleting its base', async () => {
+    const { service } = await mount(2, 60)
+    await waitForBootResumePass(service)
+    const { id } = await service.createBase({ name: 'Remove tracked folder' })
+    const dir = await makeScanDir('blocked-read', { 'note.txt': 'Original' })
+    await service.importDirectoryTree(id, dir)
+    const { integrity } = service as unknown as { integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker }
+    const release = await sourceBufferBudget.acquire(sourceBufferBudget.limit)
+    const acquire = vi.spyOn(sourceBufferBudget, 'acquire')
+    const run = integrity.run()
+    let removal: Promise<void> | undefined
+    try {
+      await waitFor(() => acquire.mock.calls.length > 0, 2000)
+      const signal = acquire.mock.calls[0]![1]
+      removal = service.deleteBase(id)
+      expect(signal?.aborted).toBe(true)
+      await removal
+    } finally {
+      release()
+      acquire.mockRestore()
+      await Promise.all([run, removal])
+    }
+    expect(integrity.status()).toMatchObject({ deferred: 1, attention: 0 })
+  })
+
   it('interrupts a blocked repair when deleting its parent directory', async () => {
     const { service } = await mount(2, 60)
     const { id } = await service.createBase({ name: 'Delete' })
@@ -606,9 +632,46 @@ describe('file integrity sweeps', () => {
     await integrity.run()
     expect(extract).toHaveBeenCalledTimes(1)
     expect(store.listChunksByDoc(file.id).map(c => c.text)).toEqual(chunks.map(c => c.text))
+    await service.renameDocument(file.id, 'Renamed while cancelled')
+    expect(current()).toMatchObject({ title: 'Renamed while cancelled', errorCode: 'interrupted' })
+    expect(store.vectorProgress(baseId, [file.id]).vectors).toBe(0)
+    expect(store.listChunksByDoc(file.id).map(c => c.text)).toEqual(chunks.map(c => c.text))
     await service.reindexDocument(file.id, { mode: 'reparse' })
     expect(current().errorCode).toBeUndefined()
     expect(store.vectorProgress(baseId, [file.id]).vectors).toBeGreaterThan(0)
+  })
+
+  it('defers interrupted repairs on scheduled folder sync until the bytes change or a user retries', async () => {
+    const { service } = await mount(2)
+    await waitForBootResumePass(service)
+    const base = await service.createBase({ name: 'Scheduled repairs' })
+    const dir = await makeScanDir('scheduled-repairs', {})
+    await mkdir(join(dir, 'nested'))
+    const path = join(dir, 'nested', 'note.txt')
+    await writeFile(path, 'Saved note')
+    const { sourceId } = await service.importDirectoryTree(base.id, dir)
+    await service.waitForIdle()
+    await service.setDirectorySyncInterval(sourceId, 5)
+    const file = service.listDocuments(base.id).find(item => item.fileName === 'note.txt')!
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const current = () => store.getDocument(file.id)!
+    const interrupt = async () => {
+      await store.putChunks(store.listChunksByDoc(file.id).map(({ embedding, ...chunk }) => chunk))
+      await store.putDocument({ ...current(), errorCode: 'interrupted' })
+    }
+    const scheduled = () => service.reindexDocument(sourceId, { scheduleCurrent: () => true })
+    await interrupt()
+    await scheduled()
+    expect(current().errorCode).toBe('interrupted')
+    expect(store.vectorProgress(base.id, [file.id]).vectors).toBe(0)
+    await service.reindexDocument(sourceId)
+    expect(current().errorCode).toBeUndefined()
+    expect(store.vectorProgress(base.id, [file.id]).vectors).toBeGreaterThan(0)
+    await interrupt()
+    await writeFile(path, 'Changed note')
+    await scheduled()
+    expect(current().errorCode).toBeUndefined()
+    expect(store.listChunksByDoc(file.id)[0]?.text).toContain('Changed note')
   })
 
   it('advances the base publication on file and folder renames and schedule changes', async () => {
