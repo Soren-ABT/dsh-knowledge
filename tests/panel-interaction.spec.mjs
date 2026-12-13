@@ -509,6 +509,37 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toContain('{count}')
   })
 
+  it('only offers Cancel for active tasks and distinguishes parse failures and interruptions', async () => {
+    const row = { baseId: 'b', createdAt: 1, updatedAt: 1, sourceType: 'file', chunkCount: 1 }
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [
+        { ...row, id: 'p', title: 'Waiting', status: 'pending' },
+        { ...row, id: 'b', title: 'Active', status: 'processing' },
+        { ...row, id: 'a', title: 'Broken', status: 'failed', errorCode: 'parse_failed', embeddingError: 'Bad ZIP' },
+        { ...row, id: 'i', title: 'Stopped', status: 'failed', errorCode: 'interrupted', embeddingError: 'Cancelled' },
+      ], stats: async () => ({ documentCount: 4 }), getIndexingStatus: async () => [],
+      cancelProcessing: async () => ({ cancelled: false }),
+    })
+    doc.querySelector('.kb-card').click()
+    const find = name => doc.querySelector('[aria-label="' + name + '"]')?.closest('.kb-row')
+    await vi.waitFor(() => expect(find('Waiting')).toBeTruthy())
+    for (const [title, label, detail] of [['Broken', 'errorParseFailed', 'Bad ZIP'], ['Stopped', 'statusInterrupted', 'Cancelled']]) {
+      expect(find(title).textContent).toContain(label)
+      expect(find(title).querySelector('[role="img"][title="' + detail + '"]').getAttribute('aria-label')).toBe(label + ': ' + detail)
+    }
+    const menu = name => [...doc.querySelectorAll('button.kb-menuitem')].find(button => button.textContent === name)
+    for (const name of ['Waiting', 'Active']) {
+      find(name).dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(menu('viewSource')).toBeTruthy())
+      if (name === 'Waiting') expect(menu('cancel')).toBeUndefined()
+      else {
+        await vi.waitFor(() => expect(menu('cancel')).toBeTruthy())
+        menu('cancel').click()
+        await vi.waitFor(() => expect(doc.body.textContent).toContain('noActiveProcessing'))
+      }
+    }
+  })
+
   it('offers the document title prompt for a URL via the document menu', async () => {
     const row = { id: 'u', baseId: 'b', title: 'Website', sourceType: 'url', status: 'completed', createdAt: 1, updatedAt: 1 }
     Object.assign(page.window.panelApi, {

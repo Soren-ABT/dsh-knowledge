@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Keep the previous snapshot when a web server sends only part of a page. New PDF image descriptions link to the page that contains the figure.
+- Preserve sparse worksheet rows and columns when splitting text. Check numeric cells separately and keep duration qualifiers such as “business days” with their values.
+- Show Cancel for active document tasks and distinguish interrupted imports and parse failures from embedding failures.
+
 - Keep currency units with quoted amounts and preserve Unicode characters when shortening research titles.
 - Ignore HTML encoding hints in comments, decode escaped Excel cell text and download web snapshots as Markdown regardless of the page title.
 - Warn before changing the embedding endpoint on a populated base. The API now distinguishes a required rebuild, active indexing and missing sources through separate HTTP 409 codes.

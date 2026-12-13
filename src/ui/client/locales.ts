@@ -146,7 +146,7 @@ export type KnowledgeKey =
   | 'listEndReached'
   | 'unsupportedFilesSkipped'
   | 'resolvingConflict'
-  | 'statusPending'
+  | 'statusPending' | 'statusInterrupted' | 'noActiveProcessing'
   | 'errorInterrupted'
   | 'errorDimensionMismatch'
   | 'errorParseFailed'
@@ -1252,6 +1252,8 @@ export const zh: Record<KnowledgeKey, string> = {
   statusProcessing: '嵌入中',
   statusParsing: '解析中',
   statusPending: '等待中',
+  statusInterrupted: '已中断',
+  noActiveProcessing: '没有正在进行的处理任务可取消',
   errorInterrupted: '导入因程序关闭而中断——请重建以继续',
   errorDimensionMismatch: '嵌入向量维度不匹配（已切换模型？）——请使用「重建知识库」以新模型重建',
   errorParseFailed: '文档解析失败',
@@ -1950,6 +1952,8 @@ export const en: Record<KnowledgeKey, string> = {
   statusProcessing: 'Embedding',
   statusParsing: 'Parsing',
   statusPending: 'Pending',
+  statusInterrupted: 'Interrupted',
+  noActiveProcessing: 'No active processing to cancel',
   errorInterrupted: 'Import was interrupted by a shutdown — reindex to resume',
   errorDimensionMismatch: 'Embedding dimension mismatch (model switched?) — rebuild the base with the new model',
   errorParseFailed: 'Document parse failed',

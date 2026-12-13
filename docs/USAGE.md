@@ -49,14 +49,21 @@ When a tracked subfolder disappears, the rescan retains manually added
 files, folders and notes under the nearest surviving parent. This lets you
 continue reading them using their existing document IDs.
 
+**Can I stop one document?** Open the row menu and select **Cancel** while
+the document is processing. When you enable embeddings on an existing
+library, pending rows waiting for a worker do not yet have individual
+tasks to cancel. Use **Pause all** to hold the queue.
+
 During a processing pause, you can still search existing passages by their words. Search details show the mode you requested and the mode that ran. If a shared drive file changes, its earlier revision can disappear temporarily while the plugin verifies the update. It returns after a successful sync.
 
 **Can I search for what a photo shows?** In document processing settings,
 choose an image caption provider and a vision model, then import or reparse
 the PDF. Captioning is off by default. Enabling it sends eligible embedded
 images to the selected provider. The plugin requests Chinese descriptions
-and indexes them as generated text. Check the original before relying on a
-description. This step skips standalone photos and runs only after text
+and indexes each description separately with its PDF page. Reparse older
+PDFs to get page links for their generated descriptions. Check the original
+before relying on a description. A description may have no matching words
+to highlight on the page. This step skips standalone photos and runs only after text
 extraction succeeds. OCR reads visible words separately.
 
 If you can edit settings but cannot list installed models, type the exact

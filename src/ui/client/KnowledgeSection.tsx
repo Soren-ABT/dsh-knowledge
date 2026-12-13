@@ -1283,7 +1283,7 @@ function KnowledgeWorkspace(props: {
   const cancelProcessing = useCallback(async (doc: DocumentSummary): Promise<void> => {
     try {
       const result = await api.cancelProcessing(doc.id)
-      if (result.cancelled) notify('info', `${t('cancel')}: ${doc.title}`)
+      notify('info', `${t(result.cancelled ? 'cancel' : 'noActiveProcessing')}: ${doc.title}`)
       await reloadDocuments()
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error))
@@ -1676,7 +1676,8 @@ function KnowledgeWorkspace(props: {
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
       ...(!processingPaused && canManage && !processingDocIds.has(doc.id) && doc.status !== 'pending'
         ? [{ key: 'rename', label: t('renameDoc'), onSelect: () => setDialog({ kind: 'renameDoc', doc }) }] : []),
-      ...(processingDocIds.has(doc.id) || doc.status === 'pending'
+      // A pending backfill has no task to cancel until a worker claims it.
+      ...(doc.status === 'processing'
         ? [{ key: 'cancel-processing', label: t('cancel'), onSelect: () => void cancelProcessing(doc) }] : []),
       { key: 'reindex', label: t('reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
       { key: 'reparse', label: t('reparseDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'reparse') },
@@ -2261,16 +2262,18 @@ function KnowledgeWorkspace(props: {
                                     )
                                   }
                                   if (doc.status === 'failed') {
+                                    const label = doc.errorCode === 'parse_failed' ? t('errorParseFailed')
+                                      : doc.errorCode === 'interrupted' ? t('statusInterrupted') : t('embeddingFailed')
                                     const reason = failureReasonLabel(doc, t)
                                     return (
                                       <span
                                         style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: C.danger }}
                                         tabIndex={0}
                                         role="img"
-                                        aria-label={`${t('embeddingFailed')}: ${reason}`}
+                                        aria-label={reason === label ? label : `${label}: ${reason}`}
                                         title={reason}
                                       >
-                                        ✕ {t('embeddingFailed')}
+                                        ✕ {label}
                                       </span>
                                     )
                                   }
@@ -2641,11 +2644,11 @@ function accentSoftText(): string {
 function failureReasonLabel(doc: DocumentSummary, t: Translate): string {
   switch (doc.errorCode) {
     case 'interrupted':
-      return t('errorInterrupted')
+      return doc.embeddingError ?? t('errorInterrupted')
     case 'dimension_mismatch':
       return `${t('errorDimensionMismatch')}: ${doc.embeddingError ?? ''}`
     case 'parse_failed':
-      return `${t('errorParseFailed')}: ${doc.embeddingError ?? ''}`
+      return doc.embeddingError ?? t('errorParseFailed')
     case 'embedding_provider':
       return `${t('errorEmbeddingProvider')}: ${doc.embeddingError ?? ''}`
     default:
