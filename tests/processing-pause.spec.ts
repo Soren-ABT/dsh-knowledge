@@ -808,6 +808,37 @@ describe('processing pause (service)', () => {
       expect(service.listChunks(id)[0]?.text).toContain(changed ? 'Updated' : 'Independent')
     })
 
+  it.each(['background', 'selection'].flatMap(mode => ['cancel', 'failure'].map(stop => ({ mode, stop }))))(
+    'does not retry an attempted file or stop its siblings during a rebuild ($mode, $stop)', async ({ mode, stop }) => {
+      const service = await mountService({ importConcurrency: 1 })
+      const base = await service.createBase({ name: 'single attempt' })
+      const root = await makeFiles(0)
+      const { sourceId } = await service.importDirectoryTree(base.id, root)
+      const path = join(root, 'first.md')
+      await writeFile(path, 'Previous edition')
+      await service.importFileFromPath(base.id, path)
+      const id = service.listDocuments(base.id).find(row => row.sourceType === 'file')!.id
+      await writeFile(path, 'New edition')
+      await writeFile(join(root, 'second.md'), 'Other document')
+      const internal = service as unknown as { sourceTextOf(doc: { id: string }, signal: AbortSignal): Promise<never> }
+      const parse = vi.spyOn(internal, 'sourceTextOf').mockImplementationOnce(async (doc, signal) => {
+        if (stop === 'cancel') {
+          await service.cancelProcessing(doc.id)
+          signal.throwIfAborted()
+        }
+        throw new Error('Test parser failure')
+      })
+      if (mode === 'background') {
+        const started = await service.startReindexBase(base.id)
+        expect(await waitForJob(service, started.jobId)).toMatchObject({ done: true, imported: 0, errors: 1, skipped: 1 })
+      } else {
+        expect(await service.reindexDocuments([sourceId!, id])).toMatchObject({ failed: 1, reindexed: 0, skipped: 1 })
+      }
+      expect(parse.mock.calls.filter(([doc]) => doc.id === id)).toHaveLength(1)
+      expect(service.listChunks(id)[0]?.text).toContain('Previous edition')
+      expect(service.listDocuments(base.id).some(row => row.fileName === 'second.md')).toBe(true)
+    })
+
   it.each(['same', 'new source', 'new revision'])('checks recovered children during full tree replay (%s)', async change => {
     const service = await mountService()
     const base = await service.createBase({ name: 'tree replay' })

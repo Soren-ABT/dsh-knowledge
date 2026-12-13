@@ -693,7 +693,8 @@ export class KnowledgeService extends Service {
   /** Preserve processor checkpoints through nested reparses and queued file
    * work on every automatic recovery path, including renewed AD sessions. */
   private readonly reindexContext = new AsyncLocalStorage<{
-    slots: Capacity
+    slots?: Capacity
+    started?: (id: string) => void
     recovered?: ReadonlyMap<string, string>
   }>()
   private readonly recovery = new AsyncLocalStorage<true>()
@@ -6594,6 +6595,7 @@ export class KnowledgeService extends Service {
     // before either sets `indexing` would otherwise reindex the same document
     // concurrently and race their generation commits.
     this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
+    this.reindexContext.getStore()?.started?.(id)
     let rebuilt: RebuiltSource
     // A strict rescan can read only the freshly verified named file. An
     // authorized edit changes its digest, so it cannot prove the old bytes.
@@ -6637,7 +6639,11 @@ export class KnowledgeService extends Service {
       }
       return await this.commitRebuiltDocument(document, rebuilt, signal, options.quota, options.mode === 'rechunk')
     } catch (error) {
-      if (signal.reason === userCancellation) await this.settleCancellation(document)
+      if (signal.reason === userCancellation) {
+        await this.settleCancellation(document)
+        // Some parsers replace the abort reason. Preserve which scope stopped.
+        throw userCancellation
+      }
       throw error
     } finally {
       this.indexing.delete(id)
@@ -7571,7 +7577,8 @@ export class KnowledgeService extends Service {
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
           : { relativePath, kind: 'file', documentId: document.id, action }
       } catch (error) {
-        if (this.shutdown.signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) throw error
+        // Cancelling one file should leave the other files in this scan eligible.
+        if (this.shutdown.signal.aborted || (error !== userCancellation && error instanceof DOMException && error.name === 'AbortError')) throw error
         stopOnQuota(error)
         // A processor can fail after the file and its storage charge are
         // durable. Count the retained row, but release a rolled-back slot.
@@ -8235,6 +8242,11 @@ export class KnowledgeService extends Service {
             job.suspended = true
             return
           }
+          if (order?.attempted.has(id)) {
+            job.skipped++
+            await settled(id)
+            continue
+          }
           const doc = store.getDocument(id)
           if (doc?.baseId === baseId && recovered?.has(id) && recovered.get(id) === documentRevision(doc)) {
             if (doc.embeddingError) job.errors.push({ file: doc.title, error: doc.embeddingError })
@@ -8282,7 +8294,7 @@ export class KnowledgeService extends Service {
       let cursor = 0
       const claim = () => batch[cursor++]
       const workers = Array.from({ length: Math.min(concurrency, batch.length) }, async () => {
-        try { await this.reindexContext.run({ slots, recovered }, () => this.processingGate.withJob(job, () => worker(claim))) } catch (error) {
+        try { await this.reindexContext.run({ slots, recovered, started: order?.started }, () => this.processingGate.withJob(job, () => worker(claim))) } catch (error) {
           stopped = true
           throw error
         }
@@ -8351,6 +8363,13 @@ export class KnowledgeService extends Service {
         dir = parent
       }
     }
+    // A failed or cancelled leaf is already reported by the tree. A deferred
+    // file remains eligible only when the scan never got as far as parsing it.
+    const attempted = new Set<string>()
+    function started(id: string) {
+      if (deferred.has(id)) attempted.add(id)
+      manual?.recordUpdate(id)
+    }
     function* batches() {
       yield deferred.size ? roots.filter(id => !deferred.has(id)) : roots
       if (deferred.size) yield [...deferred]
@@ -8364,7 +8383,7 @@ export class KnowledgeService extends Service {
       }
       return covered
     }
-    return { batches, adopted }
+    return { batches, adopted, started, attempted }
   }
 
   private async reindexSelection(roots: readonly string[], signal?: AbortSignal) {
@@ -8380,14 +8399,15 @@ export class KnowledgeService extends Service {
       await this.processingGate.wait(store.getDocument(id)?.baseId, signal)
       const document = store.getDocument(id)
       if (document === undefined) continue
-      if (this.documentTask(id)) {
+      if (order.attempted.has(id) || this.documentTask(id)) {
         skipped += 1
         continue
       }
       try {
         // The parent absorbed explicitly selected leaves. Even byte-identical
         // descendants need the current chunking and embedding settings.
-        const result = await this.continueReindex(id, { rebuildTree: true, selection })
+        const result = await this.reindexContext.run({ started: order.started }, () =>
+          this.continueReindex(id, { rebuildTree: true, selection }))
         if (result.embeddingError) throw new Error(result.embeddingError)
         if (!result.sync?.failed) reindexed += 1
         if (result.sync !== undefined) {
