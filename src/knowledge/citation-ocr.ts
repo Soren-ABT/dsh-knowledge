@@ -163,8 +163,6 @@ function tokenize(text: string): string[] {
 }
 
 interface TokenBox {
-  readonly joinsPrevious?: boolean
-  readonly joinsNext?: boolean
   readonly token: string
   readonly extra?: Array<{ line: number; rect: CitationRect }>
   readonly line: number
@@ -278,8 +276,8 @@ function exactUnits(text: string, characters: boolean): string[] {
   return [...exactSpans(normalized, characters)].flatMap(span => span.tokens)
 }
 
-function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
-  const result: TokenBox[] = []
+function exactBoxes(page: OcrPage, characters: boolean) {
+  const boxes: (TokenBox & { start: number; stop: number })[] = []
   const starts: number[] = []
   let at = 0
   const text = page.words.map((word, index) => {
@@ -300,16 +298,13 @@ function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
     // A whole line of unsegmented text can share one OCR rectangle. Check
     // the boundaries of the quoted characters inside it, not just the box.
     let start = span.start
-    let joinsPrevious = splitsNumber(text, start)
     for (const token of span.tokens) {
       const stop = span.tokens.length === 1 ? span.end : start + token.length
-      const joinsNext = splitsNumber(text, stop)
-      result.push({ token, ...box, extra, joinsPrevious, joinsNext })
+      boxes.push({ token, ...box, extra, start, stop })
       start = stop
-      joinsPrevious = joinsNext
     }
   }
-  return result
+  return { text, boxes }
 }
 
 /** A suffix automaton finds the longest contiguous run and ties in one
@@ -413,13 +408,17 @@ function dedupeRects(rects: readonly CitationRect[]): CitationRect[] {
 export function matchOcrCitation(page: OcrPage, chunkText: string | undefined, evidence: CitationEvidence = {}, onAmbiguous?: () => void): CitationRect[] {
   if (page.truncated || chunkText === undefined || chunkText.trim() === '') return []
   const characterMode = characterMatching(chunkText)
-  const boxes = evidence.explicit ? exactBoxes(page, characterMode) : characterMode ? characterBoxes(page) : tokenBoxes(page)
+  const exact = evidence.explicit ? exactBoxes(page, characterMode) : undefined
+  const boxes = exact?.boxes ?? (characterMode ? characterBoxes(page) : tokenBoxes(page))
   if (boxes.length === 0) return []
 
   const separator = characterMode ? '' : ' '
   let pageText: string | undefined, starts: number[] = [], context = ''
   const select = (indices: number[], length: number) => {
-    if (evidence.explicit) indices = indices.filter(i => !boxes[i]!.joinsPrevious && !boxes[i + length - 1]!.joinsNext)
+    // Only a candidate's outer boundaries can split a quantity. Checking
+    // every unrelated OCR word is costly on dense pages (up to 6,000 words).
+    if (exact) indices = indices.filter(i => !splitsNumber(exact.text, exact.boxes[i]!.start)
+      && !splitsNumber(exact.text, exact.boxes[i + length - 1]!.stop))
     if (evidence.regions?.length) {
       indices = indices.filter(i => boxes.slice(i, i + length).some(b => inRegion(b.rect, evidence.regions)
         || b.extra?.some(part => inRegion(part.rect, evidence.regions))))
