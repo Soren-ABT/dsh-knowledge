@@ -68,6 +68,10 @@ function lineRect(line: CitationRect, page: PdfPageText): CitationRect | undefin
   return w > 0 && h > 0 ? { x, y, w, h } : undefined
 }
 
+function normalizedLine(text: string): string {
+  return foldCitationWhitespace(normalizeCitationGlyphs(text)).trim()
+}
+
 // A citation often ends halfway across a printed line. Compute its union
 // from the real character quads, never by assuming a fixed font width.
 function clippedRect(line: PdfTextLine, page: PdfPageText, start: number, end: number): CitationRect | undefined {
@@ -76,7 +80,10 @@ function clippedRect(line: PdfTextLine, page: PdfPageText, start: number, end: n
   let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity
   let offset = 0
   for (const word of line.text.matchAll(/\S+/gu)) {
-    const raw = word[0], normalized = normalizeCitationGlyphs(raw)
+    // Compatibility characters such as spacing accents can introduce
+    // extra spaces. Count the same folded gaps used to locate the quote.
+    const raw = word[0], normalized = normalizedLine(raw)
+    if (!normalized) continue
     const from = Math.max(0, start - offset), to = Math.min(normalized.length, end - offset)
     if (from < to) {
       // Ligatures and combining marks can change the normalized length.
@@ -110,7 +117,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
   // Explicit evidence is case-sensitive (e.g. mW and MW). Keep
   // case-insensitive lookup for ordinary chunk fallback.
   const normalized = (text: string) => {
-    const value = foldCitationWhitespace(normalizeCitationGlyphs(text)).trim()
+    const value = normalizedLine(text)
     return evidence.explicit ? value : value.toLowerCase()
   }
   const wanted = normalized(chunkText ?? '')

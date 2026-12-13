@@ -153,6 +153,38 @@ describe('citation PDF matching', () => {
     }
   })
 
+  it('retains native glyph coordinates after a supplementary character', async () => {
+    const { PDFDocument, Font } = await import('mupdf')
+    const doc = new PDFDocument()
+    const face = new Font('Helvetica')
+    try {
+      const font = doc.addSimpleFont(face)
+      // Map the first printed X to U+1F4DD in the PDF extraction layer.
+      font.put('ToUnicode', doc.addStream('begincmap\n1 begincodespacerange <00> <FF> endcodespacerange\n1 beginbfchar <58> <D83DDCDD> endbfchar\nendcmap', {}))
+      doc.insertPage(-1, doc.addPage([0, 0, 300, 100], 0, { Font: { F: font } }, 'BT /F 12 Tf 10 50 Td (X Report) Tj ET'))
+      const page = await readPdfPageText(doc.saveToBuffer().asUint8Array().slice(), 0)
+      const line = page.lines[0]!
+      expect(line.text).toBe('📝 Report')
+      expect(line.glyphs).toHaveLength(line.text.length * 4)
+      const [box] = matchCitation(page, 'Report', { explicit: true }).boxes
+      expect(box!.x).toBeCloseTo(line.glyphs![12]! / page.width)
+      expect(box!.x).toBeGreaterThan(line.x / page.width)
+    } finally {
+      face.destroy()
+      doc.destroy()
+    }
+  })
+
+  it('clips after a spacing accent that adds whitespace during normalization', () => {
+    const text = 'A ´ Report'
+    const glyphs = Float32Array.from(Array.from(text, (_, i) => [i, 1, i + 1, 2]).flat())
+    const line = { text, glyphs, x: 0, y: 1, w: text.length, h: 1 }
+    const page = { width: 100, height: 100, text, lines: [line] }
+    const [box] = matchCitation(page, 'Report', { explicit: true }).boxes
+    expect(box!.x).toBeCloseTo(0.04, 5)
+    expect(box!.w).toBeCloseTo(0.06, 5)
+  })
+
   it('clips native highlights to the actual beginning and end of a quote inside a printed line', async () => {
     const page = await readPdfPageText(fixture, 0)
     const line = page.lines.find(row => row.text.includes('black holes'))!

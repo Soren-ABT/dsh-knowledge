@@ -26,10 +26,17 @@ function textOf(doc, index, pageCount) {
           beginLine() { text = ''; boxes = [] },
           onChar(char, _origin, font, _size, quad) {
             font.destroy()
+            // Some MuPDF walkers use fromCharCode for a full Unicode scalar.
+            // Recover only a matching truncated rune from the JSON line.
+            const scalar = lines[row]?.text.codePointAt(text.length)
+            if (scalar > 0xffff && char === String.fromCharCode(scalar)) char = String.fromCodePoint(scalar)
             text += char
             const [x0, y0, x1, y1, x2, y2, x3, y3] = quad
-            boxes.push(Math.min(x0, x1, x2, x3) - b.x, Math.min(y0, y1, y2, y3) - b.y,
-              Math.max(x0, x1, x2, x3) - b.x, Math.max(y0, y1, y2, y3) - b.y)
+            // Quote offsets are UTF-16 indices. Both halves share a quad.
+            for (let i = 0; i < char.length; i++) {
+              boxes.push(Math.min(x0, x1, x2, x3) - b.x, Math.min(y0, y1, y2, y3) - b.y,
+                Math.max(x0, x1, x2, x3) - b.x, Math.max(y0, y1, y2, y3) - b.y)
+            }
           },
           endLine() {
             if (!text) return
