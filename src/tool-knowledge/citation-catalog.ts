@@ -234,19 +234,41 @@ export class CitationCatalog {
       this.bibliography = false
       return line
     }
-    if (!line.includes('`')) return this.resolveText(line)
-    // Protect literal handles through every rewriting pass. Keep ordinary
-    // backticked document IDs visible to the metadata cleanup below.
-    const code: string[] = []
+    if (!line.includes('`') && !/\[[KS]\d+\]/i.test(line)) return this.resolveText(line)
+    // Keep literal handles out of every rewrite, including duplicate removal.
+    // Restore them before checking the quote against the original passage.
+    const literals: string[] = []
     let marker = '\uE000'
-    while (line.includes(marker)) marker += '\uE001'
-    const masked = line.replace(/(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)/gu, (span, ticks, body) =>
-      /^[\w-]+$/.test(body) ? span : ticks + marker + (code.push(body) - 1) + marker + ticks)
-    const result = this.resolveText(masked)
-    return code.length ? result.replace(new RegExp(marker + '(\\d+)' + marker, 'g'), (full, i) => code[i] ?? full) : result
+    while (line.includes(marker) || this.blockquote.includes(marker)) marker += '\uE001'
+    const hold = (text: string) => marker + (literals.push(text) - 1) + marker
+    const token = new RegExp(marker + '(\\d+)' + marker, 'g')
+    const restore = (text: string) => text.replace(token, (full, i) => literals[i] ?? full)
+    // Backticked document IDs must stay visible to metadata cleanup.
+    let masked = line.replace(/(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)/gu, (span, ticks, body) =>
+      /^[\w-]+$/.test(body) ? span : ticks + hold(body) + ticks)
+    const protect = (text: string) => text.replace(/\[[KS]\d+\]/gi, hold)
+    masked = masked.replace(/"[^"\n]*"|“[^”\n]*”/gu, protect)
+    if (/^ {0,3}>/.test(masked) && /\[[KS]\d+\]/i.test(masked)) {
+      // A blockquote can end in a real citation or in a literal marker.
+      // Give the verbatim line priority when it occurs in the evidence.
+      const evidence = [...this.sources, ...this.crops]
+      let at = masked.trimEnd().length
+      // Peel off trailing citations until the remaining text is verbatim.
+      // The same marker can legitimately occur on both sides of this cut.
+      while (at > 0) {
+        const prefix = masked.slice(0, at)
+        const tail = /\s+\[[KS]\d+\][.,;:!?]?$/i.exec(prefix)
+        if (!tail) break
+        const body = restore(prefix.trimStart().slice(1).trim())
+        if (evidence.some(s => s.passage?.includes(body))) break
+        at = tail.index
+      }
+      masked = protect(masked.slice(0, at)) + masked.slice(at)
+    }
+    return restore(this.resolveText(masked, restore))
   }
 
-  private resolveText(line: string): string {
+  private resolveText(line: string, restore = (text: string) => text): string {
     if (/^(?:#{1,6}\s+)?(?:\*\*)?(?:sources|citations|references|参考资料|来源|引用)[:：]?(?:\*\*)?[:：]?$/i.test(line.trim())) {
       this.bibliography = true
       return ''
@@ -305,7 +327,7 @@ export class CitationCatalog {
       previousLink = at + full.length
       const source = this.sources.find(item => item.href === href)
       if (!source || line.slice(0, at).split('`').length % 2 === 0) return full
-      const hit = preciseSource([...this.sources, ...this.crops], source, before, line.slice(at + full.length))
+      const hit = preciseSource([...this.sources, ...this.crops], source, restore(before), restore(line.slice(at + full.length)))
       if (/^[SK]\d+$/i.test(label)) {
         this.used.set(hit.href, hit)
         return markdown(hit)
@@ -384,12 +406,13 @@ export class CitationCatalog {
         if (matches[0] !== source || matches.some(s => s.doc !== source.doc)) continue
       } else if (matches.length > 1 && (named.length !== 1 || named[0] !== source)) continue
       const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      const pattern = new RegExp('(?<![\\p{L}\\p{N}/_\\[\\x60-])(?:\\*\\*)?' + escaped + '(?:\\*\\*)?(?![\\p{L}\\p{N}\\]\\x60_-])', 'u')
+      const pattern = new RegExp('(?<![\\p{L}\\p{N}/_\\[\\x60-])(?:\\*\\*)?' + escaped + '(?:\\*\\*)?(?![\\p{L}\\p{N}\\]\\x60_-])', 'gu')
+      let previousTitle = 0
       line = line.replace(pattern, (label: string, pos: number) => {
         const prefix = line.slice(0, pos)
         if (prefix.lastIndexOf('[') > prefix.lastIndexOf(']') || prefix.split('`').length % 2 === 0 ||
             /\]\([^)\n]*$/.test(prefix)) return label
-        const before = line.slice(0, pos).replace(/[\s(]+$/, '')
+        const before = currentClaim(line.slice(previousTitle, pos)).replace(/[\s(]+$/, '')
         // The copied handle disappears below. Skip it here as well, so
         // "filename [K1]**: quote" binds to the same words as "[K1]: quote".
         const tail = line.slice(pos + label.length).replace(/^,?\s*p\.\s*\d+/, '')
@@ -398,8 +421,9 @@ export class CitationCatalog {
         // A filename introducing a series of explicit references is prose.
         // Let the handles anchor each quote unless the label is adjacent.
         if (explicit.has(source) && tail === after) return label
-        const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, before, after)
+        const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, restore(before), restore(after))
         if (needsQuote && (hit === source || !hit.quoted)) return label
+        previousTitle = pos + label.length
         inline.add(source)
         this.used.set(hit.href, hit)
         return markdown(hit)
@@ -415,7 +439,7 @@ export class CitationCatalog {
       line = line.replace(' [docId=' + source.doc + ']', '')
     }
     const precedingQuote = this.blockquote
-    if (line.startsWith('>')) this.blockquote = (this.blockquote + ' ' + line.slice(1).trim()).trim().slice(0, 601)
+    if (/^ {0,3}>/.test(line)) this.blockquote = (this.blockquote + ' ' + restore(line.trimStart().slice(1).trim())).trim().slice(0, 601)
     else if (line.trim()) this.blockquote = ''
     let previous = 0
     const resolved = line.replace(handles, (full, number: string, at: number) => {
@@ -425,7 +449,7 @@ export class CitationCatalog {
       previous = at + full.length
       if (!source) return ''
       if (inline.has(source) && /\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\)\s*$/.test(segment)) return ''
-      const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, before, line.slice(previous))
+      const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, restore(before), restore(line.slice(previous)))
       this.used.set(hit.href, hit)
       return markdown(hit)
     })

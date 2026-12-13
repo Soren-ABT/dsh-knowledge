@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Keep signed spreadsheet amounts in separate cells when verifying quotes. Preserve literal citation markers in quotations and link multiple quotes from the same file to their individual passages.
+
 - Allow ordinary chat to continue if knowledge storage cannot open. Explicit knowledge requests still report the storage failure.
 - Verify quoted capitalization and written percentage units. Keep a single Original link when narrowing a citation to an excerpt.
 - Identify the library blocking global encoder changes and show the similarity threshold for automatic and hybrid searches. Use Refresh snapshot for URL sources.
