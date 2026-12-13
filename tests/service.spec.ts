@@ -1402,6 +1402,18 @@ describe('KnowledgeService', () => {
     expect(result.total).toBe(0)
   })
 
+  it.each(['base', 'global'])('uses keyword search on a copy rebuilt from %s vector settings', async origin => {
+    const service = await mountService()
+    if (origin === 'global') await service.setConfig({ searchMode: 'vector' })
+    const source = await service.createBase({ name: 'source', config: origin === 'base' ? { searchMode: 'vector' } : {} })
+    await service.addTextDocument({ baseId: source.id, title: 'handbook', content: 'the deployment calendar' })
+    const copy = await service.restoreBase(source.id, 'keyword copy', { embeddingProvider: 'none', searchMode: 'lexical' })
+    expect(service.getConfigFor(source.id).searchMode).toBe('vector')
+    expect(service.getConfigFor(copy.id).searchMode).toBe('lexical')
+    const found = await service.search({ baseId: copy.id, query: 'deployment calendar' })
+    expect(found.hits[0]?.text).toContain('deployment calendar')
+  })
+
   it('restores a base into a fresh copy with the same documents', async () => {
     const service = await mountService()
     const source = await service.createBase({ name: 'src' })

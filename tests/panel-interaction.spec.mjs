@@ -374,7 +374,7 @@ describe('bound directory rescan (#84)', () => {
       expect(button.disabled).toBe(false)
       button.click()
       await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
-        kind === 'none' ? { embeddingProvider: 'none' } : undefined))
+        kind === 'none' ? { embeddingProvider: 'none', searchMode: 'lexical' } : undefined))
       expect(probeEmbeddingDimensions).not.toHaveBeenCalled()
       return
     }

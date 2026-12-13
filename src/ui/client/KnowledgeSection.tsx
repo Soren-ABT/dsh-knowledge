@@ -1402,7 +1402,7 @@ function KnowledgeWorkspace(props: {
       const submitted = dialogGeneration.current
       notify('info', t('rebuildSubmitted'))
       const created = await api.restoreBase(selectedBaseId, name, config?.provider === 'none'
-        ? { embeddingProvider: 'none' }
+        ? { embeddingProvider: 'none', searchMode: 'lexical' }
         : config !== undefined
         ? {
             embeddingProvider: config.provider,
