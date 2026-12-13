@@ -320,7 +320,12 @@ const DEFAULT_BASE_LOCK_KEY = '\u0000default-base'
  *  letting a huge library monopolize the disk while the app becomes usable. */
 const ARTIFACT_CLEANUP_CONCURRENCY = 4
 
-type PathIngest = { document: KnowledgeDocument; action: 'created' | 'updated' | 'unchanged' }
+type PathIngest = {
+  document: KnowledgeDocument
+  action: 'created' | 'updated' | 'unchanged'
+  /** Reparenting changed the row but did not refresh its chunks. */
+  needsRechunk?: boolean
+}
 type PathSnapshot = Awaited<ReturnType<typeof readPathSnapshot>>
 
 interface DocumentReindexOptions {
@@ -7535,29 +7540,32 @@ export class KnowledgeService extends Service {
       try {
         let document = resolved.document
         let action: DirectorySyncItem['action']
+        let needsRechunk: boolean
         if (document === undefined) {
           reserveFileSlot()
           const entry = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, importedBy, quota)
           document = entry.document
           action = entry.action
+          needsRechunk = entry.needsRechunk === true
         } else {
           action = await this.syncDirectoryFile(document, fullPath, {
             quota, beforeRebuild: reserveFileSlot, missingVectors: args.missingVectors?.has(document.id),
             scheduled: args.purpose === 'scheduled',
           })
-          if (action === 'unchanged' && args.purpose === 'rebuild' && !this.recoveredDuringScan(document)) {
-            // Replay the stored evidence on byte-identical leaves without
-            // repeating OCR or consuming the changed-file scan budget.
-            await this.processingGate.nextItem(directory.baseId)
-            this.assertSourceSession()
-            const owner = this.storagePayer(document)
-            const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
-            const result = await this.continueReindex(document.id, { mode: 'rechunk', quota: account })
-            if (result.embeddingError) throw new Error(result.embeddingError)
-            action = 'updated'
-          }
-          if (action === 'updated') document = this.requireStore().getDocument(document.id) ?? document
+          needsRechunk = action === 'unchanged' && !this.recoveredDuringScan(document)
         }
+        if (needsRechunk && args.purpose === 'rebuild') {
+          // Replay stored evidence for both existing children and newly
+          // adopted standalone files without repeating OCR.
+          await this.processingGate.nextItem(directory.baseId)
+          this.assertSourceSession()
+          const owner = this.storagePayer(document)
+          const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
+          const result = await this.continueReindex(document.id, { mode: 'rechunk', quota: account })
+          if (result.embeddingError) throw new Error(result.embeddingError)
+          action = 'updated'
+        }
+        if (action === 'updated') document = this.requireStore().getDocument(document.id) ?? document
         if (reserved && action !== 'unchanged') budget.files++
         return document.embeddingError !== undefined
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
@@ -7748,6 +7756,7 @@ export class KnowledgeService extends Service {
         let current = store.getDocument(existing.id)
         if (!current) throw new NotFoundError('document no longer exists')
         if (parentDirectoryId && !current.parentDirectoryId) {
+          const needsRechunk = action === 'unchanged' && !this.recoveredDuringScan(current)
           current = await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, async () => {
             const live = store.getDocument(existing.id), parent = store.getDocument(parentDirectoryId)
             if (!live || live.sourcePath !== sourcePath || live.parentDirectoryId || parent?.sourceType !== 'directory' || parent.baseId !== baseId) {
@@ -7757,7 +7766,7 @@ export class KnowledgeService extends Service {
             await store.putDocument(adopted)
             return adopted
           })
-          return { document: current, action: 'updated' }
+          return { document: current, action: 'updated', needsRechunk }
         }
         return { document: current, action }
       }
@@ -8285,11 +8294,31 @@ export class KnowledgeService extends Service {
   private rebuildOrder(roots: readonly string[], manual?: ManualRebuildPlan) {
     const store = this.requireStore()
     const selected = new Set(roots)
-    const first: string[] = []
     const deferred = new Set<string>()
+    // A file imported directly by path may not have a logical parent yet.
+    // Only delay those inside a selected scan. Index mounts once so a large
+    // flat import does not compare every file to every directory.
+    const mounts = new Set<string>()
+    const standalone: { id: string; path: string; baseId: string }[] = []
+    const folders = new Set<string>()
+    const includeFolder = (row: DocumentHeader) => {
+      if (folders.has(row.id)) return
+      folders.add(row.id)
+      if (row.sourcePath) {
+        mounts.add(this.fileAdmissionKey(row.baseId, row.sourcePath))
+      } else if (manual) {
+        manual.include(store, row.baseId)
+        for (const child of manual.children(row.id) ?? []) {
+          if (child.sourceType === 'directory') includeFolder(child)
+        }
+      }
+    }
     for (const id of roots) {
       const row = documentHeaderById(store, id)
-      if (row?.sourceType === 'directory' && !row.sourcePath) manual?.include(store, row.baseId)
+      if (row?.sourceType === 'directory') includeFolder(row)
+      if (row?.sourceType === 'file' && row.sourcePath && !row.parentDirectoryId) {
+        standalone.push({ id, path: row.sourcePath, baseId: row.baseId })
+      }
       let parent = row?.sourcePath === undefined && (row?.sourceType === 'file' || row?.sourceType === 'directory')
         ? row.parentDirectoryId : undefined
       const seen = new Set<string>()
@@ -8304,10 +8333,18 @@ export class KnowledgeService extends Service {
         if (beneathMount && selected.has(parent)) { deferred.add(id); break }
         parent = dir.parentDirectoryId
       }
-      if (!deferred.has(id)) first.push(id)
+    }
+    if (mounts.size) for (const { id, path, baseId } of standalone) {
+      let dir = dirname(path)
+      for (let depth = 0; depth <= DIRECTORY_MAX_DEPTH; depth++) {
+        if (mounts.has(this.fileAdmissionKey(baseId, dir))) { deferred.add(id); break }
+        const parent = dirname(dir)
+        if (parent === dir) break
+        dir = parent
+      }
     }
     function* batches() {
-      yield first
+      yield deferred.size ? roots.filter(id => !deferred.has(id)) : roots
       if (deferred.size) yield [...deferred]
     }
     function adopted(items: readonly DirectorySyncItem[]): string[] {

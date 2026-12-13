@@ -762,6 +762,52 @@ describe('processing pause (service)', () => {
     expect(service.getDocumentHeader(upload.id).sourcePath).toBe(file)
   })
 
+  it.each(['background', 'manual', 'base'].flatMap(mode => [true, false].map(changed => ({ mode, changed }))))(
+    'rebuilds a standalone path under a selected disk tree once ($mode, changed=$changed)', async ({ mode, changed }) => {
+      const service = await mountService({ importConcurrency: 4 })
+      const base = await service.createBase({ name: 'standalone adoption' })
+      const root = await makeFiles(0)
+      const parent = mode === 'manual' ? await service.createDirectory(base.id, 'manual') : undefined
+      const { sourceId } = await service.importDirectoryTree(base.id, root, parent?.id)
+      const file = join(root, 'match.md')
+      await writeFile(file, 'Independent document')
+      await service.importFileFromPath(base.id, file)
+      const id = service.listDocuments(base.id).find(row => row.sourceType === 'file')!.id
+      expect(service.getDocumentHeader(id).parentDirectoryId).toBeUndefined()
+      if (changed) await writeFile(file, 'Updated document')
+      // If the job starts an independent parse, hold its indexing slot
+      // until the tree has tried to claim the same file.
+      if (mode === 'background') {
+        const internal = service as unknown as {
+          sourceTextOf(...args: unknown[]): Promise<unknown>
+          syncDirectoryFile(...args: unknown[]): Promise<unknown>
+        }
+        const scan = latch()
+        const parse = internal.sourceTextOf.bind(service)
+        const sync = internal.syncDirectoryFile.bind(service)
+        vi.spyOn(internal, 'sourceTextOf').mockImplementation(async (...args) => {
+          if (!args[2]) await scan.promise
+          return parse(...args)
+        })
+        vi.spyOn(internal, 'syncDirectoryFile').mockImplementation(async (...args) => {
+          try { return await sync(...args) } finally { scan.resolve() }
+        })
+      }
+      const rebuild = vi.spyOn(service, 'reindexDocument')
+      if (mode === 'background') {
+        const started = await service.startReindexBase(base.id)
+        expect(await waitForJob(service, started.jobId)).toMatchObject({ done: true, imported: 2, errors: 0 })
+      } else {
+        const result = parent ? await service.reindexDocuments([id, parent.id]) : await service.reindexBase(base.id)
+        expect(result).toMatchObject({ failed: 0, reindexed: 1 })
+      }
+      const calls = rebuild.mock.calls.filter(([leaf]) => leaf === id)
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.[1]?.mode).toBe(changed ? 'reparse' : 'rechunk')
+      expect(service.getDocumentHeader(id).parentDirectoryId).toBe(sourceId)
+      expect(service.listChunks(id)[0]?.text).toContain(changed ? 'Updated' : 'Independent')
+    })
+
   it.each(['same', 'new source', 'new revision'])('checks recovered children during full tree replay (%s)', async change => {
     const service = await mountService()
     const base = await service.createBase({ name: 'tree replay' })
