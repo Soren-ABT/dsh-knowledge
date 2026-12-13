@@ -534,6 +534,8 @@ The search mode is set per base in Base settings, or per request in the API:
 
 When you search multiple libraries together, each library uses its own mode unless your request specifies one for all of them. If their modes differ, the response reports `auto` as the requested mode and lists which retrieval lanes actually succeeded. The plugin combines the rankings and applies a single result limit. Each library keeps its own similarity threshold unless the request overrides it. During a processing pause, searches use keywords only.
 
+A combined search reranks once. It uses the selected libraries’ settings when they agree on the model, endpoint, API key, candidate limit and local timeout. Otherwise it uses the global reranking settings. Each hit must clear its own library’s applicable threshold before the final result limit. A larger context window adds neighboring text without changing which keyword matches rank first.
+
 A configured reranker can reorder matches after a keyword or hybrid search. Setting `rerankCandidates` to `0` sends all candidates. With a positive setting, the limit is at least the requested `topK`. For example, if you set the limit to 2 and request 10 results, up to 10 candidates go to the reranker. To keep the work within your limit, keep `topK` at or below that limit on every request.
 
 `similarityThreshold` filters reranked scores and vector-only cosine scores. It also applies when Auto or Hybrid uses only vectors because keyword search failed. It does not turn BM25 into a cosine search. `topK` is capped at 50.

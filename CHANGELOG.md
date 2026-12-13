@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Let a chat tool finish a write while bulk embedding is on hold for the local chat model. A manual processing pause still takes priority.
+- Rank keyword results together across different context sizes. Honor shared reranker settings and apply each library’s threshold before taking the top results.
+- Preserve literal references inside quotes, resolve duplicate document names using unique quoted text and keep measurements and spreadsheet cells intact when verifying evidence.
+- Clear the model when switching providers during a rebuild. Keep saved model names visible when an inventory is empty or temporarily unavailable.
+
 - Respect library search modes and relevance settings in combined results. Share query embeddings for libraries using the same encoder.
 - Preserve the SharePoint content date across a library rebuild and subsequent renames.
 - Let a split deployment on shared hardware give local chat priority over bulk CPU and GPU embeddings. Set `DSH_KNOWLEDGE_SHARED_HARDWARE=1` on the indexer.

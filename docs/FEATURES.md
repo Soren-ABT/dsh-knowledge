@@ -2508,7 +2508,7 @@ Base scope shows an effective-config summary and, for users with
 | Document processing | Processor (`builtin`, `mineru-local`, `mineru`), MinerU URL/key/tier for local, cloud key/host for cloud, test connection for a saved local config, processing timeout, import concurrency, structured chunking switch, image caption provider/model/base URL/key, and the managed OCR card in global scope. |
 | Embedding | Provider (`none`, `openai`, `ollama`, `local`), provider-specific model and endpoint fields, API key, batch size with 1/4/8 presets, local model readiness, rebuild warning. |
 | Rerank | Model id with suggestions, base URL, API key, local rerank timeout when the model starts with `local:`. |
-| Retrieval tuning | Search mode, Top K slider 1 to 50, threshold slider when a reranker is configured or mode is vector, sibling context slider 0 to 3. |
+| Retrieval tuning | Search mode, Top K slider 1 to 50, threshold slider in Auto, Hybrid and Vector modes and in Lexical mode with a reranker, sibling context slider 0 to 3. |
 | Usage (admin) | Dashboard and recent sign-ins described below. |
 | Advanced | Smart chunk, semantic chunk and threshold, chunk token limit, conflict strategy, URL refresh hours, resume interrupted imports, auto-retrieve and mode, acknowledge-first, auto-retrieve citation (global only), auto-retrieve weight, inject usage prompt, collapse working details (global only), chunk separator, chunk size, chunk overlap, RRF vector weight. |
 
@@ -2918,7 +2918,10 @@ resolved provider is `ollama`, `local`, `llama.cpp`, `vllm`, or `lmstudio`, the
 plugin immediately parks the CPU and `GPU.1` lanes, kills their in-flight
 batches, and requeues those texts, so the model gets the cores and the card
 without waiting for a batch to finish. In an initialized pool, eligible iGPU
-and NPU lanes keep working. When `agent/status` goes idle the parked
+and NPU lanes keep working. If a chat tool needs to finish a synchronous
+write, one CPU worker can process the write while the turn waits. A pool
+with only a main GPU lane uses that lane subject to its memory checks.
+An operator pause still takes precedence. When `agent/status` goes idle the parked
 lanes can resume. Remote providers such as
 DeepSeek's API do not interrupt indexing. `POST /knowledge/embeddings/interactive` body `{"active": true}`
 or `{"active": false}` exposes the same switch for OCR or other callers.
