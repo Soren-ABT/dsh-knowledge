@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Preserve all short search terms on long lexical queries. Reject invalid library metadata with HTTP 400 and clarify where to set the rerank candidate limit.
+
 - Check active CPU models when resuming. Accept byte-identical restorations and keep processing paused on changed or missing files.
 - Close the upload dialog while a replacement runs. Skip busy replacements during reindex and report embedding failures on the original file until retry or expiry.
 

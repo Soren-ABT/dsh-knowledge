@@ -2527,7 +2527,7 @@ Base scope shows an effective-config summary and, for users with
 |---|---|
 | Document processing | Processor (`builtin`, `mineru-local`, `mineru`), MinerU URL/key/tier for local, cloud key/host for cloud, test connection for a saved local config, processing timeout, import concurrency, structured chunking switch, image caption provider/model/base URL/key, and the managed OCR card in global scope. |
 | Embedding | Provider (`none`, `openai`, `ollama`, `local`), provider-specific model and endpoint fields, API key, batch size with 1/4/8 presets, local model readiness, rebuild warning. |
-| Rerank | Model id with suggestions, base URL, API key, local rerank timeout when the model starts with `local:`. |
+| Rerank | Model id with suggestions, base URL, API key, rerank candidate limit, local rerank timeout when the model starts with `local:`. |
 | Retrieval tuning | Search mode, Top K slider 1 to 50, threshold slider in Auto, Hybrid and Vector modes and in Lexical mode with a reranker, sibling context slider 0 to 3. |
 | Usage (admin) | Dashboard and recent sign-ins described below. |
 | Advanced | Smart chunk, semantic chunk and threshold, chunk token limit, conflict strategy, URL refresh hours, resume interrupted imports, auto-retrieve and mode, acknowledge-first, auto-retrieve citation (global only), auto-retrieve weight, inject usage prompt, collapse working details (global only), chunk separator, chunk size, chunk overlap, RRF vector weight. |
@@ -2724,7 +2724,7 @@ parentheses when different. "Base" means the field exists in
 | Key | Type | Default | Base | Runtime | Effect |
 |---|---|---|---|---|---|
 | `rerankModel` | string | `local:Xenova/bge-reranker-base` | Yes | Yes | An empty global model disables reranking. Clearing a base override inherits the global model. `local:` selects the local cross-encoder; otherwise a remote `/rerank` API. |
-| `rerankCandidates` | integer 0 or more | `0` | Yes | Yes | Zero sends all candidates. A positive limit is raised to at least the requested `topK`. Set through the API. |
+| `rerankCandidates` | integer 0 or more | `0` | Yes | Yes | Zero sends all candidates. A positive limit is raised to at least the requested `topK`. Set in **Rerank** or through the API. |
 | `rerankBaseUrl` | string | `''` | Yes | Yes | Remote rerank API root. |
 | `rerankApiKey` | string | `''` | Yes | Yes | Remote key; falls back to `KNOWLEDGE_RERANK_API_KEY`. |
 | `localRerankTimeoutMs` | integer 10,000 to 300,000 | `60000` | Yes | Yes | Local rerank budget including queue wait. |
@@ -2847,9 +2847,10 @@ parentheses when different. "Base" means the field exists in
 - The panel shows effective values and masks API keys. To remove a key
   override, click **Use global API key** beside its field and save the base.
   Leaving a masked field untouched preserves the current setting.
-- `rerankCandidates`, `chunkStorePath`, `hfEndpoint`, the AD keys, and the
-  `authMode` and `ad*` keys are not present in the panel. Of those,
-  `rerankCandidates` and `hfEndpoint` are runtime-settable through the API.
+- Set **Rerank candidate limit** under **Rerank** globally or for a base.
+  The API uses `rerankCandidates`.
+- `chunkStorePath`, `hfEndpoint`, `authMode` and `ad*` are absent from the
+  panel. Of those, only `hfEndpoint` can be changed at runtime through the API.
 
 ---
 
