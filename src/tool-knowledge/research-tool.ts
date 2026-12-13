@@ -291,14 +291,11 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
       let report: ResearchReport | undefined
       try {
         const decide = route && llm ? modelDecisions(llm, route) : undefined
-        const active: Decide | undefined = decide && run && harness
-          ? (turn, signal) => run.decide(signal, request => decide(turn, request))
-          : decide
         activity.progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
         report = await runResearch(knowledge, {
-          question: args.question, baseIds,
+          question: args.question, baseIds, presence: harness ? run : undefined,
           placement: harness ? 'harness' : 'indexer', maxSteps: args.maxSteps, agentId: exec.agent?.id, signal: exec.signal, progress: activity.progress,
-        }, active)
+        }, decide)
         exec.signal.throwIfAborted()
         if (report.status === 'complete') {
           const runId = run?.runId ?? createHash('sha256').update(JSON.stringify([exec.agent?.id, exec.callId])).digest('hex')

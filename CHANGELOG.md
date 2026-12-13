@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Preserve search results when an embedding repair is cancelled. Offer indexed text for offline tracked non-PDF files and recheck evidence before resuming a research request.
+
+- Speed up exact OCR highlights on dense pages by checking numeric boundaries only at candidate matches.
+
 - Keep cancelled initial repairs out of the integrity queue and refresh idle file lists after renames and schedule changes.
 - Validate recorded original sizes during export. Retain the completed receipt if final cleanup fails and let operators reconnect to a running export. Document the routes and receipts.
 

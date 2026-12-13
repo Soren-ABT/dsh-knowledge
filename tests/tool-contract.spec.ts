@@ -453,6 +453,29 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report).toMatchObject({ status: 'partial', findings: [] })
   })
 
+  it('checks evidence before replaying an interrupted model decision', async () => {
+    const { knowledge, primaryBase, primaryDoc } = harness
+    const agentId = 'reconnected-investigation'
+    let requests = 0
+    const presence = {
+      async decide<T>(deadline: AbortSignal, call: (active: AbortSignal) => Promise<T>) {
+        if (requests === 0) return call(deadline)
+        const interrupted = new AbortController()
+        const first = call(interrupted.signal)
+        interrupted.abort()
+        await first.catch(() => undefined)
+        knowledge.omitChunks(agentId, knowledge.listChunks(primaryDoc.id, 10, 0).map(c => c.id))
+        return call(deadline)
+      },
+    }
+    await expect(runResearch(knowledge, { question: 'test', signal, agentId, baseIds: [primaryBase.id], presence }, async turn => {
+      requests++
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+      throw new Error('interrupted')
+    })).rejects.toThrow(/access changed/)
+    expect(requests).toBe(2)
+  })
+
   it('discards research if evidence access changes during synthesis', async () => {
     const { knowledge, primaryBase, primaryDoc } = harness
     const agentId = 'changed-investigation'

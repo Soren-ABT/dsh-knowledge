@@ -491,6 +491,39 @@ describe('file integrity sweeps', () => {
     expect(current().chunkCount).toBeGreaterThan(0)
   })
 
+  it('preserves lexical chunks and defers a cancelled embedding repair until manual reparse', async () => {
+    const { service } = await mount(2, 60)
+    await waitForBootResumePass(service)
+    const { id: baseId } = await service.createBase({ name: 'Cancelled embeddings' })
+    const file = await service.addFileDocument({ baseId, fileName: 'lexical.txt', contentBase64: Buffer.from('saved text').toString('base64') })
+    await service.waitForIdle()
+    const internal = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      store: import('../src/knowledge/store.js').Store
+      extractDocumentText(input: { signal: AbortSignal }): Promise<unknown>
+    }
+    const { store, integrity } = internal
+    const current = () => store.getDocument(file.id)!
+    const chunks = store.listChunksByDoc(file.id).map(({ embedding, ...chunk }) => chunk)
+    await store.putChunks(chunks)
+    await store.putDocument({ ...current(), errorCode: 'embedding_provider', embeddingError: 'Provider offline' })
+    const extract = vi.spyOn(internal, 'extractDocumentText').mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
+      signal.throwIfAborted()
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const started = service.reindexDocument(file.id, { mode: 'reparse' }).catch(() => undefined)
+    await waitFor(() => extract.mock.calls.length === 1)
+    await service.cancelProcessing(file.id)
+    await started
+    expect(current().errorCode).toBe('interrupted')
+    await integrity.run()
+    expect(extract).toHaveBeenCalledTimes(1)
+    expect(store.listChunksByDoc(file.id).map(c => c.text)).toEqual(chunks.map(c => c.text))
+    await service.reindexDocument(file.id, { mode: 'reparse' })
+    expect(current().errorCode).toBeUndefined()
+    expect(store.vectorProgress(baseId, [file.id]).vectors).toBeGreaterThan(0)
+  })
+
   it('advances the base publication on file and folder renames and schedule changes', async () => {
     const { service } = await mount()
     const { id } = await service.createBase({ name: 'Watch', config: { embeddingProvider: 'none' } })

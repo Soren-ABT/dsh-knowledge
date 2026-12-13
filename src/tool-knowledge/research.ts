@@ -134,6 +134,7 @@ export async function runResearch(service: KnowledgeService, input: {
   question: string; baseIds?: string[]; maxSteps?: number; agentId?: string; signal: AbortSignal
   placement?: 'indexer' | 'harness'
   progress?: (preview: string, step?: ResearchStep) => void
+  presence?: { decide<T>(signal: AbortSignal, call: (active: AbortSignal) => Promise<T>): Promise<T> }
 }, decide?: Decide): Promise<ResearchReport> {
   const { question, limit, scope, bases } = researchRequest(service, input)
   const lifetime = AbortSignal.any([input.signal, service.serviceSignal])
@@ -215,7 +216,13 @@ export async function runResearch(service: KnowledgeService, input: {
     let action
     try {
       signal.throwIfAborted()
-      action = await untilAbort(decide(turn, signal), signal)
+      // Presence may invoke the callback again after a disconnect. Check
+      // the captured publications immediately before every model request.
+      const request = (active: AbortSignal) => {
+        check()
+        return decide(turn, active)
+      }
+      action = await untilAbort(input.presence ? input.presence.decide(signal, request) : request(signal), signal)
     } catch (error) {
       check()
       if (error instanceof ResearchOutputLimit && !retriedLimit && !signal.aborted && turn.remaining > 1) {

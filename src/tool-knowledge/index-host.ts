@@ -193,10 +193,10 @@ export function indexHandler(ctx: Context) {
       }
       progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
       const report = await runResearch(service, {
-        placement: harness ? 'harness' : 'indexer', question: req.question, baseIds: req.baseIds, maxSteps: req.maxSteps, agentId: req.session, signal, progress,
+        presence: run, placement: harness ? 'harness' : 'indexer', question: req.question, baseIds: req.baseIds, maxSteps: req.maxSteps, agentId: req.session, signal, progress,
       }, (state, deadline) => {
         check()
-        return run.decide(deadline, active => decide(state, active))
+        return decide(state, deadline)
       })
       check()
       if (report.status === 'complete') {

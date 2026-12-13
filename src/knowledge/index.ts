@@ -8557,10 +8557,10 @@ export class KnowledgeService extends Service {
     await this.withBaseWriteLock(doc.baseId, async () => {
       const live = store.getDocument(doc.id)
       if (!live || live.createdAt !== doc.createdAt || live.baseId !== doc.baseId) return
-      // An initial failed parse has no resumable checkpoint. An explicit
-      // cancellation must also prevent the integrity worker retrying it.
-      const failedUpload = live.sourceType === 'file' && live.errorCode === 'parse_failed' && !hasPublishedContent(live)
-      if (!failedUpload && !this.needsRecovery(store, live)) return
+      // A failed parse or embedding can have no resumable checkpoint.
+      // Preserve any searchable lexical chunks but stop automatic repair.
+      const failedFile = live.sourceType === 'file' && (live.errorCode !== undefined || live.embeddingError !== undefined)
+      if (!failedFile && !this.needsRecovery(store, live)) return
       const staged = store.getStagedHeader(doc.id)
       // Make the terminal decision durable before dropping any checkpoints.
       // The saved original stays available for an explicit manual retry.
@@ -9172,7 +9172,15 @@ export class KnowledgeService extends Service {
         if (!size || size > this.citationReadBytes.limit) return { value: undefined, release }
         releaseBytes = await this.citationReadBytes.acquire(size, owner)
         this.assertCitationRevision(id, revision)
-        const raw = await this.getRawFile(id, owner, size)
+        const raw = await this.getRawFile(id, owner, size).catch(error => {
+          // A missing mount must not block the indexed transcript. Continue
+          // to reject a changed publication, even for a non-PDF file.
+          if (!header?.externalOriginal || !(error instanceof ConflictError) || error instanceof DocumentChangedError
+            || !header.fileName || !extensionOf(header.fileName) || extensionOf(header.fileName) === 'pdf'
+            || header.mimeType?.split(';')[0]?.trim().toLowerCase() === 'application/pdf') throw error
+          this.assertCitationRevision(id, revision)
+          return undefined
+        })
         owner.throwIfAborted()
         if (!raw || !isPdfBytes(raw.bytes)) return { value: undefined, release }
         let pageCount: number

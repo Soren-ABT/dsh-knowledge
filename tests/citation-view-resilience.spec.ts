@@ -155,6 +155,22 @@ async function serviceFixture(externalOriginals = false): Promise<{ knowledge: K
 }
 
 describe('citation view resilience', () => {
+  it('offers indexed text when a tracked non-PDF original goes offline', async () => {
+    const { knowledge, docId } = await serviceFixture(true)
+    const baseId = knowledge.getDocument(docId).baseId
+    const file = join(dirs.at(-1)!, 'remote.txt')
+    await writeFile(file, 'Only stored text remains available')
+    await knowledge.importFileFromPath(baseId, file)
+    await knowledge.waitForIdle()
+    const doc = knowledge.listDocuments(baseId).find(d => d.fileName === 'remote.txt')!
+    expect(knowledge.getDocument(doc.id).externalOriginal).toBe(true)
+    await rm(file)
+    expect(await knowledge.getCitationView(doc.id)).toMatchObject({ kind: 'unsupported' })
+    expect(knowledge.getDocument(doc.id).rawText).toContain('Only stored text')
+    await writeFile(file, 'A changed original')
+    await expect(knowledge.getCitationView(doc.id)).rejects.toThrow()
+  })
+
   it('displays extracted text without a PDF warning for an ordinary file', async () => {
     const { knowledge, docId } = await serviceFixture()
     const doc = await knowledge.addFileDocument({
