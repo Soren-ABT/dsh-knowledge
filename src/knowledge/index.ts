@@ -8645,7 +8645,8 @@ export class KnowledgeService extends Service {
       if (!live || live.createdAt !== doc.createdAt || live.baseId !== doc.baseId) return
       // A failed parse or embedding can have no resumable checkpoint.
       // Preserve any searchable lexical chunks but stop automatic repair.
-      const failedFile = live.sourceType === 'file' && (live.errorCode !== undefined || live.embeddingError !== undefined)
+      const failedFile = live.sourceType === 'file'
+        && (live.errorCode !== undefined || live.embeddingError !== undefined || !this.hasCurrentIndex(live))
       if (!failedFile && !this.needsRecovery(store, live)) return
       const staged = store.getStagedHeader(doc.id)
       // Make the terminal decision durable before dropping any checkpoints.

@@ -577,7 +577,7 @@ describe('file integrity sweeps', () => {
     expect(current().chunkCount).toBeGreaterThan(0)
   })
 
-  it('preserves lexical chunks and defers a cancelled embedding repair until manual reparse', async () => {
+  it.each([true, false])('preserves lexical chunks after cancelled vector repair with prior errors = %s', async priorError => {
     const { service } = await mount(2, 60)
     await waitForBootResumePass(service)
     const { id: baseId } = await service.createBase({ name: 'Cancelled embeddings' })
@@ -592,7 +592,8 @@ describe('file integrity sweeps', () => {
     const current = () => store.getDocument(file.id)!
     const chunks = store.listChunksByDoc(file.id).map(({ embedding, ...chunk }) => chunk)
     await store.putChunks(chunks)
-    await store.putDocument({ ...current(), errorCode: 'embedding_provider', embeddingError: 'Provider offline' })
+    if (priorError) await store.putDocument({ ...current(), errorCode: 'embedding_provider', embeddingError: 'Provider offline' })
+    else expect(current().errorCode).toBeUndefined()
     const extract = vi.spyOn(internal, 'extractDocumentText').mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
       signal.throwIfAborted()
       signal.addEventListener('abort', () => reject(signal.reason), { once: true })
