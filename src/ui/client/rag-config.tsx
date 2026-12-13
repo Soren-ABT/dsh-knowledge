@@ -897,10 +897,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             {usageState === 'ready' && usageOverview !== null && usageBody(usageOverview, usageSeries, t, toggleUser, updatingUser, props.currentUserId)}
             {authEvents.length > 0 && (
               <div style={{ marginTop: 18 }}>
-                <h3 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 8px', color: C.text }}>Recent sign-ins</h3>
+                <h3 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 8px', color: C.text }}>{t('usageSignIns')}</h3>
                 {authEvents.slice(0, 10).map(event => (
                   <div key={`${event.userId}-${event.at}-${event.detail}`} style={{ padding: '7px 9px', marginBottom: 5, borderRadius: 7, fontSize: 12, color: C.text, border: `1px solid ${C.border}` }}>
-                    <strong>{event.userId}</strong> · {event.ok ? 'signed in' : 'failed'} · {event.detail}
+                    <strong>{event.userId}</strong> · {t(event.ok ? 'usageSignedIn' : 'usageFailed')} · {event.detail}
                     <div style={{ color: C.muted, fontSize: 11.5 }}>{new Date(event.at).toLocaleString()}</div>
                   </div>
                 ))}
@@ -1419,9 +1419,9 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
               <th scope="col" style={usageTableHeadRight}>{t('usageTokens')}</th>
               <th scope="col" style={usageTableHeadRight}>{t('usageAvgLatency')}</th>
               <th scope="col" style={usageTableHeadRight}>{t('usageLastSeen')}</th>
-              <th scope="col" style={usageTableHeadRight}>Status</th>
-              <th scope="col" style={usageTableHeadRight}>Limit</th>
-              <th scope="col" style={usageTableHeadRight}>Actions</th>
+              <th scope="col" style={usageTableHeadRight}>{t('usageStatus')}</th>
+              <th scope="col" style={usageTableHeadRight}>{t('usageLimit')}</th>
+              <th scope="col" style={usageTableHeadRight}>{t('usageActions')}</th>
             </tr>
           </thead>
           <tbody>
@@ -1429,7 +1429,7 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
               <tr key={user.userId}>
                 <td style={usageTableCell}>
                   <span title={user.userId} style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>
-                    {user.userId}
+                    {user.userId === 'service' ? t('usageService') : user.userId}
                   </span>
                 </td>
                 <td style={usageTableCellRight}>{formatStorageGb(user.storageBytes)}</td>
@@ -1437,18 +1437,18 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
                 <td style={usageTableCellRight}>{user.tokens.toLocaleString()}</td>
                 <td style={usageTableCellRight}>{user.avgMs} ms</td>
                 <td style={usageTableCellRight}>{user.lastAt > 0 ? new Date(user.lastAt).toLocaleDateString() : '—'}</td>
-                <td style={usageTableCellRight}>{user.disabled === true ? 'Disabled' : 'Active'}</td>
+                <td style={usageTableCellRight}>{t(user.userId === 'service' ? 'usageReadOnly' : user.disabled === true ? 'usageDisabled' : 'usageActive')}</td>
                 <td style={usageTableCellRight}>{user.storageLimitBytes === undefined ? '—' : formatStorageGb(user.storageLimitBytes)}</td>
                 <td style={usageTableCellRight}>
-                  <button
+                  {user.userId === 'service' ? '—' : <button
                     type="button"
                     className="kb-ghost"
                     disabled={busy || (!user.disabled && ['public', 'local-admin', currentUserId].includes(user.userId))}
                     onClick={() => onToggleUser(user.userId, user.disabled !== true)}
                     style={{ fontSize: 11, padding: '2px 8px' }}
                   >
-                    {user.disabled === true ? 'Enable' : 'Disable'}
-                  </button>
+                    {t(user.disabled === true ? 'usageEnable' : 'usageDisable')}
+                  </button>}
                 </td>
               </tr>
             ))}

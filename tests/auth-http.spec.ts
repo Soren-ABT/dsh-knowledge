@@ -1441,7 +1441,7 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(await update('POST', '/groups', { name: 'fiscal' })).toBe(200)
     expect(await update('POST', '/groups', { name: 'fiscal' })).toBe(409)
     expect(await update('PATCH', '/groups', { from: 'missing', to: 'fiscal' })).toBe(404)
-    for (const id of ['bob', 'local-admin', 'public']) {
+    for (const id of ['bob', 'local-admin', 'public', 'service']) {
       expect(await update('PATCH', '/admin/users/' + id, { disabled: true })).toBe(409)
     }
   })

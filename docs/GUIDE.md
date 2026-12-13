@@ -640,16 +640,19 @@ The settings panel edits either **this base** or **global defaults** (scope
 switch at the top). Sections:
 
 - **Document processing**: built-in vs MinerU cloud vs self-hosted MinerU;
-  MinerU URL/key/tier/timeout; check connection.
+  MinerU URL, key, tier, timeout, connection check and image captioning.
 - **Embedding**: provider (none/OpenAI/Ollama/local), model/base URL/API key,
   batch size, dimension probe; switching a populated base's model is refused
   with a "rebuild" instruction.
-- **Rerank**: model (empty = off; `local:` prefix for a downloaded local
-  cross-encoder), base URL/key.
+- **Rerank** selects the model, base URL and key. A `local:` prefix selects
+  a downloaded cross-encoder. Clearing a base override restores the global
+  model, which defaults to `local:Xenova/bge-reranker-base`. Clear the global
+  model to turn reranking off for bases that inherit it.
+- **Local Models** shows reranker health and the worker idle timeout.
 - **Retrieval tuning**: search mode, Top K, similarity threshold, context
   stitching (`siblingChunks`), vector fusion weight, advanced settings
   (auto-retrieval on/off/mode/weight/citation, usage prompt, interrupted-import
-  resume, local worker idle timeout, image captioning, conflict strategy, URL
+  resume, conflict strategy, URL
   refresh, chunking controls).
 - **Shared** (AD only, settings permission): "Available to everyone" bypasses
   SMB per-file checks for that base.
@@ -1161,11 +1164,12 @@ the panel.
 | UI section | Main fields |
 |---|---|
 | Global/base scope switch | Edits global overrides or the selected base's config. |
-| Document processing | Processor provider, MinerU URL/key/tier, timeout, structured chunking, check connection. |
+| Document processing | Processor provider, MinerU URL/key/tier, timeout, structured chunking, connection check, image captioning. |
 | Embedding | Provider, model, base URL, API key, batch size, dimension probe, local model readiness. |
-| Rerank | Model, base URL, API key, readiness status. |
+| Rerank | Model, base URL and API key. A blank base override inherits the global model. |
+| Local Models | Worker idle timeout and reranker health. |
 | Retrieval tuning | Search mode, Top K, threshold, context stitching, vector fusion weight. |
-| Advanced settings | Auto-retrieval, usage prompt, interrupted-import resume, local worker idle, image captioning, conflict strategy, URL refresh, chunking controls. |
+| Advanced settings | Auto-retrieval, usage prompt, interrupted-import resume, conflict strategy, URL refresh, chunking controls. |
 | Shared (AD) | "Available to everyone" per base. |
 
 Settings are persisted in the knowledge domain, not in `cordis.patch.yml`; the
@@ -1412,9 +1416,11 @@ absolute paths and access to the intended sources.
 
 ### User administration (enable/disable and storage ceilings)
 
-The admin **Users** table lists every principal that has usage records or an
-explicit control entry, with searches, tokens, storage and last activity. Each
-row has **Enable/Disable** and a **Limit** column.
+The admin **Usage** panel shows searches, tokens, estimated storage and
+last activity. Use **Enable** or **Disable** for individual accounts. The
+**Limit** column shows the storage ceiling. **Service searches** combines
+chat searches that have no signed-in user and is read only. The user count
+excludes that row and the `public` storage total.
 
 - Disabling an AD account makes every authenticated request fail and blocks the
   next sign-in (`403 account_disabled`). Existing sessions stop resolving

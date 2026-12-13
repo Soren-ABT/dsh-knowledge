@@ -10026,7 +10026,7 @@ export class KnowledgeService extends Service {
     for (const userId of managed.keys()) entry(userId)
     const users = [...stat.entries()]
       .map(([userId, value]) => {
-        const controls = managed.get(userId)
+        const controls = userId === 'service' ? undefined : managed.get(userId)
         return {
           userId,
           ...value,
@@ -10037,7 +10037,7 @@ export class KnowledgeService extends Service {
       })
       .sort((a, b) => b.storageBytes - a.storageBytes || b.lastAt - a.lastAt)
     const totals = users.reduce((acc, user) => ({
-      users: acc.users + 1,
+      users: acc.users + (user.userId === 'service' || user.userId === 'public' ? 0 : 1),
       searches: acc.searches + user.searches,
       tokens: acc.tokens + user.tokens,
       totalMs: acc.totalMs + user.totalMs,
@@ -10079,7 +10079,7 @@ export class KnowledgeService extends Service {
     const overview = await this.usageOverview()
     const managed = new Map(store.listManagedUsers().map(entry => [entry.userId, entry]))
     const ids = new Set<string>([...overview.users.map(user => user.userId), ...managed.keys()])
-    return [...ids].map(userId => {
+    return [...ids].filter(id => id !== 'service').map(userId => {
       const usage = overview.users.find(user => user.userId === userId)
       const controls = managed.get(userId)
       return {
@@ -10103,6 +10103,7 @@ export class KnowledgeService extends Service {
   setUserControls(userId: string, controls: { disabled?: boolean; storageLimitBytes?: number | null }, actor?: SessionUser) {
     const id = String(userId ?? '').trim()
     if (id === '') throw new InvalidRequestError('a user id is required')
+    if (id === 'service') throw new ConflictError('Service usage is a read-only aggregate')
     const disabled = controls.disabled
     const limit = controls.storageLimitBytes === undefined ? undefined : storageLimitBytes(controls.storageLimitBytes)
     if (disabled === undefined && limit === undefined) {

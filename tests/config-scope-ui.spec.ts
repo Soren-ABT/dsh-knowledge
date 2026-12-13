@@ -120,6 +120,20 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it('labels service activity read only while keeping the account action available', async () => {
+    const users = ['service', 'alice'].map(userId => ({ userId, searches: 1, tokens: 2, avgMs: 1, lastAt: 0, storageBytes: 0 }))
+    const api = { ...makeApi(), usage: async () => ({ users, totals: { searches: 2, tokens: 4, users: 1, storageBytes: 0, totalMs: 2 } }),
+      usageTimeseries: async () => [] }
+    const ui = renderer('RagConfigPanel', { ...baseProps({}, api), canManageShared: true })
+    ui.render()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const rows = elements(ui.render()).filter(el => el.type === 'tr')
+    const service = rows.find(row => elements(row).some(el => el.props.children === 'usageService'))
+    expect(elements(service).some(el => el.props.children === 'usageReadOnly')).toBe(true)
+    expect(elements(service).some(el => el.type === 'button')).toBe(false)
+    expect(elements(rows).filter(el => el.props.children === 'usageDisable')).toHaveLength(1)
+  })
+
   it.each([true, false])('uses the verified accelerator without CPU files and blocks a blank local choice (ready %s)', async ready => {
     const api = makeApi()
     const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'

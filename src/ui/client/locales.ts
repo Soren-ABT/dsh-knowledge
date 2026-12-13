@@ -230,6 +230,18 @@ export type KnowledgeKey =
   | 'searchModeHint'
   | 'threshold'
   | 'settings'
+  | 'usageStatus'
+  | 'usageLimit'
+  | 'usageActions'
+  | 'usageActive'
+  | 'usageDisabled'
+  | 'usageEnable'
+  | 'usageDisable'
+  | 'usageSignIns'
+  | 'usageSignedIn'
+  | 'usageFailed'
+  | 'usageService'
+  | 'usageReadOnly'
   | 'usageResearch' | 'usageResearchers' | 'usageUnknownResearch' | 'usageResearchHint' | 'usageLastResearch'
   | 'usage' | 'usageHint' | 'usageUsers' | 'usageSearches' | 'usageTokens' | 'usageStorageGb' | 'usageAvgLatency'
   | 'usageUser' | 'usageLastSeen' | 'usageStorageShare' | 'usageActivityByUser' | 'usageDailySearches'
@@ -913,6 +925,18 @@ export const zh: Record<KnowledgeKey, string> = {
   searchModeHint: '自动会按索引和嵌入配置选择可用通道；向量需要嵌入模型和向量索引；关键词只走 BM25。',
   threshold: '相似度阈值',
   settings: '设置',
+  usageStatus: '状态',
+  usageLimit: '限额',
+  usageActions: '操作',
+  usageActive: '已启用',
+  usageDisabled: '已停用',
+  usageEnable: '启用',
+  usageDisable: '停用',
+  usageSignIns: '最近登录记录',
+  usageSignedIn: '登录成功',
+  usageFailed: '登录失败',
+  usageService: '服务搜索汇总',
+  usageReadOnly: '只读',
   usage: '用量', usageHint: '按用户汇总的搜索计量与存储估算（仅管理员可见）。',
   usageResearch: '深度研究次数', usageResearchers: '研究用户数', usageUnknownResearch: '未关联用户的研究',
   usageLastResearch: '最近完成时间', usageResearchHint: '每次完成的深度研究计为一次。未完成或取消的研究不计入统计。没有费用或次数限制。',
@@ -1595,6 +1619,18 @@ export const en: Record<KnowledgeKey, string> = {
   searchModeHint: 'Auto picks the lanes available for this index; Vector needs an embedding model and a vector index; Lexical uses BM25 only.',
   threshold: 'Similarity Threshold',
   settings: 'Settings',
+  usageStatus: 'Status',
+  usageLimit: 'Limit',
+  usageActions: 'Actions',
+  usageActive: 'Active',
+  usageDisabled: 'Disabled',
+  usageEnable: 'Enable',
+  usageDisable: 'Disable',
+  usageSignIns: 'Recent sign-ins',
+  usageSignedIn: 'signed in',
+  usageFailed: 'failed',
+  usageService: 'Service searches',
+  usageReadOnly: 'Read only',
   usage: 'Usage', usageHint: 'Search metering and estimated storage per user. Visible to administrators only.',
   usageResearch: 'Deep research runs', usageResearchers: 'Research users', usageUnknownResearch: 'Unattributed runs',
   usageLastResearch: 'Last completed', usageResearchHint: 'Each completed investigation counts as one research credit. Partial and canceled runs are excluded. There are no charges or limits.',

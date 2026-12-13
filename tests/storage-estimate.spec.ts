@@ -123,6 +123,18 @@ describe('storage estimate', () => {
     expect((await service.beginStorageQuota('alice'))?.usedBytes).toBe(storedDocumentBytes(undefined, remaining.charCount, remaining.chunkCount))
   })
 
+  it('separates anonymous service searches from managed accounts', async () => {
+    const service = await mount()
+    const base = await service.createBase({ name: 'search' })
+    await service.addTextDocument({ baseId: base.id, title: 'notice', content: 'shared records' })
+    await service.search({ query: 'records', baseIds: [base.id] })
+    const usage = await service.usageOverview()
+    expect(usage.users.find(row => row.userId === 'service')?.searches).toBe(1)
+    expect(usage.totals).toMatchObject({ users: 0, searches: 1 })
+    expect((await service.adminUsers()).some(row => row.userId === 'service')).toBe(false)
+    expect(() => service.setUserControls('service', { storageLimitBytes: 100 })).toThrow(/read-only/)
+  })
+
   it('keeps the owner/public fallback for documents without importedBy', async () => {
     const service = await mount()
     const base = await service.createBase({ name: 'owned', config: { ownerId: 'alice' } })

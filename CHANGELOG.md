@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Both deployments page through libraries and documents. The bridge keeps storage paths on the indexer.
+- Renaming a document preserves its original heading separators. Citation checks recognize clipped currency prefixes and allow product names like Amazon S3 in research answers.
+- Moving the model cache now checks the destination encoder against published vectors before switching.
+- Usage separates service activity from accounts and localizes the account actions and recent sign-ins in Chinese.
+
 - Research checks every source in grouped references before recording a complete run. Currency quotes after ordinary words now match without losing signed currency prefixes.
 - The chunker and citation viewer share heading boundaries, including multiline separators. SQLite keeps a headed passage’s separator when settings change.
 
