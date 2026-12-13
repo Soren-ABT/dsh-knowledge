@@ -448,6 +448,22 @@ describe('issue #59 config scope UI', () => {
   it.each([[' 📚 Manuals', '📚'], ['𠮷野', '𠮷'], ['👨‍👩‍👦 Team', '👨‍👩‍👦'], ['école', 'É'], ['', '?']])(
     'keeps the first grapheme of %s in the avatar', (name, initial) => expect(avatarInitial(name)).toBe(initial))
 
+  it('shows effective legacy limits without rewriting unrelated overrides', async () => {
+    const api = makeApi()
+    const config = { topK: 99, embeddingBatchSize: 1024 }
+    const ui = renderer('RagConfigPanel', baseProps(config, api, { embeddingProvider: 'local', embeddingModel: 'test/model' }))
+    const tree = elements(ui.render())
+    const top = tree.find(el => el.props.max === 50 && el.props.min === 1)!
+    const batch = tree.find(el => el.props.id === 'embedding-batch-wiki')!
+    expect.soft(top.props.value).toBe(50)
+    expect.soft(batch.props.value).toBe(512)
+    expect(config).toEqual({ topK: 99, embeddingBatchSize: 1024 })
+    ;(top.props.onChange as (value: number) => void)(12)
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as () => Promise<void>)()
+    expect(api.updateBase).toHaveBeenCalledExactlyOnceWith('wiki', { config: { topK: 12 } })
+  })
+
   it('displays and saves the same chunk and interval limits as the indexer', async () => {
     const api = makeApi()
     const ui = renderer('RagConfigPanel', baseProps({ chunkSize: 1024, chunkOverlap: 200, importConcurrency: 64 }, api))

@@ -56,6 +56,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     const settings = { ...globalConfig, ...base.config }
     const chunkSize = limitSetting('chunkSize', settings.chunkSize, globalConfig.chunkSize)
     return { ...settings, chunkSize,
+      topK: limitSetting('topK', settings.topK, 6),
+      embeddingBatchSize: limitSetting('embeddingBatchSize', settings.embeddingBatchSize, 32),
       chunkOverlap: limitSetting('chunkOverlap', settings.chunkOverlap, 0, chunkSize),
       chunkTokenLimit: limitSetting('chunkTokenLimit', settings.chunkTokenLimit, 0),
       importConcurrency: limitSetting('importConcurrency', settings.importConcurrency, 2),
