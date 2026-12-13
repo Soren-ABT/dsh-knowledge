@@ -9,6 +9,7 @@ import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { watchLocalModel, type LocalModelStatus } from '../src/ui/client/api.js'
 import * as endpoint from '../src/encoder-endpoint.js'
+import * as settingsDraft from '../src/ui/client/settings-draft.js'
 import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
 import { accentSoft, avatarInitial, C, style } from '../src/ui/client/theme.js'
@@ -44,6 +45,7 @@ function renderer(exportName: string, props: Record<string, unknown>, watch: typ
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '../../encoder-endpoint.js': endpoint,
     '../../setting-limits.js': limits,
+    './settings-draft.js': settingsDraft,
     './api.js': { watchLocalModel: watch, KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
@@ -122,6 +124,31 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it('acknowledges a cleared override while retaining a later edit during save', async () => {
+    const api = makeApi()
+    let release!: () => void
+    api.updateBase.mockImplementationOnce(() => new Promise(resolve => { release = () => resolve({}) }))
+    const props = baseProps({ rerankModel: 'base-choice', topK: 3 }, api, { rerankModel: 'global-choice' })
+    const ui = renderer('RagConfigPanel', props)
+    const save = () => elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    const field = elements(ui.render()).find(el => el.type === 'input' && el.props.value === 'base-choice')!
+    ;(field.props.onChange as Function)({ target: { value: '' } })
+    ;(save().props.onClick as Function)()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    const top = elements(ui.render()).find(el => el.props.max === 50 && el.props.min === 1)!
+    ;(top.props.onChange as Function)(9)
+    props.base.config = { topK: 3 }
+    release()
+    await vi.waitFor(() => expect(save().props.disabled).toBe(false))
+    expect(elements(ui.render()).some(el => el.props.value === 'global-choice')).toBe(true)
+    ;(save().props.onClick as Function)()
+    expect(api.updateBase).toHaveBeenLastCalledWith('wiki', { config: { topK: 9 } })
+  })
+
+  it('preserves a new value for the same field during a save', () => {
+    expect(settingsDraft.remainingEdits({ rerankModel: 'new', topK: 9 }, { rerankModel: '', topK: 9 })).toEqual({ rerankModel: 'new' })
+  })
+
   it('keeps sharing locked until the library refresh finishes', async () => {
     let release!: () => void
     const ui = renderer('RagConfigPanel', { ...baseProps(), canManageShared: true,

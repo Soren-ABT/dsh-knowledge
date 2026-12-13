@@ -9,6 +9,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { encoderAddress } from '../../encoder-endpoint.js'
 import { limitSetting, settingLimits, overlapLimits, type NumericSetting } from '../../setting-limits.js'
+import { remainingEdits } from './settings-draft.js'
 import { watchLocalModel, KnowledgeApi } from './api.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
 import { accentSoft, C, style } from './theme.js'
@@ -365,7 +366,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     },
   })
   const clearSaved = () => {
-    setEdits(previous => previous === committed ? {} : previous)
+    setEdits(previous => remainingEdits(previous, edits))
     setDraft(previous => previous === draft ? undefined : previous)
   }
 
