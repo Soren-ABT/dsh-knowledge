@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep a blank exact quote from marking the entire passage. Check quantities across tabs in prose while respecting spreadsheet columns.
+- Keep newer settings edits when a save finishes, including when the save clears an override. Track document jobs independently of panel navigation.
+
 - Keep scaled weights and working-day counts intact in quoted evidence. Report busy files inside manual folder rebuilds.
 - Protect the OCR directory while configuration loads, and allow a fresh status check after installation changes.
 - Keep model inventory and embedding choices current. Protect sharing edits and custom reranker registration during saves.

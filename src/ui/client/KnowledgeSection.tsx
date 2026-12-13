@@ -48,7 +48,8 @@ import {
   isChunkExpanded,
   toggleChunkExpansion,
 } from './chunk-expansion.js'
-import { collectSubtreeIds, displayParents, hasScheduledUpdates } from './document-tree.js'
+import { useDocumentTasks } from './use-document-tasks.js'
+import { displayParents, hasScheduledUpdates } from './document-tree.js'
 import {
   IconBook,
   IconCheck,
@@ -433,12 +434,6 @@ function KnowledgeWorkspace(props: {
   const [searching, setSearching] = useState(false)
   const [recallHistory, setRecallHistory] = useState<RecallEntry[]>([])
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; doc: DocumentSummary } | null>(null)
-  // Optimistic processing marks: rows flip to 解析中 the moment a reindex is
-  // requested, WITHOUT waiting for the poll — a fast reindex (small folder,
-  // hash-reused embeddings) can finish before the first poll observes it,
-  // while Cherry's asynchronous job keeps its preparing state visible. The
-  // marks clear when the request settles.
-  const [optimisticProcessing, setOptimisticProcessing] = useState<Set<string>>(new Set())
   // Live status of the SELECTED base's local embedding model (Cherry's
   // DataSourcePanel full-list state view): downloading progress, not-downloaded
   // and error states get a progress ring / guidance + a "go to settings" button
@@ -650,53 +645,18 @@ function KnowledgeWorkspace(props: {
     if (kickPoll && selectedBaseRef.current === baseId && next.some(doc => doc.status === 'processing' || doc.indexingPhase)) setPollKick(kick => kick + 1)
   }, [api, refreshBases, watchScan, selectedBaseId])
 
-  // Cherry's conditional polling: 800ms while anything is importing/embedding
-  // (detects state flips and refreshes the list), STOPS when idle — a new
-  // import re-kicks it via reloadDocuments (every user action refreshes).
-  const [pollKick, setPollKick] = useState(0)
-  const pendingDocumentTasks = useRef(new Map<string, string>())
-  useEffect(() => {
-    if (selectedBaseId === null) return
-    let disposed = false
-    let timer: number | undefined
-    // A short upload may settle before the first poll. Include the rows
-    // that triggered the poll so even an empty response refreshes them.
-    let activeIdsBefore = new Set(documents.filter(doc => doc.baseId === selectedBaseId &&
-      (doc.status === 'processing' || doc.indexingPhase)).map(doc => doc.id))
-    const poll = async (): Promise<void> => {
-      // A first status response can beat registration of the task.
-      let anyActive = [...pendingDocumentTasks.current.values()].includes(selectedBaseId)
-      try {
-        const entries = (await api.getIndexingStatus()).filter(entry =>
-          entry.baseId === selectedBaseId && (!entry.status || entry.status === 'running'))
-        const byId = new Map(entries.map(entry => [entry.docId, entry]))
-        const activeIds = new Set(byId.keys())
-        anyActive ||= activeIds.size > 0
-        const changed = !sameSet(activeIdsBefore, activeIds)
-        if (!disposed) {
-          setDocuments(current => current.map(doc => {
-            const entry = byId.get(doc.id)
-            return entry === undefined ? doc : { ...doc, indexingPhase: entry.phase, indexingProgress: entry.progress, processingProgress: entry.processingProgress }
-          }))
-        }
-        if (!disposed && changed) await reloadDocuments(false)
-        activeIdsBefore = activeIds
-      } catch (error) {
-        anyActive = !permanentRequestFailure(error) && (anyActive || activeIdsBefore.size > 0)
-      }
-      // Continue only while active; otherwise stop and wait for the next
-      // reloadDocuments kick (no more idle-timeout polling — the list is
-      // always fresh right after any user action anyway).
-      if (!disposed && anyActive) {
-        timer = window.setTimeout(() => { void poll() }, 800)
-      }
-    }
-    void poll()
-    return () => {
-      disposed = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [api, selectedBaseId, reloadDocuments, pollKick])
+  const refreshAfterMutation = useCallback(async (baseId: string): Promise<void> => {
+    if (!panelRef.current) return
+    try {
+      if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)
+      // Navigation can also happen during the document request itself.
+      if (panelRef.current && selectedBaseRef.current !== baseId) await refreshBases()
+    } catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
+  }, [refreshBases, reloadDocuments, notify, t])
+
+  const { optimisticProcessing, setPollKick, runDocumentTask } = useDocumentTasks({
+    api, selectedBaseId, documents, setDocuments, reloadDocuments, run, refreshAfterMutation,
+  })
 
   // ── base actions ────────────────────────────────────────────────────────
 
@@ -855,15 +815,6 @@ function KnowledgeWorkspace(props: {
   }, [notify, reloadDocuments, refreshBases, t])
 
   // ── document actions ─────────────────────────────────────────────────────
-
-  const refreshAfterMutation = useCallback(async (baseId: string): Promise<void> => {
-    if (!panelRef.current) return
-    try {
-      if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)
-      // Navigation can also happen during the document request itself.
-      if (panelRef.current && selectedBaseRef.current !== baseId) await refreshBases()
-    } catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
-  }, [refreshBases, reloadDocuments, notify, t])
 
   const importEntry = useCallback((baseId: string, label: string, submit: () => Promise<unknown>, closeOnSuccess = false): void => {
     void run(async () => {
@@ -1284,30 +1235,6 @@ function KnowledgeWorkspace(props: {
       `${t('cascadeImpactSnapshots')}: ${sum(impact => impact.rawSnapshots)}`,
     ]
   }, [t])
-
-  // Manual requests are synchronous. Keep polling their library until
-  // settlement, even if no worker has been admitted at the first check.
-  const runDocumentTask = useCallback(async (baseId: string, roots: string[], work: () => Promise<void>, optimistic = false) => {
-    const tasks = pendingDocumentTasks.current
-    const ids = optimistic ? collectSubtreeIds(documents, roots) : new Set(roots)
-    if ([...ids].some(id => tasks.has(id))) return
-    for (const id of ids) tasks.set(id, baseId)
-    // Only the owner can mark and clear the subtree.
-    if (optimistic) setOptimisticProcessing(prev => new Set([...prev, ...ids]))
-    setPollKick(kick => kick + 1)
-    try {
-      await run(work)
-    } finally {
-      await refreshAfterMutation(baseId)
-      for (const id of ids) tasks.delete(id)
-      if (optimistic) setOptimisticProcessing(prev => {
-        const next = new Set(prev)
-        for (const id of ids) next.delete(id)
-        return next
-      })
-      setPollKick(kick => kick + 1)
-    }
-  }, [run, refreshAfterMutation, documents])
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
     if (pausedRef.current) return
@@ -2726,12 +2653,6 @@ function failureReasonLabel(doc: DocumentSummary, t: Translate): string {
     default:
       return doc.embeddingError ?? t('embeddingFailed')
   }
-}
-
-function sameSet(a: Set<string>, b: Set<string>): boolean {
-  if (a.size !== b.size) return false
-  for (const value of a) if (!b.has(value)) return false
-  return true
 }
 
 function RecallPanel(props: {

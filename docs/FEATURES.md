@@ -19,6 +19,9 @@ units. They never verify a shortened prefix on behalf of the caller.
 Explicit quotes preserve case, including unit prefixes (`mW` and `MW`).
 A quote ending before “percent” or halfway through “basis points” does
 not receive a verified highlight.
+In prose, a tab between a number and its unit counts as spacing. In a
+spreadsheet, a tab separates cells. A blank exact quote can take you
+to the passage without highlighting the whole passage.
 An isolated endpoint of a numeric range such as `10–20%` can be left unmarked.
 
 Recall, Evidence and Chunks page links include the processing revision.
