@@ -1,6 +1,7 @@
 ## Unreleased
 
-- Rebuild a library with embeddings disabled and no model probe. Preserve links to surviving passages and flag gaps even after a restart updates the stored count.
+- Rebuild a library with embeddings disabled and keyword search selected, even when the source uses vector-only search. Preserve links and context navigation for surviving passages after index repair.
+- Keep binary data units such as GiB and MiB/s together when checking citation highlights.
 
 - Keep a text index available when a first import is renamed and embedding fails. Show the result of the final embedding attempt and give unnamed text imports a visible title.
 - Resolve research passages by their stored index. Stop paging and report an incomplete index if the saved chunk count exceeds the available rows.
