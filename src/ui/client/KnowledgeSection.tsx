@@ -39,7 +39,7 @@ import type {
   SearchResult,
   SharePointSyncRun,
 } from './api.js'
-import { C, PANEL_CSS, avatarColor, formatRelativeTime, style } from './theme.js'
+import { C, PANEL_CSS, avatarColor, avatarInitial, formatRelativeTime, style } from './theme.js'
 import {
   chunkPreviewBodyId,
   collapseAllChunks,
@@ -1611,7 +1611,7 @@ function KnowledgeWorkspace(props: {
       onClick={() => void selectBase(base.id)}
     >
       <span style={{ ...style.baseAvatar, background: avatarColor(base.name) }}>
-        {base.name.trim().charAt(0).toUpperCase() || '?'}
+        {avatarInitial(base.name)}
       </span>
       <span style={{ minWidth: 0, flex: 1 }}>
         <span style={{ ...style.baseName, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -1836,7 +1836,7 @@ function KnowledgeWorkspace(props: {
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                 <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
                   <span style={{ ...style.baseAvatar, background: avatarColor(selectedBase.name), width: 26, height: 26, fontSize: 12 }}>
-                    {selectedBase.name.trim().charAt(0).toUpperCase() || '?'}
+                    {avatarInitial(selectedBase.name)}
                   </span>
                   <span style={{ fontSize: 15, fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                     {selectedBase.name}

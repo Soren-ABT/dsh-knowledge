@@ -10,7 +10,7 @@ import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { watchLocalModel, type LocalModelStatus } from '../src/ui/client/api.js'
 import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
-import { accentSoft, C, style } from '../src/ui/client/theme.js'
+import { accentSoft, avatarInitial, C, style } from '../src/ui/client/theme.js'
 
 type Element = { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 const compiled = new Map<string, string>()
@@ -324,12 +324,16 @@ describe('issue #59 config scope UI', () => {
     expect(api.listOllamaModels).not.toHaveBeenCalled()
   })
 
+  it.each([[' 📚 Manuals', '📚'], ['𠮷野', '𠮷'], ['👨‍👩‍👦 Team', '👨‍👩‍👦'], ['école', 'É'], ['', '?']])(
+    'keeps the first grapheme of %s in the avatar', (name, initial) => expect(avatarInitial(name)).toBe(initial))
+
   it('displays and saves the same chunk and interval limits as the indexer', async () => {
     const api = makeApi()
-    const ui = renderer('RagConfigPanel', baseProps({ chunkSize: 1024, chunkOverlap: 200 }, api))
+    const ui = renderer('RagConfigPanel', baseProps({ chunkSize: 1024, chunkOverlap: 200, importConcurrency: 64 }, api))
     const advanced = elements(ui.render()).find(el => el.type === 'button' && text(el).includes('advancedSettings'))!
     ;(advanced.props.onClick as () => void)()
     const number = (max: number) => elements(ui.render()).find(el => el.type === 'input' && el.props.max === max)!
+    expect(number(8).props.value).toBe(8)
     const type = (max: number, value: string) => (number(max).props.onChange as (event: unknown) => void)({ target: { value } })
     const edit = (max: number, value: string) => {
       type(max, value)

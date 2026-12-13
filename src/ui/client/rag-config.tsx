@@ -56,6 +56,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     return { ...settings, chunkSize,
       chunkOverlap: limitSetting('chunkOverlap', settings.chunkOverlap, 0, chunkSize),
       chunkTokenLimit: limitSetting('chunkTokenLimit', settings.chunkTokenLimit, 0),
+      importConcurrency: limitSetting('importConcurrency', settings.importConcurrency, 2),
       urlRefreshHours: limitSetting('urlRefreshHours', settings.urlRefreshHours, 0),
     }
   }, [globalConfig, base.config])

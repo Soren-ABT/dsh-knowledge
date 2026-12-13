@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Preserve headings without body text and paragraphs between embedded graphics. HTML imports read the document title without matching comments.
+- Duration quotes include their units. Reindexing a manual folder reports failures by document.
+- Library initials retain complete Unicode characters. Legacy import settings display the same worker limit the indexer uses.
+
 - Research checks every quotation against the source, including text near omitted dividers. Currency prefixes and temperature units survive OCR spacing.
 - Rename requests follow the indexing time budget and recover lost replies from operation receipts. Open libraries refresh scheduled URL changes.
 - The usage guide distinguishes bridge tools from the combined installation and explains how directory users see library names.
