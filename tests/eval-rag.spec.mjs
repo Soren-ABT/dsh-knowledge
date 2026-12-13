@@ -18,7 +18,7 @@ it('uses the first matching hit regardless of title label order and scores misse
   expect(titleMetrics(hits, ['b'])).toEqual({ found: [], firstRank: 0, hit: false, mrr: 0 })
 })
 
-it('discovers the private question set under a checkout with spaces and Unicode', async () => {
+async function withEvalCheckout(check) {
   const root = await mkdtemp(join(tmpdir(), 'KB Notes 知识 '))
   try {
     const scripts = join(root, 'scripts')
@@ -47,6 +47,14 @@ it('discovers the private question set under a checkout with spaces and Unicode'
       questions: [{ query: 'example', expect: ['example'] }],
     }))
     const run = (...args) => execFileSync(process.execPath, args, { cwd: scripts, stdio: 'pipe', encoding: 'utf8' })
+    await check({ root, scripts, cli, run })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+it('discovers the private question set under a checkout with spaces and Unicode', async () => {
+  await withEvalCheckout(({ cli, run }) => {
     expect(run(cli)).toContain('1/1 questions')
     expect(run(cli, '--mode', 'auto')).toContain('mode=lexical')
     expect(run(cli, '--mode', 'lexical')).toContain('mode=lexical')
@@ -56,30 +64,32 @@ it('discovers the private question set under a checkout with spaces and Unicode'
     for (const mode of ['hybrid', 'vector']) {
       expect(() => run(cli, '--base', 'mixed', '--mode', mode)).toThrow('Incomplete vector retrieval')
     }
-    for (const command of [cli, join(scripts, 'eval-rag.mjs')]) {
-      const file = join(root, 'questions.json')
-      const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))
-      const valid = { query: 'must not run', expect: ['title'] }
-      await writeFile(file, JSON.stringify({ questions: [valid, { ...valid, query: 'x'.repeat(2001) }] }))
-      expect(() => run(command, '--file', file)).toThrow('Question 2 query must not exceed 2000')
-      for (const expectTitles of [undefined, [], [''], ['title', '  '], [42], 'title']) {
-        await writeFile(file, JSON.stringify({ questions: [valid, { query: 'second', expect: expectTitles }] }))
-        expect(() => run(command, '--file', file)).toThrow('Question 2 needs an expect array')
-      }
-      await writeFile(file, JSON.stringify({ questions: [{ ...valid, baseId: 'selected' }] }))
-      expect(() => run(command, '--file', file, '--base', '')).toThrow('--base must be a nonblank library ID')
-      await writeFile(file, JSON.stringify({ questions: [valid, { ...valid, baseId: '  ' }] }))
-      expect(() => run(command, '--file', file)).toThrow('Question 2 has an invalid baseId')
-      await write(1)
-      expect(run(command, '--file', file)).toContain('sent 1')
-      expect(run(command, '--file', file, '--topK', '50')).toContain('sent 50')
-      expect(() => run(command, '--file', file, '--topK', '100')).toThrow('topK must be an integer')
-      await write(0)
-      expect(() => run(command, '--file', file)).toThrow('topK must be an integer')
+  })
+})
+
+it.each(['eval-retrieval', 'eval-rag'])('validates the complete question set and topK in %s', async name => {
+  await withEvalCheckout(async ({ root, scripts, run }) => {
+    const command = join(scripts, name + '.mjs')
+    const file = join(root, 'questions.json')
+    const write = topK => writeFile(file, JSON.stringify({ topK, questions: [{ query: 'example', expect: ['example'] }] }))
+    const valid = { query: 'must not run', expect: ['title'] }
+    await writeFile(file, JSON.stringify({ questions: [valid, { ...valid, query: 'x'.repeat(2001) }] }))
+    expect(() => run(command, '--file', file)).toThrow('Question 2 query must not exceed 2000')
+    for (const expectTitles of [undefined, [], [''], ['title', '  '], [42], 'title']) {
+      await writeFile(file, JSON.stringify({ questions: [valid, { query: 'second', expect: expectTitles }] }))
+      expect(() => run(command, '--file', file)).toThrow('Question 2 needs an expect array')
     }
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
+    await writeFile(file, JSON.stringify({ questions: [{ ...valid, baseId: 'selected' }] }))
+    expect(() => run(command, '--file', file, '--base', '')).toThrow('--base must be a nonblank library ID')
+    await writeFile(file, JSON.stringify({ questions: [valid, { ...valid, baseId: '  ' }] }))
+    expect(() => run(command, '--file', file)).toThrow('Question 2 has an invalid baseId')
+    await write(1)
+    expect(run(command, '--file', file)).toContain('sent 1')
+    expect(run(command, '--file', file, '--topK', '50')).toContain('sent 50')
+    expect(() => run(command, '--file', file, '--topK', '100')).toThrow('topK must be an integer')
+    await write(0)
+    expect(() => run(command, '--file', file)).toThrow('topK must be an integer')
+  })
 })
 
 it('executes CLI entry points through a linked package directory', async () => {
