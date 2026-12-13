@@ -426,6 +426,17 @@ describe('citation view resilience', () => {
     } finally { finish(); ocrState.hold = undefined; raw.mockRestore() }
   })
 
+  it('treats prose tabs as whitespace and never paints a blank exact quote', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const content = 'Interest is 5\tpercent annually.'
+    const doc = await knowledge.addTextDocument({ baseId: knowledge.getDocument(docId).baseId, title: 'Rates', content })
+    await knowledge.waitForIdle()
+    const chunkId = knowledge.listChunks(doc.id)[0]!.id
+    const view = (quote: string) => knowledge.getCitationText(doc.id, { chunkId, quoteOnly: true, quote })
+    for (const partial of ['Interest is 5', ' ', '\t\n']) expect((await view(partial)).focus).toBeUndefined()
+    expect((await view('Interest is 5 percent')).focus).toEqual({ start: 0, end: 21 })
+  })
+
   it('opens a late unquoted text citation at the current chunk without painting the chunk', async () => {
     const { knowledge, docId } = await serviceFixture()
     const end = 'The archives open after commissioning.'

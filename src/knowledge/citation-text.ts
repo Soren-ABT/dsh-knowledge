@@ -42,7 +42,10 @@ const WIDTH = 64 * 1024
 // copy only, give row breaks the same hard boundary as a column separator.
 // All UTF-16 positions remain offsets into the original worksheet.
 export function citationCells(text: string, fileName?: string): string {
-  return /\.xlsx(?:, p\. \d+)?$/iu.test(fileName ?? '') ? text.replace(/[\r\n\u2028\u2029]/gu, '\t') : text
+  if (/\.xlsx(?:, p\. \d+)?$/iu.test(fileName ?? '')) return text.replace(/[\r\n\u2028\u2029]/gu, '\t')
+  // Prose tabs wrap like spaces. Preserve numeric row separation and
+  // one code unit per character so annotations still use source offsets.
+  return text.includes('\t') ? text.replace(/\t/g, '\n') : text
 }
 
 export function exactCitationOffset(source: string, quote: string, from = 0): number {
@@ -176,7 +179,7 @@ function locatePassage(
  * Only a unique literal excerpt can narrow a verified chunk. An explicit
  * quote remains a hard requirement even if the DOM supplied a better hint. */
 export function citationQuote(chunk: string | undefined, exact?: string, hint?: string, excerpt?: string): string | undefined {
-  if (exact !== undefined) return exact
+  if (exact !== undefined) return exact.trim() ? exact : undefined
   if (chunk && excerpt) {
     const range = excerptRange(excerpt)
     if (range && range.end <= chunk.length) {

@@ -89,7 +89,8 @@ import { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { readReferences, type ReadReference } from './read-references.js'
-import { CitationLineIndex, citationCells, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, exactCitationOffset, locateCitationText, locateMappedText, type CitationTextWindow } from './citation-text.js'
+import { locateTextTarget } from './citation-position.js'
+import { CitationLineIndex, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { CitationOcrRuntime, matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -9043,39 +9044,17 @@ export class KnowledgeService extends Service {
     }
     let projection: ReturnType<typeof loadProjection> | undefined
     const getProjection = () => projection ??= loadProjection()
-    let pageOffset: number | undefined
-    let focus: CitationTextWindow['focus']
     const currentPassage = chunk?.docId === doc.id && matchesCitationRevision(doc, chunk)
-    if (currentPassage) {
-      const cells = (text: string) => citationCells(text, doc.fileName)
-      const quote = citationQuote(cells(chunk.text), options.quote && cells(options.quote), options.quoteHint && cells(options.quoteHint), options.excerpt)
-      // An unquoted link should still open at the cited chunk. Resolve
-      // its position, but do not paint the entire chunk as quoted text.
-      if (chunk.sourceSpans?.length) {
-        if (doc.processing && chunk.processingRevision === doc.processing.revision) {
-          const parsed = await getProjection()
-          if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed, doc.fileName)
-        }
-      } else {
-        const previous = function* () {
-          for (const text of store.precedingChunkTexts(documentId, chunk.index)) yield cells(text)
-        }
-        focus = locateCitationText(cells(source), cells(chunk.text), previous, quote, chunk.heading, chunk.headingSeparator ?? this.getConfigFor(doc.baseId).chunkSeparator)
-      }
-      if (options.quoteOnly && !quote) {
-        pageOffset = focus?.start
-        focus = undefined
-      }
-    } else if (!adjacent && chunkId === undefined && options.quote?.trim()) {
-      // No passage ID to disambiguate repeated text. Preserve literal offsets
-      // and never use this fallback for a stale or foreign passage ID.
-      const cells = citationCells(source, doc.fileName)
-      const exact = citationCells(options.quote, doc.fileName)
-      const start = exactCitationOffset(cells, exact)
-      if (start >= 0 && exactCitationOffset(cells, exact, start + 1) === -1) {
-        focus = { start, end: start + options.quote.length }
-      }
-    }
+    const { focus, pageOffset: targetOffset } = locateTextTarget({
+      source, fileName: doc.fileName, options,
+      chunk: currentPassage ? chunk : undefined,
+      allowUnanchored: !adjacent && chunkId === undefined,
+      preceding: index => store.precedingChunkTexts(documentId, index),
+      separator: () => this.getConfigFor(doc.baseId).chunkSeparator,
+      projection: currentPassage && chunk.sourceSpans?.length && doc.processing && chunk.processingRevision === doc.processing.revision
+        ? { parsed: await getProjection(), revision: doc.processing.revision } : undefined,
+    })
+    let pageOffset = targetOffset
     // An ambiguous quote still has a usable page. Navigate without marking
     // text, but never treat a missing or superseded chunk as a page citation.
     if (!focus && pageOffset === undefined && !adjacent && (chunkId === undefined || currentPassage) && options.page !== undefined) {

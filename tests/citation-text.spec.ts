@@ -2,7 +2,17 @@ import { partialUnitQuotes } from './helpers/citation-quotes.js'
 import { describe, expect, it } from 'vitest'
 import { chunkText, mergeSemanticSegments, splitSemanticSegments } from '../src/knowledge/chunk.js'
 import { renderMarkdown } from '../src/ui/client/source-markdown.js'
-import { citationFormat, CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
+import { citationCells, citationFormat, CitationLineIndex, citationQuote, citationTextWindow, locateCitationText, locateMappedText } from '../src/knowledge/citation-text.js'
+
+it('distinguishes prose spacing from a worksheet column separator', () => {
+  const source = 'Rate 5\tpercent'
+  const locate = (name: string) => {
+    const text = citationCells(source, name)
+    return locateCitationText(text, text, () => [], 'Rate 5')
+  }
+  expect(locate('notes.txt')).toBeUndefined()
+  expect(locate('notes.xlsx, p. 1')).toEqual({ start: 0, end: 6 })
+})
 
 it('resolves a verified quote without accepting a cut number, duplicate or stale offset', () => {
   const page = 'Notes. Approved on May 16, 2026. More notes.'
