@@ -237,7 +237,9 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
   if (url.hash === '') return target
   const pageIndex = citationFragmentIndex(url.hash)
   if (pageIndex === undefined) {
-    return chunkParam && url.hash.startsWith('#page=') ? target : undefined
+    // A positive page past the supported range is only a hint when
+    // the chunk still identifies the passage. Reject malformed fragments.
+    return chunkParam && /^#page=[1-9][0-9]*$/.test(url.hash) ? target : undefined
   }
   return { ...target, pageIndex }
 }

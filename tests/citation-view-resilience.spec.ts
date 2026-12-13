@@ -434,6 +434,11 @@ describe('citation view resilience', () => {
     const chunkId = knowledge.listChunks(doc.id)[0]!.id
     const view = (quote: string) => knowledge.getCitationText(doc.id, { chunkId, quoteOnly: true, quote })
     for (const partial of ['Interest is 5', ' ', '\t\n']) expect((await view(partial)).focus).toBeUndefined()
+    for (const quote of ['', ' ', '\n']) {
+      expect((await knowledge.getCitationText(doc.id, { chunkId, quote })).focus).toBeUndefined()
+      const fileChunk = knowledge.listChunks(docId)[0]!
+      expect((await knowledge.getCitationView(docId, fileChunk.id, undefined, quote)).boxes).toEqual([])
+    }
     expect((await view('Interest is 5 percent')).focus).toEqual({ start: 0, end: 21 })
   })
 

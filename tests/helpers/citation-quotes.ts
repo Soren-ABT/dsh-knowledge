@@ -1,5 +1,11 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Storage temperature is 32 degrees Fahrenheit.', 'Storage temperature is 32 degrees'],
+  ['The water reached 5 degrees Celsius.', 'The water reached 5 degrees'],
+  ['Floor area is 5 square metres.', 'Floor area is 5'],
+  ['Floor area is 5 square metres.', 'Floor area is 5 square'],
+  ['Volume is 10 cubic feet.', 'Volume is 10 cubic'],
+  ['Capacity 5 million cubic meters.', 'Capacity 5 million cubic'],
   ['Cargo weighed 5 million tonnes.', 'Cargo weighed 5 million'],
   ['Capacity 10 thousand kWh.', 'Capacity 10 thousand'],
   ['Deliver within 5 hundred working days.', 'Deliver within 5 hundred'],

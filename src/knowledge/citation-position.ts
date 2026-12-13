@@ -40,5 +40,5 @@ export function locateTextTarget(target: TextTarget): { focus?: TextRange; pageO
     }
     focus = locateCitationText(cells(source), text, previous, quote, chunk.heading, chunk.headingSeparator ?? target.separator())
   }
-  return options.quoteOnly && !quote?.trim() ? { pageOffset: focus?.start } : { focus }
+  return (options.quoteOnly || options.quote !== undefined) && !quote?.trim() ? { pageOffset: focus?.start } : { focus }
 }

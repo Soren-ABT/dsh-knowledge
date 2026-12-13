@@ -87,7 +87,10 @@ function quoteRange(service: KnowledgeService, hit: SearchHit, quote: string) {
     return undefined
   }
   const text = citationCells(hit.text, fileName)
-  return locateCitationText(text, text, () => [], citationCells(quote, fileName))
+  const target = citationCells(quote, fileName)
+  const range = locateCitationText(text, text, () => [], target)
+  if (!range || foldCitationWhitespace(text.slice(range.start, range.end)) !== foldCitationWhitespace(target)) return undefined
+  return range
 }
 
 function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
@@ -102,7 +105,7 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
   const range = quoteRange(service, hit, proposed)
   if (!range || range.end - range.start > 600) return undefined
   const quote = hit.text.slice(range.start, range.end)
-  if (!source.ranges.some(r => r.start <= range.start && range.end <= r.end) || foldCitationWhitespace(quote) !== foldCitationWhitespace(proposed)) return undefined
+  if (!source.ranges.some(r => r.start <= range.start && range.end <= r.end)) return undefined
   const citation = service.citationFor(hit)
   return { claim, source: source.id, baseId: hit.baseId, documentId: hit.docId, chunkId: hit.chunkId,
     quote, citation: citation
