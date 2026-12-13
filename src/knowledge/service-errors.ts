@@ -10,7 +10,7 @@ export class EmbeddingDimensionError extends Error {
 
 /** HTTP 409. A specific code lets the client suggest the right recovery. */
 export class ConflictError extends Error {
-  constructor(message?: string, readonly code: 'conflict' | 'embedding_rebuild' | 'embedding_busy' | 'embedding_source_missing' = 'conflict') { super(message) }
+  constructor(message?: string, readonly code: 'conflict' | 'embedding_rebuild' | 'embedding_busy' | 'embedding_source_missing' | 'cache_busy' | 'cache_overlap' = 'conflict') { super(message) }
 }
 
 export class DocumentChangedError extends ConflictError {

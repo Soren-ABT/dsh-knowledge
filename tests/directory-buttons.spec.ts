@@ -1,3 +1,4 @@
+import { KnowledgeApiError } from '../src/ui/client/api.js'
 import { ollamaBase } from '../src/ollama-endpoint.js'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
@@ -141,7 +142,7 @@ function renderer(file: string, props: Record<string, unknown>) {
     '@deepseek-ai/dsh-client-ui-primitives': {},
     '../../knowledge/citations.js': {},
     '../../ollama-endpoint.js': { ollamaBase },
-    './api.js': { permanentRequestFailure: () => false },
+    './api.js': { KnowledgeApiError, permanentRequestFailure: () => false },
     './session-events.js': { watchSession: () => () => {} },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     './theme.js': { C, accentSoft, style },
@@ -275,6 +276,14 @@ describe('Ollama model controls', () => {
 })
 
 describe('directory button callbacks (#42)', () => {
+  it.each([['cache_busy', 'cacheDirBusy'], ['cache_overlap', 'cacheDirOverlap']])('localizes migration conflict %s', async (code, key) => {
+    const { panel, api } = await localFixture({}, apiFixture('D:/new'))
+    api.migrateLocalModels.mockRejectedValue(new KnowledgeApiError('server diagnostic', 409, code))
+    await click(button(panel.render(), 'cacheDirMigrate'))
+    expect(text(panel.render())).toContain(key)
+    expect(text(panel.render())).not.toContain('server diagnostic')
+  })
+
   it.each([[true, 'cacheDirMigrateNone'], [false, 'cacheDirSwitched']] as const)('explains zero moves when samePath is %s', async (samePath, message) => {
     const { panel, api } = await localFixture({}, apiFixture('D:/new'))
     api.migrateLocalModels.mockResolvedValue({ moved: 0, from: samePath ? 'd:/NEW' : 'C:/old', to: 'D:/new', samePath })

@@ -387,6 +387,8 @@ export type KnowledgeKey =
   | 'cacheDirTitle'
   | 'cacheDirHint'
   | 'cacheDirBrowse'
+  | 'cacheDirBusy'
+  | 'cacheDirOverlap'
   | 'cacheDirMigrate'
   | 'cacheDirOpen'
   | 'cacheDirSaved'
@@ -1097,6 +1099,8 @@ export const zh: Record<KnowledgeKey, string> = {
   cacheDirHint: '嵌入和重排模型使用此目录。支持 ~，留空使用默认路径。OCR 安装目录单独设置。如需移动现有文件，请在保存新路径前选择「迁移模型到此处」。',
   cacheDirBrowse: '选择文件夹',
   cacheDirMigrating: '正在迁移模型…',
+  cacheDirBusy: '请等待索引、模型下载、验证和其他缓存操作完成后再重试。',
+  cacheDirOverlap: '请确保新旧模型缓存目录都与 MinerU 托管目录分开。',
   cacheDirMigrate: '迁移模型到此处',
   cacheDirOpen: '打开目录',
   cacheDirSaved: '缓存目录已切换。现有文件仍在原目录。',
@@ -1810,6 +1814,8 @@ export const en: Record<KnowledgeKey, string> = {
   cacheDirHint: 'Embedding and reranking models use this directory. Use ~ for your home folder or leave blank for the default. OCR has its own installation directory. To move existing files, choose “Migrate models here” before saving the new path.',
   cacheDirBrowse: 'Pick folder',
   cacheDirMigrating: 'Moving models…',
+  cacheDirBusy: 'Wait for indexing, model downloads, validation and other cache operations to finish, then try again.',
+  cacheDirOverlap: 'Choose a location that keeps both model caches separate from the managed MinerU folder.',
   cacheDirMigrate: 'Migrate models here',
   cacheDirOpen: 'Open folder',
   cacheDirSaved: 'Cache directory changed. Existing files remain in the previous directory.',

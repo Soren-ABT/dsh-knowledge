@@ -9137,7 +9137,7 @@ export class KnowledgeService extends Service {
   private async changeModelCache<T>(operation: () => Promise<T>): Promise<T> {
     this.assertCacheAvailable()
     if (this.cacheUsers || hasActiveLocalModelDownload() || hasActiveLocalRerankDownload()) {
-      throw new ConflictError('Wait for model downloads and validation to finish before changing the cache')
+      throw new ConflictError('Wait for model downloads and validation to finish before changing the cache', 'cache_busy')
     }
     this.movingModels = true
     try { return await operation() }
@@ -9145,7 +9145,7 @@ export class KnowledgeService extends Service {
   }
 
   private assertCacheAvailable(): void {
-    if (this.movingModels) throw new ConflictError('Local model cache migration in progress')
+    if (this.movingModels) throw new ConflictError('Local model cache migration in progress', 'cache_busy')
   }
 
   async migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string; samePath?: boolean }> {
@@ -9177,14 +9177,14 @@ export class KnowledgeService extends Service {
         return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
       }
       if (inside(from, managedRoot) || inside(target, managedRoot) || inside(managedRoot, from) || inside(managedRoot, target)) {
-        throw new Error('MinerU 托管目录与缓存迁移路径重叠；请保持 MinerU 独立目录，不随嵌入模型缓存迁移。')
+        throw new ConflictError('Keep the managed MinerU folder separate from both cache locations.', 'cache_overlap')
       }
     }
     // A download in flight writes into the current cache directory; moving
     // its half-written files out from under the worker would corrupt the
     // model. Refuse instead of silently breaking the download.
     if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || this.indexing.size > 0) {
-      throw new Error('模型正在下载，请先等待下载完成或取消后再迁移')
+      throw new ConflictError('Wait for local model and indexing work to finish', 'cache_busy')
     }
     // Release loaded models (up to ~600MB each) and the OCR worker BEFORE
     // touching the files, and wait for the worker threads to actually exit:
@@ -9195,7 +9195,7 @@ export class KnowledgeService extends Service {
     await disposeOcrWorker()
     const moved = await migrateModelFiles(from, target, async () => {
       if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || this.indexing.size) {
-        throw new ConflictError('Wait for local model and indexing work to finish')
+        throw new ConflictError('Wait for local model and indexing work to finish', 'cache_busy')
       }
       // Readiness markers can be stale or missing. Verify the destination
       // with the same artifact digest that search uses for published vectors,

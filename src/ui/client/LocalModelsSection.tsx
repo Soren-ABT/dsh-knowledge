@@ -9,7 +9,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { ollamaBase as canonicalServer } from '../../ollama-endpoint.js'
-import { permanentRequestFailure, type AuthStatus, type KnowledgeApi } from './api.js'
+import { KnowledgeApiError, permanentRequestFailure, type AuthStatus, type KnowledgeApi } from './api.js'
 import { watchSession } from './session-events.js'
 import type { LocalModelSummary } from './api.js'
 import { C, style } from './theme.js'
@@ -270,7 +270,9 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
         : result.samePath || result.from === result.to ? 'cacheDirMigrateNone' : 'cacheDirSwitched'
       setNotice(t(message).replace('{count}', String(result.moved)).replace('{to}', () => result.to))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const code = err instanceof KnowledgeApiError ? err.code : undefined
+      setError(code === 'cache_busy' ? t('cacheDirBusy') : code === 'cache_overlap' ? t('cacheDirOverlap')
+        : err instanceof Error ? err.message : String(err))
       const config = await api.getConfig().catch(() => undefined)
       if (config && 'localModelCacheDir' in config) setCacheDir(config.localModelCacheDir)
     } finally {
@@ -777,7 +779,7 @@ function ModelCard(props: {
             <p style={{ marginTop: 4, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('rerankLastValidated')}{new Date(model.lastCheckedAt).toLocaleString()} · {model.latencyMs ?? 0}ms</p>
           )}
         </div>
-        {(ready || (model.support === 'experimental' && !inProgress)) && <div style={{ display: 'flex', gap: 4 }}>
+        {(!inProgress && (ready || failed || model.support === 'experimental')) && <div style={{ display: 'flex', gap: 4 }}>
           {ready && model.kind === 'reranking' && <button className="kb-btn" style={style.iconOnlyButton} title={t('rerankRevalidate')} aria-label={t('rerankRevalidate')} disabled={busy} onClick={onSelfTest}><IconRefresh size={14} /></button>}
           <button className="kb-dangerbtn" style={style.iconOnlyButton} title={t('localModelRemove')} aria-label={t('localModelRemove')} disabled={busy} onClick={onRemove}><IconTrash size={14} /></button>
         </div>}

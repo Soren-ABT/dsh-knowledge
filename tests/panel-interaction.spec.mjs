@@ -257,6 +257,21 @@ describe('model settings permissions', () => {
     await vi.waitFor(() => expect(button('ocrRemovePartial')).toBeUndefined())
   })
 
+  it('offers clean removal of a failed built-in embedding cache without removing active downloads', async () => {
+    const removeLocalModel = vi.fn(async () => ({}))
+    page.window.showModels({
+      authStatus: async () => ({ mode: 'ad', signedIn: true, user: { permissions: ['read', 'models'] } }),
+      listLocalModels: async () => ['error', 'downloading', 'not_downloaded'].map(status => ({
+        id: 'builtin/' + status, name: 'Model ' + status, kind: 'embedding', support: 'official', status,
+      })),
+      getModelSuggestions: async () => ({}), listActiveOllamaPulls: async () => ({ pulls: [] }), removeLocalModel,
+    })
+    const buttons = () => doc.querySelectorAll('button[aria-label="localModelRemove"]')
+    await vi.waitFor(() => expect(buttons()).toHaveLength(1))
+    buttons()[0].click()
+    await vi.waitFor(() => expect(removeLocalModel).toHaveBeenCalledWith('builtin/error'))
+  })
+
   it.each(['not_downloaded', 'error', 'unhealthy'])('lets operators remove an inactive custom reranker in %s', async status => {
     const id = 'test/custom'
     const removeLocalModel = vi.fn(async () => ({}))

@@ -1,5 +1,5 @@
 import type { PathImportResult, ReindexDocumentsResult } from './types.js'
-import { ExportCancelledError } from './service-errors.js'
+import { ConflictError, ExportCancelledError } from './service-errors.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 
@@ -83,8 +83,9 @@ export class MaintenanceReceipts {
         throw error
       }
       const message = error instanceof Error ? error.message : String(error)
-      const pause = error instanceof ProcessingPausedError ? { code: error.code, status: error.status } : {}
-      this.remember(key, { state: 'failed', message: message.slice(0, 4096), ...pause })
+      const details = error instanceof ProcessingPausedError ? { code: error.code, status: error.status }
+        : error instanceof ConflictError ? { code: error.code, status: 409 } : {}
+      this.remember(key, { state: 'failed', message: message.slice(0, 4096), ...details })
       throw error
     } finally {
       this.active.delete(key)
