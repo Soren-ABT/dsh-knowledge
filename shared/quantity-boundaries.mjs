@@ -64,7 +64,7 @@ const magnitude = new RegExp('^(?:' + scaleWord + '|' + scaledCurrency + ')(?![\
 // the digits. Treat the entire prefix as one unit, even across PDF runs.
 const currencyAmount = new RegExp('^' + currencyWord + /\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.source, 'iu')
 const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + currencyWord + '$', 'iu')
-const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
+const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|days?|weeks?|months?|years?|inches|feet|miles?)(?![\p{L}\p{M}])/u
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source

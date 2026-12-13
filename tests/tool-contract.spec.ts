@@ -623,16 +623,17 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.answer).toBeUndefined()
   })
 
-  it('rejects a finding stitched across an omitted Markdown divider', async () => {
+  it.each([['# First\nalpha\n\n---\n\nbeta', 'alpha', 'alpha beta'], ['Notice requires 5 days.', 'Notice', 'Notice requires 5']])(
+    'rejects an incomplete or stitched finding in %s', async (content, query, quote) => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'sections', config: { smartChunk: true } })
     onTestFinished(() => knowledge.deleteBase(base.id))
-    const doc = await knowledge.addTextDocument({ baseId: base.id, title: 'Notes.md', content: '# First\nalpha\n\n---\n\nbeta' })
+    const doc = await knowledge.addTextDocument({ baseId: base.id, title: 'Notes.md', content })
     await knowledge.waitForIdle()
-    expect(knowledge.listChunks(doc.id)[0]!.text).toMatch(/alpha\s+beta/)
-    const result = await runResearch(knowledge, { question: 'alpha', baseIds: [base.id], signal, maxSteps: 3 }, async turn =>
-      !turn.plan.length ? { name: 'search_library', args: { query: 'alpha', plan: ['Find alpha'] } }
-        : { name: 'finish_research', args: { findings: [{ source: 'S1', claim: 'Joined', quote: 'alpha beta' }], gaps: [] } })
+    expect(knowledge.listChunks(doc.id)[0]!.text.replace(/\s+/g, ' ')).toContain(quote)
+    const result = await runResearch(knowledge, { question: query, baseIds: [base.id], signal, maxSteps: 3 }, async turn =>
+      !turn.plan.length ? { name: 'search_library', args: { query, plan: ['Find passage'] } }
+        : { name: 'finish_research', args: { findings: [{ source: 'S1', claim: 'Finding', quote }], gaps: [] } })
     expect(result.findings).toEqual([])
     expect(result.status).not.toBe('complete')
   })

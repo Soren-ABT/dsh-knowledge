@@ -6215,7 +6215,7 @@ export class KnowledgeService extends Service {
       if (failures.length) {
         // A synchronous selection folds a manual tree into a single root.
         // Preserve the individual failures for its caller, even through nested folders.
-        if (options.selection) return { ...document, sync: { sourceId: id, status: 'partial', ...directoryCounts(failures), items: failures } }
+        if (options.selection || !document.sourcePath) return { ...document, sync: { sourceId: id, status: 'partial', ...directoryCounts(failures), items: failures } }
         throw new Error('directory reindex finished with ' + failures.length + ' failed item(s): ' + failures[0]?.error?.message)
       }
       // Refresh the container row's timestamp too (Cherry's updatedAt moves

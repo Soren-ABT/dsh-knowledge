@@ -679,7 +679,7 @@ describe('processing pause (service)', () => {
     for (const doc of [note, matched, local]) expect(calls.mock.calls.filter(([id]) => id === doc.id)).toHaveLength(1)
   })
 
-  it.each(['base', 'selection'])('reports each failed leaf in nested manual folders for %s reindex', async mode => {
+  it.each(['base', 'selection', 'single'])('reports each failed leaf in nested manual folders for %s reindex', async mode => {
     const service = await mountService()
     const base = await service.createBase({ name: 'manual' })
     const parent = await service.createDirectory(base.id, 'parent')
@@ -695,8 +695,11 @@ describe('processing pause (service)', () => {
       if (id === leaves[1]!.id) return { ...leaves[1]!, embeddingError: 'failed embedding' }
       return original(id, opts)
     })
-    const result = mode === 'base' ? await service.reindexBase(base.id) : await service.reindexDocuments([parent.id])
-    expect(result).toMatchObject({ reindexed: 0, failed: 2 })
+    const result = mode === 'single' ? (await service.reindexDocument(parent.id)).sync!
+      : mode === 'base' ? await service.reindexBase(base.id) : await service.reindexDocuments([parent.id])
+    expect(result.failed).toBe(2)
+    if ('reindexed' in result) expect(result.reindexed).toBe(0)
+    else expect(result.status).toBe('partial')
     expect(result.items).toEqual(expect.arrayContaining(leaves.slice(0, 2).map(doc => expect.objectContaining({
       relativePath: 'sub/' + doc.title, documentId: doc.id, action: 'failed',
     }))))
