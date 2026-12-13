@@ -9,10 +9,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { inflateRawSync } from 'node:zlib'
-import { createHash } from 'node:crypto'
-import { readFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { createHash, randomUUID } from 'node:crypto'
+import { link, open, readFile, mkdtemp, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { recordExport, recoverExports } from '../src/knowledge/export-recovery.js'
 import { hashEmbeddingText } from '../src/knowledge/chunkdb.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { Config } from '../src/knowledge/config.js'
@@ -242,6 +243,91 @@ describe('single base export', () => {
     expect(await readdir(dir)).toHaveLength(1)
   })
 
+  it('recovers a dead writer without touching live, replaced or published files', async () => {
+    const root = await makeScanDir('journal', {})
+    const directory = await realpath(await makeScanDir('interrupted-export', {}))
+    const warn = vi.fn()
+    const fixture = async (active = false) => {
+      const token = randomUUID()
+      const path = join(directory, '.knowledge-' + token + '.part')
+      const file = await open(path, 'wx')
+      const record = await recordExport(root, directory, token, file)
+      await file.writeFile('test archive')
+      await file.close()
+      if (!active) {
+        const data = JSON.parse(await readFile(record, 'utf8'))
+        await writeFile(record, JSON.stringify({ ...data, pid: 2147483647 }))
+      }
+      return { path, record }
+    }
+    const live = await fixture(true)
+    const dead = await fixture()
+    const other = await fixture()
+    const final = join(directory, 'published.tar.7z')
+    await link(dead.path, final)
+    await rename(other.path, other.path + '.moved')
+    await writeFile(other.path, 'replacement')
+    await recoverExports(root, warn)
+    expect(warn).toHaveBeenCalledOnce()
+    expect(await readFile(final, 'utf8')).toBe('test archive')
+    expect(await readFile(live.path, 'utf8')).toBe('test archive')
+    expect(await readFile(other.path, 'utf8')).toBe('replacement')
+    await expect(readFile(dead.record)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(dead.path)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('excludes recovery copies and marks pending uploads without changing finished empty files', async () => {
+    const { service } = await mount()
+    await waitForBootResumePass(service)
+    const dir = await makeScanDir('reference-export', {})
+    const { id: baseId } = await service.createBase({ name: 'References' })
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const paths: string[] = []
+    for (const title of ['interrupted', 'failed', 'queued', 'empty']) {
+      const id = randomUUID()
+      const externalOriginal = title === 'interrupted' || title === 'failed'
+      const data = Buffer.from(externalOriginal ? 'temporary recovery copy' : 'stored-' + title)
+      const rawFilePath = await store.raw!.write(baseId, id, '.txt', data)
+      if (externalOriginal) paths.push(rawFilePath)
+      await store.putDocument({ id, baseId, title, sourceType: 'file', fileName: title + '.txt',
+        externalOriginal, rawFilePath, fileSize: externalOriginal ? 1000000 : data.length,
+        sourcePath: externalOriginal ? '/external/' + title : undefined,
+        incomplete: title === 'queued' ? undefined : title === 'interrupted',
+        errorCode: title === 'failed' ? 'parse_failed' : undefined,
+        charCount: 0, chunkCount: 0, createdAt: Date.now() })
+    }
+    const out = await service.exportBase(baseId, dir)
+    expect(out).toMatchObject({ documents: 4, originals: 2, external: 2, incomplete: 2 })
+    const bytes = await readFile(out.path)
+    const tar = inflateRawSync(bytes.subarray(32, 32 + Number(bytes.readBigUInt64LE(12))))
+    for (const path of paths) expect(tar.includes(path)).toBe(false)
+    expect(tar.includes('temporary recovery copy')).toBe(false)
+    expect(tar.includes('stored-queued')).toBe(true)
+    expect(tar.includes('/external/interrupted')).toBe(true)
+    const rows = tar.toString().split('\0').filter(s => s.startsWith('{')).map(s => JSON.parse(s))
+    expect(rows.find(row => row.title === 'queued')).toMatchObject({ incomplete: true })
+    expect(rows.find(row => row.title === 'empty')).toMatchObject({ incomplete: false })
+  })
+
+  it('closes cancellation before workers resume and keeps the published result', async () => {
+    const { service } = await mount()
+    const dir = await makeScanDir('late-cancel', {})
+    const { id } = await service.createBase({ name: 'Late cancel' })
+    const exportId = randomUUID()
+    const internal = service as unknown as { resumeLocked(): Promise<unknown> }
+    const resume = internal.resumeLocked.bind(service)
+    const observed: unknown[] = []
+    vi.spyOn(internal, 'resumeLocked').mockImplementationOnce(async () => {
+      observed.push(service.processingStatus().exporting?.cancellable, service.cancelBaseExport(id, exportId))
+      return resume()
+    })
+    const out = await service.exportBase(id, dir, undefined, undefined, exportId)
+    expect(observed).toEqual([false, { cancelled: false }])
+    expect(out.resumeFailed).toBe(false)
+    expect(service.processingStatus().paused).toBe(false)
+    expect((await readFile(out.path)).length).toBe(out.bytes)
+  })
+
   it('preserves a prior pause, rejects conflicting actions and cleans up on cancellation or missing originals', async () => {
     const { service } = await mount()
     const dir = await makeScanDir('cancel-export', {})
@@ -264,7 +350,7 @@ describe('single base export', () => {
       expect(service.cancelBaseExport(id, exportId)).toEqual({ cancelled: true })
       return get(path)
     })
-    await expect(service.exportBase(id, dir, undefined, undefined, exportId)).rejects.toThrow(/abort/i)
+    await expect(service.exportBase(id, dir, undefined, undefined, exportId)).rejects.toMatchObject({ code: 'export_cancelled' })
     expect(service.processingStatus().paused).toBe(false)
     await raw.delete(store.getDocument(file.id)!.rawFilePath!)
     await expect(service.exportBase(id, dir)).rejects.toThrow(/retained original/)

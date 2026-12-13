@@ -1536,11 +1536,17 @@ chunks per minute and count incomplete or failed rows before extrapolating.
 
 The archive contains the saved document tree, original bytes retained by the
 indexer, extracted text, OCR blocks and boxes, assets, passages, vectors and
-redacted base settings. External-only originals stay as references. A missing
-or mismatched retained original stops the export. Unfinished items carry their
-saved status. Work queues, staged changes, credentials, models and other bases
+redacted base settings. External-only originals stay as references, even
+when a temporary copy exists for recovery. A missing
+or mismatched retained original stops the export. Unfinished items, including queued uploads, carry an `incomplete` flag. Work queues, staged changes, credentials, models and other bases
 are excluded. Processing that had already reached an external service may
 finish remotely. The indexer holds publication while it takes the snapshot.
+On startup the durable indexer checks `knowledge-export-journal` in its
+storage directory. It removes a partial archive only when it can verify that
+the original local writer has stopped and the temporary file still matches.
+It leaves completed archives alone. If the destination is offline, reconnect
+it before the next startup. An in-memory test store has no recovery journal.
+
 The size display estimates uncompressed data. It cannot predict compression or
 the size of extra OCR assets.
 
@@ -1556,7 +1562,12 @@ Choose fresh unique IDs of 16–80 letters, digits, underscores or hyphens.
 Use `GET /knowledge/processing` for progress and
 `GET /knowledge/operations/<operationId>` for a recent receipt after a lost
 response. To cancel, POST `{"exportId":"example-export-001"}` to
-`/knowledge/bases/<baseId>/export/cancel`. The completion result includes
+`/knowledge/bases/<baseId>/export/cancel`. Cancellation closes immediately
+before publication. Check `exporting.cancellable` in the progress response.
+A `cancelled: false` response means the request did not stop that export.
+A successful cancellation returns HTTP 409 with code `export_cancelled`
+on the original request and records a `cancelled` receipt.
+The completion result includes
 `path`, `bytes`, `tarBytes`, `tarSha256`, counts and `resumeFailed`.
 Check the SHA-256 of the extracted tar against `tarSha256`.
 

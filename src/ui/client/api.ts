@@ -639,7 +639,7 @@ export class KnowledgeApi {
     } catch (error) {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
-    type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
+    type Status = { state: 'running' | 'unknown' } | { state: 'failed' | 'cancelled'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
     // A directory walk can outlast the normal request budget, especially
     // across a pause. Keep following its live receipt while the host replies.
     const followOperation = path.endsWith('/import-path') || path.endsWith('/restore') || path.endsWith('/export') || path === '/documents/reindex'
@@ -654,7 +654,7 @@ export class KnowledgeApi {
         return undefined
       })
       if (status?.state === 'completed') return status.result
-      if (status?.state === 'failed') {
+      if (status?.state === 'failed' || status?.state === 'cancelled') {
         if (status.status !== undefined) throw new KnowledgeApiError(status.message, status.status, status.code)
         throw new Error(status.message)
       }

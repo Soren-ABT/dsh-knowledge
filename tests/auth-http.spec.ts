@@ -223,6 +223,30 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
 }
 
 describe('base export HTTP', () => {
+  it('records an operator cancellation as cancelled in the receipt and HTTP response', async () => {
+    const { service, root } = await adFixture()
+    const { id } = await service.createBase({ name: 'Cancel' })
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const directory = await mkdtemp(join(tmpdir(), 'kb-cancel-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const path = '/bases/' + id + '/export'
+    const operationId = 'example-cancel-0001'
+    const exportId = 'example-export-0002'
+    const internal = service as unknown as { pauseLocked(): Promise<unknown> }
+    const pause = internal.pauseLocked.bind(service)
+    vi.spyOn(internal, 'pauseLocked').mockImplementationOnce(async () => {
+      const reply = await call(root, 'POST', path + '/cancel', { cookie, body: { exportId } })
+      expect(reply.body.value).toEqual({ cancelled: true })
+      return pause()
+    })
+    const result = await call(root, 'POST', path, { cookie, body: { directory, operationId, exportId } })
+    expect(result.status).toBe(409)
+    expect(result.body.error?.code).toBe('export_cancelled')
+    const receipt = await call(root, 'GET', '/operations/' + operationId, { cookie })
+    expect(receipt.body.value).toMatchObject({ state: 'cancelled', code: 'export_cancelled', status: 409 })
+    expect(service.processingStatus().paused).toBe(false)
+  })
+
   it('requires settings and read permission before writing an archive and keeps an operation receipt', async () => {
     const { service, root } = await adFixture()
     const base = await service.createBase({ name: 'Archive' })

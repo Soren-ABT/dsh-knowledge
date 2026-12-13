@@ -104,7 +104,9 @@ export function ExportBaseDialog({ base, api, t, onClose }: {
   const [directory, setDirectory] = useState('')
   const [estimate, setEstimate] = useState<{ bytes: number; external: number }>()
   const [job, setJob] = useState<string>()
-  const [counts, setCounts] = useState<{ done: number; total: number }>()
+  const activeExport = useRef<string | undefined>(undefined)
+  const [counts, setCounts] = useState<{ done: number; total: number; cancellable: boolean }>()
+  const [cancelState, setCancelState] = useState<'waiting' | 'late' | 'cancelled'>()
   const [result, setResult] = useState<Awaited<ReturnType<KnowledgeApi['exportBase']>>>()
   const [error, setError] = useState('')
   useEffect(() => {
@@ -122,23 +124,48 @@ export function ExportBaseDialog({ base, api, t, onClose }: {
       pending = true
       try {
         const value = await api.getProcessingStatus()
-        if (live) setCounts(value.exporting)
+        if (live && activeExport.current === job) {
+          setCounts(value.exporting)
+          // A cancellation request can arrive before registration.
+          if (value.exporting?.cancellable) setCancelState(state => state === 'late' ? undefined : state)
+        }
       } catch { /* The operation receipt is authoritative. */ }
       finally { pending = false }
     }, 1200)
     return () => { live = false; window.clearInterval(timer) }
   }, [job, api])
   const submit = async () => {
-    if (job || result || !directory.trim()) return
+    if (activeExport.current || result || !directory.trim()) return
     const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+    activeExport.current = id
     setJob(id)
+    setCancelState(undefined)
     setCounts(undefined)
     setError('')
     try { setResult(await api.exportBase(base.id, directory.trim(), id)) }
-    catch (reason) { setError(String(reason)) }
-    finally { setJob(undefined) }
+    catch (reason) {
+      if ((reason as { code?: string })?.code === 'export_cancelled') setCancelState('cancelled')
+      else setError(String(reason))
+    } finally { activeExport.current = undefined; setJob(undefined) }
   }
-  const size = (bytes: number) => new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 3 }).format(bytes) + 'B'
+  const size = (bytes: number) => {
+    const unit = Math.min(5, Math.floor(Math.log10(Math.max(1, bytes)) / 3))
+    return new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 }).format(bytes / 1000 ** unit)
+      + ' ' + ['B', 'kB', 'MB', 'GB', 'TB', 'PB'][unit]
+  }
+  const cancel = async () => {
+    if (!job || activeExport.current !== job) return
+    setError('')
+    setCancelState('waiting')
+    try {
+      const reply = await api.cancelBaseExport(base.id, job)
+      if (activeExport.current === job && !reply.cancelled) setCancelState(current => current === 'waiting' ? 'late' : current)
+    } catch (reason) {
+      if (activeExport.current !== job) return
+      setCancelState(undefined)
+      setError(String(reason))
+    }
+  }
   return (
     <Modal title={t('exportBase') + ' · ' + base.name} width={480} onClose={() => { if (!job) onClose() }}>
       <div style={{ fontSize: 13, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
@@ -154,14 +181,15 @@ export function ExportBaseDialog({ base, api, t, onClose }: {
           </label>
           {estimate && <p>{t('exportSize')} · <strong>{size(estimate.bytes)}</strong>
             {estimate.external > 0 && <><br />{t('exportExternal')} · {estimate.external}</>}</p>}
-          {job && <div role="status">{t('exportingBase')}… {counts?.total ? counts.done + ' / ' + counts.total : ''}
+          {!job && cancelState === 'cancelled' && <div role="status">{t('exportCancelled')}</div>}
+          {job && <div role="status">{t(cancelState === 'late' || counts?.cancellable === false ? 'exportFinishing' : 'exportingBase')}… {counts?.total ? counts.done + ' / ' + counts.total : ''}
             <progress style={{ width: '100%' }} value={counts?.total ? counts.done : undefined} max={counts?.total || 1} />
           </div>}
         </>}
         {error && <p role="alert" style={{ color: C.danger }}>{error}</p>}
       </div>
       <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
-        {job ? <button style={style.button} onClick={() => void api.cancelBaseExport(base.id, job).catch(reason => setError(String(reason)))}>{t('cancel')}</button>
+        {job ? <button style={style.button} disabled={!!cancelState || counts?.cancellable === false} onClick={() => void cancel()}>{t('cancel')}</button>
           : <button style={style.button} onClick={onClose}>{t('close')}</button>}
         {!result && !job && <button className="kb-primary" style={style.primary} disabled={!directory.trim() || !estimate}
           onClick={() => void submit()}>{t('exportBase')}</button>}

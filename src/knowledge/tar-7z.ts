@@ -4,6 +4,7 @@ import { isAbsolute, join } from 'node:path'
 import { Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import { crc32, createDeflateRaw } from 'node:zlib'
+import { recordExport } from './export-recovery.js'
 import { InvalidRequestError } from './service-errors.js'
 
 export type ArchiveEntry = { name: string; bytes: Uint8Array }
@@ -78,7 +79,7 @@ export async function exportDirectory(directory: string): Promise<string> {
 /** Stream directly to a private sibling. A hard link publishes the fully
  * synced archive without ever replacing an existing file. */
 export async function writeTar7z(directory: string, entries: AsyncIterable<ArchiveEntry>, signal: AbortSignal,
-  validate: () => Promise<void>) {
+  validate: () => Promise<void>, recoveryRoot?: string) {
   const token = randomUUID()
   const path = join(directory, 'knowledge-' + token + '.tar.7z')
   const temp = join(directory, '.knowledge-' + token + '.part')
@@ -101,7 +102,9 @@ export async function writeTar7z(directory: string, entries: AsyncIterable<Archi
       at += bytesWritten
     }
   }
+  let record: string | undefined
   try {
+    if (recoveryRoot) record = await recordExport(recoveryRoot, directory, token, file)
     await pipeline(Readable.from(source(), { objectMode: false }), createDeflateRaw({ level: 3, chunkSize: 128 * 1024 }),
       async (compressed: AsyncIterable<Buffer>) => {
         for await (const bytes of compressed) {
@@ -119,6 +122,10 @@ export async function writeTar7z(directory: string, entries: AsyncIterable<Archi
     await link(temp, path)
     return { path, bytes: 32 + packed + next.length, tarBytes: size, tarSha256: digest.digest('hex') }
   } finally {
-    try { await file.close() } finally { await unlink(temp) }
+    try { await file.close() } finally {
+      await unlink(temp)
+      // A stale receipt is harmless. Recovery will remove it on startup.
+      if (record) await unlink(record).catch(() => {})
+    }
   }
 }

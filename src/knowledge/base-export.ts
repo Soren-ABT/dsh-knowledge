@@ -42,7 +42,7 @@ async function* original(store: Store, doc: KnowledgeDocument, name: string, sig
  * server credentials and other bases are deliberately outside the format. */
 export async function exportSnapshot(store: Store, artifacts: ArtifactRepository, base: KnowledgeBase,
   directory: string, signal: AbortSignal, authorize: (headers: DocumentHeader[]) => Promise<void>,
-  progress: { done: number; total: number }) {
+  progress: { done: number; total: number; cancellable: boolean }) {
   const headers = documentHeaders(store, base.id)
   progress.total = headers.length
   const stamp = JSON.stringify(base)
@@ -66,9 +66,14 @@ export async function exportSnapshot(store: Store, artifacts: ArtifactRepository
       if (!doc || doc.baseId !== base.id) changed()
       const prefix = 'documents/' + i + '/'
       if (doc.externalOriginal) external++
-      if (doc.incomplete) incomplete++
-      yield json(prefix + 'document.json', { ...doc, url: doc.url && displayUrl(doc.url) })
-      if (doc.rawFilePath) {
+      // Older uploads can have a saved original before their first
+      // processing marker. Never include an external file's recovery copy.
+      const pending = doc.incomplete ?? (doc.sourceType === 'file' && !doc.errorCode && !doc.embeddingError
+        && !doc.chunkCount && doc.rawText === undefined && !!doc.rawFilePath)
+      if (pending) incomplete++
+      yield json(prefix + 'document.json', { ...doc, incomplete: pending || doc.incomplete,
+        rawFilePath: doc.externalOriginal ? undefined : doc.rawFilePath, url: doc.url && displayUrl(doc.url) })
+      if (doc.rawFilePath && !doc.externalOriginal) {
         yield* original(store, doc, prefix + 'original.bin', signal)
         originals++
       }
@@ -104,6 +109,11 @@ export async function exportSnapshot(store: Store, artifacts: ArtifactRepository
     }
     yield json('manifest.json', { version: 1, documents: headers.length, chunks, vectors, originals, external, incomplete })
   }
-  const result = await writeTar7z(directory, entries(), signal, validate)
+  const result = await writeTar7z(directory, entries(), signal, async () => {
+    await validate()
+    // The next operation publishes the completed archive. No later cancel
+    // may acknowledge removal while the service is resuming workers.
+    progress.cancellable = false
+  }, store.materialDirectory)
   return { ...result, documents: headers.length, chunks, vectors, originals, external, incomplete }
 }

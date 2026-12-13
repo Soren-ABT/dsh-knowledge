@@ -1,3 +1,9 @@
+export class ExportCancelledError extends Error {
+  readonly code = 'export_cancelled'
+  readonly status = 409
+  constructor() { super('Export cancelled. No archive was published.') }
+}
+
 export class EmbeddingDimensionError extends Error {
   readonly code = 'dimension_mismatch'
 }

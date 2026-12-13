@@ -1,8 +1,9 @@
 import type { PathImportResult, ReindexDocumentsResult } from './types.js'
+import { ExportCancelledError } from './service-errors.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 
-type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
+type Receipt = { state: 'running' } | { state: 'cancelled'; code: string; status: number; message: string } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
 
 type Summary = 'document' | 'path' | 'drive' | 'bulk' | 'restore' | 'export' | undefined
 
@@ -77,6 +78,10 @@ export class MaintenanceReceipts {
       this.remember(key, { state: 'completed', result: receiptResult(value, summary) })
       return value
     } catch (error) {
+      if (error instanceof ExportCancelledError) {
+        this.remember(key, { state: 'cancelled', message: error.message, status: error.status, code: error.code })
+        throw error
+      }
       const message = error instanceof Error ? error.message : String(error)
       const pause = error instanceof ProcessingPausedError ? { code: error.code, status: error.status } : {}
       this.remember(key, { state: 'failed', message: message.slice(0, 4096), ...pause })

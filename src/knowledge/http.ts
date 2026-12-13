@@ -16,7 +16,7 @@ import { lookup } from 'node:dns/promises'
 import { assertSearchScope } from './search-scope.js'
 import { failedItems } from './import-resume.js'
 import type { ImportQuota, KnowledgeService } from './index.js'
-import { ConflictError, DirectorySourceError, DocumentChangedError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, DocumentChangedError, ExportCancelledError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { PdfViewBusyError } from './pdf-view-workers.js'
 import { ProcessingPausedError } from './processing-gate.js'
 import { StorageUnavailableError } from './store.js'
@@ -261,7 +261,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     // A deliberate operator pause is a retryable state, not a server fault:
     // answer 409 so an upload/import client can say "resume processing first".
-    if (error instanceof ProcessingPausedError) {
+    if (error instanceof ProcessingPausedError || error instanceof ExportCancelledError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
     }

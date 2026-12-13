@@ -78,8 +78,9 @@ import { Ocr3Installer, type OcrInstallStatus, type OcrRemovalTarget } from './o
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { ConflictError, DirectorySourceError, DocumentChangedError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, DocumentChangedError, ExportCancelledError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { exportSnapshot } from './base-export.js'
+import { recoverExports } from './export-recovery.js'
 import { exportDirectory } from './tar-7z.js'
 import { summarizeBase, visibleDrive } from './base-summary.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
@@ -1014,7 +1015,7 @@ export class KnowledgeService extends Service {
     return { paused: false, embedderRestored: this.localEmbedder !== undefined }
   }
 
-  private exporting?: { exportId: string; baseId: string; controller: AbortController; progress: { done: number; total: number } }
+  private exporting?: { exportId: string; baseId: string; controller: AbortController; progress: { done: number; total: number; cancellable: boolean } }
 
   private async authorizeExport(baseId: string, actor: SessionUser | undefined, signal: AbortSignal, headers: readonly DocumentHeader[]) {
     signal.throwIfAborted()
@@ -1034,7 +1035,7 @@ export class KnowledgeService extends Service {
     for (let i = 0; i < headers.length; i += 16) {
       signal.throwIfAborted()
       const batch = await Promise.all(headers.slice(i, i + 16).map(async row => {
-        const raw = row.rawFilePath ? row.fileSize ?? await store.raw?.size(row.rawFilePath) ?? 0 : 0
+        const raw = row.rawFilePath && !row.externalOriginal ? row.fileSize ?? await store.raw?.size(row.rawFilePath) ?? 0 : 0
         return raw + 2048 + row.charCount * (row.processing ? 4 : 2)
       }))
       for (const size of batch) bytes += size
@@ -1044,8 +1045,9 @@ export class KnowledgeService extends Service {
 
   cancelBaseExport(baseId: string, exportId: unknown) {
     const job = this.exporting
-    if (!job || job.baseId !== baseId || exportId !== job.exportId) return { cancelled: false }
-    job.controller.abort()
+    if (!job || job.baseId !== baseId || exportId !== job.exportId || !job.progress.cancellable) return { cancelled: false }
+    job.progress.cancellable = false
+    job.controller.abort(new ExportCancelledError())
     return { cancelled: true }
   }
 
@@ -1054,10 +1056,11 @@ export class KnowledgeService extends Service {
     if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, this.shutdown.signal, ...(request ? [request] : [])])
-    const progress = { done: 0, total: 0 }
+    const progress = { done: 0, total: 0, cancellable: true }
     if (this.exporting) throw new ConflictError('Another knowledge base is already being exported.')
     if (!/^[a-zA-Z0-9_-]{16,80}$/.test(exportId)) throw new InvalidRequestError('Invalid export ID')
     this.exporting = { baseId, controller, progress, exportId }
+    let resumeFailed = false
     try {
       return await this.trackStorage(async () => {
         await this.authorizeExport(baseId, actor, signal, documentHeaders(store, baseId))
@@ -1066,7 +1069,6 @@ export class KnowledgeService extends Service {
           signal.throwIfAborted()
           const resume = !this.processingGate.paused
           let result: Awaited<ReturnType<typeof exportSnapshot>> | undefined
-          let resumeFailed = false
           try {
             await this.pauseLocked()
             result = await this.withBaseWriteLock(baseId, async () => {
@@ -1076,17 +1078,21 @@ export class KnowledgeService extends Service {
                 headers => this.authorizeExport(baseId, actor, signal, headers), progress)
             })
           } finally {
+            progress.cancellable = false
             if (resume && this.processingGate.paused && !this.shutdown.signal.aborted) {
               try { await this.resumeLocked() } catch (error) {
                 this.ctx.logger.warn('knowledge: automatic resume after export failed')
-                if (!result) throw error
                 resumeFailed = true
+                if (!result) throw error
               }
             }
           }
           return { ...result, resumeFailed }
         })
       })
+    } catch (error) {
+      if (controller.signal.aborted && !resumeFailed && this.processingPhase !== 'stop_failed') throw controller.signal.reason
+      throw error
     } finally { this.exporting = undefined }
   }
 
@@ -1550,6 +1556,7 @@ export class KnowledgeService extends Service {
     await this.initializeAuth()
     this.ctx.effect(() => () => this.authService.dispose(), 'knowledge: dispose auth sessions')
     if (store === undefined) { this.resolveStore(); return }
+    if (store.materialDirectory) await recoverExports(store.materialDirectory, message => this.ctx.logger.warn('knowledge: ' + message))
     this.artifacts = store.artifactRepository ?? new ArtifactRepository(store.raw !== undefined
       ? join(store.materialDirectory ?? dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
       : undefined)

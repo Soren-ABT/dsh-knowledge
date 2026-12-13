@@ -1595,24 +1595,53 @@ describe('desktop knowledge panel (#83)', () => {
     expect(escape().defaultPrevented).toBe(false)
   })
 
-  it('exports from a base menu to the chosen indexing server folder and displays the receipt', async () => {
-    const save = vi.fn(async () => ({ path: '/archives/example.tar.7z', bytes: 500, documents: 2, external: 1 }))
-    Object.assign(page.window.panelApi, { exportBase: save, estimateBaseExport: async () => ({ bytes: 5678, external: 1 }) })
+  async function startBaseExport(save, cancelBaseExport) {
+    Object.assign(page.window.panelApi, { exportBase: save, cancelBaseExport, estimateBaseExport: async () => ({ bytes: 1000000000, external: 1 }) })
     doc.querySelector('.kb-card .kb-iconbtn').click()
     const menu = () => [...doc.querySelectorAll('.kb-menuitem')].find(node => node.textContent === 'exportBase')
     await vi.waitFor(() => expect(menu()).toBeTruthy())
     menu().click()
     const dialog = () => doc.querySelector('[role="dialog"][aria-label*="exportBase"]')
     await vi.waitFor(() => expect(dialog()?.textContent).toContain('exportSize'))
+    expect(dialog().textContent).toContain('1 GB')
     const input = dialog().querySelector('input')
     Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input, '/archives')
     input.dispatchEvent(new page.window.Event('input', { bubbles: true }))
     const button = () => dialog().querySelector('.kb-primary')
     await vi.waitFor(() => expect(button().disabled).toBe(false))
     button().click()
+    return dialog
+  }
+
+  it('exports from a base menu to the chosen indexing server folder and displays the receipt', async () => {
+    const save = vi.fn(async () => ({ path: '/archives/example.tar.7z', bytes: 500, documents: 2, external: 1 }))
+    const dialog = await startBaseExport(save)
     await vi.waitFor(() => expect(dialog()?.textContent).toContain('/archives/example.tar.7z'))
     expect(save).toHaveBeenCalledWith('b', '/archives', expect.stringMatching(/^[a-f0-9]{32}$/))
     expect(dialog().textContent).toContain('exportExternal')
+  })
+
+  it('distinguishes base export cancellation from a late request while publishing', async () => {
+    let finish, fail
+    const save = vi.fn(() => new Promise((resolve, reject) => { finish = resolve; fail = reject }))
+    const cancel = vi.fn().mockResolvedValueOnce({ cancelled: true }).mockResolvedValueOnce({ cancelled: false })
+    const dialog = await startBaseExport(save, cancel)
+    const button = () => [...dialog().querySelectorAll('button')].find(node => node.textContent === 'cancel')
+    await vi.waitFor(() => expect(button()?.disabled).toBe(false))
+    button().click()
+    await vi.waitFor(() => expect(button()?.disabled).toBe(true))
+    expect(cancel).toHaveBeenCalledWith('b', save.mock.calls[0][2])
+    fail(Object.assign(new Error('cancel'), { code: 'export_cancelled' }))
+    await vi.waitFor(() => expect(dialog().textContent).toContain('exportCancelled'))
+    expect(dialog().querySelector('[role="alert"]')).toBeNull()
+    dialog().querySelector('.kb-primary').click()
+    await vi.waitFor(() => expect(button()?.disabled).toBe(false))
+    button().click()
+    await vi.waitFor(() => expect(dialog().textContent).toContain('exportFinishing'))
+    expect(button().disabled).toBe(true)
+    finish({ path: '/archives/final.tar.7z', bytes: 1024, documents: 1 })
+    await vi.waitFor(() => expect(dialog().textContent).toContain('/archives/final.tar.7z'))
+    expect(dialog().textContent).not.toContain('exportCancelled')
   })
 
   it('dismisses a portaled menu and an edit dialog without closing the panel underneath', async () => {
