@@ -2207,7 +2207,7 @@ export class KnowledgeService extends Service {
       if (doc.processingRechunk || (!staged && !doc.processing && (doc.rawFilePath === undefined || doc.rawText !== undefined))) {
         // Reuse the original stored-text path even if the configured processor
         // changed while offline. Staging alone cannot authorize a new parse.
-        await this.processingGate.wait(doc.baseId)
+        await this.processingGate.wait(doc.baseId, controller.signal)
         controller.signal.throwIfAborted()
         this.indexing.delete(id)
         reserved = false
@@ -2244,13 +2244,13 @@ export class KnowledgeService extends Service {
       let processed: ProcessedFile | undefined
       if (candidate.sourceType === 'url') {
         if (candidate.url !== doc.url || !candidate.rawText || (store.raw &&
-          await this.savedSourceDigest(candidate) !== sha256(candidate.rawText))) {
+          await this.savedSourceDigest(candidate, controller.signal) !== sha256(candidate.rawText))) {
           throw new Error('invalid_staged_url_snapshot')
         }
       } else if (candidate.processing) {
         const info = candidate.processing
         const expected = candidate.sourceHash ?? info.sourceHash
-        if (store.raw && await this.savedSourceDigest(candidate) !== expected) throw new Error('invalid_staged_source_digest')
+        if (store.raw && await this.savedSourceDigest(candidate, controller.signal) !== expected) throw new Error('invalid_staged_source_digest')
         if (info.sourceHash === expected && info.optionsFingerprint === processorFingerprint(this.getConfigFor(doc.baseId))) {
           const parsed = await this.artifacts.load(doc.baseId, id, info).catch(() => undefined)
           if (parsed?.optionsFingerprint === info.optionsFingerprint) processed = { text: parsed.text, parsed, processing: info }
@@ -3633,7 +3633,7 @@ export class KnowledgeService extends Service {
       const external = existing?.externalOriginal ?? (!existing?.rawFilePath && this.baseConfig.externalOriginals === true)
       const repair = !external && store.raw && existing?.sourceHash === sourceHash && existing.fileName === input.name
         && existing.mimeType === mimeType && this.hasCurrentIndex(existing)
-        && await this.savedSourceDigest(existing) !== sourceHash
+        && await this.savedSourceDigest(existing, signal) !== sourceHash
       if (repair) candidatePath = await store.raw!.write(input.baseId, `${documentId}.${crypto.randomUUID()}`, safeRawExtension(input.name), input.bytes)
       const marker = await this.withProcessingPublication(input.baseId, signal,
         () => input.grantEpoch?.aborted && input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
@@ -7553,9 +7553,9 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private savedSourceDigest(document: KnowledgeDocument): Promise<string | null> {
+  private savedSourceDigest(document: KnowledgeDocument, signal?: AbortSignal): Promise<string | null> {
     const store = this.requireStore()
-    return this.processingGate.parse(document.baseId, undefined, async attempt => {
+    return this.processingGate.parse(document.baseId, signal, async attempt => {
       if (!store.raw || (document.externalOriginal && !document.rawFilePath)) return document.sourceHash ?? null
       if (!document.rawFilePath) return null
       if (store.raw.digest) return store.raw.digest(document.rawFilePath, attempt)

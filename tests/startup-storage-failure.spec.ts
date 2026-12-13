@@ -149,6 +149,33 @@ describe('startup recovery with unavailable metadata storage (#55)', () => {
     expect(unhandled).toEqual([])
   })
 
+  it('settles cancellation during a paused recovery digest without resuming workers', async () => {
+    const { store, first, next } = await library('Saved snapshot')
+    const { service } = await mount(store)
+    await expectRecovered(store, first.id)
+    await expectRecovered(store, next.id)
+    const digest = vi.fn((_path: string, signal: AbortSignal) => new Promise<string>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    Object.defineProperty(store, 'raw', { configurable: true, value: { digest, size: async () => 1000 } })
+    await store.putDocument({ ...first, sourceType: 'file', rawText: undefined, rawFilePath: 'saved.pdf',
+      processing: { revision: 'snapshot', sourceHash: 'expected' } as KnowledgeDocument['processing'] })
+    const internal = service as unknown as { resumeInterruptedDocuments(ids: string[], concurrency: number): Promise<void> }
+    const done = vi.fn()
+    const recovery = internal.resumeInterruptedDocuments([first.id], 1).then(done)
+    try {
+      await vi.waitFor(() => expect(digest).toHaveBeenCalledOnce())
+      await service.pauseAllProcessing()
+      expect(await service.cancelProcessing(first.id)).toMatchObject({ cancelled: true })
+      await vi.waitFor(() => expect(done).toHaveBeenCalledOnce())
+      expect(store.getDocument(first.id)?.errorCode).toBe('interrupted')
+      expect(digest).toHaveBeenCalledOnce()
+    } finally {
+      await service.resumeAllProcessing()
+      await recovery
+    }
+  })
+
   it('skips a queued document repaired manually while the first recovery was running', async () => {
     const { store, first, next } = await library('First text.')
     const { service } = await mount(store)
