@@ -889,7 +889,7 @@ The chunk database is opened with WAL, `synchronous=NORMAL`,
 
 | Table | Columns and role |
 |---|---|
-| `chunk` | `chunk_id` PK, `doc_id`, `base_id`, `idx`, `text`, `search_text`, `heading`, `context`, `embedding` (float32 little-endian BLOB), `embedding_model`, `embedding_text_hash`, `fts_rowid`, `source_spans` JSON, `processing_revision`. Indexes on `doc_id`, `base_id`, `(embedding_text_hash, embedding_model)`, unique `fts_rowid`. |
+| `chunk` | `chunk_id` PK, `doc_id`, `base_id`, `idx`, `text`, `search_text`, `heading`, `heading_separator`, `context`, `embedding` (float32 little-endian BLOB), `embedding_model`, `embedding_text_hash`, `fts_rowid`, `source_spans` JSON, `processing_revision`. Indexes on `doc_id`, `base_id`, `(embedding_text_hash, embedding_model)`, unique `fts_rowid`. |
 | `chunk_fts` | External-content FTS5 over `search_text`, trigram tokenizer, `content_rowid='fts_rowid'`, kept in sync by insert, delete, and update triggers. |
 | `document` | `id` PK, `base_id`, `payload` (whole `KnowledgeDocument` JSON), `created_at`, `updated_at`. Index on `base_id`. |
 | `document_generation_stage` | `doc_id` PK, `base_id`, `revision`, `next_document` JSON. Candidate header during an import. |
@@ -916,7 +916,7 @@ The chunk database is opened with WAL, `synchronous=NORMAL`,
 | Sign-in history | Table or time index absent | Create the missing object on open. No migration marker is required. |
 | FTS update guard | `fts_update_guard` missing or different from `1` | Update the search index only when `search_text` changes, then record the migration. |
 | FTS stable surrogate key | `fts_rowid_migrated` not `1` | Marker written in the same transaction as the FTS rebuild |
-| Evidence columns | `source_spans` or `processing_revision` missing | Columns added; generation tables created |
+| Evidence columns | `source_spans`, `processing_revision` or `heading_separator` missing | Columns added; generation tables created |
 | Domain documents to SQLite | `documents-migrated` not `1` | Marker set after a batched, idempotent upsert; legacy rows cleared |
 | Legacy JSON chunks to SQLite | `knowledge.json` has `tables.chunks` | Per-document guard: a document whose chunks already exist is skipped |
 

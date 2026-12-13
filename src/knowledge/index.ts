@@ -9006,7 +9006,7 @@ export class KnowledgeService extends Service {
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
       } else {
-        focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading, this.getConfigFor(doc.baseId).chunkSeparator)
+        focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading, chunk.headingSeparator ?? this.getConfigFor(doc.baseId).chunkSeparator)
       }
       if (options.quoteOnly && !quote) {
         pageOffset = focus?.start
@@ -11011,6 +11011,7 @@ export class KnowledgeService extends Service {
       ...(piece.sourceSpans !== undefined ? { sourceSpans: piece.sourceSpans } : {}),
       ...(processingRevision !== undefined ? { processingRevision } : {}),
       ...(piece.heading !== undefined ? { heading: piece.heading } : {}),
+      ...(piece.heading && !piece.sourceSpans ? { headingSeparator: config.chunkSeparator } : {}),
       context: piece.heading !== undefined ? `${title} > ${piece.heading}` : title,
     }))
     let embeddingError: string | undefined

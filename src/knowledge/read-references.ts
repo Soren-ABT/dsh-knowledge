@@ -78,7 +78,7 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
         // Require one located passage and emit only its literal source runs.
         const lines = [...chunk.text.matchAll(/[^\n]+/g)]
         if (!lines.some(line => nearby.includes(line[0]))) continue
-        const passage = locateCitationText(text, chunk.text, () => [], undefined, chunk.heading, separator)
+        const passage = locateCitationText(text, chunk.text, () => [], undefined, chunk.heading, chunk.headingSeparator ?? separator)
         if (!passage || passage.end <= start || passage.start >= end) continue
         const body = text.slice(passage.start, passage.end)
         if (body === chunk.text) {

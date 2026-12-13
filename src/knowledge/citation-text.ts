@@ -1,5 +1,5 @@
 import { completeCitationRange, foldCitationWhitespace as folded } from '../../shared/quantity-boundaries.mjs'
-import { normalizeSeparator } from './chunk.js'
+import { logicalSections, normalizeSeparator } from './chunk.js'
 import { excerptRange } from './citations.js'
 import { lineBreaks } from './line-breaks.mjs'
 import { isSyntaxOnlyBlock, matchHeading, nextFence, type MarkdownFence } from './markdown-fence.js'
@@ -50,7 +50,6 @@ export function exactCitationOffset(source: string, quote: string, from = 0): nu
 // can appear under another heading when omitted markup interrupts a quote.
 function headingBounds(text: string, heading: string, needle: string, separator?: string): TextRange | undefined {
   const delimiter = separator && normalizeSeparator(separator)
-  let fence: MarkdownFence | undefined
   const path: string[] = []
   let body: number | undefined
   let found: TextRange | undefined
@@ -64,22 +63,16 @@ function headingBounds(text: string, heading: string, needle: string, separator?
     found = { start, end: start + section.length }
     return true
   }
-  for (const line of text.matchAll(/^[^\r\n]*/gm)) {
-    const start = line.index!
-    fence = nextFence(text, start, fence)
-    if (fence) continue
-    // Match smart chunking's logical line starts, retaining physical
-    // source offsets even when a heading and its body share one line.
-    let offset = start
-    for (const fragment of delimiter && !delimiter.includes('\n') ? line[0].split(delimiter) : [line[0]]) {
-      const entry = matchHeading(offset ? fragment : fragment.replace(/^\uFEFF/, ''))
-      if (entry) {
-        if (!finish(offset)) return undefined
-        path.length = entry.level
-        path[entry.level - 1] = entry.title
-        body = path.filter(Boolean).join(' > ') === heading ? offset + fragment.length : undefined
-      }
-      offset += fragment.length + (delimiter?.length ?? 0)
+  for (const section of logicalSections(text, delimiter)) {
+    if (section.code) continue
+    for (const line of section.text.matchAll(/^[^\r\n]*/gm)) {
+      const offset = section.start + line.index!
+      const entry = matchHeading(offset ? line[0] : line[0].replace(/^\uFEFF/, ''))
+      if (!entry) continue
+      if (!finish(offset)) return undefined
+      path.length = entry.level
+      path[entry.level - 1] = entry.title
+      body = path.filter(Boolean).join(' > ') === heading ? offset + line[0].length : undefined
     }
   }
   return finish(text.length) ? found : undefined

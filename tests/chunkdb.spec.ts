@@ -20,6 +20,17 @@ const openSeeded = (): ChunkDatabase => {
 afterEach(() => {})
 
 describe('ChunkDatabase lexical lane', () => {
+  it('persists the heading delimiter across both insertion and upsert', () => {
+    const db = open()
+    const chunk = { id: 'cc', docId: 'd', baseId: 'b', index: 0, text: 'Body', heading: 'Title', headingSeparator: '||\n' }
+    try {
+      db.putChunks([chunk])
+      expect(db.getChunk('cc', false)).toMatchObject(chunk)
+      db.putChunkBatch([{ ...chunk, headingSeparator: '\t' }])
+      expect(db.getChunk('cc')?.headingSeparator).toBe('\t')
+    } finally { db.close() }
+  })
+
   it('reopens and reindexes damaged published and staged vectors without guessing their width', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-vector-recovery-'))
     try {

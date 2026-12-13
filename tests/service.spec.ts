@@ -490,6 +490,22 @@ describe('KnowledgeService', () => {
     expect(service.getConfig().searchMode).toBe('hybrid')
   })
 
+  it.each(['||', '||\n', '\n||', '\\n||\\n'])('retains citations when the saved separator %s changes', async chunkSeparator => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'report', config: { smartChunk: true, chunkSeparator } })
+    const quote = 'Allocation is 500 USD.'
+    const content = '# Budget' + chunkSeparator.replace(/\\n/g, '\r\n') + quote
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'Policy.md', content })
+    await service.waitForIdle()
+    const chunk = service.listChunks(doc.id).find(c => c.text === quote)!
+    expect(chunk.heading).toBe('Budget')
+    const locate = () => service.getCitationText(doc.id, { chunkId: chunk.id, quote, quoteOnly: true })
+    const first = await locate()
+    expect(first.text.slice(first.focus!.start, first.focus!.end)).toBe(quote)
+    await service.renameBase(base.id, { config: { chunkSeparator: '\t' } })
+    expect((await locate()).focus).toEqual(first.focus)
+  })
+
   it('keeps boolean config overrides and splits on the separator when smart chunking is off', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'sep', config: { smartChunk: false, chunkSeparator: '##END##' } })

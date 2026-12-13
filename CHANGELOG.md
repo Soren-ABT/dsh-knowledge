@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Research checks every source in grouped references before recording a complete run. Currency quotes after ordinary words now match without losing signed currency prefixes.
+- The chunker and citation viewer share heading boundaries, including multiline separators. SQLite keeps a headed passage’s separator when settings change.
+
 - Citation checks recognize signed amounts with prefixed currency symbols. Custom Markdown headings keep passage links, and direct reads link both sides of omitted dividers.
 - Empty libraries show saved groups. Long group menus scroll, and Escape closes Knowledge before sign-in. The guides distinguish the Source and Original tabs and show where to find setup progress.
 

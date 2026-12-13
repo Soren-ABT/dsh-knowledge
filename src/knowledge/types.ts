@@ -528,6 +528,8 @@ export interface KnowledgeChunk {
   readonly text: string
   /** Markdown heading path introducing this chunk, e.g. "Section > Sub". */
   readonly heading?: string
+  /** Saved with the heading so later settings cannot move a citation. */
+  readonly headingSeparator?: string
   /** Retrieval context injected for embedding/search (title + heading). */
   readonly context?: string
   /** L2-normalized embedding, when one was produced at import time. */

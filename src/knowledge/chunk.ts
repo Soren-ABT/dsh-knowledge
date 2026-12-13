@@ -270,11 +270,10 @@ const MIN_BLOCK_CHARS = 40
 /** Source offsets keep code recognizable even if a custom separator cuts a line in half. */
 function* codeRanges(text: string, includeIndented: boolean): Generator<{ start: number; end: number }, undefined> {
   let opening: { start: number; marker: string } | undefined
-  let offset = 0
-  for (const line of text.split('\n')) {
-    const start = offset
+  for (const row of text.matchAll(/^[^\r\n]*/gm)) {
+    const line = row[0]
+    const start = row.index!
     const end = start + line.length
-    offset = end + 1
     const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (match !== null) {
       const [, marker, rest] = match
@@ -309,6 +308,37 @@ function splitDelimited(text: string, separator: string): string[] {
     start = end + separator.length
   }
   return out
+}
+
+/** The citation viewer replays these boundaries on the original source.
+ * Decode CRLF while matching a delimiter without shifting source ranges. */
+export function* logicalSections(text: string, separator?: string) {
+  const custom = !!separator && separator !== '\n\n'
+  const prose = function* (start: number, end: number) {
+    const value = text.slice(start, end)
+    if (!custom) {
+      yield { text: value, start, code: false, boundary: false }
+      return
+    }
+    const delimiter = separator.includes('\n') && value.includes('\r')
+      ? new RegExp(separator.replace(/[.*+?^{}()|[\]\\$]/g, '\\$&').replace(/\n/g, '(?:\\r\\n|\\r(?!\\n)|(?<!\\r)\\n)'), 'g')
+      : undefined
+    let offset = 0
+    while (offset <= value.length) {
+      const match = delimiter?.exec(value)
+      const at = delimiter ? match?.index ?? -1 : value.indexOf(separator, offset)
+      yield { text: value.slice(offset, at < 0 ? value.length : at), start: start + offset, code: false, boundary: offset > 0 }
+      if (at < 0) break
+      offset = at + (match?.[0].length ?? separator.length)
+    }
+  }
+  let offset = 0
+  for (const range of codeRanges(text, false)) {
+    yield* prose(offset, range.start)
+    yield { text: text.slice(range.start, range.end), start: range.start, code: true, boundary: false }
+    offset = range.end
+  }
+  yield* prose(offset, text.length)
 }
 
 /** Read paragraphs in section order. Only the ordinary smart path supplies a merge budget. */
@@ -363,22 +393,11 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     }
   }
 
-  // Mark custom boundaries before a paragraph or heading can consume them.
-  // A fence is one block, so separators inside literal code remain intact.
-  const readProse = (prose: string): void => {
-    if (!options.separator || options.separator === '\n\n') return readSection(prose)
-    for (const [index, section] of prose.split(options.separator).entries()) {
-      if (index > 0) sectionStart = blocks.length
-      readSection(section, true)
-    }
+  for (const section of logicalSections(text, options.separator)) {
+    if (section.boundary) sectionStart = blocks.length
+    if (section.code) append(section.text.trim())
+    else readSection(section.text, !!options.separator && options.separator !== '\n\n')
   }
-  let offset = 0
-  for (const range of codeRanges(text, false)) {
-    readProse(text.slice(offset, range.start))
-    append(text.slice(range.start, range.end).trim())
-    offset = range.end
-  }
-  readProse(text.slice(offset))
   if (blocks.length === 0 && headings.length > 0) {
     // Heading-only documents still have searchable text, even if rules between
     // the headings were discarded.

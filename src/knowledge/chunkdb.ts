@@ -27,14 +27,14 @@ import { normalizeBm25, searchTextOf } from './retrieval.js'
 export { searchTextOf } from './retrieval.js'
 
 // Publication, recovery and legacy migration must persist the same evidence.
-const INSERT_CHUNK = 'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+const INSERT_CHUNK = 'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision, heading_separator) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 
 function writeChunk(statement: StatementSync, chunk: KnowledgeChunk): void {
   const text = searchTextOf(chunk)
   statement.run(chunk.id, chunk.docId, chunk.baseId, chunk.index, chunk.text, text,
     chunk.heading ?? null, chunk.context ?? null, chunk.embedding?.length ? encodeEmbedding(chunk.embedding) : null,
     chunk.embedding?.length ? chunk.embeddingModel ?? null : null, chunk.embedding?.length ? hashEmbeddingText(text) : null,
-    chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null)
+    chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null, chunk.headingSeparator ?? null)
 }
 
 /** Resolve the chunk database path: explicit config, else `<DSH_HOME>/storages/`. */
@@ -348,7 +348,7 @@ export class ChunkDatabase implements RetrievalLane {
   private static readonly VECTOR_CACHE_LIMIT = Number(process.env.KB_VECTOR_CACHE_LIMIT ?? 400_000)
   private documentCacheDataVersion: number | undefined
 
-  private static readonly SELECT_COLUMNS = 'chunk_id, doc_id, base_id, idx, text, heading, context, embedding, embedding_model, source_spans, processing_revision'
+  private static readonly SELECT_COLUMNS = 'chunk_id, doc_id, base_id, idx, text, heading, context, embedding, embedding_model, source_spans, processing_revision, heading_separator'
 
   private readonly path: string
   private readonly backgroundCheckpoint?: WalCheckpoint
@@ -550,6 +550,7 @@ export class ChunkDatabase implements RetrievalLane {
 
   private migrateEvidenceColumns(): void {
     const columns = this.db.prepare('PRAGMA table_info(chunk)').all() as Array<{ name: string }>
+    if (!columns.some(column => column.name === 'heading_separator')) this.db.exec('ALTER TABLE chunk ADD COLUMN heading_separator TEXT')
     if (!columns.some(column => column.name === 'source_spans')) this.db.exec('ALTER TABLE chunk ADD COLUMN source_spans TEXT')
     if (!columns.some(column => column.name === 'processing_revision')) this.db.exec('ALTER TABLE chunk ADD COLUMN processing_revision TEXT')
     this.db.exec(`
@@ -1408,7 +1409,7 @@ export class ChunkDatabase implements RetrievalLane {
       `${INSERT_CHUNK}
        ON CONFLICT(chunk_id) DO UPDATE SET
          doc_id = excluded.doc_id, base_id = excluded.base_id, idx = excluded.idx,
-         text = excluded.text, search_text = excluded.search_text, heading = excluded.heading,
+         text = excluded.text, search_text = excluded.search_text, heading = excluded.heading, heading_separator = excluded.heading_separator,
          context = excluded.context, embedding = excluded.embedding,
          embedding_model = excluded.embedding_model, embedding_text_hash = excluded.embedding_text_hash,
          source_spans = excluded.source_spans, processing_revision = excluded.processing_revision`,
@@ -2224,6 +2225,7 @@ interface ChunkRow {
   idx: number
   text: string
   heading: string | null
+  heading_separator: string | null
   context: string | null
   embedding: Buffer | null
   embedding_model: string | null
@@ -2239,6 +2241,7 @@ function rowToChunk(row: ChunkRow): KnowledgeChunk {
     baseId: row.base_id,
     index: row.idx,
     text: row.text,
+    ...(row.heading_separator != null ? { headingSeparator: row.heading_separator } : {}),
     ...(row.heading !== null ? { heading: row.heading } : {}),
     ...(row.context !== null ? { context: row.context } : {}),
     ...(sourceSpans !== undefined ? { sourceSpans } : {}),
