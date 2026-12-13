@@ -596,6 +596,7 @@ export class MultiLaneEmbedder {
   private coldOcrUntil = 0
   private interactiveMainPaused = false
   private cpuPaused = false
+  private toolWriteActive = false
   private searchPaused = false
   private searchHolders = 0
   private cpuReference?: number[]
@@ -683,8 +684,23 @@ export class MultiLaneEmbedder {
     ]
   }
 
+  // A chat turn can synchronously await a write tool. Let one CPU drain
+  // the queue (including earlier writes holding locks) until the tool exits.
+  // On main-only hardware keep operator, memory and OCR admission in force.
+  setToolWriteActive(active: boolean): void {
+    if (active === this.toolWriteActive) return
+    this.toolWriteActive = active
+    if (!active && this.cpuPaused) this.preemptForInteractive()
+    else this.notify()
+  }
+
+  private toolCpu(lane: Lane): boolean {
+    return this.toolWriteActive && lane === this.lanes.find(other => other.enabled && other.kind === 'cpu')
+  }
+
   private mainParked(): boolean {
-    return this.mainPaused || this.interactiveMainPaused || this.ocrPaused
+    return this.mainPaused || this.ocrPaused || (this.interactiveMainPaused &&
+      (!this.toolWriteActive || this.lanes.some(lane => lane.enabled && lane.kind !== 'main')))
   }
 
   // The interactive turn holding the GPU may itself be awaiting search.
@@ -793,14 +809,14 @@ export class MultiLaneEmbedder {
    */
   preemptForInteractive(): void {
     this.cpuPaused = true
-    if (!this.startingQueries) this.stopStartup()
+    if (!this.startingQueries && !this.toolWriteActive) this.stopStartup()
     this.interactiveMainPaused = true
-    this.releaseMainGpu('embedding lane preempted for an interactive model')
+    if (this.mainParked()) this.releaseMainGpu('embedding lane preempted for an interactive model')
     for (const lane of this.lanes) {
       if (lane.kind !== 'cpu' || !lane.busy || lane.preempted === true) continue
       // A query already in flight keeps its lane: interactive work needs the
       // result, and dropping it would only delay the turn.
-      if (lane.currentPriority === 'query') continue
+      if (lane.currentPriority === 'query' || this.toolCpu(lane)) continue
       lane.preempted = true
       this.invalidate(lane)
       lane.worker.interrupt('embedding lane preempted for an interactive model')
@@ -829,7 +845,7 @@ export class MultiLaneEmbedder {
       device: this.options.device ?? 'auto',
       lastDevice: this.lastDevice,
       lanes: this.lanes.map(lane => {
-        const paused = lane.kind === 'main' && (this.mainPaused || this.interactiveMainPaused || this.ocrPaused)
+        const paused = lane.kind === 'main' && this.mainParked()
         const blockedReason = paused ? (this.ocrPaused ? 'main GPU paused for OCR'
           : this.mainPaused ? 'main GPU paused by operator' : 'main GPU paused for interactive work')
           : this.queryOnlyReason(lane, npu) ?? lane.blockedReason
@@ -853,7 +869,7 @@ export class MultiLaneEmbedder {
           ...(lane.lastError !== undefined ? { lastError: lane.lastError } : {}),
         }
       }),
-      mainGpuAllowed: this.hasMainGpu && !(this.mainPaused || this.interactiveMainPaused || this.ocrPaused),
+      mainGpuAllowed: this.hasMainGpu && !this.mainParked(),
       ocrActive: this.ocrRunning,
       interactivePaused: this.cpuPaused,
       searchActive: this.searchPaused,
@@ -983,7 +999,7 @@ export class MultiLaneEmbedder {
 
   private startupBlocked(): boolean {
     return !this.startingCalls || this.queryBlockedByMainHold()
-      || (!this.startingQueries && (this.cpuPaused || this.searchPaused))
+      || (!this.startingQueries && ((this.cpuPaused && !this.toolWriteActive) || this.searchPaused))
   }
 
   private async initialize(): Promise<void> {
@@ -1282,13 +1298,13 @@ export class MultiLaneEmbedder {
 
   private async runLane(lane: Lane): Promise<void> {
     while (!this.disposed && lane.enabled) {
-      if (lane.kind === 'main' && this.cpuPaused) {
+      if (lane.kind === 'main' && this.cpuPaused && this.mainParked()) {
         await this.waitForWork(250)
         continue
       }
       // While a search or an interactive turn holds CPU capacity, only
       // the first available CPU worker may initialize for a waiting query.
-      if (lane.kind === 'cpu' && (this.cpuPaused || this.searchPaused)
+      if (lane.kind === 'cpu' && ((this.cpuPaused && !this.toolCpu(lane)) || this.searchPaused)
         && (!this.hasPending(this.queryQueue) || lane !== this.lanes.find(other => other.enabled && other.kind === 'cpu'))) {
         await this.waitForWork(250)
         continue
@@ -1299,7 +1315,7 @@ export class MultiLaneEmbedder {
       }
       if (!this.current(lane)) this.invalidate(lane)
       if (lane.kind === 'main') {
-        if (this.mainPaused || this.interactiveMainPaused || this.ocrPaused) {
+        if (this.mainParked()) {
           await this.waitForWork(1_000)
           continue
         }
@@ -1426,7 +1442,7 @@ export class MultiLaneEmbedder {
     if (!lane.enabled || (lane.kind !== 'cpu' && lane.kind !== 'igpu')) return undefined
     if (lane.kind === 'cpu') {
       if (this.searchPaused) return 'CPU query only during search'
-      if (this.cpuPaused) return 'CPU query only during interactive work'
+      if (this.cpuPaused && !this.toolCpu(lane)) return 'CPU query only during interactive work'
     }
     if (!npu || !this.coldOcrUntil || performance.now() >= this.coldOcrUntil
       || !this.lanes.some(other => other.kind === 'igpu' && other.enabled && this.current(other))) return undefined

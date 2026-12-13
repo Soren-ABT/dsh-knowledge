@@ -118,7 +118,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      await knowledge.deleteBase(args.baseId)
+      await knowledge.withToolWrite(() => knowledge.deleteBase(args.baseId))
       return { deleted: true }
     },
   }))
@@ -146,7 +146,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      const doc = await knowledge.addTextDocument({ baseId: args.baseId, title: args.title, content: args.content })
+      const doc = await knowledge.withToolWrite(() => knowledge.addTextDocument({ baseId: args.baseId, title: args.title, content: args.content }))
       return { id: doc.id, title: doc.title, chunkCount: doc.chunkCount }
     },
   }))
@@ -211,7 +211,7 @@ export function registerLibraryTools(ctx: Context): void {
       if (doc.baseId !== args.baseId) {
         throw new Error(`document "${doc.title}" does not belong to knowledge base ${args.baseId}`)
       }
-      await knowledge.deleteDocument(args.documentId, { recursive: args.recursive === true })
+      await knowledge.withToolWrite(() => knowledge.deleteDocument(args.documentId, { recursive: args.recursive === true }))
       return { deleted: true }
     },
   }))
@@ -238,7 +238,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args, exec) {
       requireBaseEnabled(knowledge, args.baseId)
-      const doc = await knowledge.addUrlDocument({ baseId: args.baseId, url: args.url, title: args.title }, exec.signal)
+      const doc = await knowledge.withToolWrite(() => knowledge.addUrlDocument({ baseId: args.baseId, url: args.url, title: args.title }, exec.signal))
       return { id: doc.id, title: doc.title, chunkCount: doc.chunkCount }
     },
   }))
@@ -267,7 +267,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
-      return knowledge.refreshUrlDocument(args.documentId)
+      return knowledge.withToolWrite(() => knowledge.refreshUrlDocument(args.documentId))
     },
   }))
 

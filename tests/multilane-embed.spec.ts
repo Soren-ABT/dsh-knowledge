@@ -191,6 +191,23 @@ describe('MultiLaneEmbedder', () => {
     ])
   })
 
+  it.each(['cpu:1', 'cpu:3', 'main'])('settles cold and warm tool writes under a local chat hold on %s', async lanes => {
+    const { pool, pids } = await poolFor(lanes)
+    pool.preemptForInteractive()
+    const first = pool.embed(['first write'])
+    pool.setToolWriteActive(true)
+    expect(await first).toHaveLength(1)
+    expect(await pool.embed(['second write'])).toHaveLength(1)
+    expect(readFileSync(pids, 'utf8').trim().split(/\s+/)).toHaveLength(1)
+    pool.setToolWriteActive(false)
+    expect(pool.status().interactivePaused).toBe(true)
+    const paused = pool.embed(['ordinary work'])
+    const state = await Promise.race([paused.then(() => 'completed'), new Promise(resolve => setTimeout(() => resolve('held'), 80))])
+    pool.resumeAfterInteractive()
+    expect(state).toBe('held')
+    expect(await paused).toHaveLength(1)
+  }, 10000)
+
   it('parks cold bulk startup and initializes just one CPU lane for a query', async () => {
     const { pool, pids } = await poolFor('cpu:4')
     pool.preemptForInteractive()

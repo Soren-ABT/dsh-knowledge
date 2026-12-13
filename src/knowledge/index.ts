@@ -1039,6 +1039,19 @@ export class KnowledgeService extends Service {
   // The host reports idle once per agent turn, including turns that dispatch
   // several model requests. The HTTP active flag has the same level semantics.
   private readonly activeInteractiveAgents = new Set<string>()
+  private activeToolWrites = 0
+
+  async withToolWrite<T>(work: () => Promise<T>): Promise<T> {
+    this.activeToolWrites++
+    try {
+      if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setToolWriteActive(true)
+      return await work()
+    } finally {
+      if (--this.activeToolWrites === 0 && this.localEmbedder instanceof MultiLaneEmbedder) {
+        this.localEmbedder.setToolWriteActive(false)
+      }
+    }
+  }
 
   // Provider selection can resolve after idle, disposal or reuse of an
   // agent ID. Only callbacks from the current turn may park new workers.
@@ -1193,6 +1206,7 @@ export class KnowledgeService extends Service {
       embedder.setMainGpuAllowed(this.mainGpuAllowed)
       if (previous !== embedder && this.activeLocalSearches > 0) embedder.setSearchActive(true)
       embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrAllocation)
+      if (this.activeToolWrites > 0) embedder.setToolWriteActive(true)
       if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
     }
     this.binding = {

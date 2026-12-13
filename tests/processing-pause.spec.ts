@@ -1056,6 +1056,23 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
+  it('keeps a worker available until the last concurrent tool write exits, even on failure', async () => {
+    const service = await mountService()
+    const internal = service as unknown as { bindAcceleration(pool: unknown): Promise<void> }
+    const pool = Object.assign(Object.create(MultiLaneEmbedder.prototype), {
+      setMainGpuAllowed: vi.fn(), setToolWriteActive: vi.fn(), setOcrActive: vi.fn(), dispose: vi.fn(),
+    })
+    const gate = latch()
+    const first = service.withToolWrite(() => gate.promise)
+    await internal.bindAcceleration({ embedder: pool, identity: {} })
+    expect(pool.setToolWriteActive).toHaveBeenLastCalledWith(true)
+    await expect(service.withToolWrite(async () => { throw new Error('failed import') })).rejects.toThrow('failed import')
+    expect(pool.setToolWriteActive).not.toHaveBeenCalledWith(false)
+    gate.resolve()
+    await first
+    expect(pool.setToolWriteActive).toHaveBeenLastCalledWith(false)
+  })
+
   it('holds CPU capacity across replacement of the embedding pool and overlapping reranks', async () => {
     const service = await mountService()
     const internal = service as unknown as {
