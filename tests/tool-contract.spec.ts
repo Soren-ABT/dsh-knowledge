@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { fileURLToPath } from 'node:url'
+import { runtimeSettings, type EmbeddingRuntime } from '../src/knowledge/embedding-runtime.js'
+import { MultiLaneEmbedder } from '../src/knowledge/multilane-embed.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fakeDomain } from './helpers/memory-kv-table.js'
@@ -832,6 +835,49 @@ describe('model-facing knowledge tool contracts', () => {
       expect(resultText(await execute(ctx, tool, { baseId: base.id, offset: 110 }))).toContain('End of results')
     }
   })
+
+  it.each(['knowledge_reindex_document', 'knowledge_reindex_base'])('finishes %s with a cold and warm CPU pool during chat', async tool => {
+    const { knowledge, ctx } = await mountHarness()
+    const pool = new MultiLaneEmbedder({
+      python: process.execPath, workerPath: fileURLToPath(new URL('./fixtures/fake-embed-worker.mjs', import.meta.url)),
+      modelDir: tmpdir(), lanes: 'cpu:1', cpuAffinity: false,
+    })
+    const internal = knowledge as unknown as {
+      localEmbedder?: MultiLaneEmbedder
+      binding?: EmbeddingRuntime
+    }
+    try {
+      const base = await knowledge.createBase({ name: 'Chat edits' })
+      const doc = await knowledge.addTextDocument({ baseId: base.id, title: 'Records', content: 'Long record of changes. '.repeat(60) })
+      await knowledge.waitForIdle()
+      // Keep service, tool dispatch and worker scheduling real. Substitute only the encoder.
+      internal.localEmbedder = pool
+      const embed = vi.spyOn(pool, 'embed')
+      const reserve = vi.spyOn(pool, 'setToolWriteActive')
+      const configFor = knowledge.getConfigFor.bind(knowledge)
+      const settings = { ...configFor(base.id), embeddingProvider: 'local' as const, embeddingModel: '', chunkOverlap: 0 }
+      internal.binding = { settings: runtimeSettings(settings), identity: 'fixture', unchanged: () => true, embed: pool.embed.bind(pool) }
+      vi.spyOn(knowledge, 'getConfigFor').mockImplementation(id => id === base.id ? settings : configFor(id))
+      knowledge.beginInteractiveEmbedding('chat')
+      for (const size of [350, 210]) {
+        settings.chunkSize = size
+        embed.mockClear()
+        const result = await execute(ctx, tool, { baseId: base.id, ...(tool === 'knowledge_reindex_document' && { documentId: doc.id }) })
+        expect(result.isError, resultText(result)).toBe(false)
+        expect(embed).toHaveBeenCalled()
+        const chunks = knowledge.listChunks(doc.id)
+        expect(chunks.length).toBeGreaterThan(1)
+        expect(chunks.every(c => c.embedding?.length === 2)).toBe(true)
+        expect(reserve).toHaveBeenLastCalledWith(false)
+        expect(pool.status().interactivePaused).toBe(true)
+        expect(pool.status().lanes[0].pending).toBe(0)
+      }
+    } finally {
+      knowledge.endInteractiveEmbedding('chat')
+      await ctx.fiber.dispose()
+      await pool.dispose()
+    }
+  }, 15000)
 
   it('reports a degraded single-document repair without passing provider details to the model', async () => {
     const { knowledge, primaryBase, primaryDoc, ctx } = harness

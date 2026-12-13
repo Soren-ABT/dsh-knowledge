@@ -305,7 +305,7 @@ export function registerDocumentTools(ctx: Context): void {
       if (doc.baseId !== args.baseId) {
         throw new Error(`document "${doc.title}" does not belong to knowledge base ${args.baseId}`)
       }
-      const reindexed = await knowledge.reindexDocument(args.documentId, { mode: args.mode })
+      const reindexed = await knowledge.withToolWrite(() => knowledge.reindexDocument(args.documentId, { mode: args.mode }))
       return { id: reindexed.id, title: reindexed.title, chunkCount: reindexed.chunkCount,
         ...(reindexed.embeddingError ? { lexicalOnlyAfterFailure: true } : {}),
         ...(reindexed.sync !== undefined ? { sync: { ...reindexed.sync, items: directoryItemsOutput(reindexed.sync.items) } } : {}) }
@@ -329,7 +329,7 @@ export function registerDocumentTools(ctx: Context): void {
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      const result = await knowledge.reindexBase(args.baseId)
+      const result = await knowledge.withToolWrite(() => knowledge.reindexBase(args.baseId))
       return { ...result, items: directoryItemsOutput(result.items) }
     },
   }))

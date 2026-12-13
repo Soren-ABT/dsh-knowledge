@@ -1,6 +1,6 @@
 ## Unreleased
 
-- Let a chat tool finish a write while bulk embedding is on hold for the local chat model. A manual processing pause still takes priority.
+- Let chat tools finish writes and reindex documents or whole libraries while bulk embedding is on hold for the local chat model. A manual processing pause still takes priority.
 - Rank keyword results together across different context sizes. Honor shared reranker settings and apply each library’s threshold before taking the top results.
 - Preserve literal references inside quotes, resolve duplicate document names using unique quoted text and keep measurements and spreadsheet cells intact when verifying evidence.
 - Clear the model when switching providers during a rebuild. Keep saved model names visible when an inventory is empty or temporarily unavailable.
