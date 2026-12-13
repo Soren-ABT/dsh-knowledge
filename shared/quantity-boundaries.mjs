@@ -69,13 +69,15 @@ const magnitude = new RegExp('^(?:' + scaleWord + '|' + scaledCurrency + ')(?![\
 // the digits. Treat the entire prefix as one unit, even across PDF runs.
 const currencyAmount = new RegExp('^' + currencyWord + /\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.source, 'iu')
 const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + currencyWord + '$', 'iu')
-const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[KMGTPEZYRQ]i(?:B|b|bit)|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit))|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi)(?![\p{L}\p{M}])/u
+const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi)(?![\p{L}\p{M}])/u
 const duration = /(?:business|working|calendar|banking|trading|school|fiscal)(?:\s+|\s*-\s*)(?:hours?|days?|weeks?|months?|quarters?|years?)(?![\p{L}\p{M}])/iu.source
 const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?|basis(?:\s+|\s*-\s*)points?|bps?)(?![\p{L}\p{M}])/iu.source
 // The hour changes a power reading into energy. Prefer the full unit over
 // the generic word matcher, including a hyphen split across OCR tokens.
 const powerUnit = /(?:pico|nano|micro|milli|centi|deci|kilo|mega|giga|tera|peta|exa)?watts?(?:(?:\s*-\s*|\s+)hours?)?(?![\p{L}\p{M}])/iu.source
-const dataUnit = /(?:(?:[kmgtpezy]i?bps)|(?:kilo|mega|giga|tera|peta|exa|kibi|mebi|gibi|tebi|pebi|exbi)(?:bits?|bytes?))(?![\p{L}\p{M}])/iu.source
+// Recognize decimal and binary storage/rate symbols before the generic
+// word matcher. A unit may be a single token (Mbps) or start a ratio (Mb/s).
+const dataUnit = /(?:(?:[kmgtpezyrq]i?)?(?:bps|b|bits?|bytes?)|(?:kilo|mega|giga|tera|peta|exa|zetta|yotta|ronna|quetta|kibi|mebi|gibi|tebi|pebi|exbi|zebi|yobi|robi|quebi)(?:bits?|bytes?))(?![\p{L}\p{M}])/iu.source
 const geometricOrTemperatureUnit = /(?:degrees?(?:\s+|\s*-\s*)(?:fahrenheit|celsius|centigrade|kelvin|[CFK])|(?:square|cubic)(?:\s+|\s*-\s*)(?:(?:kilo|deci|centi|milli|micro|nano)?met(?:er|re)s?|inch(?:es)?|foot|feet|yards?|miles?|[kcdm]?m|in|ft|yd|mi))(?![\p{L}\p{M}])/iu.source
 const measurePhrase = '(?:' + powerUnit + '|' + dataUnit + '|' + geometricOrTemperatureUnit + ')'
 const namedUnit = new RegExp('^(?:' + measurePhrase + '|' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
