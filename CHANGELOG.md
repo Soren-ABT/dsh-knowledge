@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Reject malformed bulk selections as a whole. Require exact settings and model routes so a stray path suffix cannot change global settings.
+- Preserve complete watt-hour and data rate units in citation highlights. Clarify where to import files in a split deployment.
+
 - Show the effective result count and embedding batch size for older libraries without overwriting saved values. Clarify which chat and notification settings each library can override.
 
 - Keep cancelled vector repairs paused during rename and scheduled scans of unchanged files. Deleting a library interrupts an integrity check waiting for read capacity.
