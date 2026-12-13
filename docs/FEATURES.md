@@ -259,6 +259,10 @@ The default-base API receives imports with no explicit `baseId`:
 `docx`, `doc`, `pptx`, `ppt`, `xlsx`, `xls`, `epub`.
 
 In XLSX text, a tab separates columns and a line break separates rows.
+The built-in processor preserves leading tabs and blank rows within each
+passage. It groups whole rows within the token budget and splits a row
+only if it cannot fit on its own. Rechunk older workbooks to apply this
+to saved text. Reparse them if the extracted text itself needs updating.
 Inside a cell, tabs, line breaks, carriage returns and backslashes appear
 as `\t`, `\n`, `\r` and `\\` so the following cells keep their positions.
 

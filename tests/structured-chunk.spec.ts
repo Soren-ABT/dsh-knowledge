@@ -29,6 +29,19 @@ function verifyExact(doc: ParsedDocument, chunks: ReturnType<typeof chunkParsedD
 }
 
 describe('structure-aware chunking', () => {
+  it('keeps worksheet whitespace, even across token-limited windows', () => {
+    const text = '7\t\tCell C\n\n\n\t11\n' + '\t\tCell C\n'.repeat(80) + '\tEnd'
+    const doc = parsed([{ text }])
+    for (const overlap of [0, 8]) {
+      const chunks = chunkParsedDocument(doc, 'rev-1', 64, overlap, { worksheet: true, tokenLimit: 20 })
+      expect(chunks[0]?.text).toContain('7\t\tCell C\n\n\n\t11')
+      expect(chunks.slice(1).every(item => item.text.startsWith('\t'))).toBe(true)
+      expect(chunks.every(part => estimateContextTokens(part.text) <= 20)).toBe(true)
+      if (!overlap) expect(chunks.map(c => c.text).join('')).toBe(text)
+      verifyExact(doc, chunks)
+    }
+  })
+
   it.each([true, false])('preserves page coordinates after custom separators (smart %s)', smartChunk => {
     const doc = { ...parsed([{ text: 'North policy|| South policy ||North policy', pageIndex: 0 },
       { text: 'South policy||North policy', pageIndex: 1 }]), provider: 'builtin' as const }

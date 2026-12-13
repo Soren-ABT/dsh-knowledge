@@ -833,7 +833,7 @@ describe('KnowledgeService', () => {
       const book = new JSZip()
       book.file('xl/workbook.xml', '<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet r:id="s"/></sheets></workbook>')
       book.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="s" Target="worksheets/sheet1.xml"/></Relationships>')
-      book.file('xl/worksheets/sheet1.xml', `<worksheet><row><c t="inlineStr"><is><t>${value}</t></is></c></row></worksheet>`)
+      book.file('xl/worksheets/sheet1.xml', `<worksheet><row><c t="inlineStr"><is><t>${value}</t></is></c></row><row r="4"><c r="B4"><v>11</v></c></row></worksheet>`)
       return service.addFileDocument({ baseId, fileName: '.xlsx', conflict: 'rename',
         contentBase64: await book.generateAsync({ type: 'base64', compression: 'DEFLATE' }) })
     }
@@ -841,6 +841,7 @@ describe('KnowledgeService', () => {
     const second = await upload('Apples')
     await service.waitForIdle()
     expect(service.getDocument(first.id)).toMatchObject({ fileName: '.xlsx', rawText: expect.stringContaining('Oranges') })
+    expect(service.listChunks(first.id).map(c => c.text)).toEqual(['Oranges\n\n\n\t11'])
     expect(service.getDocument(second.id)).toMatchObject({ fileName: '_1.xlsx', rawText: expect.stringContaining('Apples') })
   })
 

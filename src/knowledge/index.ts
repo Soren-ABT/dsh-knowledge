@@ -2350,7 +2350,7 @@ export class KnowledgeService extends Service {
     const processing = processed?.processing
     const staged = { ...candidate, rawText: text, processing }
     const result = await this.buildChunks(baseId, id, candidate.title, text, config,
-      this.processingChunks(processed, config), batch => this.checkpoint(baseId, controller.signal, () => store.stageDocumentGeneration(staged, batch)), controller.signal, processing?.revision)
+      this.processingChunks(processed, config, candidate.fileName), batch => this.checkpoint(baseId, controller.signal, () => store.stageDocumentGeneration(staged, batch)), controller.signal, processing?.revision)
     controller.signal.throwIfAborted()
     if (result.embeddingError !== undefined && hasPublishedContent(previous)) throw new ReplacementEmbeddingError('embedding recovery failed; previous generation preserved')
     const current = store.getDocument(id)
@@ -3661,7 +3661,7 @@ export class KnowledgeService extends Service {
       if (!extracted.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(input.baseId)
       const { chunks, embeddingError } = await this.buildChunks(input.baseId, documentId, title, extracted.text,
-        config, this.processingChunks(extracted, config), undefined, signal, extracted.processing.revision)
+        config, this.processingChunks(extracted, config, input.name), undefined, signal, extracted.processing.revision)
       if (embeddingError !== undefined) throw new Error('SharePoint embedding failed')
       await this.withProcessingPublication(input.baseId, signal, () => input.refreshGrant ? input.refreshGrant() : input.acl, async grant => {
         signal.throwIfAborted()
@@ -4156,7 +4156,7 @@ export class KnowledgeService extends Service {
       if (!file.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(baseId)
       const { chunks, embeddingError } = await this.buildChunks(baseId, id, title, file.text, config,
-        this.processingChunks(file, config), undefined, signal, file.processing.revision)
+        this.processingChunks(file, config, request.fileName), undefined, signal, file.processing.revision)
       if (embeddingError !== undefined) throw new Error('replacement embedding failed')
       // An immediate second upload can arrive while the original is parsing.
       // Let the first writer release its reservation before computing credit.
@@ -6381,7 +6381,7 @@ export class KnowledgeService extends Service {
         return candidate
       }, grant?.current)
       generationStarted = true
-      const pieces = this.processingChunks(rebuilt.processed, config)
+      const pieces = this.processingChunks(rebuilt.processed, config, candidate.fileName)
       const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, batch => this.checkpoint(document.baseId, signal, () => store.stageDocumentGeneration(candidate, batch)), signal, candidate.processing?.revision, grant?.authorize)
       signal.throwIfAborted()
       if (embeddingError !== undefined && hasPublishedContent(document)) throw Object.assign(new ReplacementEmbeddingError('embedding failed; the previous document generation was preserved'), { code: embeddingErrorCode })
@@ -10705,7 +10705,7 @@ export class KnowledgeService extends Service {
     this.indexingFailures.delete(half.id)
     // Chunking (regular or semantic) happens inside buildChunks; passing no
     // pieces lets the configured semanticChunk path run.
-    const pieces = this.processingChunks(input.processed, config)
+    const pieces = this.processingChunks(input.processed, config, input.fileName)
     // A direct text/URL import has no parser to create its controller. Give
     // deletion an owner to abort even when the import is parked before batch 1.
     if (signal === undefined) {
@@ -10845,7 +10845,7 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {
+  private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig, fileName: string | undefined): readonly ChunkPiece[] | undefined {
     // Keep legacy/plain-text segmentation exactly as before. A structured
     // MinerU result introduces structural boundaries; a built-in OCR result
     // introduces page boundaries (and therefore pageIndex source spans) even
@@ -10853,9 +10853,10 @@ export class KnowledgeService extends Service {
     if (processed === undefined || processed.parsed.blocks.length === 0) return undefined
     const structured = processed.parsed.provider === 'mineru-local'
     const pageMapped = processed.parsed.blocks.some(block => block.pageIndex !== undefined)
-    if (!structured && !pageMapped) return undefined
+    const worksheet = processed.parsed.provider === 'builtin' && extensionOf(fileName ?? '') === 'xlsx'
+    if (!structured && !pageMapped && !worksheet) return undefined
     return chunkParsedDocument(processed.parsed, processed.processing.revision, config.chunkSize, config.chunkOverlap, {
-      structured: structured ? config.structuredChunking !== false : false, smartChunk: config.smartChunk,
+      worksheet, structured: structured ? config.structuredChunking !== false : false, smartChunk: config.smartChunk,
       separator: config.chunkSeparator, tokenLimit: config.chunkTokenLimit,
     })
   }
