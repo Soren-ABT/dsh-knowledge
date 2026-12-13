@@ -39,7 +39,7 @@ import type {
   SearchResult,
   SharePointSyncRun,
 } from './api.js'
-import { C, PANEL_CSS, avatarColor, formatRelativeTime, formatSize, style } from './theme.js'
+import { C, PANEL_CSS, avatarColor, formatRelativeTime, style } from './theme.js'
 import {
   chunkPreviewBodyId,
   collapseAllChunks,
@@ -821,9 +821,9 @@ function KnowledgeWorkspace(props: {
   }, [api, run, refreshBases, notify, resetSelection, t])
 
   const saveBaseConfig = useCallback(async (): Promise<void> => {
-    notify('success', t('save'))
-    await reloadDocuments()
-    await refreshBases()
+    const results = await Promise.allSettled([refreshBases(), reloadDocuments()])
+    if (results.some(result => result.status === 'rejected')) notify('warning', t('settingsRefreshFailed'))
+    else notify('success', t('save'))
   }, [notify, reloadDocuments, refreshBases, t])
 
   // ── document actions ─────────────────────────────────────────────────────
@@ -1617,7 +1617,7 @@ function KnowledgeWorkspace(props: {
         </span>
         <span style={style.baseMeta}>
           {base.isDefault === true ? `★ ${t('defaultBase')} · ` : ''}
-          {base.documentCount}{t('docCount')} · {formatSize(base.charCount)}
+          {base.documentCount}{t('docCount')} · {base.charCount?.toLocaleString() ?? '—'} {t('statsChars')}
         </span>
       </span>
       {(canManage || ownsBase(base)) && <PopoverMenu
@@ -1992,7 +1992,7 @@ function KnowledgeWorkspace(props: {
                       <StatChip value={stats.storedDocCount} label={t('statsStoredDocs')} title={t('statsStoredDocsTitle')} />
                       <StatChip value={stats.chunkCount} label={t('statsChunks')} />
                       <StatChip value={stats.tokenCount} label={t('statsTokens')} />
-                      <StatChip value={formatSize(stats.charCount)} label={t('statsChars')} />
+                      <StatChip value={stats.charCount?.toLocaleString() ?? '—'} label={t('statsChars')} />
                       <StatChip value={stats.embedded ? '✓' : '—'} label={stats.embedded ? t('embedded') : t('notEmbedded')} />
                       {stats.embeddingDimensions !== undefined && (
                         <StatChip value={`${stats.embeddingDimensions}d`} label={t('statsDims')} />
@@ -2194,7 +2194,7 @@ function KnowledgeWorkspace(props: {
                                       <span style={style.docMeta}>
                                         {doc.sourceType === 'directory'
                                           ? `${doc.childCount ?? 0} ${t('docCount')}`
-                                          : `${doc.chunkCount}${t('chunkCount')} · ${formatSize(doc.charCount)}`}
+                                          : `${doc.chunkCount}${t('chunkCount')} · ${doc.charCount?.toLocaleString() ?? '—'} ${t('statsChars')}`}
                                       </span>
                                     </span>
                                   </span>
@@ -3154,7 +3154,7 @@ function DocumentDetailPanel(props: {
           <span style={{ ...style.docTitle, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
             {doc.title}
           </span>
-          <span style={style.docMeta}>{doc.chunkCount}{t('chunkCount')} · {formatSize(doc.charCount)}</span>
+          <span style={style.docMeta}>{doc.chunkCount}{t('chunkCount')} · {doc.charCount?.toLocaleString() ?? '—'} {t('statsChars')}</span>
         </span>
         <span style={{ display: 'flex', gap: 2, background: C.surface2, borderRadius: 8, padding: 2, flexShrink: 0 }}>
           <button className="kb-row" style={tabStyle(mode === 'preview')} onClick={() => setMode('preview')}>{t('preview')}</button>

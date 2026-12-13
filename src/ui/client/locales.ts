@@ -287,6 +287,7 @@ export type KnowledgeKey =
   | 'setDefaultBase'
   | 'defaultBaseSet'
   | 'autoBaseCreated'
+  | 'settingsRefreshFailed'
   | 'dropToCreateBase'
   | 'noDocuments'
   | 'docCount'
@@ -961,7 +962,8 @@ export const zh: Record<KnowledgeKey, string> = {
   defaultBase: '默认知识库',
   setDefaultBase: '设为默认知识库',
   defaultBaseSet: '已设为默认知识库',
-  autoBaseCreated: '已创建知识库「{name}」并设为默认',
+  autoBaseCreated: '已创建知识库「{name}」',
+  settingsRefreshFailed: '设置已保存，部分内容未刷新。请重新加载页面。',
   dropToCreateBase: '拖入文件即可自动创建知识库并导入',
   noDocuments: '暂无数据源',
   docCount: '个文档',
@@ -993,7 +995,7 @@ export const zh: Record<KnowledgeKey, string> = {
   docProcessingHint: '文档预处理将在文档导入时自动执行，选择合适的处理服务商可提升文档解析质量',
   processorBuiltin: '内置解析器（PDF / DOCX / PPTX / XLSX / EPUB / HTML / 文本）',
   smartChunk: '智能分段',
-  smartChunkHint: '自动沿 Markdown 结构（标题、代码块、段落）分段，且不从代码块内部切开。关闭后仅按分隔符切分。',
+  smartChunkHint: '自动沿 Markdown 结构（标题、代码块、段落）分段，尽量保留完整代码块。超出分段大小时会切分代码块。关闭后仅按分隔符切分。',
   semanticChunk: '语义分块',
   semanticChunkHint: '对段落做嵌入并合并语义相近的相邻段（需要已配置嵌入模型；关闭则按标题/段落分块）',
   semanticChunkThreshold: '合并阈值',
@@ -1630,7 +1632,8 @@ export const en: Record<KnowledgeKey, string> = {
   defaultBase: 'Default base',
   setDefaultBase: 'Set as default base',
   defaultBaseSet: 'Set as the default base',
-  autoBaseCreated: 'Created knowledge base “{name}” and set it as default',
+  autoBaseCreated: 'Created knowledge base “{name}”',
+  settingsRefreshFailed: 'Settings saved. Some displayed values may be stale. Reload the page to refresh them.',
   dropToCreateBase: 'Drop a file to create a knowledge base and import it',
   noDocuments: 'No data sources',
   docCount: ' docs',
@@ -1662,7 +1665,7 @@ export const en: Record<KnowledgeKey, string> = {
   docProcessingHint: 'Document preprocessing runs automatically during document import. Choosing the right provider can improve document parsing quality.',
   processorBuiltin: 'Built-in parser (PDF / DOCX / PPTX / XLSX / EPUB / HTML / text)',
   smartChunk: 'Smart Chunking',
-  smartChunkHint: 'Automatically split along Markdown structure (headings, code blocks, paragraphs) and never split inside a code block. Turn off to split purely by the separator.',
+  smartChunkHint: 'Automatically split along Markdown structure (headings, code blocks, paragraphs) and keep code blocks together when they fit the chunk size. Oversized blocks are split. Turn off to split purely by the separator.',
   semanticChunk: 'Semantic chunking',
   semanticChunkHint: 'Embed paragraphs and merge adjacent similar ones (needs an embedding provider; off = heading/paragraph chunking)',
   semanticChunkThreshold: 'Merge threshold',

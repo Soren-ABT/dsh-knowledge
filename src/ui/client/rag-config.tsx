@@ -69,10 +69,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // redacted values and partial nested objects that cannot be written back.
   const [edits, setEdits] = useState<Partial<KnowledgeConfig>>({})
   const values = { ...initial, ...edits }
+  const escapeSeparator = (value: string) => value.replace(/\n/g, '\\n').replace(/\t/g, '\\t')
+  const decodeSeparator = (value: string) => value.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
+  const savedValue = (field: keyof KnowledgeConfig) =>
+    field === 'chunkSeparator' ? decodeSeparator(values.chunkSeparator) : values[field]
   const maskedKeys = ['embeddingApiKey', 'rerankApiKey', 'mineruApiKey', 'mineruLocalApiKey', 'imageCaptionApiKey'] as const
   type MaskedKey = typeof maskedKeys[number]
   const changedKeys = (Object.keys(edits) as Array<keyof KnowledgeConfig>)
-    .filter(key => values[key] !== initial[key] || (scope === 'base' && maskedKeys.some(field => key === field)))
+    .filter(key => key === 'chunkSeparator'
+      ? decodeSeparator(values.chunkSeparator) !== decodeSeparator(initial.chunkSeparator)
+      : values[key] !== initial[key] || (scope === 'base' && maskedKeys.some(field => key === field)))
   // `shared` is not a retrieval setting, so it lives outside the
   // KnowledgeConfig form values and is saved as a per-base flag.
   const [shared, setShared] = useState(base.config?.shared === true)
@@ -148,21 +154,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const ollamaBaseFor = (field: 'embeddingBaseUrl' | 'imageCaptionBaseUrl'): string =>
     values[field].trim() || (scope === 'base' && globalConfig[field].trim()) || 'http://127.0.0.1:11434'
 
-  // Auto-fix a stale tag-less Ollama name: `qwen2.5vl` in the config while
-  // only `qwen2.5vl:7b` is installed used to stay unmatched (404 at
-  // runtime) and to show up in the dropdown as a phantom second entry.
-  // Patch only when exactly one tagged sibling matches; otherwise leave the
-  // value alone (the stale-option rendering marks it 未安装).
-  const autoFixOllamaTag = (kind: 'embedding' | 'caption', current: string, installed: readonly string[]): void => {
-    const model = current.trim()
-    if (model === '' || installed.includes(model)) return
-    const siblings = installed.filter(name => name === `${model}:latest` || name.startsWith(`${model}:`))
-    if (siblings.length === 1) {
-      // A scope switch or a user edit replaces the draft, even at the same URL.
-      const key = kind === 'embedding' ? 'embeddingModel' : 'imageCaptionModel'
-      setEdits(draft => draft === edits ? { ...draft, [key]: siblings[0] } : draft)
-    }
-  }
+  // Resolve the default Ollama tag for display only. Discovery must
+  // never change a populated base's encoder behind the operator's back.
+  const modelChoices = (current: string, installed: readonly string[]) =>
+    current && !installed.includes(current) && installed.includes(current + ':latest')
+      ? [current, ...installed] : installed
+  const embeddingChoices = modelChoices(values.embeddingModel, ollamaEmbeddingModels)
+  const captionChoices = modelChoices(values.imageCaptionModel, ollamaCaptionModels)
 
   useEffect(() => {
     setOllamaEmbeddingModels([])
@@ -174,7 +172,6 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       const names = models.map(m => m.name)
       setOllamaEmbeddingModels(names)
       setOllamaEmbeddingUnreachable(false)
-      autoFixOllamaTag('embedding', values.embeddingModel, names)
     }).catch(() => {
       if (cancelled) return
       setOllamaEmbeddingModels([])
@@ -192,7 +189,6 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       const names = models.map(m => m.name)
       setOllamaCaptionModels(names)
       setOllamaCaptionUnreachable(false)
-      autoFixOllamaTag('caption', values.imageCaptionModel, names)
     }).catch(() => {
       if (cancelled) return
       setOllamaCaptionModels([])
@@ -268,7 +264,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const dirty = changedKeys.length > 0
     || (scope === 'base' && canManageShared && shared !== (base.config?.shared === true))
   const processorKeys = ['documentProcessorProvider', 'mineruLocalUrl', 'mineruLocalApiKey', 'mineruTier'] as const
-  const processorDirty = processorKeys.some(key => values[key] !== initial[key])
+  const processorDirty = processorKeys.some(key => changedKeys.includes(key))
   const processorKey = JSON.stringify([base.id, scope, processorGeneration, initial.documentProcessorProvider, initial.mineruLocalUrl, initial.mineruTier])
   const checkProcessor = async (): Promise<void> => {
     setProcessorChecking(true)
@@ -345,7 +341,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           ...(scope === 'base' ? { baseId: base.id } : {}),
           ...(changedKeys.includes('embeddingBaseUrl') ? { baseUrl: values.embeddingBaseUrl } : {}),
           model: values.embeddingModel,
-          ...(changedKeys.includes('embeddingApiKey') ? { apiKey: values.embeddingApiKey } : {}),
+          ...(changedKeys.includes('embeddingApiKey') ? (scope === 'base' && !values.embeddingApiKey.trim()
+            ? { inheritApiKey: true } : { apiKey: values.embeddingApiKey }) : {}),
         })
         if (!Number.isFinite(dimensions) || dimensions <= 0) {
           throw new Error('embedding returned an invalid dimension')
@@ -362,7 +359,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       // unrelated overrides (and other settings that share the same domain
       // slot) stay exactly as they are.
       const patch: Record<string, unknown> = {}
-      for (const key of changedKeys) patch[key] = values[key]
+      for (const key of changedKeys) patch[key] = savedValue(key)
       try {
         const next = await api.setConfig(patch as Partial<KnowledgeConfig>)
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -379,13 +376,15 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     }
     const overrides: BaseConfig = {}
     for (const key of changedKeys) {
-      const value = values[key]
+      const value = savedValue(key)
+      const inherited = key === 'chunkSeparator' ? decodeSeparator(globalConfig.chunkSeparator) : globalConfig[key]
       // A string field set back to its global value clears the override.
-      ;(overrides as Record<string, unknown>)[key] = value === globalConfig[key] && typeof value === 'string' ? '' : value
+      ;(overrides as Record<string, unknown>)[key] = value === inherited && typeof value === 'string' ? '' : value
     }
     if (canManageShared && shared !== (base.config?.shared === true)) overrides.shared = shared
     try {
       await api.updateBase(base.id, { config: overrides })
+      if (processorDirty) setProcessorGeneration(n => n + 1)
       setEdits(current => current === edits ? {} : current)
       onSaved()
     } catch (err) {
@@ -528,9 +527,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 if (provider === 'ollama') {
                   // Don't carry a leftover openai model name into the Ollama
                   // dropdown; auto-pick the first installed vision model.
-                  const next = ollamaCaptionModels.includes(values.imageCaptionModel)
+                  const next = captionChoices.includes(values.imageCaptionModel)
                     ? values.imageCaptionModel
-                    : (ollamaCaptionModels[0] ?? '')
+                    : (captionChoices[0] ?? '')
                   patch({ imageCaptionProvider: provider, imageCaptionModel: next })
                 } else {
                   patch({ imageCaptionProvider: provider })
@@ -546,20 +545,20 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 {values.imageCaptionProvider === 'ollama' && canModels ? (
                   <select
                     style={style.input}
-                    value={ollamaCaptionModels.includes(values.imageCaptionModel) ? values.imageCaptionModel : ''}
+                    value={captionChoices.includes(values.imageCaptionModel) ? values.imageCaptionModel : ''}
                     onChange={(e) => { if (e.target.value !== '') patch({ imageCaptionModel: e.target.value }) }}
                   >
-                    {ollamaCaptionModels.length === 0 && (
+                    {captionChoices.length === 0 && (
                       <option value="">{ollamaCaptionUnreachable ? t('ollamaUnreachable') : t('noOllamaModels')}</option>
                     )}
-                    {!ollamaCaptionModels.includes(values.imageCaptionModel) && (
+                    {!captionChoices.includes(values.imageCaptionModel) && (
                       <option value="">
                         {values.imageCaptionModel.trim() !== ''
                           ? `${values.imageCaptionModel}${t('staleModelSuffix')}`
                           : t('selectModelPlaceholder')}
                       </option>
                     )}
-                    {ollamaCaptionModels.map(name => <option key={name} value={name}>{name}</option>)}
+                    {captionChoices.map(name => <option key={name} value={name}>{name}</option>)}
                   </select>
                 ) : (
                   <input
@@ -618,9 +617,9 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 // Same for Ollama: a leftover name from another provider
                 // (e.g. a local model id) must not appear in the Ollama
                 // dropdown as if it were installed there.
-                const next = ollamaEmbeddingModels.includes(values.embeddingModel)
+                const next = embeddingChoices.includes(values.embeddingModel)
                   ? values.embeddingModel
-                  : (ollamaEmbeddingModels[0] ?? '')
+                  : (embeddingChoices[0] ?? '')
                 // Auto-fill the well-known local Ollama endpoint so a user
                 // creating a fresh base does not retype http://127.0.0.1:11434
                 // every time (the model name is already auto-picked).
@@ -699,20 +698,20 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   <input style={style.input} aria-label={t('embeddingModel')} value={values.embeddingModel} onChange={e => patch({ embeddingModel: e.target.value })} />
                 ) : <select
                   style={style.input}
-                  value={ollamaEmbeddingModels.includes(values.embeddingModel) ? values.embeddingModel : ''}
+                  value={embeddingChoices.includes(values.embeddingModel) ? values.embeddingModel : ''}
                   onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
                 >
-                  {ollamaEmbeddingModels.length === 0 && (
+                  {embeddingChoices.length === 0 && (
                     <option value="">{ollamaEmbeddingUnreachable ? t('ollamaUnreachable') : t('noOllamaModels')}</option>
                   )}
-                  {!ollamaEmbeddingModels.includes(values.embeddingModel) && (
+                  {!embeddingChoices.includes(values.embeddingModel) && (
                     <option value="">
                       {values.embeddingModel.trim() !== ''
                         ? `${values.embeddingModel}${t('staleModelSuffix')}`
                         : t('selectModelPlaceholder')}
                     </option>
                   )}
-                  {ollamaEmbeddingModels.map(name => <option key={name} value={name}>{name}</option>)}
+                  {embeddingChoices.map(name => <option key={name} value={name}>{name}</option>)}
                 </select>}
               </div>
               <div style={{ flex: '1 1 220px', minWidth: 0 }}>
@@ -1039,7 +1038,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               <FieldRow label={t('chunkSeparator')} hint={t('chunkSeparatorHint')}>
                 <input
                   style={{ ...style.input, width: 140 }}
-                  value={values.chunkSeparator}
+                  value={escapeSeparator(values.chunkSeparator)}
                   onChange={(e) => patch({ chunkSeparator: e.target.value })}
                 />
               </FieldRow>

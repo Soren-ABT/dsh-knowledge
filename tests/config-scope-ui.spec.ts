@@ -317,6 +317,22 @@ describe('issue #59 config scope UI', () => {
     } })
   })
 
+  it('displays escaped separators without silently changing a populated Ollama encoder', async () => {
+    const api = makeApi()
+    api.listOllamaModels.mockResolvedValue({ models: [{ name: 'small:latest' }] as never[] })
+    const ui = renderer('RagConfigPanel', baseProps({ embeddingProvider: 'ollama', embeddingModel: 'small' }, api))
+    const advanced = elements(ui.render()).find(el => el.type === 'button' && text(el).includes('advancedSettings'))!
+    ;(advanced.props.onClick as Function)()
+    await Promise.resolve()
+    const tree = ui.render()
+    const separator = elements(tree).find(el => el.type === 'input' && el.props.value === '\\n\\n')!
+    ;(separator.props.onChange as Function)({ target: { value: '\\t' } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    expect(api.updateBase).toHaveBeenCalledWith('wiki', { config: { chunkSeparator: '\t' } })
+    expect(api.probeEmbeddingDimensions).not.toHaveBeenCalled()
+  })
+
   it('ignores a late Ollama suggestion after switching scopes', async () => {
     const api = makeApi()
     let release!: () => void

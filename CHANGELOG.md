@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Smart chunking honors custom separators. Semantic chunking splits oversized passages before embedding. Quote checks keep scaled currency ranges together.
+- Settings preserve stored Ollama aliases, test inherited keys at the configured endpoint and report incomplete refreshes. Document sizes show character counts. The separator field displays escaped newlines.
+
 - Remote rebuilds check vector width before reusing stored embeddings. Citation links retain their document when a passage contains its own source annotation. Quote checks include Chinese multipliers.
 - Base settings follow inherited model endpoints and support clearing masked key overrides. Turning off invocation closes its menu. Both evaluation commands validate all query lengths before searching.
 

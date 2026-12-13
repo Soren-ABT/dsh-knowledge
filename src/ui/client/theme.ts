@@ -404,13 +404,6 @@ export function avatarColor(name: string): string {
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length]
 }
 
-/** Human-readable size from a character count (≈ bytes). */
-export function formatSize(charCount: number): string {
-  if (charCount < 1024) return `${charCount} B`
-  if (charCount < 1024 * 1024) return `${(charCount / 1024).toFixed(1)} KB`
-  return `${(charCount / (1024 * 1024)).toFixed(2)} MB`
-}
-
 /**
  * Compact relative time, locale-aware via the bound translate (the old
  * implementation hardcoded Chinese “刚刚 / N 分钟前…” which leaked into the
