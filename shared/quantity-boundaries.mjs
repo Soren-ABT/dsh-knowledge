@@ -73,15 +73,18 @@ const duration = /(?:business|working|calendar|banking|trading|school|fiscal)(?:
 const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?|basis(?:\s+|\s*-\s*)points?|bps?)(?![\p{L}\p{M}])/iu.source
 const namedUnit = new RegExp('^(?:' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
-const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|metric\\s+tons?\\b|' + unitName + '|' + wordUnit + ')' + unitPower
-const unitOperator = /(?:\s*[/⁄∕·⋅×*]\s*|\s+per\s+)/u.source
+const unitFactor = '(?:[%‰‱٪]|°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|metric\\s+tons?\\b|' + unitName + '|' + wordUnit + ')' + unitPower
+// A denominator may include a scale, as in mg/100 mL or % per 30 days.
+// Keep the scale next to the unit, separate from ordinary numeric fractions.
+const denominatorScale = /(?:\p{N}+(?:[.,]\p{N}+)*\s*)?/u.source
+const unitOperator = /(?:\s*[/⁄∕·⋅×*]\s*|\s+per\s+)/u.source + denominatorScale
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
 const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])` + unitPower
 const compoundUnit = unitChain('(?:' + unitFactor + '|' + groupedUnit + ')')
 // An amount can have a denominator without a named numerator ($50/month).
 // Keep a grouped measurement together without consuming a trailing [K1].
-const rate = /(?:[/⁄∕]\s*|per\s+)/u.source + compoundUnit
+const rate = /(?:[/⁄∕]\s*|per\s+)/u.source + denominatorScale + compoundUnit
 const measuredUnit = '(?:' + rate + '|' + compoundUnit + ')'
 const startsRate = new RegExp('^' + rate, 'iu')
 const startsGroup = new RegExp(/^(?=[([][^\])]*?(?:[/⁄∕·⋅×*]|\sper\s))/u.source + groupedUnit, 'iu')
@@ -115,7 +118,7 @@ function splitsQuantity(source, left, right) {
 
 /** @param {string} source @param {number} left @param {number} right @param {string} before @param {string} suffix */
 function splitsUnit(source, left, right, before, suffix) {
-  if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
+  if (!/[%‰‱٪\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
   // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
   const unit = next.replace(/^-\s*/u, '')

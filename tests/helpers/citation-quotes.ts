@@ -1,5 +1,12 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Interest is 5% per month.', 'Interest is 5%'],
+  ['Interest is 5% per 30 days.', 'Interest is 5% per 30'],
+  ['Growth 5‰/year.', 'Growth 5‰'],
+  ['Concentration 5 mg/100 mL.', 'Concentration 5 mg'],
+  ['Concentration 5 mg/100 mL.', '100 mL'],
+  ['Cost $30 per 100 units.', 'Cost $30'],
+  ['Concentration 5 mg / 0.5 mL.', 'Concentration 5 mg'],
   ['Net change − US $500 million.', '$500 million'],
   ['Net change − US $500 million.', 'US $500 million'],
   ['Notice requires 5 business days.', 'Notice requires 5 business'],
