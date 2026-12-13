@@ -6071,7 +6071,7 @@ export class KnowledgeService extends Service {
       { ...config, chunkTokenLimit: 0 }, chunks, undefined, signal, document.processing?.revision, authorize)
     if (result.embeddingError || result.chunks.length !== chunks.length) throw new Error('Could not index the new document title')
     return result.chunks.map((chunk, i) => ({ ...chunk, id: chunks[i]!.id, index: chunks[i]!.index,
-      processingRevision: chunks[i]!.processingRevision }))
+      headingSeparator: chunks[i]!.headingSeparator, processingRevision: chunks[i]!.processingRevision }))
   }
 
   /**

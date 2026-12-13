@@ -608,6 +608,16 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.answer).toBeUndefined()
   })
 
+  it('keeps product identifiers in prose distinct from references', async () => {
+    const { knowledge, primaryBase } = harness
+    const answer = 'Use Amazon S3-compatible storage [S1].'
+    const report = await runResearch(knowledge, { question: 'needle', baseIds: [primaryBase.id], signal, maxSteps: 3 }, async turn =>
+      !turn.plan.length ? { name: 'search_library', args: { query: 'needle', plan: ['Find policy'] } }
+        : { name: 'finish_research', args: { answer,
+          findings: [{ source: 'S1', claim: 'Policy', quote: 'needle invoice policy' }], gaps: [] } })
+    expect(report).toMatchObject({ status: 'complete', answer })
+  })
+
   it('accepts an exact Chinese claim following a numbered article', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'leave' })

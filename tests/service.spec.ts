@@ -504,6 +504,8 @@ describe('KnowledgeService', () => {
     expect(first.text.slice(first.focus!.start, first.focus!.end)).toBe(quote)
     await service.renameBase(base.id, { config: { chunkSeparator: '\t' } })
     expect((await locate()).focus).toEqual(first.focus)
+    await service.renameDocument(doc.id, 'Current policy.md')
+    expect((await locate()).focus).toEqual(first.focus)
   })
 
   it('keeps boolean config overrides and splits on the separator when smart chunking is off', async () => {

@@ -2,6 +2,8 @@
 export const partialUnitQuotes: [string, string][] = [
   ['Net change −US$500 million.', 'US$500 million'],
   ['Net change −US$500 million.', '$500 million'],
+  ['Net change −US$500 million.', 'S$500 million'],
+  ['Net change −USD 500 million.', 'SD 500 million'],
   ['Budget CA$5 million to CA$8 million.', 'Budget CA$5 million'],
   ['Budget CA$5 million to CA$8 million.', 'CA$8 million'],
   ['Net change -USD 500 million.', 'USD 500 million'],

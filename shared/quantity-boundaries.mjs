@@ -128,10 +128,12 @@ export function splitsNumber(source, at) {
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true
   const after = boundaryText(suffix)
-  // US$, CA$, HK$ and similar prefixed symbols span two glyph classes.
-  // Do not let a quote begin at '$' and leave the signed prefix behind.
-  if (left === right && /^\p{Sc}\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.test(after)
-    && /(?:^|[^a-z])[a-z]{1,3}$/iu.test(before)) return true
+  // A cut anywhere inside US$, USD or another currency prefix can
+  // change the denomination as well as drop the leading sign.
+  if (left === right && /[a-z]$/iu.test(before) && /^[a-z\p{Sc}]/iu.test(after)) {
+    const prefix = boundaryText(source.slice(Math.max(0, left - 12), left)).match(/[a-z]+$/iu)?.[0]
+    if (prefix && currencyAmount.test(prefix + after)) return true
+  }
   if (/[+±(<>=~∼-≿⩦-⪯-]$/u.test(before) && currencyAmount.test(after)) return true
   if (/^(?:[.,]\s*)?\p{N}/u.test(after) && signedCurrencyEnd.test(boundaryText(source.slice(Math.max(0, left - 96), left)))) return true
   if (/^[+±-]\s*(?:[.,]\s*)?\p{N}/u.test(after) && currencyEnd.test(boundaryText(source.slice(Math.max(0, left - 12), left)))) return true

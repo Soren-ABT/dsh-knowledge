@@ -249,7 +249,9 @@ export async function runResearch(service: KnowledgeService, input: {
           return handles.map(handle => '[' + handle + ']').join(' ')
         })
       const remainder = answer?.replace(/\[S\d+\]/g, '') ?? ''
-      const supported = refs.length > 0 && !/\bS\s*\d/i.test(remainder)
+      // Only bracketed handles are citations. Product names like Amazon S3
+      // may occur in ordinary prose alongside a valid source.
+      const supported = refs.length > 0 && !/[\[(]\s*S\s*\d/i.test(remainder)
         && refs.every(ref => findings.some(row => row.source === ref))
       if (answer && !gaps.length && !supported) {
         feedback = 'Cite your answer using [S1] style references to sources in your verified findings.'
