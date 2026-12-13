@@ -4125,7 +4125,7 @@ export class KnowledgeService extends Service {
     if (request.content.trim().length === 0) throw new InvalidRequestError('document content is empty')
     return this.ingestDocument({
       baseId: request.baseId,
-      title: request.title.trim(),
+      title: request.title.trim() || 'untitled',
       sourceType: 'text',
       ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
       text: request.content,
@@ -6398,12 +6398,20 @@ export class KnowledgeService extends Service {
   /** Title is part of both FTS text and embedding input. Preserve original
    * chunk IDs, spans and boundaries so existing citations still resolve. */
   private async retitleChunks(document: KnowledgeDocument, chunks: KnowledgeChunk[], config: KnowledgeConfig,
-    signal: AbortSignal, authorize?: (signal?: AbortSignal) => Promise<void>): Promise<KnowledgeChunk[]> {
+    signal: AbortSignal): Promise<KnowledgeChunk[]> {
+    // A failed rename must leave the previous searchable publication intact.
+    const rebuilt = await this.retitleGeneration(document, chunks, config, signal)
+    if (rebuilt.embeddingError !== undefined) throw new Error('Could not index the new document title')
+    return rebuilt.chunks
+  }
+
+  private async retitleGeneration(document: KnowledgeDocument, chunks: KnowledgeChunk[], config: KnowledgeConfig,
+    signal: AbortSignal, authorize?: (signal?: AbortSignal) => Promise<void>) {
     const result = await this.buildChunks(document.baseId, document.id, document.title, '',
       { ...config, chunkTokenLimit: 0 }, chunks, undefined, signal, document.processing?.revision, authorize)
-    if (result.embeddingError || result.chunks.length !== chunks.length) throw new Error('Could not index the new document title')
-    return result.chunks.map((chunk, i) => ({ ...chunk, id: chunks[i]!.id, index: chunks[i]!.index,
-      headingSeparator: chunks[i]!.headingSeparator, processingRevision: chunks[i]!.processingRevision }))
+    if (result.chunks.length !== chunks.length) throw new Error('Could not index the new document title')
+    return { ...result, chunks: result.chunks.map((chunk, i) => ({ ...chunk, id: chunks[i]!.id, index: chunks[i]!.index,
+      headingSeparator: chunks[i]!.headingSeparator, processingRevision: chunks[i]!.processingRevision })) }
   }
 
   /**
@@ -11091,7 +11099,7 @@ export class KnowledgeService extends Service {
       signal = controller.signal
     }
     try {
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => this.checkpoint(input.baseId, signal, () => store.stageDocumentGeneration(half, batch)), signal, half.processing?.revision, input.authorize)
+      const first = await this.buildChunks(input.baseId, half.id, half.title, input.text, config, pieces, batch => this.checkpoint(input.baseId, signal, () => store.stageDocumentGeneration(half, batch)), signal, half.processing?.revision, input.authorize)
       signal.throwIfAborted()
       // A delete that landed mid-embedding must not resurrect the row nor write
       // chunks under a deleted base (Cherry's deleting-guard).
@@ -11113,7 +11121,7 @@ export class KnowledgeService extends Service {
       let quotaMarker: Pick<KnowledgeDocument, 'quotaUserId' | 'quotaChargedBytes'> | undefined
       if (input.quota !== undefined) {
         const rawBytes = await this.rawBytesOf(half.rawFilePath)
-        const actualBytes = storedDocumentBytes(rawBytes, half.charCount, chunks.length)
+        const actualBytes = storedDocumentBytes(rawBytes, half.charCount, first.chunks.length)
         const quota = input.quota
         const ledger = this.quotaLedgerOf(quota)
         // Settle a rejected job's prepaid bytes before the next finished
@@ -11140,12 +11148,14 @@ export class KnowledgeService extends Service {
       let document: KnowledgeDocument
       try {
         let indexedTitle = half.title
-        let indexedChunks = chunks
+        let generation = first
         document = await this.withProcessingPublication(half.baseId, signal, async () => {
           await input.authorize?.(signal)
           const current = documentHeaderById(store, half.id)
           if (current && current.title !== indexedTitle) {
-            indexedChunks = await this.retitleChunks(current, chunks, config, signal!, input.authorize)
+            // No prior publication exists. Publish the last attempt's lexical
+            // fallback and error together if embedding is still unavailable.
+            generation = await this.retitleGeneration(current, first.chunks, config, signal!, input.authorize)
             indexedTitle = current.title
             await input.authorize?.(signal)
           }
@@ -11157,6 +11167,7 @@ export class KnowledgeService extends Service {
             || current.contentHash !== half.contentHash || current.rawFilePath !== half.rawFilePath
             || current.incomplete !== true) throw new Error('document_changed_during_generation')
           const { incomplete: _resumableMarker, processingAccountId: _actor, processingAsAdmin: _admin, processingRechunk: _mode, processingQuotaEnforced: _enforced, ...completed } = current
+          const { chunks, embeddingError, embeddingErrorCode } = generation
           const next: KnowledgeDocument = {
             ...completed,
             ...(quotaMarker ?? {}),
@@ -11166,7 +11177,10 @@ export class KnowledgeService extends Service {
               : {}),
             updatedAt: nextPublicationTime(current.updatedAt),
           }
-          await this.publishGeneration(store, next, indexedChunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.(); validateQuota?.() } })
+          await this.publishGeneration(store, next, chunks, { expectedUpdatedAt: current.updatedAt, validate: () => { signal?.throwIfAborted(); input.validate?.(); validateQuota?.() } })
+          if (embeddingError === undefined && this.indexingFailures.get(half.id)?.phase === 'embedding') {
+            this.indexingFailures.delete(half.id)
+          }
           if (input.quota && publicationCharge < 0) await this.creditStorageQuota(input.quota, -publicationCharge)
           await this.touchBase(input.baseId)
           return next

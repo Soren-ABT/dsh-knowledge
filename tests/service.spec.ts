@@ -1935,6 +1935,40 @@ describe('KnowledgeService', () => {
     expect((service as unknown as { indexingFailures: Map<string, unknown> }).indexingFailures.has(failed.id)).toBe(false)
   })
 
+  it('supplies the default text document name for a whitespace-only title', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'Notes' })
+    const doc = await service.addTextDocument({ baseId, title: '   ', content: 'Note text' })
+    expect(doc.title).toBe('untitled')
+    expect(service.listChunks(doc.id)[0]?.context).toBe('untitled')
+  })
+
+  it.each([true, false])('publishes the final embedding outcome after an early rename (retry succeeds = %s)', async success => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'Renamed', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'https://rename.test', embeddingModel: 'fixture',
+    } })
+    const internal = service as unknown as {
+      embedWithRetry(): Promise<number[][]>
+      indexingFailures: Map<string, unknown>
+    }
+    const embed = vi.spyOn(internal, 'embedWithRetry').mockImplementationOnce(async () => {
+      const pending = service.listDocuments(baseId)[0]!
+      await service.renameDocument(pending.id, 'Corrected')
+      throw new Error('First failed')
+    })
+    if (success) embed.mockResolvedValueOnce([[1, 0]])
+    else embed.mockRejectedValueOnce(new Error('Second failed'))
+    const saved = await service.addTextDocument({ baseId, title: 'Draft', content: 'Preserve original words' })
+    expect(saved.title).toBe('Corrected')
+    const [chunk] = service.listChunks(saved.id)
+    expect(chunk).toMatchObject({ context: 'Corrected', text: 'Preserve original words' })
+    expect(chunk?.embedding).toEqual(success ? [1, 0] : undefined)
+    expect(saved.embeddingError).toEqual(success ? undefined : 'Second failed')
+    expect(saved.errorCode).toEqual(success ? undefined : 'embedding_provider')
+    expect(internal.indexingFailures.has(saved.id)).toBe(!success)
+  })
+
   it('preserves a rename during first publication and releases rejected indexing tasks', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'in flight' })
