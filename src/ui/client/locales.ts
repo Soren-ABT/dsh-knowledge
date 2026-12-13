@@ -418,7 +418,7 @@ export type KnowledgeKey =
   | 'noOllamaModels'
   | 'selectModelPlaceholder'
   | 'ollamaUnreachable'
-  | 'embeddingSwitchWarning' | 'embeddingBusy' | 'embeddingSourceMissing'
+  | 'embeddingSwitchWarning' | 'embeddingInheritedWarning' | 'embeddingBusy' | 'embeddingSourceMissing'
   | 'staleModelSuffix'
   | 'localModelStatusLabel'
   | 'goToSettings'
@@ -1116,7 +1116,8 @@ export const zh: Record<KnowledgeKey, string> = {
   more: '更多',
   chunkChangeWarning: '分块设置的修改只针对新添加的内容有效',
   topKHint: '每次召回返回的最大文档片段数，越大覆盖越多但消耗更多上下文。',
-  thresholdHint: '用于过滤低相关结果的相似度阈值：向量检索按余弦相似度过滤，开启重排后按重排分数过滤；数值越高越严格。',
+  thresholdHint: '过滤重排分数或纯向量检索的余弦相似度（包括自动或混合检索回退到纯向量时）。不影响原始关键词或混合分数。数值越高越严格。',
+  embeddingInheritedWarning: '重建会创建副本，原知识库仍会继承全局设置。请通过 API 为原知识库明确指定当前嵌入配置，或在验证副本后再停用并移除原知识库。',
   providerLocal: '本地模型',
   localModelHint: '隔离子进程推理（transformers.js），按需加载；首次使用需下载模型权重。模型为 Hugging Face 仓库 id，默认 onnx-community/Qwen3-Embedding-0.6B-ONNX',
   noLocalModelsReady: '暂无已下载的本地模型，请到「设置 → 本地模型」下载',
@@ -1816,7 +1817,8 @@ export const en: Record<KnowledgeKey, string> = {
   more: 'More',
   chunkChangeWarning: 'Chunking changes only apply to newly added content',
   topKHint: 'Maximum number of document chunks returned for each retrieval. Higher values cover more content but use more context.',
-  thresholdHint: 'Similarity threshold for low-relevance results: vector search filters by cosine similarity and reranked results filter by rerank score; higher is stricter.',
+  thresholdHint: 'Higher values filter out more results. Applies to reranked scores and vector-only similarity, including when Auto or Hybrid falls back to vectors. Raw keyword and hybrid scores are unaffected.',
+  embeddingInheritedWarning: 'Rebuilding creates a copy. The original still inherits global settings. Use the API to set its current encoder explicitly, or retire the original after verifying the copy.',
   providerLocal: 'Local model',
   localModelHint: 'Isolated child-process inference (transformers.js), loaded on demand; first use downloads the weights. Model = Hugging Face repo id, default onnx-community/Qwen3-Embedding-0.6B-ONNX',
   noLocalModelsReady: 'No downloaded local models — download one in Settings → Local Models',

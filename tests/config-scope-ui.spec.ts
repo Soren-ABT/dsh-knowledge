@@ -211,8 +211,10 @@ describe('issue #59 config scope UI', () => {
   })
 
   it('keeps the similarity threshold visible for vector search with reranking off', () => {
-    const vector = renderer('RagConfigPanel', baseProps({ searchMode: 'vector', rerankModel: '', similarityThreshold: 0.5 })).render()
-    expect(sectionTitles(vector)).toContain('threshold')
+    for (const searchMode of ['vector', 'auto', 'hybrid']) {
+      const vector = renderer('RagConfigPanel', baseProps({ searchMode, rerankModel: '', similarityThreshold: 0.5 })).render()
+      expect(sectionTitles(vector)).toContain('threshold')
+    }
 
     const lexical = renderer('RagConfigPanel', baseProps({ searchMode: 'lexical', rerankModel: '' })).render()
     expect(sectionTitles(lexical)).not.toContain('threshold')
@@ -410,9 +412,9 @@ describe('issue #59 config scope UI', () => {
     expect(elements(ui.render()).some(el => el.type === 'input' && el.props.value === 'different')).toBe(true)
   })
 
-  it('shows a rejected global model save without reporting success', async () => {
+  it.each([undefined, 'embedding_rebuild'])('shows the affected base after a rejected global save (%s)', async code => {
     const api = makeApi()
-    api.setConfig.mockRejectedValueOnce(new Error('已有知识库需要重建'))
+    api.setConfig.mockRejectedValueOnce(Object.assign(new Error('Archive still uses the old model'), { code }))
     const props = baseProps({}, api, { embeddingProvider: 'openai', embeddingModel: 'old-model', embeddingBaseUrl: 'https://models.invalid/v1' })
     const ui = renderer('RagConfigPanel', props)
     const globalTab = elements(ui.render()).find(element => element.type === 'button' && text(element) === 'scopeGlobal')!
@@ -422,7 +424,8 @@ describe('issue #59 config scope UI', () => {
     const save = elements(ui.render()).find(element => element.type === 'button' && text(element) === 'save')!
     await (save.props.onClick as () => Promise<void>)()
     expect(api.probeEmbeddingDimensions).toHaveBeenCalledOnce()
-    await vi.waitFor(() => expect(text(ui.render())).toContain('已有知识库需要重建'))
+    await vi.waitFor(() => expect(text(ui.render())).toContain('Archive still uses the old model'))
+    if (code) expect(text(ui.render())).toContain('embeddingInheritedWarning')
     expect(api.setConfig).toHaveBeenCalledExactlyOnceWith({ embeddingModel: 'new-model' })
     expect(props.onSaved).not.toHaveBeenCalled()
   })

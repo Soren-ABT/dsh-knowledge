@@ -66,6 +66,18 @@ describe('global embedding configuration', () => {
     },
   )
 
+  it('can retain the original library with explicit settings when changing global defaults', async () => {
+    const { service } = await mount()
+    await service.setConfig(EMBEDDING)
+    const base = await service.createBase({ name: 'Archive' })
+    await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
+    await expect(service.setConfig({ embeddingModel: 'replacement' })).rejects.toThrow(/Archive/)
+    await service.renameBase(base.id, { config: EMBEDDING })
+    await service.setConfig({ embeddingModel: 'replacement' })
+    expect(service.getConfigFor(base.id)).toMatchObject(EMBEDDING)
+    expect(service.getConfig().embeddingModel).toBe('replacement')
+  })
+
   it('uses the same trimmed model for settings, stored vectors and requests', async () => {
     const { service, store, fetchMock } = await mount()
     await service.setConfig(EMBEDDING)

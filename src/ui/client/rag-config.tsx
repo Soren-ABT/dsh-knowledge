@@ -307,8 +307,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     || (initial.embeddingProvider !== 'local' && endpoint(values) !== endpoint(initial))
   const needsRebuild = encoderChanged && initial.embeddingProvider !== 'none' && !!modelId(initial) && (base.documentCount ?? 0) > 0
   const configError = (error: unknown) => {
-    const code = (error as { code?: string } | null)?.code
-    if (code === 'embedding_rebuild') return t('embeddingSwitchWarning')
+    const { code, message } = (error as { code?: string; message?: unknown } | null) ?? {}
+    if (code === 'embedding_rebuild') {
+      if (scope === 'global') {
+        return (typeof message === 'string' ? message : t('embeddingSwitchWarning')) + ' ' + t('embeddingInheritedWarning')
+      }
+      return t('embeddingSwitchWarning')
+    }
     if (code === 'embedding_busy') return t('embeddingBusy')
     if (code === 'embedding_source_missing') return t('embeddingSourceMissing')
     return error instanceof Error ? error.message : String(error)
@@ -425,9 +430,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     }
   }
 
-  // Vector mode filters raw cosine scores even without a reranker, so hiding
-  // the control left an active threshold the user could not see or change.
-  const usesThreshold = values.rerankModel.trim() !== '' || values.searchMode === 'vector'
+  // Hybrid and Auto may fall back to vector-only scores.
+  const usesThreshold = values.rerankModel.trim() !== '' || values.searchMode !== 'lexical'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minHeight: 0 }}>

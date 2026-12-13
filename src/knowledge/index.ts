@@ -2660,7 +2660,7 @@ export class KnowledgeService extends Service {
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
     if (hasEncoder(before)) {
-      throw new ConflictError('Rebuild base "' + base.name + '" before changing the embedding provider, model or endpoint.', 'embedding_rebuild')
+      throw new ConflictError('Base "' + base.name + '" still uses the current encoder. Changing its provider, model or endpoint requires a rebuild.', 'embedding_rebuild')
     }
     this.assertProcessingActive()
     if (this.indexing.size > 0) {

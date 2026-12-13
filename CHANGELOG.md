@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Allow ordinary chat to continue if knowledge storage cannot open. Explicit knowledge requests still report the storage failure.
+- Verify quoted capitalization and written percentage units. Keep a single Original link when narrowing a citation to an excerpt.
+- Identify the library blocking global encoder changes and show the similarity threshold for automatic and hybrid searches. Use Refresh snapshot for URL sources.
+
 - Keep the previous snapshot when a web server sends only part of a page. New PDF image descriptions link to the page that contains the figure.
 - Preserve sparse worksheet rows and columns when splitting text. Check numeric cells separately and keep duration qualifiers such as “business days” with their values.
 - Show Cancel for active document tasks and distinguish interrupted imports and parse failures from embedding failures.
