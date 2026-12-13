@@ -1455,6 +1455,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await remove(await preview())).body.value).toEqual({ roots: 2, deleted: 4 })
   })
 
+  it('rejects malformed config and restore names before dispatching a library change', async () => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const create = vi.spyOn(service, 'createBaseFor')
+    const update = vi.spyOn(service, 'renameBase')
+    const restore = vi.spyOn(service, 'restoreBase')
+    const path = '/bases/' + engineeringBaseId
+    for (const body of [null, [], false, { name: 42 }, ...[null, 42, false, [], 'bad'].map(config => ({ name: 'Test', config }))]) {
+      for (const [method, url] of [['POST', '/bases'], ['PATCH', path], ['POST', path + '/restore']] as const) {
+        const response = await call(root, method, url, { cookie, body })
+        expect(response.status, method + ' ' + url + ' ' + JSON.stringify(body)).toBe(400)
+        expect(response.body.error?.code).toBe('invalid_request')
+      }
+    }
+    expect(create).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+    expect(restore).not.toHaveBeenCalled()
+  })
+
   it('rejects non-text base metadata on creation and update', async () => {
     const { root, engineeringBaseId } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')

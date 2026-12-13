@@ -492,6 +492,9 @@ function requireTrustedKnowledgeMutation(req: IncomingMessage): void {
 }
 
 function validateBaseMetadata(service: KnowledgeService, user: SessionUser, body: Record<string, unknown>): void {
+  if (body.config !== undefined && (body.config === null || typeof body.config !== 'object' || Array.isArray(body.config))) {
+    throw new InvalidRequestError('config must be an object')
+  }
   for (const field of ['name', 'description']) {
     if (body[field] !== undefined && typeof body[field] !== 'string') throw new InvalidRequestError(field + ' must be a string')
   }
@@ -1347,10 +1350,9 @@ async function dispatchRoute(
         // base, so it reads the source: a base the caller cannot read must not
         // be restorable (private bases are owner-only).
         if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
-        const config = typeof body.config === 'object' && body.config !== null
-          ? body.config as BaseConfig
-          : undefined
-        return baseResponse(await service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config, user, disconnect), user)
+        validateBaseMetadata(service, user, body)
+        const name = typeof body.name === 'string' ? body.name : ''
+        return baseResponse(await service.restoreBase(baseId, name, body.config as BaseConfig | undefined, user, disconnect), user)
       }
       if (['import-directory', 'import-directory-tree', 'import-path'].includes(segments[2] ?? '') && method === 'POST') {
         // `sync` is deployment-wide; the base still has to be visible to this
@@ -1755,11 +1757,14 @@ async function readJson(req: IncomingMessage, maxBytes: number): Promise<Record<
   if (Number.isFinite(declared) && declared > maxBytes) throw new InvalidRequestError('request body too large')
   const text = await readBody(req, maxBytes)
   if (text.trim().length === 0) return {}
+  let body: unknown
   try {
-    return JSON.parse(text) as Record<string, unknown>
+    body = JSON.parse(text)
   } catch {
     throw new InvalidRequestError('body is not valid JSON')
   }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) throw new InvalidRequestError('body must be a JSON object')
+  return body as Record<string, unknown>
 }
 
 async function readBody(req: IncomingMessage, maxBytes: number): Promise<string> {
