@@ -743,7 +743,7 @@ async function dispatchRoute(
       }
     }
   }
-  if (segments[0] === 'config') {
+  if (segments[0] === 'config' && segments.length === 1) {
     if (method === 'GET') return configFor(service, user)
     if (method === 'PUT') {
       const checked = configOverridesSchema.safeParse(body)
@@ -759,7 +759,7 @@ async function dispatchRoute(
   }
 
   // /knowledge-toggle (invocation on/off + pinned base scope)
-  if (segments[0] === 'knowledge-toggle') {
+  if (segments[0] === 'knowledge-toggle' && segments.length === 1) {
     const visibleSettings = async () => {
       const ids = service.getEnabledBaseIds()
       const enabledBaseIds = (await Promise.all(ids.map(async id =>
@@ -784,7 +784,7 @@ async function dispatchRoute(
   }
 
   // /groups
-  if (segments[0] === 'groups') {
+  if (segments[0] === 'groups' && segments.length === 1) {
     if (method === 'GET') {
       if (user.permissions.includes('settings')) return service.listGroups()
       const visible = new Set((await service.listBasesFor(user, disconnect)).map(base => base.group))
@@ -804,7 +804,7 @@ async function dispatchRoute(
   }
 
   // /stats
-  if (segments[0] === 'stats' && method === 'GET') {
+  if (segments[0] === 'stats' && segments.length === 1 && method === 'GET') {
     // Global aggregates reveal the size of content the caller cannot read.
     if (authModeOf(service) === 'ad' && !user.permissions.includes('settings')) {
       throw new AuthError(403, 'forbidden', 'Library-wide statistics require the settings permission')
@@ -812,7 +812,7 @@ async function dispatchRoute(
     return service.stats()
   }
 
-  if (segments[0] === 'setup-status' && method === 'GET') {
+  if (segments[0] === 'setup-status' && segments.length === 1 && method === 'GET') {
     const status = await service.setupStatus()
     const canStart = user.permissions.includes('settings')
     if (user.permissions.includes('models') || canStart) return { ...status, canStart }
@@ -820,7 +820,7 @@ async function dispatchRoute(
       ({ id, label, state, progress, optional, detail: '', ...(state === 'error' ? { reason: 'setup_failed' } : {}) })) }
   }
   // Explicitly start missing first-run downloads; admin-only via the default map.
-  if (segments[0] === 'setup-ensure' && method === 'POST') return service.ensureSetup()
+  if (segments[0] === 'setup-ensure' && segments.length === 1 && method === 'POST') return service.ensureSetup()
   if (segments[0] === 'processing') {
     if (segments.length === 1 && method === 'GET') {
       const status = service.processingStatus()
@@ -835,7 +835,7 @@ async function dispatchRoute(
     if (segments.length === 2 && segments[1] === 'resume' && method === 'POST') return service.resumeAllProcessing()
     return undefined
   }
-  if (segments[0] === 'embeddings' && segments[1] === 'status' && method === 'GET') {
+  if (segments[0] === 'embeddings' && segments[1] === 'status' && segments.length === 2 && method === 'GET') {
     const status = service.embeddingStatus()
     // Worker stderr, paths and probe diagnostics can contain local paths.
     if (user.permissions.includes('settings')) {
@@ -876,7 +876,7 @@ async function dispatchRoute(
   }
 
   // /admin/auth-events — recent sign-in attempts, administrators only.
-  if (segments[0] === 'admin' && segments[1] === 'auth-events' && method === 'GET') {
+  if (segments[0] === 'admin' && segments[1] === 'auth-events' && segments.length === 2 && method === 'GET') {
     const limit = readIntQuery(query, 'limit') ?? 100
     return service.authEvents(limit)
   }
@@ -940,7 +940,7 @@ async function dispatchRoute(
   }
 
   // /local-model-status?model=...
-  if (segments[0] === 'local-model-status' && method === 'GET') {
+  if (segments[0] === 'local-model-status' && segments.length === 1 && method === 'GET') {
     const model = query.get('model') ?? undefined
     if (model !== undefined && (model.length > 200 || model.includes('..') || !/^[A-Za-z0-9._:/-]+$/.test(model))) {
       throw new InvalidRequestError('invalid model id')
@@ -955,7 +955,7 @@ async function dispatchRoute(
 
   // /probe-embedding-dimensions — embed one probe text and return the vector
   // width (Cherry's dimension probe, run before a config save).
-  if (segments[0] === 'probe-embedding-dimensions' && method === 'POST') {
+  if (segments[0] === 'probe-embedding-dimensions' && segments.length === 1 && method === 'POST') {
     const baseId = body.baseId
     if (baseId !== undefined) {
       if (typeof baseId !== 'string' || !baseId) throw new InvalidRequestError('baseId must be a nonempty string')
@@ -975,11 +975,12 @@ async function dispatchRoute(
 
   // /local-models (list) and /local-models/download|remove|cancel?model=...
   if (segments[0] === 'local-models') {
-    if (segments[1] === 'cache-directory' && segments.length === 2 && method === 'POST') {
+    if (segments.length === 1 && method === 'GET') return service.listLocalModels()
+    if (segments.length !== 2) return undefined
+    if (segments[1] === 'cache-directory' && method === 'POST') {
       if (body.path !== undefined && typeof body.path !== 'string') throw new InvalidRequestError('path must be a directory path string')
       return service.prepareLocalModelCacheDirectory(body.path as string | undefined)
     }
-    if (method === 'GET') return service.listLocalModels()
     if (segments[1] === 'custom' && method === 'POST') {
       return service.registerCustomLocalReranker(typeof body.id === 'string' ? body.id : '')
     }
@@ -1023,13 +1024,14 @@ async function dispatchRoute(
   // /local-ocr (status/download/remove) — scanned-PDF OCR models
   if (segments[0] === 'local-ocr') {
     if (method === 'GET' && segments.length === 1) return service.getOcrStatus()
+    if (segments.length !== 2) return undefined
     if (segments[1] === 'download' && method === 'POST') return service.downloadOcr()
     if (segments[1] === 'remove' && method === 'DELETE') return service.deleteOcr()
     return undefined
   }
 
   // /local-ollama (pull/tags/status) — Ollama model management
-  if (segments[0] === 'local-ollama') {
+  if (segments[0] === 'local-ollama' && segments.length === 2) {
     if (segments[1] === 'tags' && method === 'GET') {
       const tagsUrl = query.get('baseUrl')
       return { models: await withModelEndpoint(tagsUrl, user, url => service.listOllamaModels(url)) }
@@ -1067,12 +1069,12 @@ async function dispatchRoute(
   }
 
   // /model-suggestions
-  if (segments[0] === 'model-suggestions' && method === 'GET') {
+  if (segments[0] === 'model-suggestions' && segments.length === 1 && method === 'GET') {
     return service.modelSuggestions()
   }
 
   // /indexing-status
-  if (segments[0] === 'indexing-status' && method === 'GET') {
+  if (segments[0] === 'indexing-status' && segments.length === 1 && method === 'GET') {
     const items = service.indexingStatus()
     const visible = await filterDocuments(service, user, items.map(item => ({ id: item.docId })), disconnect)
     const allowed = new Set(visible.map(item => item.id))
@@ -1627,7 +1629,7 @@ async function dispatchRoute(
   }
 
   // /search
-  if (segments[0] === 'search' && method === 'POST') {
+  if (segments[0] === 'search' && segments.length === 1 && method === 'POST') {
     // `request.query.trim()` is the service's first statement; an absent query
     // used to surface as an internal TypeError reported as a 500.
     if (typeof body.query !== 'string' || body.query.trim() === '') {

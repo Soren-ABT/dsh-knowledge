@@ -1488,6 +1488,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await remove(await preview())).body.value).toEqual({ roots: 2, deleted: 4 })
   })
 
+  it('does not apply global operations to paths with an extra segment', async () => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const config = service.getConfig()
+    const enabled = service.isEnabled()
+    const groups = service.listGroups()
+    for (const [method, url, body] of [
+      ['PUT', '/config', { topK: 1 }], ['PUT', '/knowledge-toggle', { enabled: !enabled }],
+      ['POST', '/groups', { name: 'Unrequested' }], ['GET', '/stats', undefined],
+      ['GET', '/local-models', undefined], ['GET', '/embeddings/status', undefined],
+    ] as const) {
+      const path = url + '/' + engineeringBaseId
+      expect.soft((await call(root, method, path, { cookie, body })).status, path).toBe(404)
+    }
+    expect(service.getConfig()).toEqual(config)
+    expect(service.isEnabled()).toBe(enabled)
+    expect(service.listGroups()).toEqual(groups)
+  })
+
   it('validates nested settings before resolving or publishing a configuration', async () => {
     const { root, service, engineeringBaseId } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')
