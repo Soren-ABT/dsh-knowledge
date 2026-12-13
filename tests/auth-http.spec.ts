@@ -223,6 +223,19 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
 }
 
 describe('base export HTTP', () => {
+  it('rejects malformed export IDs before starting an operation', async () => {
+    const { service, root } = await adFixture()
+    const { id } = await service.createBase({ name: 'Invalid export request' })
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const start = vi.spyOn(service, 'exportBase').mockRejectedValue(new Error('unexpected export'))
+    for (const exportId of [null, 42, false, {}, ['example-export-0002']]) {
+      const result = await call(root, 'POST', '/bases/' + id + '/export', { cookie, body: { directory: '/unused', exportId } })
+      expect(result.status).toBe(400)
+      expect(result.body.error?.code).toBe('invalid_request')
+    }
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it('records an operator cancellation as cancelled in the receipt and HTTP response', async () => {
     const { service, root } = await adFixture()
     const { id } = await service.createBase({ name: 'Cancel' })

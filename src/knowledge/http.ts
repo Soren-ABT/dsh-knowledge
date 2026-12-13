@@ -1339,7 +1339,8 @@ async function dispatchRoute(
           throw new NotFoundError('knowledge base not found')
         }
         if (typeof body.directory !== 'string') throw new InvalidRequestError('Select an export directory')
-        return service.exportBase(baseId, body.directory, user, disconnect, typeof body.exportId === 'string' ? body.exportId : undefined)
+        if (body.exportId !== undefined && typeof body.exportId !== 'string') throw new InvalidRequestError('Invalid export ID')
+        return service.exportBase(baseId, body.directory, user, disconnect, body.exportId)
       }
       if (segments[2] === 'restore' && method === 'POST') {
         // Restore re-embeds every document and copies its raw bytes into a new
