@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Preserve prices per period, rates and grouped units when verifying quotations.
+- Preserve pending reindex progress across duplicate clicks and keep newer selections when a bulk request finishes.
+- Allow setup polling and manual retry to recover from stalled browser requests.
+
 - Keep short quotes and quotes followed by CJK punctuation on their own page. Match retrieved links to the source document and chunk even when passages include archived search headers. Reject quotes that omit a trailing debit sign after a measurement or currency.
 - Let Cancel interrupt recovery checks even while the indexer is paused. Keep status and Cancel available during manual single and bulk reindex requests.
 

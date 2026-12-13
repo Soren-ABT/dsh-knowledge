@@ -1081,21 +1081,22 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         action.addEventListener('click', async () => {
           if (starting || disposed) return
           const owner = starting = new AbortController()
+          const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(30_000)])
           feedback = ''
           renderSetup(value)
           try {
             const response = await fetch('/knowledge/setup-ensure', {
-              method: 'POST', credentials: 'same-origin', signal: owner.signal,
+              method: 'POST', credentials: 'same-origin', signal,
               headers: { 'x-dsh-knowledge-management': '1' },
             })
-            if (owner.signal.aborted) return
+            signal.throwIfAborted()
             if (response.status === 401) return checkSession(response)
             if (response.status === 403) feedback = t('viewerSettings')
             else if (response.status === 409) feedback = t('viewerPaused')
             else if (!response.ok) feedback = t('viewerSetupFailed')
             else {
               const body = await response.json() as { ok?: boolean; value?: { ready: boolean; started: string[] } }
-              if (owner.signal.aborted) return
+              signal.throwIfAborted()
               if (!body.ok || !body.value || (!body.value.ready && !body.value.started.length)) feedback = t('viewerSetupFailed')
               await pollSetup()
             }
@@ -1130,14 +1131,15 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         if (disposed || poll) return
         const owner = new AbortController()
         poll = owner
+        const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(10_000)])
         try {
-          const response = await fetch('/knowledge/setup-status', { credentials: 'same-origin', signal: owner.signal })
-          if (owner.signal.aborted) return
+          const response = await fetch('/knowledge/setup-status', { credentials: 'same-origin', signal })
+          signal.throwIfAborted()
           checkSession(response)
           if (response.status === 403) resetSetup()
           if (!response.ok) return
           const body = await response.json() as { ok?: boolean; value?: Parameters<typeof renderSetup>[0] }
-          if (!owner.signal.aborted && body.ok === true && body.value !== undefined &&
+          if (!signal.aborted && body.ok === true && body.value !== undefined &&
             JSON.stringify(body.value) !== lastSetup) {
             lastSetup = JSON.stringify(body.value)
             renderSetup(latest = body.value)

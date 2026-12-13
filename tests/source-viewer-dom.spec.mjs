@@ -480,6 +480,34 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('resumes setup polling and enables retry after stalled status and setup requests', async () => {
+    const { window, doc, close } = browser(() => {})
+    let tick, deadline
+    window.setInterval = work => { tick = work; return 1 }
+    window.AbortSignal.timeout = () => {
+      deadline = new window.AbortController()
+      return deadline.signal
+    }
+    const value = { ready: false, canStart: true, steps: [{ label: 'Embedding', state: 'pending', progress: 0 }] }
+    const stalled = (_, { signal }) => new Promise((_, reject) =>
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    window.fetch = vi.fn().mockImplementationOnce(stalled)
+      .mockResolvedValueOnce({ ok: true, json: async () => ({ ok: true, value }) }).mockImplementationOnce(stalled)
+    const button = () => doc.querySelector('.kb-setup-banner button')
+    try {
+      window.setup()
+      deadline.abort()
+      await new Promise(resolve => setTimeout(resolve, 0))
+      tick()
+      await vi.waitFor(() => expect(button()).toBeTruthy())
+      button().click()
+      expect(button().disabled).toBe(true)
+      deadline.abort()
+      await vi.waitFor(() => expect(button().disabled).toBe(false))
+      expect(doc.querySelector('.kb-setup-banner').textContent).toContain('Could not start setup')
+    } finally { close() }
+  })
+
   it('shows bounded first-run download progress and clears the banner when ready', async () => {
     const { window, doc, close } = browser(() => {})
     let tick
