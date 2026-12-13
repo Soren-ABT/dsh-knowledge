@@ -701,7 +701,7 @@ be installed in the selected cache.
 
 For Ollama, choose the server before selecting an installed model. Switching servers clears any pending delete confirmation. A pull has its own operation ID and may keep running while you view a different server. If cancellation fails, the card stays visible so you can retry.
 
-The ready marker is per model. A downloaded model with a failed self-test stays visible as unhealthy and is not offered as a healthy reranker.
+Each model has its own validation record. A failed reranker self-test clears the previous success, even after a restart. Choose **Revalidate** to repeat the check. Allow up to five minutes for the worker. You can also remove an inactive custom reranker after a failed or canceled download.
 
 The local worker stays alive but unloads its models after `localWorkerIdleTimeoutMs` (default 60 seconds, `0` keeps them hot). The next request reloads from disk. This releases the roughly 600 MB ONNX sessions without reloading the native binding in a new process.
 

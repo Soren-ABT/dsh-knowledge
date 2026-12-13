@@ -14,7 +14,7 @@ import { watchSession } from './session-events.js'
 import type { LocalModelSummary } from './api.js'
 import { C, style } from './theme.js'
 import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFolderSearch, IconRefresh, IconTrash, IconX } from './icons.js'
-import type { Translate } from './locales.js'
+import type { KnowledgeKey, Translate } from './locales.js'
 import { MineruDeploymentSection } from './MineruDeploymentSection.js'
 import { OcrInstallCard } from './OcrInstallCard.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
@@ -691,6 +691,15 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
   )
 }
 
+const modelDescriptions: ReadonlyMap<string, KnowledgeKey> = new Map([
+  ['onnx-community/Qwen3-Embedding-0.6B-ONNX', 'modelQwenDescription'],
+  ['Xenova/bge-small-zh-v1.5', 'modelBgeZhDescription'],
+  ['Xenova/bge-small-en-v1.5', 'modelBgeEnDescription'],
+  ['Xenova/gte-small', 'modelGteDescription'],
+  ['Xenova/multilingual-e5-small', 'modelE5Description'],
+  ['Xenova/bge-reranker-base', 'modelRerankDescription'],
+])
+
 function ModelCard(props: {
   model: LocalModelSummary
   t: Translate
@@ -701,6 +710,7 @@ function ModelCard(props: {
   onSelfTest: () => void
 }): JSX.Element {
   const { model, t, busy, onDownload, onCancel, onRemove, onSelfTest } = props
+  const description = model.support === 'experimental' ? 'modelCustomDescription' : modelDescriptions.get(model.id)
   const ready = model.status === 'ready'
   const downloading = model.status === 'downloading'
   const inProgress = downloading || model.status === 'validating'
@@ -730,7 +740,7 @@ function ModelCard(props: {
             {model.support !== undefined && <span style={readyBadge}>{t(model.support === 'official' ? 'officialSupport' : 'experimentalSupport')}</span>}
           </div>
           <p style={{ marginTop: 2, fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {model.subtitle}
+            {description ? t(description) : model.subtitle}
           </p>
           {model.kind === 'embedding' && model.status !== 'not_downloaded' && !downloading && (
             <ModelRuntimeStatus model={model} t={t} />
@@ -739,15 +749,17 @@ function ModelCard(props: {
             <p style={{ marginTop: 4, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('rerankLastValidated')}{new Date(model.lastCheckedAt).toLocaleString()} · {model.latencyMs ?? 0}ms</p>
           )}
         </div>
-        {ready && <div style={{ display: 'flex', gap: 4 }}>
-          {model.kind === 'reranking' && <button className="kb-btn" style={style.iconOnlyButton} title={t('rerankRevalidate')} aria-label={t('rerankRevalidate')} disabled={busy} onClick={onSelfTest}><IconRefresh size={14} /></button>}
+        {(ready || (model.support === 'experimental' && !inProgress)) && <div style={{ display: 'flex', gap: 4 }}>
+          {ready && model.kind === 'reranking' && <button className="kb-btn" style={style.iconOnlyButton} title={t('rerankRevalidate')} aria-label={t('rerankRevalidate')} disabled={busy} onClick={onSelfTest}><IconRefresh size={14} /></button>}
           <button className="kb-dangerbtn" style={style.iconOnlyButton} title={t('localModelRemove')} aria-label={t('localModelRemove')} disabled={busy} onClick={onRemove}><IconTrash size={14} /></button>
         </div>}
       </div>
 
       {failed && (
         <p style={{ marginTop: 8, fontSize: 12, color: C.danger, lineHeight: 1.5 }}>
-          {model.message !== '' ? model.message : t('localModelError')}
+          {model.status === 'unhealthy' && model.health === 'unchecked'
+            ? t(model.kind === 'embedding' ? 'embeddingNeedsValidation' : 'modelNeedsValidation')
+            : model.message || t('localModelError')}
         </p>
       )}
 

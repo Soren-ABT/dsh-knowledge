@@ -110,6 +110,16 @@ export type KnowledgeKey =
   | 'delete'
   | 'rename'
   | 'renameDoc'
+  | 'documentTitle'
+  | 'modelQwenDescription'
+  | 'modelBgeZhDescription'
+  | 'modelBgeEnDescription'
+  | 'modelGteDescription'
+  | 'modelE5Description'
+  | 'modelRerankDescription'
+  | 'modelCustomDescription'
+  | 'modelNeedsValidation'
+  | 'embeddingNeedsValidation'
   | 'confirmDeleteBase'
   | 'documents'
   | 'addText'
@@ -790,6 +800,16 @@ export const zh: Record<KnowledgeKey, string> = {
   delete: '删除',
   rename: '重命名',
   renameDoc: '重命名文档',
+  documentTitle: '文档标题',
+  modelQwenDescription: '1024 维 · 中文检索 · last-token 池化',
+  modelBgeZhDescription: '512 维 · 中文检索 · CLS 池化',
+  modelBgeEnDescription: '384 维 · 英文检索 · CLS 池化',
+  modelGteDescription: '384 维 · mean 池化',
+  modelE5Description: '384 维 · 多语言 · mean 池化',
+  modelRerankDescription: '本地重排 · 单 logit 跨编码器 · sigmoid · 双语（约 280MB）',
+  modelCustomDescription: '自定义本地重排 · 实验性 · 需要兼容性验证',
+  modelNeedsValidation: '模型已下载，使用前需要完成兼容性验证',
+  embeddingNeedsValidation: '模型已下载，正在或等待隔离运行时兼容性验证',
   confirmDeleteBase: '删除后将无法恢复该知识库。',
   documents: '文档',
   addText: '添加文本',
@@ -1462,6 +1482,16 @@ export const en: Record<KnowledgeKey, string> = {
   delete: 'Delete',
   rename: 'Rename',
   renameDoc: 'Rename document',
+  documentTitle: 'Document title',
+  modelQwenDescription: '1024 dimensions · Chinese retrieval · last-token pooling',
+  modelBgeZhDescription: '512 dimensions · Chinese retrieval · CLS pooling',
+  modelBgeEnDescription: '384 dimensions · English retrieval · CLS pooling',
+  modelGteDescription: '384 dimensions · mean pooling',
+  modelE5Description: '384 dimensions · multilingual · mean pooling',
+  modelRerankDescription: 'Bilingual cross-encoder · sigmoid scoring · about 280 MB',
+  modelCustomDescription: 'Custom local reranker · compatibility check required',
+  modelNeedsValidation: 'Downloaded. Run a compatibility check before use.',
+  embeddingNeedsValidation: 'Downloaded. Waiting for the local runtime check.',
   confirmDeleteBase: 'After deletion the knowledge base cannot be restored.',
   documents: 'Documents',
   addText: 'Add text',

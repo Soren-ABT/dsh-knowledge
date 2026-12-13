@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Split retrieval waits for the chat bridge to accept evidence. Pausing automatic retrieval keeps the first-delivery history. Heading-only passages remain searchable with custom delimiters.
+- Local rerankers keep failed checks across restarts. Model cards offer removal for incomplete custom entries, localized guidance and a longer self-test timeout. Model selection ignores surrounding spaces.
+- Document menus include Rename. Numeric settings keep partial input until the field loses focus or the user saves.
+
 - Rebuilding with another model on the same provider keeps the saved connection by default. The dimension check uses the source base settings.
 - Quoted amounts preserve currency signs and scales. Custom separators work within native and scanned PDF pages and across blank lines. Explicit passage token limits split uninterrupted text at Unicode code point boundaries.
 

@@ -303,7 +303,18 @@ describe('issue #59 config scope UI', () => {
     const advanced = elements(ui.render()).find(el => el.type === 'button' && text(el).includes('advancedSettings'))!
     ;(advanced.props.onClick as () => void)()
     const number = (max: number) => elements(ui.render()).find(el => el.type === 'input' && el.props.max === max)!
-    const edit = (max: number, value: string) => (number(max).props.onChange as (event: unknown) => void)({ target: { value } })
+    const type = (max: number, value: string) => (number(max).props.onChange as (event: unknown) => void)({ target: { value } })
+    const edit = (max: number, value: string) => {
+      type(max, value)
+      ;(number(max).props.onBlur as () => void)()
+    }
+    for (const raw of ['', '8', '80', '800']) {
+      type(100_000, raw)
+      expect(number(100_000).props.value).toBe(raw)
+      expect(number(1023).props.value).toBe(200)
+    }
+    ;(number(100_000).props.onBlur as () => void)()
+    expect(number(799).props.value).toBe(200)
     edit(100_000, '10')
     expect(number(100_000).props.value).toBe(64)
     expect(number(63).props.value).toBe(63)

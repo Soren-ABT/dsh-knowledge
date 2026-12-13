@@ -15,6 +15,10 @@ Configure per profile/base in the RAG settings panel or `cordis.patch.yml`
 the feature entirely. A base can narrow the profile policy. With a profile
 set to `every`, a base set to `manual` stays out of automatic retrieval,
 and a base set to `first` is eligible until that agent's first committed injection.
+In split mode the indexer counts a delivery when the bridge acknowledges
+adding the evidence to the turn. Canceling before that step leaves the first
+delivery available. Temporarily disabling automatic retrieval or selecting
+manual mode keeps the existing delivery history for that agent.
 Naming an excluded base does not silently fall back to a different one.
 
 ## Tool schema

@@ -198,6 +198,24 @@ describe('model settings permissions', () => {
     await vi.waitFor(() => expect(button('ocrRemovePartial')).toBeUndefined())
   })
 
+  it.each(['not_downloaded', 'error', 'unhealthy'])('lets operators remove an inactive custom reranker in %s', async status => {
+    const id = 'test/custom'
+    const removeLocalModel = vi.fn(async () => ({}))
+    page.window.showModels({
+      authStatus: async () => ({ mode: 'ad', signedIn: true, user: { permissions: ['read', 'models'] } }),
+      listLocalModels: async () => [{ id, name: 'Custom', kind: 'reranking', support: 'experimental', status,
+        health: 'unchecked', subtitle: '旧描述', message: status === 'unhealthy' ? '模型已下载' : '' }],
+      getModelSuggestions: async () => ({}), listActiveOllamaPulls: async () => ({ pulls: [] }), removeLocalModel,
+    })
+    const remove = () => doc.querySelector('button[aria-label="localModelRemove"]')
+    await vi.waitFor(() => expect(remove()).toBeTruthy())
+    expect(doc.body.textContent).toContain('modelCustomDescription')
+    expect(doc.body.textContent).not.toMatch(/旧描述|模型已下载/)
+    if (status === 'unhealthy') expect(doc.body.textContent).toContain('modelNeedsValidation')
+    remove().click()
+    await vi.waitFor(() => expect(removeLocalModel).toHaveBeenCalledWith(id))
+  })
+
   it('changes polling and managed controls on account changes and stops on logout', async () => {
     page.window.HTMLDialogElement.prototype.close = vi.fn()
     let permissions = ['read', 'settings']
@@ -489,6 +507,21 @@ describe('bound directory rescan (#84)', () => {
     await vi.waitFor(() => expect(doc.body.textContent).toContain('skipped 2 requiring sync permission'))
     expect(doc.body.textContent).toContain('skipped 1 in progress')
     expect(doc.body.textContent).not.toContain('{count}')
+  })
+
+  it('offers the document title prompt for a URL via the document menu', async () => {
+    const row = { id: 'u', baseId: 'b', title: 'Website', sourceType: 'url', status: 'completed', createdAt: 1, updatedAt: 1 }
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => [row], stats: async () => ({ documentCount: 1 }), getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-card').click()
+    const entry = name => Array.from(doc.querySelectorAll('*')).find(node => !node.children.length && node.textContent === name)
+    await vi.waitFor(() => expect(entry('Website')).toBeTruthy())
+    entry('Website').dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(entry('renameDoc')).toBeTruthy())
+    entry('renameDoc').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('documentTitle'))
+    expect(Array.from(doc.querySelectorAll('input')).some(input => input.value === 'Website')).toBe(true)
   })
 
   it('warns when a document repair publishes keyword-only results', async () => {

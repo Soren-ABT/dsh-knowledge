@@ -728,7 +728,8 @@ export class KnowledgeApi {
   }
 
   selfTestLocalModel(id: string): Promise<LocalModelSummary> {
-    return this.call('POST', '/local-models/self-test', { id })
+    // Allow the five-minute worker deadline plus delivery and persistence.
+    return this.call('POST', '/local-models/self-test', { id }, 330_000)
   }
 
   cancelLocalModel(id: string): Promise<LocalModelSummary> {

@@ -1671,6 +1671,8 @@ function KnowledgeWorkspace(props: {
       ...bindSource,
       { key: 'preview', label: t('viewSource'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'preview') },
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
+      ...(!processingPaused && canManage && !processingDocIds.has(doc.id) && doc.status !== 'pending'
+        ? [{ key: 'rename', label: t('renameDoc'), onSelect: () => setDialog({ kind: 'renameDoc', doc }) }] : []),
       ...(processingDocIds.has(doc.id) || doc.status === 'pending'
         ? [{ key: 'cancel-processing', label: t('cancel'), onSelect: () => void cancelProcessing(doc) }] : []),
       { key: 'reindex', label: t('reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
@@ -2560,7 +2562,7 @@ function KnowledgeWorkspace(props: {
       {dialog?.kind === 'renameDoc' && (
         <PromptDialog
           title={t('renameDoc')}
-          label={t('baseName')}
+          label={t('documentTitle')}
           initial={dialog.doc.title}
           onOk={(value) => void renameDocument(dialog.doc, value)}
           busy={busy}

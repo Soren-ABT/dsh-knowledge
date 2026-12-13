@@ -67,7 +67,17 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
   // Only form controls populate this patch. The server summary may contain
   // redacted values and partial nested objects that cannot be written back.
-  const [edits, setEdits] = useState<Partial<KnowledgeConfig>>({})
+  const [committed, setEdits] = useState<Partial<KnowledgeConfig>>({})
+  const [draft, setDraft] = useState<{ key: NumericSetting; raw: string }>()
+  const current = { ...initial, ...committed }
+  // Keep the raw input during typing. Derive the patch for Save without
+  // persisting a transient clamp (e.g. 8 → 80 → 800) to the overlap.
+  const edits = { ...committed }
+  if (draft?.raw.trim() && Number.isFinite(Number(draft.raw))) {
+    const n = limitSetting(draft.key, Number(draft.raw), 0, current.chunkSize)
+    edits[draft.key] = n
+    if (draft.key === 'chunkSize' && current.chunkOverlap >= n) edits.chunkOverlap = n - 1
+  }
   const values = { ...initial, ...edits }
   const escapeSeparator = (value: string) => value.replace(/\n/g, '\\n').replace(/\t/g, '\\t')
   const decodeSeparator = (value: string) => value.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
@@ -256,6 +266,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (next === scope) return
     setScope(next)
     setProcessorGeneration(n => n + 1)
+    setDraft(undefined)
     setEdits({})
     setShared(base.config?.shared === true)
     setSaveError(null)
@@ -302,11 +313,18 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     </button>
   )
 
-  const patchNumber = (key: NumericSetting, raw: string): void => {
-    if (raw.trim() === '' || !Number.isFinite(Number(raw))) return
-    const n = limitSetting(key, Number(raw), 0, values.chunkSize)
-    if (key === 'chunkSize' && values.chunkOverlap >= n) patch({ chunkSize: n, chunkOverlap: n - 1 })
-    else patch({ [key]: n } as Partial<KnowledgeConfig>)
+  const numberField = (key: NumericSetting, fallback?: number) => ({
+    value: draft?.key === key ? draft.raw : current[key] ?? fallback,
+    onChange: (event: { target: { value: string } }) => setDraft({ key, raw: event.target.value }),
+    onBlur: () => {
+      if (draft?.key !== key) return
+      setEdits(edits)
+      setDraft(undefined)
+    },
+  })
+  const clearSaved = () => {
+    setEdits(previous => previous === committed ? {} : previous)
+    setDraft(previous => previous === draft ? undefined : previous)
   }
 
   const save = async (): Promise<void> => {
@@ -367,7 +385,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             detail: { collapseWorking: next.collapseWorking === true },
           }))
         }
-        setEdits(current => current === edits ? {} : current)
+        clearSaved()
         onSaved()
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : String(err))
@@ -385,7 +403,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     try {
       await api.updateBase(base.id, { config: overrides })
       if (processorDirty) setProcessorGeneration(n => n + 1)
-      setEdits(current => current === edits ? {} : current)
+      clearSaved()
       onSaved()
     } catch (err) {
       // The host refuses switching an already-configured embedding model on a
@@ -500,7 +518,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             </div>
           )}
           <FieldRow label={t('processingTimeout')}>
-            <input type="number" style={style.input} {...settingLimits.documentProcessingTimeoutMs} step={1000} value={values.documentProcessingTimeoutMs ?? 1_800_000} onChange={e => patchNumber('documentProcessingTimeoutMs', e.target.value)} />
+            <input type="number" style={style.input} {...settingLimits.documentProcessingTimeoutMs} step={1000} {...numberField('documentProcessingTimeoutMs', 1_800_000)} />
           </FieldRow>
           <FieldRow label={t('importConcurrency')} hint={t('importConcurrencyHint')}>
             <input
@@ -509,8 +527,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               {...settingLimits.importConcurrency}
               step={1}
               aria-label={t('importConcurrency')}
-              value={values.importConcurrency ?? 2}
-              onChange={e => patchNumber('importConcurrency', e.target.value)}
+              {...numberField('importConcurrency', 2)}
             />
           </FieldRow>
           <FieldRow label={t('structuredChunking')} hint={t('structuredChunkingHint')}>
@@ -757,8 +774,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   id={`embedding-batch-${base.id}`}
                   style={{ ...style.input, width: 100 }}
                   type="number" {...settingLimits.embeddingBatchSize} step={1}
-                  value={values.embeddingBatchSize}
-                  onChange={e => patchNumber('embeddingBatchSize', e.target.value)}
+                  {...numberField('embeddingBatchSize')}
                 />
                 {[1, 4, 8].map(size => (
                   <button key={size} type="button" style={style.button} onClick={() => patch({ embeddingBatchSize: size })}>{size}</button>
@@ -812,8 +828,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 type="number"
                 {...settingLimits.localRerankTimeoutMs}
                 step={5_000}
-                value={values.localRerankTimeoutMs}
-                onChange={(e) => patchNumber('localRerankTimeoutMs', e.target.value)}
+                {...numberField('localRerankTimeoutMs')}
               />
               <div style={style.hint}>{t('localRerankTimeoutHint')}</div>
             </div>
@@ -915,8 +930,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                     type="number"
                     {...settingLimits.semanticChunkThreshold}
                     step={0.05}
-                    value={values.semanticChunkThreshold}
-                    onChange={(e) => patchNumber('semanticChunkThreshold', e.target.value)}
+                    {...numberField('semanticChunkThreshold')}
                   />
                 </FieldRow>
               )}
@@ -925,8 +939,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   {...settingLimits.chunkTokenLimit}
-                  value={values.chunkTokenLimit}
-                  onChange={(e) => patchNumber('chunkTokenLimit', e.target.value)}
+                  {...numberField('chunkTokenLimit')}
                 />
               </FieldRow>
               <FieldRow label={t('conflictStrategy')} hint={t('conflictStrategyHint')}>
@@ -945,8 +958,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   {...settingLimits.urlRefreshHours}
-                  value={values.urlRefreshHours}
-                  onChange={(e) => patchNumber('urlRefreshHours', e.target.value)}
+                  {...numberField('urlRefreshHours')}
                 />
               </FieldRow>
               <FieldRow label={t('resumeInterrupted')} hint={t('resumeInterruptedHint')}>
@@ -1013,8 +1025,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   {...settingLimits.autoRetrieveWeight}
-                  value={values.autoRetrieveWeight}
-                  onChange={(e) => patchNumber('autoRetrieveWeight', e.target.value)}
+                  {...numberField('autoRetrieveWeight')}
                 />
               </FieldRow>
               <FieldRow label={t('injectUsagePrompt')} hint={t('injectUsagePromptHint')}>
@@ -1047,17 +1058,15 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   style={{ ...style.input, width: 100 }}
                   type="number"
                   {...settingLimits.chunkSize}
-                  value={values.chunkSize}
-                  onChange={(e) => patchNumber('chunkSize', e.target.value)}
+                  {...numberField('chunkSize')}
                 />
               </FieldRow>
               <FieldRow label={t('chunkOverlap')}>
                 <input
                   style={{ ...style.input, width: 100 }}
                   type="number"
-                  {...overlapLimits(values.chunkSize)}
-                  value={values.chunkOverlap}
-                  onChange={(e) => patchNumber('chunkOverlap', e.target.value)}
+                  {...overlapLimits(current.chunkSize)}
+                  {...numberField('chunkOverlap')}
                 />
               </FieldRow>
               <FieldRow label={t('rrfVectorWeight')} hint={t('rrfVectorWeightHint')}>
@@ -1066,8 +1075,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   type="number"
                   step="0.1"
                   {...settingLimits.rrfVectorWeight}
-                  value={values.rrfVectorWeight}
-                  onChange={(e) => patchNumber('rrfVectorWeight', e.target.value)}
+                  {...numberField('rrfVectorWeight')}
                 />
               </FieldRow>
               <div style={style.warningHint}>{t('chunkChangeWarning')}</div>
@@ -1084,7 +1092,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         <button
           style={{ ...style.ghostButton, opacity: dirty ? 1 : 0.45 }}
           disabled={!dirty || busy}
-          onClick={() => { setEdits({}); setShared(base.config?.shared === true); setSaveError(null) }}
+          onClick={() => { setDraft(undefined); setEdits({}); setShared(base.config?.shared === true); setSaveError(null) }}
         >
           <IconRefresh size={13} />{t('reset')}
         </button>
