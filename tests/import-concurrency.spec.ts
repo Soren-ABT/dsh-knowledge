@@ -90,7 +90,7 @@ afterEach(async () => {
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }).catch(() => {})
 })
 
-async function mount(importConcurrency?: number): Promise<Mounted> {
+async function mount(importConcurrency?: number, integrityScanMinutes = 0): Promise<Mounted> {
   const dir = await mkdtemp(join(tmpdir(), 'kb-import-concurrency-'))
   dirs.push(dir)
   vi.stubEnv('DSH_HOME', dir)
@@ -105,6 +105,7 @@ async function mount(importConcurrency?: number): Promise<Mounted> {
   ctx.provide('storageDomain', { open: async () => fakeDomain() })
   const fiber = await ctx.plugin(KnowledgeService, {
     ...TEST_CONFIG,
+    integrityScanMinutes,
     ...(importConcurrency !== undefined ? { importConcurrency } : {}),
     chunkStorePath: join(dir, 'chunks.sqlite'),
   })
@@ -200,6 +201,63 @@ describe('headless indexing history', () => {
       ;(timer as () => void)()
       for (const map of [history.progressLinger, history.indexingFailures]) expect([...map.keys()]).toEqual(['current'])
     } finally { intervals.mockRestore() }
+  })
+})
+
+describe('file integrity sweeps', () => {
+  it('is disabled by default', async () => {
+    expect((await mount()).service.integrityStatus()).toBeUndefined()
+  })
+
+  it('checks content, not just length, parks on pause, repairs lost vectors and keeps missing sources', async () => {
+    const { service } = await mount(2, 60)
+    await waitForBootResumePass(service)
+    const { id } = await service.createBase({ name: 'Integrity' })
+    const dir = await makeScanDir('integrity', { 'changed.txt': 'First text', 'missing.txt': 'Keep this', 'same.txt': 'Stable' })
+    await service.importDirectoryTree(id, dir)
+    const { integrity, store } = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      store: import('../src/knowledge/store.js').Store
+    }
+    const row = (name: string) => service.listDocuments(id).find(doc => doc.fileName === name)!
+    const stable = row('same.txt')
+    const original = row('changed.txt')
+    await service.pauseAllProcessing()
+    await writeFile(join(dir, 'changed.txt'), 'Other text')
+    await rm(join(dir, 'missing.txt'))
+    const run = integrity.run()
+    expect(integrity.run()).toBe(run)
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(service.integrityStatus()).toMatchObject({ running: true, repaired: 0, verified: 0, attention: 0 })
+    await service.resumeAllProcessing()
+    await run
+    expect(service.integrityStatus()).toMatchObject({ running: false, repaired: 1, verified: 1, attention: 1 })
+    expect(store.listChunksByDoc(original.id)[0]?.text).toContain('Other text')
+    expect(store.listChunksByDoc(row('missing.txt').id)[0]?.text).toContain('Keep this')
+    expect(row('same.txt').updatedAt).toBe(stable.updatedAt)
+    const chunks = store.listChunksByDoc(stable.id)
+    await store.putChunks(chunks.map(({ embedding, ...rest }) => rest))
+    await integrity.run()
+    expect(service.integrityStatus()).toMatchObject({ repaired: 1, verified: 1, attention: 1 })
+    expect(store.vectorProgress(id, [stable.id]).vectors).toBe(chunks.length)
+    await integrity.run()
+    expect(service.integrityStatus()).toMatchObject({ verified: 2, repaired: 0, attention: 1 })
+  })
+
+  it('leaves uploaded bytes with a mismatched digest alone', async () => {
+    const { service } = await mount(2, 60)
+    const { id: baseId } = await service.createBase({ name: 'Uploaded' })
+    const file = await service.addFileDocument({ baseId, fileName: 'x.txt', contentBase64: Buffer.from('original').toString('base64') })
+    await service.waitForIdle()
+    const { integrity, store } = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      store: import('../src/knowledge/store.js').Store
+    }
+    const row = store.getDocument(file.id)!
+    await store.raw!.delete(row.rawFilePath!)
+    await integrity.run()
+    expect(service.integrityStatus()).toMatchObject({ attention: 1, repaired: 0 })
+    expect(store.listChunksByDoc(file.id)[0]?.text).toContain('original')
   })
 })
 

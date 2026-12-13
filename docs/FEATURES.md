@@ -242,6 +242,7 @@ Imports can arrive from:
 | Directory job | `POST /bases/:id/import-directory` | Chosen base; flat file list, background job. |
 | Directory tree sync | `POST /bases/:id/import-directory-tree` | Chosen base; nested containers. |
 | SharePoint delta sync | `POST /bases/:id/sharepoint/sync` | Graph-backed base. |
+| File integrity | Optional indexer timer | Compare SHA-256, repair recoverable file indexes and reconcile Graph deltas. [Setup and counters](USAGE.md#414-check-file-integrity-in-the-background). |
 | URL refresh sweep | Internal hourly timer | Each base with `urlRefreshHours > 0`. |
 
 The default-base API receives imports with no explicit `baseId`:
@@ -478,7 +479,7 @@ URL (`addUrlDocument`, `refreshUrlDocument`):
   A supplied title sets `urlTitleOverride`, and later refreshes keep it.
 - A URL document gets a Markdown raw snapshot (`<baseId>/<uuid>.md`).
 - Refresh compares extracted text and title. Unchanged content only updates
-  `urlCheckedAt` when `urlRefreshHours > 0`; changed content stages a new raw
+  `urlCheckedAt` even with scheduling off. Changed content stages a new raw
   snapshot and publishes through the generation journal.
 - Concurrent refreshes of one document share one task. A refresh requested
   while indexing throws `"<title>" is still being indexed`.
@@ -493,7 +494,7 @@ SharePoint/OneDrive:
   resolved through Graph before the base is persisted.
 - Run one manual delta pass with `POST /bases/:id/sharepoint/sync`. The caller
   needs `sync` and either `settings` or ownership of the private base.
-  There is no SharePoint sync scheduler.
+  The optional integrity worker also runs a drive delta pass on its interval.
 - Each run handles up to 100 pages and 2,000 items. Zero-byte files and files
   above 50 MiB are skipped. The sync removes any previous indexed copy and
   retries if removal fails. Only the current item metadata can confirm an
@@ -2765,6 +2766,7 @@ parentheses when different. "Base" means the field exists in
 
 | Key | Type | Default | Base | Runtime | Effect |
 |---|---|---|---|---|---|
+| `integrityScanMinutes` | integer 0 to 10,080 | `0` | No | No | Indexer startup option. Delay between completed passes and the next file integrity check. |
 | `urlRefreshHours` | integer 0 to 8,760 | `0` | Yes | Yes | Refresh URL documents older than this. 0 disables. |
 | `resumeInterruptedOnStartup` | boolean | `true` | Yes | Yes | Resume unfinished documents and directory jobs using the effective base setting. |
 | `autoRepairMaxDocuments` | integer 0 or more | `2000` | Yes | Yes | Per-base ceiling, then aggregate profile ceiling for document recovery. Zero removes the respective limit. |

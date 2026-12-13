@@ -474,7 +474,7 @@ Link imports one URL at a time:
 
 Renaming an indexed document updates the searchable title on every passage. If embeddings are enabled, the configured provider can receive the passages again and may charge for the work. The old title and passages stay available until the update succeeds. Existing citation links retain their passage IDs.
 
-Refresh snapshot re-fetches the URL in place and keeps the document id, folder, and custom title. An unchanged page reports `page unchanged`. The URL refresh sweep runs hourly when `urlRefreshHours` is greater than 0; only URL documents older than the configured number of hours are refreshed.
+Refresh snapshot re-fetches the URL in place and keeps the document id, folder, and custom title. An unchanged page reports `page unchanged` and records the check time even when the automatic schedule is off. The URL refresh sweep runs hourly when `urlRefreshHours` is greater than 0; only URL documents older than the configured number of hours are refreshed.
 
 ### 2.5 Add SharePoint or OneDrive
 
@@ -1026,6 +1026,53 @@ qualification, calibration, throughput and available memory at
 `GET /knowledge/embeddings/status`.
 See [local embedding setup](local-embeddings.md) for the trusted process
 settings, worker counts, CPU reserve and fallback policy.
+
+### 4.14 Check file integrity in the background
+
+Set `integrityScanMinutes` in the knowledge plugin configuration on the
+indexing server. The default is `0` (off). For example, `integrityScanMinutes: 720`
+waits 12 hours before the first pass and 12 hours after each completed pass.
+Use a whole number from 1 through 10,080. Apply the change at the next
+indexer start. There is one background scan at a time. **Pause all** parks
+the scan. A restart schedules a new pass from the beginning.
+
+The worker reads files one at a time, including files whose size and
+modification time look unchanged. Allow for disk and network traffic.
+It compares SHA-256 digests and checks passage counts and missing vectors.
+A changed local file goes through the normal import process. Healthy
+files skip parsing, OCR and embedding. A missing or unreadable source
+keeps its previous index and needs attention. A damaged upload with no
+trusted second copy requires restoring or replacing the original.
+Repeated failures can retry on the next pass. Repairs can use configured
+external processing services and incur their usual costs.
+
+- With authentication enabled, the worker reads live local paths only
+  under a top-level directory with a current administrator-approved schedule.
+  For other paths, run a rescan under the appropriate account. Keep
+  directory schedules for discovering additions and reconciling deletions.
+- Graph libraries use the configured application and Microsoft Graph delta
+  feed for SharePoint and OneDrive. Unchanged external originals are not
+  downloaded on each pass. A missing local copy or damaged drive index
+  can trigger a full listing. Check drive sync status for pending pages,
+  item failures and permissions. A partial pass can continue on a later tick.
+- URL snapshots use their own refresh interval. Text notes and folder
+  containers are outside the file check.
+
+With `settings` permission, inspect `integrity` in `GET /knowledge/processing`.
+It is absent when disabled. `running`, `startedAt` and `finishedAt` describe
+the current or latest pass, with times in Unix milliseconds and zero for
+a time that has not occurred. Counts reset each pass.
+
+| Counter | What to do |
+|---|---|
+| `verified`, `repaired` | Local checks succeeded or the file was rebuilt. |
+| `deferred` | Retry after other work finishes or review source permissions and the directory schedule. |
+| `attention` | Look for the base and file IDs in the indexer’s file integrity warnings. Restore the source or correct the processing failure. |
+| `driveTracked`, `driveRepair` | External drive items rely on Graph. Repair counts indicate local damage found before sync. Verify the next pass clears it. |
+| `drivesCompleted`, `drivesPending` | Check pending drives for quota limits, missing configuration or a partial listing. |
+
+These are in-memory operational counters. They do not replace a backup,
+a database integrity check or a retrieval quality test.
 
 ## 5. Active Directory
 

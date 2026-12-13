@@ -132,6 +132,8 @@ export interface Config {
   autoRetrieveCitation?: boolean
   /** Keep newly indexed paths and drive originals at source after publication. */
   externalOriginals?: boolean
+  /** Indexer operator setting. Zero disables the background file integrity pass. */
+  integrityScanMinutes?: number
   researchPlacement?: 'indexer' | 'harness'
   researchDisconnectSeconds?: number
   /** Include the short available-base list in the system prompt. */
@@ -247,6 +249,7 @@ export const Config: Schema<Config> = Schema.object({
   notificationWebhookUrl: Schema.string().default(''),
   autoRetrieveCitation: Schema.boolean().default(true),
   externalOriginals: Schema.boolean().default(false),
+  integrityScanMinutes: Schema.number().min(0).max(10080).step(1).default(0),
   researchPlacement: Schema.union(['indexer', 'harness']).default('indexer'),
   researchDisconnectSeconds: Schema.number().min(0).max(300).step(1).default(15),
   injectUsagePrompt: Schema.boolean().default(true),

@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Add opt-in integrity scans on the indexing server. Check file hashes and index completeness, reconcile drive changes and report unresolved damage.
+- Preserve complete written measurements in research and citations. Match prose tabs consistently. Keep blank quotes unmarked and reject malformed page hints.
+- Remember manual URL checks, refresh idle lists after other clients upload files, and require an explicit zero to keep local workers resident.
+
 - Show the latest directory scan outcome in the file list, explain blocked overlapping jobs, and limit bulk selection actions to 10,000 roots per batch.
 - Offer a download when a PDF lacks its header and show the resolved local embedding model for saved default settings.
 

@@ -544,6 +544,7 @@ Folder/directory bases:
   share. That scan keeps unseen files. To remove indexed copies of deleted
   files, run an approved scheduled scan or ask an administrator with `sync`
   and `settings` to rescan the verified directory.
+- Operators can enable [recurring integrity checks](USAGE.md#414-check-file-integrity-in-the-background) on the indexing server. They verify tracked files and saved copies, retry recoverable index problems and process drive changes. Keep folder schedules to discover new files.
 - Per-source automatic sync is available for top-level path-bound directories:
   0 (manual), 5, 15, or 60 minutes. The scheduler uses a fixed delay and does
   not overlap runs.

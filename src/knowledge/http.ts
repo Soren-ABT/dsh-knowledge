@@ -796,7 +796,11 @@ async function dispatchRoute(
   if (segments[0] === 'processing') {
     if (segments.length === 1 && method === 'GET') {
       const status = service.processingStatus()
-      if (user.permissions.includes('settings') || !status.embedding?.lanes) return status
+      if (user.permissions.includes('settings')) {
+        const integrity = service.integrityStatus?.()
+        return integrity ? { ...status, integrity } : status
+      }
+      if (!status.embedding?.lanes) return status
       return { ...status, embedding: { ...status.embedding, lanes: status.embedding.lanes.map(({ reason: _detail, ...lane }) => lane) } }
     }
     if (segments.length === 2 && segments[1] === 'pause' && method === 'POST') return service.pauseAllProcessing()

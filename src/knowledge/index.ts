@@ -46,6 +46,7 @@ import { dshHome } from './ocr3-release.js'
 import { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
 import { webhookSinks, type NotificationSink } from './notify.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
+import { IntegrityWorker, type FileCheck } from './integrity-worker.js'
 import { DirectorySyncScheduler } from './directory-sync-scheduler.js'
 import type { ConfigOverrides } from './domain.js'
 import {
@@ -1552,6 +1553,7 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`)
       })
     this.armUrlRefreshTimer()
+    this.armIntegrityWorker()
     // Recover directory imports a hard kill interrupted. Wait for the document
     // recovery pass above to settle first: both paths parse and ingest files,
     // and a resumed tree sync must not race a per-document re-parse. Scheduled
@@ -1559,6 +1561,83 @@ export class KnowledgeService extends Service {
     this.runBackground('startup recovery', recoveryDone.then(() => this.queueResumePass()).catch(error => {
       this.ctx.logger.warn(`knowledge: interrupted-import resume failed: ${error instanceof Error ? error.message : String(error)}`)
     }).finally(() => { this.newJobsDuringRecovery = undefined }))
+  }
+
+  private integrity?: IntegrityWorker
+
+  integrityStatus() { return this.integrity?.status() }
+
+  private armIntegrityWorker(): void {
+    const minutes = this.baseConfig.integrityScanMinutes
+    if (!minutes) return
+    const store = this.requireStore()
+    const worker = new IntegrityWorker(minutes, {
+      signal: this.shutdown.signal,
+      ready: () => this.processingGate.wait(),
+      bases: () => store.listBases().map(base => ({ id: base.id, drive: base.config?.sharepoint?.driveId })),
+      files: base => documentHeaders(store, base).filter(row => row.sourceType === 'file').map(row => row.id),
+      check: (base, id) => this.withDirectorySyncLock(base, () => this.checkFileIntegrity(base, id)),
+      sync: async (base, drive, repair) => {
+        if (!this.sharePointConfigured() || this.sharePointSyncChains.has(base)) return false
+        const result = await this.syncSharePointBase(base, { drive, repair })
+        return result.deltaCommitted && !result.failed
+      },
+      report: (base, id, result) => this.ctx.logger.warn('knowledge: file integrity ' + JSON.stringify({ base, id, result })),
+    })
+    this.integrity = worker
+    const stop = worker.start(task => this.runBackground('file integrity', task))
+    this.ctx.effect(() => stop, 'knowledge: file integrity timer')
+  }
+
+  private approvedIntegrityPath(doc: KnowledgeDocument): boolean {
+    if (this.authMode === 'none') return true
+    // An operator interval does not grant access to paths opened with a
+    // user's identity. Only a current, approved root schedule permits this.
+    let parent = doc.parentDirectoryId
+    const seen = new Set<string>()
+    while (parent && !seen.has(parent)) {
+      seen.add(parent)
+      const row = documentHeaderById(this.requireStore(), parent)
+      if (row?.sourceType !== 'directory' || row.baseId !== doc.baseId) return false
+      if (!row.parentDirectoryId) return !!(row.syncApproved && row.syncIntervalMinutes && row.sourcePath
+        && withinLocalRoot(row.sourcePath, doc.sourcePath))
+      parent = row.parentDirectoryId
+    }
+    return false
+  }
+
+  private async checkFileIntegrity(base: string, id: string): Promise<FileCheck> {
+    await this.processingGate.nextItem(base)
+    const store = this.requireStore()
+    const doc = documentHeaderById(store, id)
+    if (!doc || doc.baseId !== base || doc.sourceType !== 'file' || this.indexing.has(id)
+      || doc.processingAccountId || this.deletingBases.has(base)) return 'deferred'
+    const counts = store.vectorProgress(base, [id])
+    const missing = counts.chunks !== doc.chunkCount || !this.hasCurrentIndex(doc, counts.vectors !== counts.chunks)
+    if (doc.sourcePath && !doc.sharePointItemId) {
+      if (!this.approvedIntegrityPath(doc)) return 'deferred'
+      const result = await this.syncDirectoryFile(doc, doc.sourcePath, { missingVectors: missing })
+      return result === 'updated' ? 'repaired' : 'verified'
+    }
+    const expected = doc.sourceHash ?? doc.processing?.sourceHash
+    const graph = !!doc.sharePointItemId && !!doc.sharePointDriveId
+    if (doc.externalOriginal && !graph) return 'attention'
+    if (!store.raw && !doc.externalOriginal) return 'deferred'
+    const valid = !!expected && (doc.externalOriginal || await this.savedSourceDigest(doc) === expected)
+    const live = documentHeaderById(store, id)
+    if (!live || live.updatedAt !== doc.updatedAt || live.sourceHash !== doc.sourceHash || this.indexing.has(id)) return 'deferred'
+    if (graph) {
+      if (!valid || missing) return 'driveRepair'
+      return doc.externalOriginal ? 'driveTracked' : 'verified'
+    }
+    // An upload has no independently trusted second copy. Never publish
+    // replacement bytes from a damaged cache as if they were a new file.
+    if (!valid) return 'attention'
+    if (!missing) return 'verified'
+    const payer = this.storagePayer(doc)
+    const quota = payer ? await this.beginStorageQuota(payer) : undefined
+    const result = await this.continueReindex(id, { mode: 'reparse', strictSource: true, quota })
+    return result.embeddingError ? 'attention' : 'repaired'
   }
 
   // ── scheduled URL refresh (Cherry's snapshot + manual refresh, automated) ──
@@ -3351,7 +3430,7 @@ export class KnowledgeService extends Service {
    * after a complete, failure-free run; a failed item keeps the previous
    * cursor so the next sync retries that delta window.
    */
-  async syncSharePointBase(baseId: string): Promise<SharePointSyncResult> {
+  async syncSharePointBase(baseId: string, integrity?: { drive: string; repair: boolean }): Promise<SharePointSyncResult> {
     this.assertProcessingActive()
     return this.withSharePointSyncLock(baseId, async () => {
       const store = this.requireStore()
@@ -3360,6 +3439,7 @@ export class KnowledgeService extends Service {
       let source = base.config?.sharepoint
       if (!source) throw new Error('this knowledge base is not backed by SharePoint or OneDrive')
       const driveId = source.driveId
+      if (integrity && integrity.drive !== driveId) throw new ConflictError('Drive changed during integrity check')
       const startedAt = Date.now()
       const resetEnumeration = async () => {
         const epoch = crypto.randomUUID()
@@ -3393,7 +3473,10 @@ export class KnowledgeService extends Service {
         // enumeration can reuse its marker, including its identity policy.
         const continuing = source.continuation?.directorySids === this.authService.usesDirectorySids
         const initial = !source.deltaLink && !source.deltaToken
-        if (unusableCursor || (initial && (!source.reconciliation || !continuing))
+        // A delta cannot repair a lost local copy of an unchanged remote
+        // file. Start a fresh enumeration once, preserving in-flight slices.
+        if ((integrity?.repair && !source.reconciliation && !source.continuation)
+          || unusableCursor || (initial && (!source.reconciliation || !continuing))
           || (source.reconciliation && !continuing)
           || ((source.directorySids ?? false) !== this.authService.usesDirectorySids && !source.reconciliation && (source.deltaToken || source.deltaLink))) {
           source = await resetEnumeration()
@@ -7616,7 +7699,7 @@ export class KnowledgeService extends Service {
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
     // and an embedding/parse error is a settled failure that still needs a
     // retry. Only a complete row may take the unchanged shortcut.
-    if (unchanged && this.hasCurrentIndex(document, missingVectors)) {
+    if (unchanged && !missingVectors && this.hasCurrentIndex(document, missingVectors)) {
       // Take a fresh full row. A tree scan can hold a header without rawText.
       if (document.fileSize !== info.fileSize || document.fileMtime !== info.fileMtime) {
         await this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
@@ -10511,10 +10594,14 @@ export class KnowledgeService extends Service {
   // disk. Use the tree scan's coverage snapshot or the per-document index.
   private hasCurrentIndex(doc: KnowledgeDocument, missingVectors?: boolean): boolean {
     if (!hasCompleteIndex(doc)) return false
-    if (hasCompletedEmptyIndex(doc) || this.getConfigFor(doc.baseId).embeddingProvider === 'none') return true
-    if (missingVectors !== undefined) return !missingVectors
+    if (hasCompletedEmptyIndex(doc)) return true
+    const lexical = this.getConfigFor(doc.baseId).embeddingProvider === 'none'
+    if (missingVectors !== undefined) return lexical || !missingVectors
+    // A full drive repair must not reuse a matching hash if the lexical
+    // index lost rows. Ordinary local imports keep their fast path.
+    if (lexical && !doc.sharePointItemId) return true
     const { chunks, vectors } = this.requireStore().vectorProgress(doc.baseId, [doc.id])
-    return chunks === doc.chunkCount && vectors === chunks
+    return chunks === doc.chunkCount && (lexical || vectors === chunks)
   }
 
   private pathHasOwnAccess(baseId: string, sourcePath?: string): boolean {

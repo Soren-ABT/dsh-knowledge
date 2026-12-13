@@ -197,6 +197,37 @@ const toUser = (id: string, groups: string[] = []): SessionUser => ({
 })
 
 describe('SharePoint Graph ingestion', () => {
+  it('checks drive changes via Graph deltas and reconciles removals without downloading unchanged originals', async () => {
+    const { server, seen } = startFakeGraph()
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    cleanups.push(async () => { await new Promise<void>(resolve => server.close(() => resolve())) })
+    const address = server.address()
+    if (!address || typeof address === 'string') throw new Error('missing fixture address')
+    const origin = 'http://127.0.0.1:' + address.port
+    const service = await mountService({ integrityScanMinutes: 30, externalOriginals: true,
+      adMockFile: await adUserFile(), sharepointTenantId: 'tenant', sharepointClientId: 'client',
+      sharepointClientSecret: 'fixture', sharepointBaseUrl: origin + '/v1.0', sharepointTokenUrl: origin + '/token' })
+    const { integrity } = service as unknown as { integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker }
+    const { id } = await service.createBase({ name: 'Checked drive', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    await integrity.run()
+    expect(service.integrityStatus()).toMatchObject({ drivesCompleted: 1, drivesPending: 0 })
+    expect(service.listDocuments(id)).toHaveLength(3)
+    await integrity.run()
+    expect(seen.deltaTokens.at(-1)).toBe('delta-1')
+    expect(service.integrityStatus()).toMatchObject({ driveTracked: 3, verified: 0 })
+    expect(seen.downloads).toHaveLength(3)
+    await integrity.run()
+    expect(seen.deltaTokens.at(-1)).toBe('delta-2')
+    expect(service.listDocuments(id)).toHaveLength(2)
+    expect(seen.downloads).toHaveLength(3)
+    const damaged = service.listDocuments(id)[0]!.id
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    await store.deleteChunks(damaged, id)
+    await integrity.run()
+    expect(service.integrityStatus()).toMatchObject({ driveRepair: 1, drivesCompleted: 1 })
+    expect(store.listChunksByDoc(damaged).length).toBeGreaterThan(0)
+  })
+
   it('fetches an external original by drive and item and rejects changed or unavailable bytes', async () => {
     const service = await mountService({ adMockFile: await adUserFile(), externalOriginals: true,
       sharepointTenantId: 'tenant', sharepointClientId: 'client', sharepointClientSecret: 'fixture' })
