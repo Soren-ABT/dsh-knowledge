@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Show the effective result count and embedding batch size for older libraries without overwriting saved values. Clarify which chat and notification settings each library can override.
+
 - Keep cancelled vector repairs paused during rename and scheduled scans of unchanged files. Deleting a library interrupts an integrity check waiting for read capacity.
 - Reject invalid setting types and missing or blank titles for folder creation and document rename before changing saved data.
 - Document how SharePoint reads and downloads retry short rate limits.

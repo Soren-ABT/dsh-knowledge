@@ -2642,16 +2642,21 @@ waiting for a managed OCR installation that cannot run on that host.
 
 ### 9.11 Chat toggles and working collapse
 
+For settings with both scopes, a base inherits the global default until you
+set an override. For example, the base webhook replaces the global webhook
+for that base. Configure the webhook through the API. The settings panel
+does not expose it.
+
 | Setting | Scope | Default | Effect |
 |---|---|---|---|
 | `acknowledgeFirst` | Global and per base | false | Requests an acknowledgement before searching the relevant bases. |
-| `notificationWebhookUrl` | Global | empty | When set to an http(s) URL, completion notifications are also POSTed there as JSON. Delivery is best-effort and never blocks indexing. |
+| `notificationWebhookUrl` | Global and per base | empty | When set to an http(s) URL, completion notifications are also POSTed there as JSON. Delivery is best-effort and never blocks indexing. |
 | `autoRetrieveCitation` | Global | true | Adds the instruction to cite auto-retrieved source labels. |
 | `collapseWorking` | Global, browser-only | false | Folds metadata rows into one non-expandable Working row. |
-| `injectUsagePrompt` | Per base | true | Includes the base in the usage prompt catalogue. |
+| `injectUsagePrompt` | Global and per base | true | Includes the base in the usage prompt catalogue. |
 | `autoRetrieve` | Global and per base | true | Enables proactive retrieval. |
 | `autoRetrieveMode` | Global and per base | `every` | `every`, `first`, or `manual`. |
-| `autoRetrieveWeight` | Per base | 3 | Seat cap per injection, 0 to 5. |
+| `autoRetrieveWeight` | Global and per base | 3 | Seat cap per injection, 0 to 5. |
 
 Working collapse:
 
