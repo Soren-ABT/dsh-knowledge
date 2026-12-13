@@ -551,6 +551,46 @@ describe('bound directory rescan (#84)', () => {
     }
   })
 
+  it.each(['single', 'bulk'])('keeps pending %s reindex state independent of later clicks', async kind => {
+    const rows = ['One', 'Two'].map(title => ({ id: title, baseId: 'b', title, sourceType: 'text', status: 'completed',
+      createdAt: 1, updatedAt: 1, chunkCount: 1 }))
+    let finish
+    const submit = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => rows, stats: async () => ({ documentCount: 2 }), getIndexingStatus: async () => [],
+      reindexDocument: submit, reindexDocuments: submit,
+    })
+    doc.querySelector('.kb-card').click()
+    const one = () => doc.querySelector('[aria-label="One"]')
+    const two = () => doc.querySelector('[aria-label="Two"]')
+    const row = () => one().closest('.kb-row')
+    await vi.waitFor(() => expect(one()).toBeTruthy())
+    const reindex = async () => {
+      row().dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      const entry = () => [...doc.querySelectorAll('button.kb-menuitem')].find(el => el.textContent === 'reindexButton')
+      await vi.waitFor(() => expect(entry()).toBeTruthy())
+      entry().click()
+      await vi.waitFor(() => expect(entry()).toBeUndefined())
+    }
+    if (kind === 'single') {
+      await reindex()
+      await reindex()
+    } else {
+      one().click()
+      const bulk = () => [...doc.querySelectorAll('button')].find(b => b.textContent === 'bulkReindex')
+      await vi.waitFor(() => expect(bulk()?.disabled).toBe(false))
+      bulk().click()
+      await vi.waitFor(() => expect(submit).toHaveBeenCalledWith(['One']))
+      two().click()
+      await vi.waitFor(() => expect(two().getAttribute('aria-checked')).toBe('true'))
+    }
+    expect(submit).toHaveBeenCalledOnce()
+    expect(row().textContent).toContain('statusParsing')
+    finish({ reindexed: 1, failed: 0, skipped: 0, items: [] })
+    await vi.waitFor(() => expect(row().textContent).not.toContain('statusParsing'))
+    if (kind === 'bulk') expect(two().getAttribute('aria-checked')).toBe('true')
+  })
+
   it.each([['refreshUrl', 'error'], ['refreshUrl', 'cancel'], ['reindexButton', 'cancel'], ['bulkReindex', 'cancel']])(
     'polls a slow %s from idle until %s', async (action, outcome) => {
       const row = { id: 'u', baseId: 'b', title: 'Website', sourceType: 'url', status: 'completed', createdAt: 1, updatedAt: 1 }
