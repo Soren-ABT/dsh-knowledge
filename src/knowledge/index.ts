@@ -10987,9 +10987,8 @@ export class KnowledgeService extends Service {
         separator: config.chunkSeparator,
       })
     }
-    // Token budget: oversized chunks split at preferred boundaries (Cherry's
-    // refineChunksByTokenLimit) so local models never see inputs past their
-    // context window.
+    // Refine passage bodies against the estimated budget. The embedding
+    // tokenizer and any added context can change the actual input size.
     if (config.chunkTokenLimit > 0) {
       slices = refineChunksByTokenLimit(slices, config.chunkTokenLimit, estimateTokens)
     }

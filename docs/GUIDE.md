@@ -1095,10 +1095,10 @@ the panel.
 | `chunkSize` | `1024` | Patch `800`; token budget, not characters. |
 | `chunkOverlap` | `200` | Patch `100`; token budget. |
 | `smartChunk` | `true` | Heading-aware; off = separator-only. |
-| `chunkSeparator` | `\n\n` | Used as an extra boundary in smart mode; the only boundary when smart is off. |
+| `chunkSeparator` | `\n\n` | Custom delimiters split prose and plain PDF page text before windowing. Smart mode can merge short paragraphs across the default blank line and keeps fenced code intact. |
 | `semanticChunk` | `false` | Embeds paragraph segments and merges by cosine; needs embeddings. |
 | `semanticChunkThreshold` | `0.75` | Lower merges more. |
-| `chunkTokenLimit` | `0` | 0 = off; oversized chunks split at boundaries. |
+| `chunkTokenLimit` | `0` | Zero turns off extra splitting. An enabled limit applies to the estimated tokens in the final passage body. |
 | `structuredChunking` | `true` | Preserve table/header/formula boundaries for structured results. |
 | `conflictStrategy` | `rename` | `rename`/`replace`/`keep`; per-base. `keep` skips the incoming file. |
 | `urlRefreshHours` | `0` | Per-base; hourly sweep refreshes stale URL docs. |
@@ -1324,7 +1324,7 @@ processes at the same files.
 | `chunkSize`/`chunkOverlap` | Token budgets; larger chunks = fewer, broader vectors; overlap costs storage/embedding. |
 | `smartChunk` | Heading-aware; usually better for Markdown/structured docs. |
 | `semanticChunk` + threshold | More coherent chunks but an extra paragraph-embedding pass; falls back to regular chunking if embeddings fail. |
-| `chunkTokenLimit` | Hard cap; set within the local model's context window. |
+| `chunkTokenLimit` | Long passages split near a natural boundary or, if necessary, between Unicode code points. Leave room for headings, surrounding text and differences in model tokenization. This limit does not control the preliminary semantic embedding pass. |
 | `embeddingBatchSize` | Sets the remote request or local dispatch size. The multi-device pool accepts up to 128 passages and splits work by device. CUDA defaults to 32 per batch, with a maximum of 64 or eight under memory pressure or while OCR is active or resident. A single local worker caps batches at eight and can shrink them after an allocation failure. See [scheduling](SCHEDULER.md). |
 | `rerankModel`/`rerankCandidates` | To reduce reranking time, set a positive candidate limit and keep `topK` at or below it, including per-request overrides. |
 | `searchMode` | `lexical` is fastest and model-free; `hybrid` needs vectors; `auto` chooses. |

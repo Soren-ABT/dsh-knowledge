@@ -1,4 +1,4 @@
-import { chunkText, type ChunkPiece } from './chunk.js'
+import { chunkText, normalizeSeparator, type ChunkPiece } from './chunk.js'
 import { estimateContextTokens } from './context-protocol.js'
 import type { DocumentSourceSpan, ParsedBlock, ParsedDocument } from './processing-types.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
@@ -23,6 +23,8 @@ export function chunkParsedDocument(
     options?.tokenLimit !== undefined && options.tokenLimit > 0 ? Math.max(1, Math.trunc(options.tokenLimit)) : Number.MAX_SAFE_INTEGER,
   )
   const overlapTokens = Number.isFinite(overlap) ? Math.max(0, Math.min(Math.trunc(overlap), Math.floor(budget / 3))) : 0
+  const separator = normalizeSeparator(options?.separator ?? '\n\n')
+  const splitText = options?.smartChunk === false || separator !== '\n\n'
   const result: StructuredChunkPiece[] = []
   let cursor = 0
   let heading: string | undefined
@@ -56,6 +58,19 @@ export function chunkParsedDocument(
     cursor = block.textEnd
     heading = block.heading ?? heading
     const piece = blockPiece(block, revision, heading)
+    if (splitText && block.type === 'text' && piece.text.includes(separator)) {
+      // Slice the canonical block before windowing. Identical passages on
+      // the same page must retain different OCR and native PDF offsets.
+      let start = 0
+      for (const part of piece.text.split(separator)) {
+        const end = start + part.length
+        if (part.trim()) {
+          for (const entry of windows(slicePiece(piece, start, end), budget, overlapTokens)) add(entry)
+        }
+        start = end + separator.length
+      }
+      continue
+    }
     if (options?.structured !== false && block.type === 'heading') {
       if (pendingHeading !== undefined) result.push(pendingHeading)
       const pieces = windows(piece, budget, 0)

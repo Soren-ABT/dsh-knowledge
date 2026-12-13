@@ -586,7 +586,7 @@ characters, so Chinese and Latin text produce comparable token-sized chunks.
 | `smartChunk: false` | Split at `chunkSeparator` only, then window oversized pieces. |
 | `semanticChunk: true` | Split oversized paragraphs into windows before embedding, merge adjacent segments whose cosine is at least `semanticChunkThreshold` and whose combined size fits, and encode the final title and body directly. The mean vector only guides merging. |
 | Structured MinerU result | `chunkParsedDocument` keeps table, heading, equation, image, and caption boundaries and maps source spans. |
-| `chunkTokenLimit > 0` | Oversized chunks are split again at preferred boundaries. |
+| `chunkTokenLimit > 0` | Oversized passage bodies split again at preferred boundaries or between Unicode code points. The budget uses estimated tokens and excludes added context. |
 
 Embedding:
 
@@ -2700,7 +2700,7 @@ parentheses when different. "Base" means the field exists in
 | Key | Type | Default | Base | Runtime | Effect |
 |---|---|---|---|---|---|
 | `smartChunk` | boolean | `true` | Yes | Yes | Heading-aware chunking; false uses separator-only. |
-| `chunkSeparator` | string | `\n\n` | Yes | Yes | Boundary in smart mode, the only boundary otherwise. Literal `\n` and `\t` are decoded. |
+| `chunkSeparator` | string | `\n\n` | Yes | Yes | A custom delimiter separates prose and plain text within native and OCR pages. Smart mode keeps fenced code together and may merge across the default blank line. Literal `\n` and `\t` are decoded. |
 | `chunkSize` | integer 64 to 100,000 | `1024` (`800`) | Yes | Yes | Token budget per chunk, converted to characters per document. |
 | `chunkOverlap` | integer 0 to size minus 1 | `200` (`100`) | Yes | Yes | Token overlap between windows. |
 | `semanticChunk` | boolean | `false` | Yes | Yes | Embeds paragraph segments and merges by cosine. |

@@ -24,9 +24,11 @@ export function normalizeText(text: string): string {
   return normalizeLineBreaks(text).trim()
 }
 
-function normalizeLineBreaks(text: string): string {
+function normalizeLineBreaks(text: string, separator?: string): string {
   // First-line indentation distinguishes literal code from a thematic break.
-  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n')
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  // Preserve literal boundaries such as three newlines until after splitting.
+  return separator && separator !== '\n\n' ? lines : lines.replace(/\n{3,}/g, '\n\n')
 }
 
 /**
@@ -41,7 +43,8 @@ export function chunkText(
   overlap: number,
   options?: { smartChunk?: boolean; separator?: string },
 ): ChunkPiece[] {
-  const source = normalizeLineBreaks(text)
+  const separator = normalizeSeparator(options?.separator ?? '\n\n')
+  const source = normalizeLineBreaks(text, separator)
   const normalized = source.trim()
   if (normalized.length === 0) return []
   // Cherry's chunkSize/chunkOverlap are TOKEN budgets: convert to characters
@@ -54,7 +57,6 @@ export function chunkText(
   const safeSize = Math.max(64, Math.round(tokenBudget * charsPerToken))
   const safeOverlap = Math.min(Math.round(tokenOverlap * charsPerToken), safeSize - 1)
   if (options?.smartChunk === false) {
-    const separator = normalizeSeparator(options.separator ?? '\n\n')
     const pieces = splitDelimited(source, separator)
     // A user-defined delimiter can consume the entire source (e.g. "END").
     // Keep the legacy fallback only when no nonblank piece was filtered out.
@@ -63,7 +65,7 @@ export function chunkText(
     }
     return pieces.flatMap(piece => windowOrKeep(piece, safeSize, safeOverlap, undefined))
   }
-  return splitBlocks(source, { mergeSize: safeSize, separator: normalizeSeparator(options?.separator ?? '\n\n') })
+  return splitBlocks(source, { mergeSize: safeSize, separator })
     .flatMap(block => windowOrKeep(block.text, safeSize, safeOverlap, block.heading))
 }
 
@@ -81,7 +83,7 @@ function windowOrKeep(blockText: string, size: number, overlap: number, heading:
 }
 
 /** Let users type `\n\n` literally; convert it to real newlines. */
-function normalizeSeparator(separator: string): string {
+export function normalizeSeparator(separator: string): string {
   const decoded = separator.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
   return decoded.length > 0 ? decoded : '\n\n'
 }
@@ -97,9 +99,8 @@ function delimiterConsumedText(text: string, separator: string): boolean {
  * the service layer.
  */
 export function splitSemanticSegments(text: string, options?: { separator?: string; size?: number; overlap?: number }): ChunkPiece[] {
-  const segments = splitBlocks(normalizeLineBreaks(text), {
-    separator: options?.separator ? normalizeSeparator(options.separator) : undefined,
-  })
+  const separator = options?.separator ? normalizeSeparator(options.separator) : undefined
+  const segments = splitBlocks(normalizeLineBreaks(text, separator), { separator })
   if (!options?.size) return segments
   const budget = Math.max(64, Math.trunc(options.size))
   return segments.flatMap(segment => {
@@ -212,9 +213,9 @@ function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
  * Refine chunks to a token budget (Cherry's `refineChunksByTokenLimit`): any
  * chunk whose estimated token count exceeds `tokenLimit` is split at the
  * nearest preferred boundary (blank line → 。/！/？ → ， → space) around the
- * midpoint, recursively, until every piece fits. Pieces with no usable
- * boundary are kept whole (splitting mid-word would hurt retrieval). A
- * `tokenLimit` of 0 (or below) is a no-op.
+ * midpoint, recursively. If no preferred boundary exists, cut between
+ * Unicode code points. A single code point is indivisible. A `tokenLimit`
+ * of 0 (or below) is a no-op.
  */
 export function refineChunksByTokenLimit(
   chunks: readonly ChunkPiece[],
@@ -224,25 +225,30 @@ export function refineChunksByTokenLimit(
   if (tokenLimit <= 0) return [...chunks]
   const out: ChunkPiece[] = []
   const refine = (piece: ChunkPiece): void => {
-    if (estimateTokens(piece.text) <= tokenLimit || piece.text.length < 40) {
+    if (estimateTokens(piece.text) <= tokenLimit) {
       out.push(piece)
       return
     }
-    const split = splitAtPreferredBoundary(piece.text)
-    if (split === null) {
+    const cut = preferredCut(piece.text) ?? snapSliceStart(piece.text, Math.floor(piece.text.length / 2))
+    if (cut <= 0 || cut >= piece.text.length) {
       out.push(piece)
       return
     }
-    const heading = piece.heading !== undefined ? { heading: piece.heading } : {}
-    refine({ text: split[0], ...heading, ...(piece.sourceSpans !== undefined ? { sourceSpans: sliceSourceSpans(piece.sourceSpans, split[2], split[2] + split[0].length) } : {}) })
-    refine({ text: split[1], ...heading, ...(piece.sourceSpans !== undefined ? { sourceSpans: sliceSourceSpans(piece.sourceSpans, split[3], split[3] + split[1].length) } : {}) })
+    for (const [start, end] of [[0, cut], [cut, piece.text.length]]) {
+      const part = piece.text.slice(start, end)
+      const text = part.trim()
+      if (!text) continue
+      const offset = start + part.length - part.trimStart().length
+      refine({ text, ...(piece.heading !== undefined ? { heading: piece.heading } : {}),
+        ...(piece.sourceSpans !== undefined ? { sourceSpans: sliceSourceSpans(piece.sourceSpans, offset, offset + text.length) } : {}) })
+    }
   }
   for (const chunk of chunks) refine(chunk)
   return out
 }
 
 /** Split `text` at the last preferred boundary within ±25% of the midpoint. */
-function splitAtPreferredBoundary(text: string): [string, string, number, number] | null {
+function preferredCut(text: string): number | undefined {
   const mid = Math.floor(text.length / 2)
   const radius = Math.max(1, Math.floor(text.length * 0.25))
   const lo = Math.max(0, mid - radius)
@@ -252,13 +258,9 @@ function splitAtPreferredBoundary(text: string): [string, string, number, number
     const idx = window.lastIndexOf(separator)
     if (idx < 0) continue
     const cut = lo + idx + separator.length
-    const left = text.slice(0, cut).trim()
-    const right = text.slice(cut).trim()
-    if (left.length > 0 && right.length > 0) return [left, right,
-      text.slice(0, cut).length - text.slice(0, cut).trimStart().length,
-      cut + text.slice(cut).length - text.slice(cut).trimStart().length]
+    if (text.slice(0, cut).trim() && text.slice(cut).trim()) return cut
   }
-  return null
+  return undefined
 }
 
 /** Merge threshold in UTF-16 code units, matching the splitter's offsets. */
@@ -326,22 +328,13 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     }
   }
 
-  const readProse = (prose: string): void => {
+  const readSection = (prose: string): void => {
     let paragraph: string[] = []
     const flush = (): void => {
       if (!paragraph.length) return
       const raw = paragraph.join('\n')
       paragraph = []
-      if (options.separator !== undefined && raw.includes(options.separator)) {
-        const boundary = options.separator !== '\n\n'
-        for (const piece of splitDelimited(raw, options.separator)) {
-          if (boundary) sectionStart = blocks.length
-          append(piece)
-        }
-        if (boundary) sectionStart = blocks.length
-      } else if (!isSyntaxOnlyBlock(raw)) {
-        append(raw.trim())
-      }
+      if (!isSyntaxOnlyBlock(raw)) append(raw.trim())
     }
     for (const line of prose.split('\n')) {
       const heading = matchHeading(line)
@@ -361,6 +354,15 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     flush()
   }
 
+  // Mark custom boundaries before a paragraph or heading can consume them.
+  // A fence is one block, so separators inside literal code remain intact.
+  const readProse = (prose: string): void => {
+    if (!options.separator || options.separator === '\n\n') return readSection(prose)
+    for (const [index, section] of prose.split(options.separator).entries()) {
+      if (index > 0) sectionStart = blocks.length
+      readSection(section)
+    }
+  }
   let offset = 0
   for (const range of codeRanges(text, false)) {
     readProse(text.slice(offset, range.start))

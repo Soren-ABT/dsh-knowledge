@@ -29,6 +29,25 @@ function verifyExact(doc: ParsedDocument, chunks: ReturnType<typeof chunkParsedD
 }
 
 describe('structure-aware chunking', () => {
+  it.each([true, false])('preserves page coordinates after custom separators (smart %s)', smartChunk => {
+    const doc = { ...parsed([{ text: 'North policy|| South policy ||North policy', pageIndex: 0 },
+      { text: 'South policy||North policy', pageIndex: 1 }]), provider: 'builtin' as const }
+    const chunks = chunkParsedDocument(doc, 'rev-1', 128, 10, { smartChunk, structured: false, separator: '||' })
+    expect(chunks.map(p => p.text)).toEqual(['North policy', 'South policy', 'North policy', 'South policy', 'North policy'])
+    expect(chunks.map(p => p.sourceSpans?.[0]?.blockStart)).toEqual([0, 15, 30, 0, 14])
+    verifyExact(doc, chunks)
+  })
+
+  it('preserves source spans across decoded delimiters and Unicode fallback cuts', () => {
+    const doc = parsed([{ text: '汉'.repeat(300) + '\t' + '😀'.repeat(127), pageIndex: 2 }])
+    const chunks = chunkParsedDocument(doc, 'rev-1', 1024, 0, { separator: '\\t' })
+    expect(chunks).toHaveLength(2)
+    const pieces = refineChunksByTokenLimit(chunks, 64, estimateContextTokens)
+    expect(pieces.every(p => estimateContextTokens(p.text) <= 64)).toBe(true)
+    expect(pieces.map(p => p.text).join('')).toBe(doc.text.replace('\t', ''))
+    verifyExact(doc, pieces)
+  })
+
   it('retains the original ordinary-text splitter for documents without blocks', () => {
     const doc = { ...parsed([]), text: '# Heading\n\nfirst paragraph\n\nsecond paragraph' }
     expect(chunkParsedDocument(doc, 'rev-1', 64, 8)).toEqual(chunkText(doc.text, 64, 8))

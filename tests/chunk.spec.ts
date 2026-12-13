@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { chunkText, mergeSemanticSegments, normalizeText, refineChunksByTokenLimit, splitSemanticSegments } from '../src/knowledge/chunk.js'
 
 describe('chunkText', () => {
+  it.each([['\\n\\n\\n', '\r\n\r\n\r\n'], ['\\n', '\n\n'], ['\\t', '\n\t\n']])('keeps literal %s boundaries before paragraph normalization', (separator, gap) => {
+    const source = 'Alpha' + gap + 'Beta'
+    for (const smartChunk of [false, true]) {
+      expect(chunkText(source, 800, 12, { smartChunk, separator }).map(p => p.text)).toEqual(['Alpha', 'Beta'])
+    }
+    const segments = splitSemanticSegments(source, { separator })
+    expect(mergeSemanticSegments(segments, [[1], [1]], 800).map(p => p.text)).toEqual(['Alpha', 'Beta'])
+  })
+
   it('honors hard custom separators under smart chunking and windows long semantic candidates', () => {
     const pieces = ['a'.repeat(70), 'b'.repeat(70)]
     expect(chunkText(pieces.join('||'), 800, 0, { smartChunk: true, separator: '||' }).map(p => p.text)).toEqual(pieces)
@@ -189,10 +198,14 @@ describe('refineChunksByTokenLimit', () => {
     expect(refined.map(piece => piece.text).join('')).toBe(chunk.text)
   })
 
-  it('keeps pieces without a boundary whole instead of mid-word cutting', () => {
-    const chunk = { text: 'x'.repeat(200) }
-    const refined = refineChunksByTokenLimit([chunk], 50, estimate)
-    expect(refined).toEqual([chunk])
+  it.each(['x'.repeat(200), '汉'.repeat(300), '😀'.repeat(127), 'a😀bc'])('enforces explicit limits on unbroken text %#', text => {
+    const limit = 4
+    const refined = refineChunksByTokenLimit([{ text }], limit, estimate)
+    expect(refined.map(p => p.text).join('')).toBe(text)
+    for (const piece of refined) {
+      expect(estimate(piece.text)).toBeLessThanOrEqual(limit)
+      expect(Buffer.from(piece.text).toString()).toBe(piece.text)
+    }
   })
 
   it('is a no-op when the limit is 0', () => {
