@@ -299,7 +299,9 @@ model name. A base can inherit a configured name. OpenAI-compatible
 setups also require a base URL. With local CPU embeddings, check the
 default model's status if the model field is blank. A failed vector repair
 can leave text search available. If you cancel the repair, reparse the
-file manually when you are ready to retry.
+file manually when you are ready to retry. Renaming it updates the text
+index without restarting the repair. Scheduled folder scans leave a cancelled
+file alone until its contents change. A manual folder sync can retry it.
 
 The `curl` examples for `/knowledge` in this guide assume an isolated
 trusted-local instance in `none` mode unless specified. For `local` or
@@ -1393,7 +1395,7 @@ making it available to readers.
 ### 6.6 Known gaps
 
 - No live Microsoft tenant is available in this environment. The integration test uses a local HTTP fixture for token, site/drive resolution, delta paging, download, permissions, deletion, and ACL filtering.
-- The client does not automatically back off on HTTP 429. Throttling while requesting a token or fetching a delta page fails the run. Throttling on an individual item leaves the sync partial unless a later change for that item succeeds in the same run. An unresolved failure keeps the previous cursor. Wait before retrying.
+- If Microsoft Graph returns HTTP 429 on a read or download, the indexer tries once more within the request deadline. It waits one second when there is no `Retry-After` header. A valid header can specify a wait of up to 15 seconds. Longer or invalid delays skip the retry. Token requests have no automatic retry. An unresolved delta page stops the run. An unresolved item leaves the sync partial. Both keep the last successful cursor.
 - Sharing links, sensitivity labels, conditional-access policies, site-level permission inheritance edge cases, and tenant-level restrictions are not evaluated.
 - Only item role assignments from `/permissions` are used.
 - The plugin saves the complete, validated Graph delta link, including `$deltatoken` or other opaque cursor forms. Older token-only records use `?token=` until the next successful sync. If a later page fails, the receipt retains completed changes and reports the error. Retry the sync to finish the remaining work.

@@ -212,8 +212,10 @@ allowed and denied reader before making a restricted drive available.
   local HTTP fixture for token, site/drive resolution, delta paging, content
   download, permission snapshots, deletion and ACL filtering.
 - Sharing links, sensitivity labels, conditional-access policies, site-level
-  permission inheritance edge cases and Graph throttling/backoff are not
-  evaluated. Only the item role assignments returned by `/permissions` are.
+  permission inheritance edge cases and real-tenant throttling still need
+  site validation. Only the item role assignments returned by `/permissions`
+  are evaluated. Tests simulate rate limits on Graph reads and downloads.
+  Token requests do not retry automatically.
 - The reader accepts `token` and `$deltatoken` when extracting the cursor.
   Check compatibility with the drive’s delta API before scheduling sync.
 

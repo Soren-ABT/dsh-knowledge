@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Keep cancelled vector repairs paused during rename and scheduled scans of unchanged files. Deleting a library interrupts an integrity check waiting for read capacity.
+- Reject invalid setting types and missing or blank titles for folder creation and document rename before changing saved data.
+- Document how SharePoint reads and downloads retry short rate limits.
+
 - Preserve a cancelled vector repair until manual retry, even when the prior lexical index had no recorded error.
 - Validate remote embedding model names on save. Report CPU encoder failures under the selected model, including the default.
 - Reject malformed library settings, restore names and export IDs before starting work.

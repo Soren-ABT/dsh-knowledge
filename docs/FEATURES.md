@@ -694,7 +694,7 @@ an explicit reparse and may incur another charge.
 | Embedding batch | 3 | 1 s, 2 s, capped 30 s | Batch-limit and out-of-memory errors are handled by resizing, not by this retry. |
 | Remote rerank | 1 extra attempt | none | Local rerank is not retried at the call site. |
 | Startup parse recovery | 3 lifetime attempts | none | A fourth attempt is refused with `recovery_limit_reached`. |
-| SharePoint | none | none | A failed item leaves the cursor uncommitted; there is no 429 or `Retry-After` handling. |
+| SharePoint Graph reads and downloads | 1 extra attempt on HTTP 429 | `Retry-After` up to 15 s, or 1 s if absent | Within the request deadline. No retry for token requests or invalid or longer delays. Unresolved items keep the last committed cursor. |
 
 ### 2.10 Cancellation
 
@@ -3045,8 +3045,9 @@ pair versus 57-100 ms on CPU, so reranking remains on CPU.
 - Reranking and embedding are local model calls or external APIs; the plugin
   does not batch across documents beyond the import concurrency and embedding
   batch limits.
-- Graph sync persists a continuation across bounded passes. It has no
-  automatic throttling backoff or dead-letter queue.
+- Graph sync persists a continuation across bounded passes. After the
+  short HTTP 429 retry described above, unresolved items wait for the next
+  sync. There is no dead-letter queue.
 - An unowned internal catalog base is readable by authenticated readers.
   Reader-owned bases remain private unless explicitly shared.
 - Tool writes are disabled in AD mode. Administration must use the panel.

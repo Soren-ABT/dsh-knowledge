@@ -1296,8 +1296,9 @@ populated base's embedding model is rejected until the base is rebuilt.
   The mock directory compares account and group IDs case-insensitively.
   Samba resolves supported directory grants to SIDs and compares them with
   the reader's directory SIDs. An empty snapshot grants no access on a restricted base.
-- No live tenant or throttling/backoff is implemented/tested; see
-  `docs/sharepoint.md`.
+- Graph reads and downloads retry a short HTTP 429 delay once. The tests
+  use a simulated Graph service. Verify throttling in your own tenant before
+  rollout. See [SharePoint sync](sharepoint.md).
 
 ### 6.7 Multi-profile `DSH_HOME` sharing
 
