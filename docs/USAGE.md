@@ -294,6 +294,13 @@ Linux x86-64 the OCR step is optional and setup skips the managed installer.
 On those systems the OCR card explains the platform requirement. You can
 still remove an existing managed installation from the card.
 
+When saving an OpenAI-compatible or Ollama embedding setup, specify a
+model name. A base can inherit a configured name. OpenAI-compatible
+setups also require a base URL. With local CPU embeddings, check the
+default model's status if the model field is blank. A failed vector repair
+can leave text search available. If you cancel the repair, reparse the
+file manually when you are ready to retry.
+
 The `curl` examples for `/knowledge` in this guide assume an isolated
 trusted-local instance in `none` mode unless specified. For `local` or
 `ad` keep authentication enabled and use the [signed-in client](#91-two-apis-two-auth-layers).

@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Preserve a cancelled vector repair until manual retry, even when the prior lexical index had no recorded error.
+- Validate remote embedding model names on save. Report CPU encoder failures under the selected model, including the default.
+- Reject malformed library settings, restore names and export IDs before starting work.
+- Honor a deliberately blank quote in both citation tabs so nearby text cannot produce an unintended highlight.
+
 - Preserve all short search terms on long lexical queries. Reject invalid library metadata with HTTP 400 and clarify where to set the rerank candidate limit.
 
 - Check active CPU models when resuming. Accept byte-identical restorations and keep processing paused on changed or missing files.
