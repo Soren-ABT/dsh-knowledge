@@ -642,7 +642,7 @@ function KnowledgeWorkspace(props: {
   // (detects state flips and refreshes the list), STOPS when idle — a new
   // import re-kicks it via reloadDocuments (every user action refreshes).
   const [pollKick, setPollKick] = useState(0)
-  const refreshingUrls = useRef(new Map<string, string>())
+  const pendingDocumentTasks = useRef(new Map<string, string>())
   useEffect(() => {
     if (selectedBaseId === null) return
     let disposed = false
@@ -652,8 +652,8 @@ function KnowledgeWorkspace(props: {
     let activeIdsBefore = new Set(documents.filter(doc => doc.baseId === selectedBaseId &&
       (doc.status === 'processing' || doc.indexingPhase)).map(doc => doc.id))
     const poll = async (): Promise<void> => {
-      // A first status response can beat registration of the URL task.
-      let anyActive = [...refreshingUrls.current.values()].includes(selectedBaseId)
+      // A first status response can beat registration of the task.
+      let anyActive = [...pendingDocumentTasks.current.values()].includes(selectedBaseId)
       try {
         const entries = (await api.getIndexingStatus()).filter(entry =>
           entry.baseId === selectedBaseId && (!entry.status || entry.status === 'running'))
@@ -1238,6 +1238,22 @@ function KnowledgeWorkspace(props: {
     ]
   }, [t])
 
+  // Manual requests are synchronous. Keep polling their library until
+  // settlement, even if no worker has been admitted at the first check.
+  const runDocumentTask = useCallback(async (baseId: string, ids: string[], work: () => Promise<void>) => {
+    const tasks = pendingDocumentTasks.current
+    if (ids.some(id => tasks.has(id))) return
+    for (const id of ids) tasks.set(id, baseId)
+    setPollKick(kick => kick + 1)
+    try {
+      await run(work)
+    } finally {
+      for (const id of ids) tasks.delete(id)
+      setPollKick(kick => kick + 1)
+      await run(() => reloadDocuments(true, baseId))
+    }
+  }, [run, reloadDocuments])
+
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
     if (pausedRef.current) return
     if (doc.sourceType === 'directory' && (doc.sourcePath !== undefined || doc.sourceBound === true) && mode === undefined) {
@@ -1249,45 +1265,31 @@ function KnowledgeWorkspace(props: {
     // before any poll observes it, leaving deep folders/files on 'ready'.
     const optimisticIds = collectSubtreeIds(documents, [doc.id])
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
-    // Kick the poll BEFORE the request: the host reindexes synchronously and
-    // rows flip parsing → embedding NN% server-side while the request is in
-    // flight — the poll must be running to surface that live state (Cherry's
-    // reindex job reports progress continuously).
-    setPollKick(kick => kick + 1)
-    await run(async () => {
+    await runDocumentTask(doc.baseId, [doc.id], async () => {
       const result = await api.reindexDocument(doc.id, mode)
       // A directory rescan reports per-file outcomes: without them a rescan whose
       // files all failed still showed the green "reindexed" toast (issue #20).
       if (result.sync !== undefined) notifySync(`${t('reindexDone')}: ${doc.title}`, result.sync)
       else if (result.embeddingError) notify('warning', `${t('embeddingFailed')} · ${t('lexicalOnly')} · ${doc.title}`)
       else notify('success', `${t('reindexDone')}: ${doc.title}`)
-      await reloadDocuments()
     })
     setOptimisticProcessing(prev => {
       const next = new Set(prev)
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, notifySync, t, documents, requestDirectoryRescan])
+  }, [api, run, runDocumentTask, notify, notifySync, t, documents, requestDirectoryRescan])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
-    if (pausedRef.current || refreshingUrls.current.has(doc.id)) return
-    refreshingUrls.current.set(doc.id, doc.baseId)
-    setPollKick(kick => kick + 1)
-    await run(async () => {
-      try {
-        const result = await api.refreshUrlDocument(doc.id)
-        notify('success', result.changed
-          ? `${t('urlRefreshed')}: ${doc.title}`
-          : `${t('urlUnchanged')}: ${doc.title}`)
-        if (selectedDocId === doc.id) setSelectedDocId(null)
-      } finally {
-        refreshingUrls.current.delete(doc.id)
-        setPollKick(kick => kick + 1)
-        await reloadDocuments(true, doc.baseId)
-      }
+    if (pausedRef.current) return
+    await runDocumentTask(doc.baseId, [doc.id], async () => {
+      const result = await api.refreshUrlDocument(doc.id)
+      notify('success', result.changed
+        ? `${t('urlRefreshed')}: ${doc.title}`
+        : `${t('urlUnchanged')}: ${doc.title}`)
+      if (selectedDocId === doc.id) setSelectedDocId(null)
     })
-  }, [api, run, reloadDocuments, notify, selectedDocId, t])
+  }, [api, runDocumentTask, notify, selectedDocId, t])
 
   const cancelProcessing = useCallback(async (doc: DocumentSummary): Promise<void> => {
     try {
@@ -1348,12 +1350,10 @@ function KnowledgeWorkspace(props: {
     const ids = reindexable.map(doc => doc.id)
     const optimisticIds = collectSubtreeIds(documents, ids)
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
-    setPollKick(kick => kick + 1)
-    await run(async () => {
+    await runDocumentTask(reindexable[0]!.baseId, ids, async () => {
       const result = await api.reindexDocuments(ids).catch(async error => {
         if (!(error instanceof OperationUnconfirmed)) throw error
         notify('warning', t('operationUnconfirmed'))
-        await reloadDocuments()
         return undefined
       })
       if (!result) return
@@ -1368,14 +1368,13 @@ function KnowledgeWorkspace(props: {
         notify('success', summary)
       }
       setCheckedDocIds(new Set())
-      await reloadDocuments()
     })
     setOptimisticProcessing(prev => {
       const next = new Set(prev)
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, documents, optimisticProcessing, canReindexSource])
+  }, [api, runDocumentTask, notify, checkedDocs, t, documents, optimisticProcessing, canReindexSource])
 
   const bulkDelete = useCallback(async (ids: string[], confirmed?: DeleteImpact[]): Promise<void> => {
     await run(async () => {

@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep short quotes and quotes followed by CJK punctuation on their own page. Match retrieved links to the source document and chunk even when passages include archived search headers. Reject quotes that omit a trailing debit sign after a measurement or currency.
+- Let Cancel interrupt recovery checks even while the indexer is paused. Keep status and Cancel available during manual single and bulk reindex requests.
+
 - Link consecutive quotations to their own pages and preserve literal citation markers in line-wrapped quotes.
 - Show processing status and Cancel while refreshing a URL manually. Refresh the document list after cancellation or failure.
 

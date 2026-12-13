@@ -551,42 +551,50 @@ describe('bound directory rescan (#84)', () => {
     }
   })
 
-  it.each(['cancel', 'error'])('polls a slow manual URL refresh from idle until %s', async outcome => {
-    const row = { id: 'u', baseId: 'b', title: 'Website', sourceType: 'url', status: 'completed', createdAt: 1, updatedAt: 1 }
-    let pending, observed = false
-    const refreshUrlDocument = vi.fn(() => new Promise((_, reject) => {
-      pending = () => { pending = undefined; reject(new Error('refresh ended')) }
-    }))
-    const cancelProcessing = vi.fn(async () => { pending(); return { cancelled: true } })
-    const listDocuments = vi.fn(async () => [pending && observed ? { ...row, status: 'processing', indexingPhase: 'parsing' } : row])
-    Object.assign(page.window.panelApi, {
-      listDocuments, refreshUrlDocument, cancelProcessing, stats: async () => ({ documentCount: 1 }),
-      getIndexingStatus: async () => {
-        if (!pending) return []
-        if (!observed) { observed = true; return [] }
-        return [{ baseId: 'b', docId: 'u', phase: 'parsing', progress: 0 }]
-      },
+  it.each([['refreshUrl', 'error'], ['refreshUrl', 'cancel'], ['reindexButton', 'cancel'], ['bulkReindex', 'cancel']])(
+    'polls a slow %s from idle until %s', async (action, outcome) => {
+      const row = { id: 'u', baseId: 'b', title: 'Website', sourceType: 'url', status: 'completed', createdAt: 1, updatedAt: 1 }
+      let pending, observed = false
+      const refreshUrlDocument = vi.fn(() => new Promise((_, reject) => {
+        pending = () => { pending = undefined; reject(new Error('refresh ended')) }
+      }))
+      const cancelProcessing = vi.fn(async () => { pending(); return { cancelled: true } })
+      const listDocuments = vi.fn(async () => [pending && observed ? { ...row, status: 'processing', indexingPhase: 'parsing' } : row])
+      Object.assign(page.window.panelApi, {
+        listDocuments, refreshUrlDocument, reindexDocument: refreshUrlDocument, reindexDocuments: refreshUrlDocument, cancelProcessing, stats: async () => ({ documentCount: 1 }),
+        getIndexingStatus: async () => {
+          if (!pending) return []
+          if (!observed) { observed = true; return [] }
+          return [{ baseId: 'b', docId: 'u', phase: 'parsing', progress: 0 }]
+        },
+      })
+      doc.querySelector('.kb-card').click()
+      const target = () => doc.querySelector('[aria-label="Website"]')?.closest('.kb-row')
+      const menu = name => [...doc.querySelectorAll('button.kb-menuitem')].find(b => b.textContent === name)
+      const open = () => target().dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      await vi.waitFor(() => expect(target()).toBeTruthy())
+      if (action === 'bulkReindex') {
+        doc.querySelector('[aria-label="selectAll"]').click()
+        const bulk = () => [...doc.querySelectorAll('button')].find(button => button.textContent === action)
+        await vi.waitFor(() => expect(bulk()?.disabled).toBe(false))
+        bulk().click()
+      } else {
+        open()
+        await vi.waitFor(() => expect(menu(action)).toBeTruthy())
+        menu(action).click()
+      }
+      await vi.waitFor(() => expect(listDocuments.mock.results.length).toBeGreaterThan(1), { timeout: 3000 })
+      await vi.waitFor(() => expect(target().textContent).toContain('statusParsing'), { timeout: 3000 })
+      const loads = listDocuments.mock.calls.length
+      if (outcome === 'cancel') {
+        open()
+        await vi.waitFor(() => expect(menu('cancel')).toBeTruthy())
+        menu('cancel').click()
+        await vi.waitFor(() => expect(cancelProcessing).toHaveBeenCalledWith('u'))
+      } else pending()
+      await vi.waitFor(() => expect(listDocuments.mock.calls.length).toBeGreaterThan(loads))
+      await vi.waitFor(() => expect(target().textContent).not.toContain('statusParsing'))
     })
-    doc.querySelector('.kb-card').click()
-    const target = () => doc.querySelector('[aria-label="Website"]')?.closest('.kb-row')
-    const menu = name => [...doc.querySelectorAll('button.kb-menuitem')].find(b => b.textContent === name)
-    const open = () => target().dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
-    await vi.waitFor(() => expect(target()).toBeTruthy())
-    open()
-    await vi.waitFor(() => expect(menu('refreshUrl')).toBeTruthy())
-    menu('refreshUrl').click()
-    await vi.waitFor(() => expect(listDocuments.mock.results.length).toBeGreaterThan(1), { timeout: 3000 })
-    await vi.waitFor(() => expect(target().textContent).toContain('statusParsing'), { timeout: 3000 })
-    const loads = listDocuments.mock.calls.length
-    if (outcome === 'cancel') {
-      open()
-      await vi.waitFor(() => expect(menu('cancel')).toBeTruthy())
-      menu('cancel').click()
-      await vi.waitFor(() => expect(cancelProcessing).toHaveBeenCalledWith('u'))
-    } else pending()
-    await vi.waitFor(() => expect(listDocuments.mock.calls.length).toBeGreaterThan(loads))
-    await vi.waitFor(() => expect(target().textContent).not.toContain('statusParsing'))
-  })
 
   it('offers the document title prompt for a URL via the document menu', async () => {
     const row = { id: 'u', baseId: 'b', title: 'Website', sourceType: 'url', status: 'completed', createdAt: 1, updatedAt: 1 }
