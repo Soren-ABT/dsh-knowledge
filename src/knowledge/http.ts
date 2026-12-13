@@ -491,10 +491,14 @@ function requireTrustedKnowledgeMutation(req: IncomingMessage): void {
   }
 }
 
-function requireExistingGroup(service: KnowledgeService, user: SessionUser, group: unknown): void {
-  if (user.permissions.includes('settings') || group == null) return
+function validateBaseMetadata(service: KnowledgeService, user: SessionUser, body: Record<string, unknown>): void {
+  for (const field of ['name', 'description']) {
+    if (body[field] !== undefined && typeof body[field] !== 'string') throw new InvalidRequestError(field + ' must be a string')
+  }
+  const group = body.group
+  if (group === undefined) return
   if (typeof group !== 'string') throw new InvalidRequestError('group must be a string')
-  if (group.trim() && !service.listGroups().includes(group.trim())) {
+  if (!user.permissions.includes('settings') && group.trim() && !service.listGroups().includes(group.trim())) {
     throw new AuthError(403, 'forbidden', 'Only an administrator can create a group')
   }
 }
@@ -1190,7 +1194,7 @@ async function dispatchRoute(
         const request: CreateBaseRequest = user.permissions.includes('settings')
           ? raw
           : { ...raw, config: { shared: false, ownerId: user.id } }
-        requireExistingGroup(service, user, request.group)
+        validateBaseMetadata(service, user, body)
         if (body.forUpload === true) service.assertProcessingActive()
         return baseResponse(await service.createBaseFor(user, request), user)
       }
@@ -1222,7 +1226,7 @@ async function dispatchRoute(
         if (typeof config === 'object' && config !== null && (config as { ownerId?: unknown }).ownerId !== undefined) {
           throw new InvalidRequestError('base ownership cannot be changed through an update')
         }
-        requireExistingGroup(service, user, body.group)
+        validateBaseMetadata(service, user, body)
         const updated = await service.renameBase(baseId, body as unknown as UpdateBaseRequest)
         return baseResponse(updated, user)
       }

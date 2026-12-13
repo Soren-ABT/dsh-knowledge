@@ -1442,6 +1442,19 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect((await remove(await preview())).body.value).toEqual({ roots: 2, deleted: 4 })
   })
 
+  it('rejects non-text base metadata on creation and update', async () => {
+    const { root, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    for (const field of ['description', 'name', 'group']) {
+      const body = { name: 'Notes', [field]: 42 }
+      for (const method of ['POST', 'PATCH'] as const) {
+        const result = await call(root, method, method === 'POST' ? '/bases' : '/bases/' + engineeringBaseId, { cookie, body })
+        expect(result.status, method + ' ' + field).toBe(400)
+        expect(result.body.error?.code).toBe('invalid_request')
+      }
+    }
+  })
+
   it('rejects missing or ambiguous document inputs before creating a placeholder', async () => {
     const { root, service, engineeringBaseId: base } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')
