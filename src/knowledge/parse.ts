@@ -11,6 +11,7 @@ import { keepNativeOwner, nativeState } from './native-scope.js'
 import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { createPageToken, pageMarker } from './page-markers.js'
 import { Worker } from 'node:worker_threads'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { ocrError } from './ocr-protocol.js'
 
@@ -99,100 +100,61 @@ export async function parseDocumentBuffer(
   return decodeText(buffer, mimeType)
 }
 
-/** Strip an HTML document down to its title and body text. */
-export function extractFromHtml(html: string): { title: string; text: string } {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const title = titleMatch !== null ? decodeEntities(titleMatch[1].trim()) : ''
-  const withoutBlocks = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-  const withBreaks = withoutBlocks
-    .replace(/<\/(p|div|h[1-6]|li|tr|section|article|blockquote)>/gi, '\n')
-    .replace(/<(br|hr)\s*\/?>/gi, '\n')
-  const withoutTags = withBreaks.replace(/<[^>]+>/g, ' ')
-  const text = decodeEntities(withoutTags)
-    .split('\n')
-    .map(line => line.replace(/\s+/g, ' ').trim())
-    .filter(line => line.length > 0)
-    .join('\n')
-  return { title, text }
-}
-
-// ── HTML → Markdown (structure-preserving) ───────────────────────────────────
-
-let turndownCtor: unknown = null
-
-async function loadTurndown(): Promise<new (options?: Record<string, unknown>) => { turndown(html: string): string }> {
-  if (turndownCtor === null) {
-    const mod = await import('turndown')
-    turndownCtor = mod.default ?? mod
+// Use the same inert DOM implementation as Turndown. Matching start and
+// end tags with regexes can discard everything between unrelated SVGs.
+const loadHtml = createRequire(import.meta.url)
+function htmlBody(html: string) {
+  const { createDocument } = loadHtml('@mixmark-io/domino') as { createDocument(html: string): Document }
+  const doc = createDocument(html)
+  const title = doc.head?.querySelector('title')?.textContent?.trim() ?? ''
+  const body = doc.body ?? doc.documentElement
+  for (const node of Array.from(body.querySelectorAll('title,script,style,noscript,nav,footer,aside,form,iframe,svg,canvas,template'))) {
+    node.parentNode?.replaceChild(doc.createTextNode(' '), node)
   }
-  return turndownCtor as new (options?: Record<string, unknown>) => { turndown(html: string): string }
+  return { title, body }
 }
 
-/**
- * HTML → Markdown via turndown (headings/lists/links/code blocks/tables
- * survive, so the heading-aware chunker works — the local analogue of Cherry's
- * Jina Reader output). Page chrome (nav/footer/aside/form/iframe/svg) is
- * stripped first. Falls back to the regex text strip when turndown is
- * unavailable or yields nothing.
- */
+function plainBody(body: Element): string {
+  const blocks = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'tr', 'section', 'article', 'blockquote', 'br', 'hr', 'pre'])
+  const parts: string[] = []
+  const stack: Array<Node | string> = [body]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (typeof node === 'string') { parts.push(node); continue }
+    if (node.nodeType === 3) { parts.push(node.nodeValue ?? ''); continue }
+    if (node.nodeType !== 1) continue
+    const separator = blocks.has((node as Element).localName) ? '\n' : ' '
+    parts.push(separator)
+    stack.push(separator)
+    for (let child = node.lastChild; child; child = child.previousSibling) stack.push(child)
+  }
+  return parts.join('').split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n')
+}
+
+export function extractFromHtml(html: string): { title: string; text: string } {
+  const { title, body } = htmlBody(html)
+  return { title, text: plainBody(body) }
+}
+
 export async function extractHtmlToMarkdown(html: string): Promise<string> {
-  const cleaned = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<(nav|footer|aside|form|iframe|svg|canvas|template)[\s\S]*?<\/\1>/gi, ' ')
+  return (await extractHtmlDocument(html)).text
+}
+
+export async function extractHtmlDocument(html: string): Promise<{ title: string; text: string }> {
+  const { title, body } = htmlBody(html)
   try {
-    const Turndown = await loadTurndown()
+    const mod = await import('turndown')
+    const Turndown = (mod.default ?? mod) as unknown as new (options: Record<string, unknown>) => { turndown(node: Element): string }
     const converter = new Turndown({
       headingStyle: 'atx',
       codeBlockStyle: 'fenced',
       bulletListMarker: '-',
       emDelimiter: '*',
     })
-    const markdown = converter.turndown(cleaned)
-    if (markdown.trim().length === 0) return extractFromHtml(html).text
-    return markdown.replace(/\n{3,}/g, '\n\n').trim()
-  } catch {
-    return extractFromHtml(html).text
-  }
-}
-
-/** Full HTML document extraction: title + structure-preserving Markdown body. */
-export async function extractHtmlDocument(html: string): Promise<{ title: string; text: string }> {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const title = titleMatch !== null ? decodeEntities(titleMatch[1].trim()) : ''
-  const text = await extractHtmlToMarkdown(html)
-  return { title, text }
-}
-
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
-  mdash: '—', ndash: '–', hellip: '…', lsquo: '\u2018', rsquo: '\u2019',
-  ldquo: '\u201c', rdquo: '\u201d', copy: '©', reg: '®', trade: '™',
-  middot: '·', bull: '•', times: '×', divide: '÷', deg: '°', plusmn: '±',
-}
-
-/** Decode HTML character references: numeric (decimal + hex) and common named entities. */
-function decodeEntities(text: string): string {
-  return text
-    .replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => codePointFrom(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, dec: string) => codePointFrom(Number(dec)))
-    .replace(/&([a-z][a-z0-9]+);/gi, (match, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? match)
-}
-
-function codePointFrom(value: number): string {
-  // Lone surrogates (0xD800–0xDFFF) must not pass through: String.fromCodePoint
-  // accepts them, but the resulting string is not valid text and would be
-  // replaced again on any later UTF-8 encode.
-  if (!Number.isInteger(value) || value < 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return '\ufffd'
-  return String.fromCodePoint(value)
+    const text = converter.turndown(body).replace(/\n{3,}/g, '\n\n').trim()
+    if (text) return { title, text }
+  } catch { /* Preserve readable body text if Markdown conversion fails. */ }
+  return { title, text: plainBody(body) }
 }
 
 // ── optional parsers ─────────────────────────────────────────────────────────

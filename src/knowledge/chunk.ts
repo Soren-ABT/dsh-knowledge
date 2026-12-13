@@ -347,7 +347,18 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
   const headings: string[] = []
   let path: string | undefined
   let sectionStart = 0
+  // A heading is searchable through its descendant body. If its whole
+  // section is empty, keep the source line as a passage of its own.
+  const pending: string[] = []
+  const emitHeadings = () => {
+    for (const title of pending) {
+      blocks.push({ text: title.trim(), ...(options.mergeSize === undefined && blocks.length > 0 && { breakBefore: true }) })
+    }
+    pending.length = 0
+    sectionStart = blocks.length
+  }
   const append = (body: string): void => {
+    pending.length = 0
     const previous = blocks.at(-1)
     if (options.mergeSize !== undefined && previous !== undefined && blocks.length > sectionStart
       && (previous.text.length < MIN_BLOCK_CHARS || body.length < MIN_BLOCK_CHARS)
@@ -360,8 +371,6 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
   }
 
   const readSection = (prose: string, separated = false): void => {
-    const initialLength = blocks.length
-    const titles: string[] = []
     let paragraph: string[] = []
     const flush = (): void => {
       if (!paragraph.length) return
@@ -373,7 +382,8 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       const heading = matchHeading(line)
       if (heading !== undefined) {
         flush()
-        if (separated) titles.push(line)
+        if (pending.length && heading.level <= headings.length) emitHeadings()
+        pending.push(line)
         headings.length = heading.level
         headings[heading.level - 1] = heading.title
         path = headings.filter(Boolean).join(' > ')
@@ -386,11 +396,7 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       }
     }
     flush()
-    if (separated && blocks.length === initialLength && titles.length) {
-      // A standalone heading is the citation target itself, not body
-      // text underneath that heading.
-      blocks.push({ text: titles.join('\n\n').trim(), ...(options.mergeSize === undefined && blocks.length > 0 && { breakBefore: true }) })
-    }
+    if (separated && pending.length) emitHeadings()
   }
 
   for (const section of logicalSections(text, options.separator)) {
@@ -398,12 +404,8 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     if (section.code) append(section.text.trim())
     else readSection(section.text, !!options.separator && options.separator !== '\n\n')
   }
-  if (blocks.length === 0 && headings.length > 0) {
-    // Heading-only documents still have searchable text, even if rules between
-    // the headings were discarded.
-    const titles = text.split('\n').filter(line => matchHeading(line) !== undefined)
-    if (titles.length) blocks.push({ text: titles.join('\n\n').trim() })
-  } else if (blocks.length === 0 && options.separator !== undefined && delimiterConsumedText(text, options.separator)) {
+  if (pending.length) emitHeadings()
+  if (blocks.length === 0 && options.separator !== undefined && delimiterConsumedText(text, options.separator)) {
     blocks.push({ text: text.trim() })
   }
   return blocks

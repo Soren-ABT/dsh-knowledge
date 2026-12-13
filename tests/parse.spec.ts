@@ -1,7 +1,7 @@
 import { splitMarkedPages } from '../src/knowledge/page-markers.js'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
-import { averageLineLength, extractFromHtml, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
+import { averageLineLength, extractFromHtml, extractHtmlDocument, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
 function makePdf(text: string, scan: boolean | string = false, imageSize = 0, repeats = 1, decoration = '', whiteBackground = false): Buffer {
@@ -38,6 +38,15 @@ function makePdf(text: string, scan: boolean | string = false, imageSize = 0, re
 }
 
 describe('extractFromHtml', () => {
+  it('ignores commented titles and keeps text between self-closing and paired graphics', async () => {
+    const html = '<!-- <title>Old</title> --><head><title>Current &amp; valid</title></head>'
+      + '<p>Intro</p><svg/><p>Important text</p><svg><title>Icon</title></svg><p>End</p>'
+    for (const result of [extractFromHtml(html), await extractHtmlDocument(html)]) {
+      expect(result.title).toBe('Current & valid')
+      expect(result.text.split(/\s+/)).toEqual(['Intro', 'Important', 'text', 'End'])
+    }
+  })
+
   it('extracts the title and body text, dropping scripts and styles', () => {
     const html = '<html><head><title>My Title</title><style>.a{color:red}</style></head><body><script>var x=1;</script><p>Hello <b>world</b></p><p>Second para</p></body></html>'
     const result = extractFromHtml(html)

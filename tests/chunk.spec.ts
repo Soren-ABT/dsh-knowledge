@@ -11,6 +11,14 @@ describe('chunkText', () => {
     expect(mergeSemanticSegments(segments, [[1], [1]], 800).map(p => p.text)).toEqual(['Alpha', 'Beta'])
   })
 
+  it('preserves empty middle and final headings without duplicating headings with body text', () => {
+    const text = '# Billing\nInvoices monthly.\n\n# Empty\n\n# Parent\n## Section\nDetails.\n\n# ZEBRACODE migration deferred'
+    for (const parts of [chunkText(text, 800, 0), splitSemanticSegments(text)]) {
+      expect(parts.map(row => row.text)).toEqual(['Invoices monthly.', '# Empty', 'Details.', '# ZEBRACODE migration deferred'])
+      expect(parts[2]!.heading).toBe('Parent > Section')
+    }
+  })
+
   it('retains heading-only fragments isolated by literal separators', () => {
     const text = '||# Receipt||# VAT'
     const options = { separator: '||' }

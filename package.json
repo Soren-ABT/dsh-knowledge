@@ -237,6 +237,7 @@
   "dependencies": {
     "@firecrawl/anydoc": "^0.1.9",
     "@huggingface/transformers": "4.3.1",
+    "@mixmark-io/domino": "2.2.0",
     "@napi-rs/canvas": "^1.0.6",
     "jszip": "^3.10.1",
     "mammoth": "^1.8.0",

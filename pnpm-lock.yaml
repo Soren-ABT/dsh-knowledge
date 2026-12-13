@@ -14,6 +14,9 @@ importers:
       '@huggingface/transformers':
         specifier: 4.3.1
         version: 4.3.1(@types/node@24.13.3)
+      '@mixmark-io/domino':
+        specifier: 2.2.0
+        version: 2.2.0
       '@napi-rs/canvas':
         specifier: ^1.0.6
         version: 1.0.6
