@@ -258,7 +258,7 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toMatch(/embeddingModelMissingHint|localModelNotReadyTitle/)
   })
 
-  it.each([[false, 'local'], [true, 'local'], [false, 'openai']])('offers model migration alongside normal base controls (stale=%s, %s)', async (staleEmbeddings, kind) => {
+  it.each([[false, 'local'], [true, 'local'], [false, 'openai'], [true, 'openai'], [false, 'ollama'], [false, 'openai', true]])('offers model migration alongside normal base controls (stale=%s, %s, reset=%s)', async (staleEmbeddings, kind, reset) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
     const totals = { documentCount: 2, charCount: 16, chunkCount: 2, embedded: true, staleEmbeddings }
@@ -268,7 +268,9 @@ describe('bound directory rescan (#84)', () => {
       authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, bootstrap: false,
         user: { id: 'editor', name: 'Editor', permissions: staleEmbeddings ? ['read', 'settings'] : ['read', 'settings', 'models'] } }),
       probeEmbeddingDimensions, restoreBase,
-      listBases: async () => [{ id: 'b', name: 'Handbook', canSyncDrive: true, ...totals }],
+      getConfig: async () => ({ hfEndpoint: '', embeddingProvider: 'local', embeddingModel: 'default' }),
+      listBases: async () => [{ id: 'b', name: 'Handbook', canSyncDrive: true, ...totals,
+        config: { embeddingProvider: kind, embeddingModel: 'prior' } }],
       listDocuments: async () => [], stats: async () => totals, getIndexingStatus: async () => [],
     })
     doc.querySelector('.kb-sidebar-action').click()
@@ -287,6 +289,11 @@ describe('bound directory rescan (#84)', () => {
     provider.dispatchEvent(new page.window.Event('change', { bubbles: true }))
     const model = () => doc.querySelector('input[list="kb-restore-model-list"]')
     await vi.waitFor(() => expect(model()).toBeTruthy())
+    if (kind !== 'local') {
+      const keep = Array.from(doc.querySelectorAll('label')).find(el => el.textContent.includes('restoreKeepConnection'))
+      expect(keep.querySelector('input').checked).toBe(true)
+      if (reset) keep.querySelector('input').click()
+    }
     Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(model(), name)
     model().dispatchEvent(new page.window.Event('input', { bubbles: true }))
     const submit = () => Array.from(doc.querySelectorAll('button.kb-primary')).find(b => b.textContent === 'rebuildBase')
@@ -294,8 +301,12 @@ describe('bound directory rescan (#84)', () => {
     submit().click()
     await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
       expect.objectContaining({ embeddingModel: name })))
-    if (kind === 'openai') {
-      expect(probeEmbeddingDimensions).toHaveBeenCalledWith({ provider: kind, model: name, baseUrl: undefined, apiKey: undefined })
+    const clear = reset || kind === 'local'
+    expect({ ...restoreBase.mock.calls[0][2] }).toStrictEqual({ embeddingProvider: kind, embeddingModel: name,
+      ...(clear ? { embeddingBaseUrl: '', embeddingApiKey: '' } : {}) })
+    if (!staleEmbeddings) {
+      expect(probeEmbeddingDimensions).toHaveBeenCalledWith({ baseId: 'b', provider: kind, model: name,
+        ...(clear ? { baseUrl: '', inheritApiKey: true } : {}) })
     }
     expect(probeEmbeddingDimensions).toHaveBeenCalledTimes(staleEmbeddings ? 0 : 1)
   })

@@ -501,6 +501,8 @@ export type KnowledgeKey =
   | 'statusImporting'
   | 'restoreHint'
   | 'restoreKeepModel'
+  | 'restoreKeepConnection'
+  | 'restoreConnectionHint'
   | 'modelId'
   | 'baseUrlLabel'
   | 'apiKeyLabel'
@@ -1209,6 +1211,8 @@ export const zh: Record<KnowledgeKey, string> = {
   statusImporting: '导入中',
   restoreHint: '将使用当前嵌入模型新建一个知识库，并重新索引所有文档。可选更换嵌入模型（换模型重建）。',
   restoreKeepModel: '沿用原库配置',
+  restoreKeepConnection: '沿用原库的连接设置',
+  restoreConnectionHint: '留空将移除副本的对应设置，并使用全局设置。',
   modelId: '模型 ID',
   baseUrlLabel: 'API 地址',
   apiKeyLabel: 'API Key',
@@ -1879,6 +1883,8 @@ export const en: Record<KnowledgeKey, string> = {
   statusImporting: 'Importing',
   restoreHint: 'A new base will be created and all documents re-indexed. Optionally switch the embedding model (rebuild-with-new-model).',
   restoreKeepModel: 'Keep the source base config',
+  restoreKeepConnection: 'Keep the source connection',
+  restoreConnectionHint: 'Leave a field blank to use the global setting for the new copy.',
   modelId: 'Model ID',
   baseUrlLabel: 'API base URL',
   apiKeyLabel: 'API key',

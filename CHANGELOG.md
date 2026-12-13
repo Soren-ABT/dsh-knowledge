@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Rebuilding with another model on the same provider keeps the saved connection by default. The dimension check uses the source base settings.
+- Quoted amounts preserve currency signs and scales. Custom separators work within native and scanned PDF pages and across blank lines. Explicit passage token limits split uninterrupted text at Unicode code point boundaries.
+
 - Indexing reports completion after publication, including 100% for a fully cached rebuild. Cancelled embeddings no longer create success records.
 - Base settings preserve tab and newline separators and reject OpenAI embedding configurations without an effective endpoint. Currency range checks recognize codes before amounts.
 

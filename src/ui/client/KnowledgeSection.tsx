@@ -1391,12 +1391,11 @@ function KnowledgeWorkspace(props: {
       if (config !== undefined && canModels) {
         try {
           await api.probeEmbeddingDimensions({
+            baseId: selectedBaseId,
             provider: config.provider,
-            // Restore compacts blank overrides. Omit them from the probe so
-            // it can use the configured connection for the same endpoint.
-            baseUrl: config.baseUrl || undefined,
             model: config.model,
-            apiKey: config.apiKey || undefined,
+            ...(config.baseUrl === undefined ? {} : { baseUrl: config.baseUrl }),
+            ...(config.apiKey === undefined ? {} : config.apiKey ? { apiKey: config.apiKey } : { inheritApiKey: true }),
           })
         } catch (error) {
           notify('error', `${t('dimensionProbeFailed')}: ${error instanceof Error ? error.message : String(error)}`)
@@ -1406,9 +1405,9 @@ function KnowledgeWorkspace(props: {
       const created = await api.restoreBase(selectedBaseId, name, config !== undefined
         ? {
             embeddingProvider: config.provider,
-            embeddingBaseUrl: config.baseUrl,
             embeddingModel: config.model,
-            embeddingApiKey: config.apiKey,
+            ...(config.baseUrl === undefined ? {} : { embeddingBaseUrl: config.baseUrl }),
+            ...(config.apiKey === undefined ? {} : { embeddingApiKey: config.apiKey }),
           }
         : undefined).catch(async error => {
         if (!(error instanceof OperationUnconfirmed)) throw error
@@ -2417,6 +2416,8 @@ function KnowledgeWorkspace(props: {
       )}
       {dialog?.kind === 'restoreBase' && selectedBase !== null && (
         <RestoreBaseDialog
+          key={selectedBase.id}
+          sourceProvider={selectedBase.config?.embeddingProvider ?? globalConfig?.embeddingProvider}
           defaultName={`${selectedBase.name} (${t('rebuildBase')})`}
           t={t}
           busy={busy}

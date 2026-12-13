@@ -195,13 +195,14 @@ export function TextDocumentDialog(props: {
 /** Embedding configuration chosen for the rebuilt base (undefined = keep the source base's config). */
 export interface RestoreEmbeddingConfig {
   provider: 'openai' | 'ollama' | 'local'
-  baseUrl: string
+  baseUrl?: string
   model: string
-  apiKey: string
+  apiKey?: string
 }
 
 export function RestoreBaseDialog(props: {
   defaultName: string
+  sourceProvider?: KnowledgeConfig['embeddingProvider']
   t: Translate
   busy?: boolean
   onRestore: (name: string, config?: RestoreEmbeddingConfig) => void
@@ -214,7 +215,11 @@ export function RestoreBaseDialog(props: {
   const [model, setModel] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
+  const [keepConnection, setKeepConnection] = useState(true)
   const modelChanged = provider !== 'none'
+  const remote = provider === 'openai' || provider === 'ollama'
+  const sameRemote = remote && provider === props.sourceProvider
+  const useSaved = sameRemote && keepConnection
   return (
     <Modal title={props.t('rebuildBase')} onClose={props.onClose} width={460}>
       <p style={{ fontSize: 13, margin: '0 0 16px', lineHeight: 1.6 }}>{props.t('restoreHint')}</p>
@@ -226,9 +231,9 @@ export function RestoreBaseDialog(props: {
         <label style={style.label}>{props.t('embeddingModel')}</label>
         <select style={style.input} value={provider} onChange={(e) => {
           const next = e.target.value as typeof provider
-          // Auto-fill the well-known local Ollama endpoint when the user
-          // switches to Ollama, so the URL is not retyped by hand.
-          if (next === 'ollama' && baseUrl.trim() === '') setBaseUrl('http://127.0.0.1:11434')
+          setKeepConnection(true)
+          setBaseUrl(next === 'ollama' && next !== props.sourceProvider ? 'http://127.0.0.1:11434' : '')
+          setApiKey('')
           setProvider(next)
         }}>
           <option value="none">{props.t('restoreKeepModel')}</option>
@@ -267,20 +272,31 @@ export function RestoreBaseDialog(props: {
               )}
             </datalist>
           </div>
-          <div style={style.field}>
-            <label style={style.label}>{props.t('baseUrlLabel')}</label>
-            <input
-              style={style.input}
-              value={baseUrl}
-              placeholder={provider === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1'}
-              onChange={(e) => setBaseUrl(e.target.value)}
-            />
-          </div>
-          {provider === 'openai' && (
-            <div style={style.field}>
-              <label style={style.label}>{props.t('apiKeyLabel')}</label>
-              <input style={style.input} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
-            </div>
+          {sameRemote && (
+            <label style={style.label}>
+              <input type="checkbox" checked={keepConnection} onChange={e => setKeepConnection(e.target.checked)} />
+              {' '}{props.t('restoreKeepConnection')}
+            </label>
+          )}
+          {remote && !useSaved && (
+            <>
+              <div style={style.field}>
+                <label style={style.label}>{props.t('baseUrlLabel')}</label>
+                <input
+                  style={style.input}
+                  value={baseUrl}
+                  placeholder={provider === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1'}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                />
+              </div>
+              {provider === 'openai' && (
+                <div style={style.field}>
+                  <label style={style.label}>{props.t('apiKeyLabel')}</label>
+                  <input style={style.input} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+                </div>
+              )}
+              <small>{props.t('restoreConnectionHint')}</small>
+            </>
           )}
         </div>
       )}
@@ -292,7 +308,9 @@ export function RestoreBaseDialog(props: {
           onClick={() => props.onRestore(
             name.trim(),
             modelChanged
-              ? { provider, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() }
+              ? { provider, model: model.trim(), ...(useSaved ? {} : {
+                  baseUrl: baseUrl.trim(), apiKey: apiKey.trim(),
+                }) }
               : undefined,
           )}
         >
