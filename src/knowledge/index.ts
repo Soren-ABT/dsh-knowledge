@@ -8749,6 +8749,17 @@ export class KnowledgeService extends Service {
       if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || this.indexing.size) {
         throw new ConflictError('Wait for local model and indexing work to finish')
       }
+      // Readiness markers can be stale or missing. Verify the destination
+      // with the same artifact digest that search uses for published vectors,
+      // while the staged copy can still be rolled back.
+      if (this.rebuildingBases.size) throw new ConflictError('Wait for the base rebuild to finish before moving model files')
+      for (const base of store.listBases()) {
+        const config = this.getConfigFor(base.id)
+        if (config.embeddingProvider !== 'local') continue
+        const candidate = await this.prepareEncoder({ ...config, localModelCacheDir: configured }, false, this.shutdown.signal)
+        this.assertPublishedEncoder(base, config.embeddingModel, candidate)
+      }
+      if (this.indexing.size || this.rebuildingBases.size) throw new ConflictError('Indexing started while checking the model cache')
       await switchCache()
     }, message => this.warn(message))
     return { moved, from, to: target }

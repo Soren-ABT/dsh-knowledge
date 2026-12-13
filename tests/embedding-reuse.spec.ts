@@ -1,6 +1,6 @@
 import { cpuCache } from './helpers/cpu-cache.js'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -41,6 +41,8 @@ vi.mock('../src/knowledge/embed.js', () => ({
   applyGlobalProxy: vi.fn(),
 }))
 
+import { localModelCacheDir } from '../src/knowledge/embed.js'
+import { modelArtifactFingerprint } from '../src/knowledge/model-fingerprint.js'
 import { embedTexts } from '../src/knowledge/embed.js'
 
 const embedTextsMock = vi.mocked(embedTexts)
@@ -257,6 +259,31 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     await expect(service.setConfig({ localModelCacheDir: changed })).rejects.toThrow(/differs from published vectors/)
     expect(service.getConfig().localModelCacheDir).toBe(identical)
     expect(service.listChunks(doc.id)[0]!.embeddingModel).toBe(original)
+  })
+
+  it('keeps published CPU vectors usable when migration would omit a fingerprinted artifact', async () => {
+    const service = await mountService()
+    const from = service.getConfig().localModelCacheDir
+    const target = await cpuCache()
+    const root = join(from, 'test/embedding')
+    const extra = join(root, 'private.txt')
+    const marker = '.dsh-embedding-ready.json'
+    await writeFile(extra, 'unrelated')
+    await writeFile(join(root, marker), JSON.stringify(await modelArtifactFingerprint(root, marker)))
+    const base = await service.createBase({ name: 'migration', config: { embeddingProvider: 'local', embeddingModel: 'test/embedding' } })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'pinned', content: 'published identity' })
+    expect(service.listChunks(doc.id)[0]!.embeddingModel).toMatch(/^local:test\/embedding@/)
+    await utimes(extra, 1, 1)
+    vi.mocked(localModelCacheDir).mockReturnValue(from)
+    try {
+      await expect(service.migrateLocalModels(target)).rejects.toThrow(/differs from published vectors/)
+      expect(service.getConfig().localModelCacheDir).toBe(from)
+      expect(await readFile(join(root, 'onnx/model_quantized.onnx'), 'utf8')).toBe('fixture weights')
+      await expect(readFile(join(target, 'test/embedding/config.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(service.stats(base.id).staleEmbeddings).not.toBe(true)
+    } finally {
+      vi.mocked(localModelCacheDir).mockReturnValue('/fixture')
+    }
   })
 
   it('learns a smaller local batch after OOM and does not repeat oversized batches on the next document', async () => {
