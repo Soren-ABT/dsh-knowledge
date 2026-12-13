@@ -549,7 +549,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                     : (captionChoices[0] ?? '')
                   patch({ imageCaptionProvider: provider, imageCaptionModel: next })
                 } else {
-                  patch({ imageCaptionProvider: provider })
+                  patch({ imageCaptionProvider: provider, ...(provider === 'openai' && { imageCaptionModel: '' }) })
                 }
               }}
             >
@@ -645,8 +645,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   : values.embeddingBaseUrl
                 patch({ embeddingProvider: provider, embeddingModel: next, embeddingBaseUrl: nextBase })
               } else {
-                // openai / none: free-text or none — keep whatever was typed.
-                patch({ embeddingProvider: provider })
+                // OpenAI-compatible endpoints have their own model IDs.
+                patch({ embeddingProvider: provider, ...(provider === 'openai' && { embeddingModel: '' }) })
               }
             }}
           >

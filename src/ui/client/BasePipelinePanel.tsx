@@ -132,14 +132,16 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
     if (paused !== undefined) onPauseChange?.(paused)
   }, [paused, onPauseChange])
 
-  const lastReindex = useRef<string | undefined>(undefined)
+  const lastJobs = useRef<string | undefined>(undefined)
   useEffect(() => {
     if (!base.value) return
-    const job = base.value.reindex
-    const key = job ? `${job.jobId ?? job.startedAt}:${job.done}` : ''
-    const previous = lastReindex.current
-    lastReindex.current = key
-    if (previous !== key && (previous !== undefined || (job && !job.done))) onReindexChange?.()
+    // The table stops polling while idle. A job started elsewhere can
+    // appear and finish between two pipeline samples.
+    const jobs = [base.value.import, base.value.reindex]
+    const key = JSON.stringify(jobs.map(job => job && [job.jobId ?? job.startedAt, job.done]))
+    const previous = lastJobs.current
+    lastJobs.current = key
+    if (previous !== key && (previous !== undefined || jobs.some(job => job && !job.done))) onReindexChange?.()
   }, [base.value, onReindexChange])
 
   if (!processing && !base.value && !global.failed && !base.failed) return null

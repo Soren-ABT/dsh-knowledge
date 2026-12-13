@@ -157,6 +157,19 @@ describe('issue #59 config scope UI', () => {
     }
   })
 
+  it.each(['imageCaptionOpenAI', 'providerOpenAI'])('requires a model for %s after switching providers', async label => {
+    const api = makeApi()
+    const props = baseProps({}, api, { embeddingProvider: 'local', embeddingModel: 'old-encoder', embeddingBaseUrl: 'https://models.invalid',
+      imageCaptionProvider: 'ollama', imageCaptionModel: 'old-vision' })
+    const ui = renderer('RagConfigPanel', { ...props, canModels: false })
+    const provider = elements(ui.render()).find(e => e.type === 'select' && text(e).includes(label))!
+    ;(provider.props.onChange as Function)({ target: { value: 'openai' } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    expect(api.updateBase).not.toHaveBeenCalled()
+    expect(text(ui.render())).toContain('selectModelPlaceholder')
+  })
+
   it('lets settings-only operators supply both Ollama model IDs without model discovery', async () => {
     const api = makeApi()
     const props = baseProps({}, api, { embeddingProvider: 'none', imageCaptionProvider: 'off' })

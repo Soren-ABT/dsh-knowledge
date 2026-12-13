@@ -48,7 +48,7 @@ import {
   isChunkExpanded,
   toggleChunkExpansion,
 } from './chunk-expansion.js'
-import { collectSubtreeIds } from './document-tree.js'
+import { collectSubtreeIds, displayParents } from './document-tree.js'
 import {
   IconBook,
   IconCheck,
@@ -403,6 +403,7 @@ function KnowledgeWorkspace(props: {
   const [directoryId, setCurrentDirectoryId] = useState<string | null>(null)
   // A rescan may remove the open folder. Derive a valid upload destination
   // immediately, then clear stale selection so it cannot reappear later.
+  const parentOf = useMemo(() => displayParents(documents), [documents])
   const currentDirectoryId = directoryId && documents.some(d => d.id === directoryId && d.sourceType === 'directory') ? directoryId : null
   useEffect(() => {
     if (directoryId === currentDirectoryId) return
@@ -616,11 +617,10 @@ function KnowledgeWorkspace(props: {
   }, [])
 
   const navigateUp = useCallback((): void => {
-    const current = currentDirectoryId !== null ? documents.find(doc => doc.id === currentDirectoryId) : undefined
-    setCurrentDirectoryId(current?.parentDirectoryId ?? null)
+    setCurrentDirectoryId(currentDirectoryId ? parentOf.get(currentDirectoryId) ?? null : null)
     setCheckedDocIds(new Set())
     setDocLimit(100)
-  }, [currentDirectoryId, documents])
+  }, [currentDirectoryId, parentOf])
 
   const reloadDocuments = useCallback(async (kickPoll = true, baseId = selectedBaseId): Promise<void> => {
     if (baseId === null || selectedBaseRef.current !== baseId) return
@@ -1294,7 +1294,7 @@ function KnowledgeWorkspace(props: {
 
   // The checkbox and both actions share the rows on screen. A folder is
   // one explicit selection. Its descendants are counted by the server.
-  const visibleDocuments = documents.filter(doc => (doc.parentDirectoryId ?? null) === currentDirectoryId)
+  const visibleDocuments = documents.filter(doc => parentOf.get(doc.id) === currentDirectoryId)
   const renderedDocuments = visibleDocuments.slice(0, docLimit)
   const hasMoreDocuments = visibleDocuments.length > docLimit
   const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
@@ -1530,14 +1530,12 @@ function KnowledgeWorkspace(props: {
 
   const selectedDoc = documents.find(doc => doc.id === selectedDocId) ?? null
   // Folders show "importing" while any descendant file is still parsing/embedding.
-  const parentOf = new Map<string, string | null>()
-  for (const doc of documents) parentOf.set(doc.id, doc.parentDirectoryId ?? null)
   const processingDocIds = new Set<string>()
   for (const doc of documents) if (doc.status === 'processing' || doc.indexingPhase || optimisticProcessing.has(doc.id)) processingDocIds.add(doc.id)
   const importingFolderIds = new Set<string>()
   for (const id of processingDocIds) {
     let parent = parentOf.get(id) ?? null
-    while (parent !== null) {
+    while (parent !== null && !importingFolderIds.has(parent)) {
       importingFolderIds.add(parent)
       parent = parentOf.get(parent) ?? null
     }
@@ -3242,7 +3240,7 @@ function DocumentDetailPanel(props: {
               </div>
             )}
             {chunks.length === 0 ? (
-              <div style={style.empty}>{t('lexicalOnly')}</div>
+              <div style={style.empty}>{loadingChunks ? '…' : t(doc.chunkCount === 0 ? 'noIndexedChunks' : 'chunksUnavailable')}</div>
             ) : (
               chunks.map(chunk => {
                 const expanded = isChunkExpanded(chunkExpansion, chunk.id)

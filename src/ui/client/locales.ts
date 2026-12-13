@@ -507,7 +507,7 @@ export type KnowledgeKey =
   | 'embeddingFailed'
   | 'confirmBulkDelete'
   | 'noLocalModels'
-  | 'lexicalOnly'
+  | 'lexicalOnly' | 'noIndexedChunks' | 'chunksUnavailable'
   | 'lexicalOnlyHint'
   | 'embeddingNotConfigured'
   | 'rebuildBase'
@@ -1230,6 +1230,8 @@ export const zh: Record<KnowledgeKey, string> = {
   statusPollFailed: '状态刷新失败',
   rerankLastValidated: '最近验证：',
   noLocalModels: '暂无本地模型',
+  noIndexedChunks: '此文档没有可搜索的文本片段。',
+  chunksUnavailable: '无法加载已索引的文本片段。请重新打开文档再试。',
   lexicalOnly: '仅关键词',
   lexicalOnlyHint: '未配置向量化模型，当前仅关键词检索。点右上角「设置」配置嵌入模型可启用语义检索',
   embeddingNotConfigured: '本知识库未配置向量化，目前仅关键词检索。点「去设置」选择嵌入模型（OpenAI / Ollama / 本地模型），保存后重新索引即可启用语义召回。',
@@ -1924,6 +1926,8 @@ export const en: Record<KnowledgeKey, string> = {
   statusPollFailed: 'Status refresh failed',
   rerankLastValidated: 'Last validated: ',
   noLocalModels: 'No local models yet',
+  noIndexedChunks: 'This document has no searchable passages.',
+  chunksUnavailable: 'Could not load the indexed passages. Reopen the document to try again.',
   lexicalOnly: 'Lexical only',
   lexicalOnlyHint: 'No embedding model configured — search is lexical only. Use the Settings button (top right) to configure an embedding model and enable semantic retrieval.',
   embeddingNotConfigured: 'This base has no embedding configured, so search is lexical only. Open Settings to pick an embedding model (OpenAI / Ollama / local), save, then reindex to enable semantic recall.',

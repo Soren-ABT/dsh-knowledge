@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Chinese currency ranges stay intact when matching text, PDF and OCR quotes. A manual folder reindex reports each failed document.
+- Readable notes remain reachable when a parent folder is hidden. Background imports refresh the table. Empty indexes have an explicit message.
+- Switching to OpenAI-compatible embeddings or captions requires a model name for that provider.
+
 - Both deployments page through libraries and documents. The bridge keeps storage paths on the indexer.
 - Renaming a document preserves its original heading separators. Citation checks recognize clipped currency prefixes and allow product names like Amazon S3 in research answers.
 - Moving the model cache now checks the destination encoder against published vectors before switching.

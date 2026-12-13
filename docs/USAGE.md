@@ -60,8 +60,9 @@ description. This step skips standalone photos and runs only after text
 extraction succeeds. OCR reads visible words separately.
 
 If you can edit settings but cannot list installed models, type the exact
-model ID supplied by your administrator. When switching embedding providers,
-select or enter a model before saving.
+model ID supplied by your administrator. When switching embedding or image caption
+providers, select or enter a model before saving. Switching to an
+OpenAI-compatible endpoint clears the previous provider’s model name.
 
 ## Verification status
 

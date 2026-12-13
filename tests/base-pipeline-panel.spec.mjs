@@ -268,6 +268,27 @@ describe('BasePipelinePanel polling', () => {
     }
   })
 
+  it('refreshes the table on external import start, completion and replacement', async () => {
+    const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const { window } = page
+    let tick
+    window.setInterval = fn => { tick = fn; return 1 }
+    window.onReindexChange = vi.fn()
+    let value = snapshot(0)
+    window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value }) })
+    window.eval(fixture)
+    window.renderPipeline(false)
+    try {
+      await vi.waitFor(() => expect(window.document.body.textContent).toContain('Scanning folders'))
+      expect(window.onReindexChange).not.toHaveBeenCalled()
+      for (const [count, jobId, done] of [[1, 'a', false], [2, 'a', true], [3, 'b', true]]) {
+        value = { ...snapshot(1), import: { jobId, done, failed: 0, errors: [], doneCount: Number(done), total: 1, imported: Number(done), skipped: 0, current: '' } }
+        tick()
+        await vi.waitFor(() => expect(window.onReindexChange).toHaveBeenCalledTimes(count))
+      }
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it('refreshes the parent after repair acceptance and a fast terminal snapshot', async () => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
     const { window } = page

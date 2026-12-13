@@ -1,5 +1,17 @@
 import { expect, it } from 'vitest'
-import { collectSubtreeIds } from '../src/ui/client/document-tree.js'
+import { collectSubtreeIds, displayParents } from '../src/ui/client/document-tree.js'
+
+it('shows authorized notes and folders at the root when a parent is unavailable', () => {
+  const rows = [
+    { id: 'note', parentDirectoryId: 'hidden', sourceType: 'text' },
+    { id: 'folder', parentDirectoryId: 'hidden', sourceType: 'directory' },
+    { id: 'child', parentDirectoryId: 'folder', sourceType: 'file' },
+  ]
+  const parents = displayParents(rows)
+  expect([...parents]).toEqual([['note', null], ['folder', null], ['child', 'folder']])
+  expect(rows[0]!.parentDirectoryId).toBe('hidden')
+  expect(displayParents([...rows, { id: 'hidden', sourceType: 'directory' }]).get('note')).toBe('hidden')
+})
 
 it('reads each parent once for a 60,000-file folder with overlapping selections', () => {
   let reads = 0

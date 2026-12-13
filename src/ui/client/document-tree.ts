@@ -1,3 +1,15 @@
+/** Build navigation from the visible rows only. An independently readable
+ * note can have a parent outside this view. Keep its stored parent for edits. */
+export function displayParents(documents: readonly { id: string; parentDirectoryId?: string | null; sourceType: string }[]) {
+  const folders = new Set(documents.filter(doc => doc.sourceType === 'directory').map(doc => doc.id))
+  const parents = new Map<string, string | null>()
+  for (const doc of documents) {
+    const parent = doc.parentDirectoryId
+    parents.set(doc.id, parent && folders.has(parent) ? parent : null)
+  }
+  return parents
+}
+
 /** Expand the whole selection in one pass. A flat library of N files needs
  * N parent lookups even when every sibling has been selected. */
 export function collectSubtreeIds(
