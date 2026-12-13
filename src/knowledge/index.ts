@@ -529,9 +529,12 @@ function setupModels(config: KnowledgeConfig, accelerator?: EmbeddingRuntime) {
 // Startup tolerates older profiles. Reject invalid new layouts before
 // committing settings or replacing the currently working encoder.
 function checkLayout(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConfig): void {
-  if (config.embeddingProvider === 'openai' && !config.embeddingBaseUrl.trim() &&
-      (patch?.embeddingProvider !== undefined || patch?.embeddingBaseUrl !== undefined || patch?.embeddingModel !== undefined)) {
-    throw new InvalidRequestError('An embedding base URL is required')
+  const changingEncoder = patch?.embeddingProvider !== undefined || patch?.embeddingBaseUrl !== undefined || patch?.embeddingModel !== undefined
+  if (changingEncoder && (config.embeddingProvider === 'openai' || config.embeddingProvider === 'ollama')) {
+    if (config.embeddingProvider === 'openai' && !config.embeddingBaseUrl.trim()) throw new InvalidRequestError('An embedding base URL is required')
+    // Base overrides have already been resolved. A cleared field may inherit
+    // a model, but a remote encoder has no implicit local model to fall back to.
+    if (!config.embeddingModel.trim()) throw new InvalidRequestError('An embedding model is required')
   }
   if (!patch || !('localEmbeddingLanes' in patch || 'localEmbeddingMainGpu' in patch || 'localEmbeddingDevice' in patch)) return
   validateLaneSelection(config)

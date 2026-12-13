@@ -108,6 +108,20 @@ async function mountService(): Promise<KnowledgeServiceType> {
 }
 
 describe('embedding hash reuse (Cherry decision A4)', () => {
+  it.each(['openai', 'ollama'] as const)('rejects a blank %s model without disabling inherited or local defaults', async embeddingProvider => {
+    const service = await mountService()
+    const remote = { embeddingProvider, embeddingBaseUrl: 'http://example.test', embeddingModel: '  ' }
+    await expect(service.setConfig(remote)).rejects.toMatchObject({ code: 'invalid_request' })
+    expect(service.getConfig().embeddingProvider).toBe('none')
+    await expect(service.createBase({ name: 'invalid', config: remote })).rejects.toMatchObject({ code: 'invalid_request' })
+    await service.setConfig({ ...remote, embeddingModel: 'inherited' })
+    const base = await service.createBase({ name: 'valid', config: { ...remote, embeddingModel: 'override' } })
+    await service.renameBase(base.id, { config: { embeddingModel: '' } })
+    expect(service.getConfigFor(base.id).embeddingModel).toBe('inherited')
+    const local = await service.createBase({ name: 'local default', config: { embeddingProvider: 'local', embeddingModel: '' } })
+    expect(service.getConfigFor(local.id).embeddingProvider).toBe('local')
+  })
+
   it('explains a parked main-only query without diagnosing the CPU model cache', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'parked' })
