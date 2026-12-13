@@ -31,6 +31,17 @@ describe('citation text offsets', () => {
     expect(renderMarkdown('# First\r# Second').map(block => block.start)).toEqual([1, 2])
   })
 
+  it('tracks headings and numeric quotes across literal custom separators', () => {
+    const text = '||# Budget||Allocation is 500 USD.||# Other||Allocation is 500 USD.'
+    const quote = 'Allocation is 500 USD.'
+    const chunks = chunkText(text, 1024, 0, { separator: '||' })
+    for (const [index, chunk] of chunks.entries()) {
+      const passage = locateCitationText(text, chunk.text, () => [], chunk.heading ? quote : undefined, chunk.heading, '||')
+      expect(passage?.start).toBe(text.indexOf(chunk.text, index >= 2 ? text.indexOf('# Other') : 0))
+      expect(text.slice(passage!.start, passage!.end)).toBe(chunk.text)
+    }
+  })
+
   it('keeps a passage on its own side of omitted markup and headings', () => {
     const source = '# First\nalpha\n\n---\n\nbeta\n\n# Second\nalpha beta'
     const segments = splitSemanticSegments(source)

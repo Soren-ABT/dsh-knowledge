@@ -1,6 +1,7 @@
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
 import type { ParsedDocument } from './processing-types.js'
 import type { Store } from './store.js'
+import { locateCitationText } from './citation-text.js'
 import { sliceSourceSpans } from './source-spans.js'
 
 /** start/end address the returned string. offset addresses the stored chunk. */
@@ -9,7 +10,7 @@ export interface ReadReference extends KnowledgeChunk {
 }
 
 export function readReferences(store: Store, doc: KnowledgeDocument, text: string,
-  start: number, end: number, parsed?: ParsedDocument): ReadReference[] {
+  start: number, end: number, parsed?: ParsedDocument, separator?: string): ReadReference[] {
   const result: ReadReference[] = []
   if (end <= start) return result
   const blocks = new Map((parsed?.text === text ? parsed.blocks : []).map(block => [block.id, block]))
@@ -63,9 +64,35 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
         // A legacy read may begin and end inside different chunks. Check
         // the overlap window before testing uniqueness in the entire file.
         const margin = chunk.text.length - 1
-        if (!text.slice(Math.max(0, start - margin), end + margin).includes(chunk.text)) continue
-        const at = text.indexOf(chunk.text)
-        if (at >= 0 && text.indexOf(chunk.text, at + 1) < 0) add(chunk, at, 0, chunk.text.length)
+        const nearby = text.slice(Math.max(0, start - margin), end + margin)
+        if (nearby.includes(chunk.text)) {
+          const at = text.indexOf(chunk.text)
+          if (at >= 0 && text.indexOf(chunk.text, at + 1) < 0 && (!chunk.heading || !chunk.text.includes('\n'))) {
+            add(chunk, at, 0, chunk.text.length)
+            if (result.length >= 50) return result
+            continue
+          }
+        }
+        if (!chunk.heading && !chunk.text.includes('\n')) continue
+        // Smart Markdown can omit a divider between two paragraphs.
+        // Require one located passage and emit only its literal source runs.
+        const lines = [...chunk.text.matchAll(/[^\n]+/g)]
+        if (!lines.some(line => nearby.includes(line[0]))) continue
+        const passage = locateCitationText(text, chunk.text, () => [], undefined, chunk.heading, separator)
+        if (!passage || passage.end <= start || passage.start >= end) continue
+        const body = text.slice(passage.start, passage.end)
+        if (body === chunk.text) {
+          add(chunk, passage.start, 0, chunk.text.length)
+          continue
+        }
+        let cursor = 0
+        for (const line of lines) {
+          const pos = body.indexOf(line[0], cursor)
+          if (pos < 0) break
+          const from = line.index!
+          add(chunk, passage.start + pos - from, from, from + line[0].length)
+          cursor = pos + line[0].length
+        }
       }
       if (result.length >= 50) return result
     }

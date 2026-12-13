@@ -9006,7 +9006,7 @@ export class KnowledgeService extends Service {
           if (parsed) focus = locateMappedText(source, chunk.text, quote, doc.processing.revision, chunk.sourceSpans, parsed)
         }
       } else {
-        focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading)
+        focus = locateCitationText(source, chunk.text, () => store.precedingChunkTexts(documentId, chunk.index), quote, chunk.heading, this.getConfigFor(doc.baseId).chunkSeparator)
       }
       if (options.quoteOnly && !quote) {
         pageOffset = focus?.start
@@ -9522,7 +9522,7 @@ export class KnowledgeService extends Service {
     if (includeReferences && (doc.rawFilePath || doc.externalOriginal) && end > start && !approximate) {
       const parsed = doc.processing && await this.artifacts.load(doc.baseId, id, doc.processing).catch(() => undefined)
       if (!samePublication(doc, documentHeaderById(store, id))) throw new ConflictError('The document changed during this read')
-      references = readReferences(store, doc, text, start, end, parsed)
+      references = readReferences(store, doc, text, start, end, parsed, this.getConfigFor(doc.baseId).chunkSeparator)
     }
     return {
       ...(references && { references }),

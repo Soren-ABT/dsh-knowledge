@@ -1,5 +1,9 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Net change −US$500 million.', 'US$500 million'],
+  ['Net change −US$500 million.', '$500 million'],
+  ['Budget CA$5 million to CA$8 million.', 'Budget CA$5 million'],
+  ['Budget CA$5 million to CA$8 million.', 'CA$8 million'],
   ['Net change -USD 500 million.', 'USD 500 million'],
   ['Net change − CHF 500 million.', '500 million'],
   ['Net change EUR −500 million.', '−500 million'],

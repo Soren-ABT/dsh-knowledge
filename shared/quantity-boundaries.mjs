@@ -48,7 +48,7 @@ const recognizedUnit = new RegExp('^(?:' + unitName + '|[十百千万萬亿億�
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
 const scaleWord = /(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|mn|bn/iu.source
-const currencyWord = /(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|CHF|HKD|SGD|NZD|KRW|BRL|ZAR|SEK|NOK|DKK|MXN|TWD|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source
+const currencyWord = /(?:[a-z]{1,3}\p{Sc}|USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|CHF|HKD|SGD|NZD|KRW|BRL|ZAR|SEK|NOK|DKK|MXN|TWD|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source
 const currencyEnd = new RegExp(currencyWord + '$', 'iu')
 const rangeOperator = new RegExp(/(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?/u.source
   + '(?:' + currencyWord + '|\\p{Sc})?' + / ?[+±-]? ?(?=[.,]? ?\p{N})/u.source, 'giu')
@@ -128,6 +128,10 @@ export function splitsNumber(source, at) {
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true
   const after = boundaryText(suffix)
+  // US$, CA$, HK$ and similar prefixed symbols span two glyph classes.
+  // Do not let a quote begin at '$' and leave the signed prefix behind.
+  if (/^\p{Sc}\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.test(after)
+    && /(?:^|[^a-z])[a-z]{1,3}$/iu.test(before)) return true
   if (/[+±(<>=~∼-≿⩦-⪯-]$/u.test(before) && currencyAmount.test(after)) return true
   if (/^(?:[.,]\s*)?\p{N}/u.test(after) && signedCurrencyEnd.test(boundaryText(source.slice(Math.max(0, left - 96), left)))) return true
   if (/^[+±-]\s*(?:[.,]\s*)?\p{N}/u.test(after) && currencyEnd.test(boundaryText(source.slice(Math.max(0, left - 12), left)))) return true

@@ -357,7 +357,9 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     }
     flush()
     if (separated && blocks.length === initialLength && titles.length) {
-      append(titles.join('\n\n').trim())
+      // A standalone heading is the citation target itself, not body
+      // text underneath that heading.
+      blocks.push({ text: titles.join('\n\n').trim(), ...(options.mergeSize === undefined && blocks.length > 0 && { breakBefore: true }) })
     }
   }
 

@@ -1,4 +1,5 @@
 import { completeCitationRange, foldCitationWhitespace as folded } from '../../shared/quantity-boundaries.mjs'
+import { normalizeSeparator } from './chunk.js'
 import { excerptRange } from './citations.js'
 import { lineBreaks } from './line-breaks.mjs'
 import { isSyntaxOnlyBlock, matchHeading, nextFence, type MarkdownFence } from './markdown-fence.js'
@@ -47,7 +48,8 @@ export function exactCitationOffset(source: string, quote: string, from = 0): nu
 
 // Bound a headed passage to its actual Markdown section. The same words
 // can appear under another heading when omitted markup interrupts a quote.
-function headingBounds(text: string, heading: string, needle: string): TextRange | undefined {
+function headingBounds(text: string, heading: string, needle: string, separator?: string): TextRange | undefined {
+  const delimiter = separator && normalizeSeparator(separator)
   let fence: MarkdownFence | undefined
   const path: string[] = []
   let body: number | undefined
@@ -66,12 +68,19 @@ function headingBounds(text: string, heading: string, needle: string): TextRange
     const start = line.index!
     fence = nextFence(text, start, fence)
     if (fence) continue
-    const entry = matchHeading(start ? line[0] : line[0].replace(/^\uFEFF/, ''))
-    if (!entry) continue
-    if (!finish(start)) return undefined
-    path.length = entry.level
-    path[entry.level - 1] = entry.title
-    body = path.filter(Boolean).join(' > ') === heading ? start + line[0].length : undefined
+    // Match smart chunking's logical line starts, retaining physical
+    // source offsets even when a heading and its body share one line.
+    let offset = start
+    for (const fragment of delimiter && !delimiter.includes('\n') ? line[0].split(delimiter) : [line[0]]) {
+      const entry = matchHeading(offset ? fragment : fragment.replace(/^\uFEFF/, ''))
+      if (entry) {
+        if (!finish(offset)) return undefined
+        path.length = entry.level
+        path[entry.level - 1] = entry.title
+        body = path.filter(Boolean).join(' > ') === heading ? offset + fragment.length : undefined
+      }
+      offset += fragment.length + (delimiter?.length ?? 0)
+    }
   }
   return finish(text.length) ? found : undefined
 }
@@ -97,13 +106,13 @@ function maskDividers(text: string): string {
 /** Recover the cited occurrence for old and new documents, including repeated
  * paragraphs and overlapping chunks. Never materialize sibling embeddings. */
 export function locateCitationText(
-  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string,
+  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string, separator?: string,
 ): TextRange | undefined {
   const projected = text !== chunk && chunk.includes('\n') ? maskDividers(text) : text
-  const range = locatePassage(projected, chunk, preceding, quote, heading)
+  const range = locatePassage(projected, chunk, preceding, quote, heading, separator)
   if (range && quote?.trim() && projected !== text && folded(text.slice(range.start, range.end)) !== folded(quote).trim()) return undefined
   return range ?? (projected !== text && isLiteralMarkup(chunk)
-    ? locatePassage(text, chunk, preceding, quote, heading) : undefined)
+    ? locatePassage(text, chunk, preceding, quote, heading, separator) : undefined)
 }
 
 function isLiteralMarkup(chunk: string): boolean {
@@ -111,12 +120,12 @@ function isLiteralMarkup(chunk: string): boolean {
 }
 
 function locatePassage(
-  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string,
+  text: string, chunk: string, preceding: () => Iterable<string>, quote?: string, heading?: string, separator?: string,
 ): TextRange | undefined {
   const needle = folded(chunk).trim()
   if (!needle) return undefined
   const source = folded(text)
-  const bounds = heading ? headingBounds(text, heading, needle) : { start: 0, end: source.length }
+  const bounds = heading ? headingBounds(text, heading, needle, separator) : { start: 0, end: source.length }
   if (!bounds) return undefined
   const find = (from: number) => {
     const at = source.indexOf(needle, Math.max(from, bounds.start))

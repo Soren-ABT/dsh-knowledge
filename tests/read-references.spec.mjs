@@ -37,3 +37,14 @@ it('includes both sides of a partial legacy read without guessing duplicate loca
   expect(ranges(text)).toEqual([{ start: 0, end: 4, offset: 6 }, { start: 5, end: 9, offset: 0 }])
   expect(ranges(text + '\nearly note')).toEqual([{ start: 5, end: 9, offset: 0 }])
 })
+
+it('maps both sides of a divider even on a partial read of merged Markdown', () => {
+  const text = 'Alpha.\n\n---\n\nBeta.'
+  const chunk = { index: 0, text: 'Alpha.\n\nBeta.' }
+  const ranges = (start, end) => readReferences({ listChunksByIndexRange: () => [chunk] },
+    { chunkCount: 1 }, text, start, end).map(r => r.readRange)
+  expect(ranges(0, text.length)).toEqual([{ start: 0, end: 6, offset: 0 }, { start: 13, end: 18, offset: 8 }])
+  expect(ranges(0, 6)).toEqual([{ start: 0, end: 6, offset: 0 }])
+  expect(ranges(14, 17)).toEqual([{ start: 0, end: 3, offset: 9 }])
+  expect(ranges(8, 11)).toEqual([])
+})
