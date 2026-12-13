@@ -127,6 +127,21 @@ describe('ChunkDatabase lexical lane', () => {
     db.close()
   })
 
+  it('keeps every short term in a maximum-length lexical search', async () => {
+    const db = open()
+    try {
+      const terms = Array.from({ length: 1000 }, (_, i) => String.fromCodePoint(0x4e00 + i))
+      const text = terms.slice(0, -1).join('')
+      db.putChunks([
+        { id: 'yes', docId: 'd', baseId: 'b', index: 0, text, context: terms.at(-1) },
+        { id: 'no', docId: 'd', baseId: 'b', index: 1, text },
+      ])
+      const matches = await db.lexical(terms.join(' '), ['b'], 5)
+      expect(matches.hits.map(hit => hit.id)).toEqual(['yes'])
+      expect((await db.lexical((terms[0] + ' ').repeat(1000), ['b'], 5)).hits).toHaveLength(2)
+    } finally { db.close() }
+  })
+
   it('routes 1–2 char terms through the LIKE fallback instead of FTS', async () => {
     const db = openSeeded()
     const hits = await db.lexical('中', ['b1', 'b2'], 20)

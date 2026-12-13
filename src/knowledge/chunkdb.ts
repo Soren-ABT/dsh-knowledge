@@ -111,6 +111,15 @@ function throwIfDeadlineExpired(deadlineAt: number | undefined): void {
  */
 const MAX_MATCH_TERMS = 64
 
+// Long short-token queries can exceed SQLite's expression-depth limit
+// with a flat AND chain. Balance the predicates without dropping terms.
+function allPredicates(predicate: string, count: number): string {
+  if (count === 0) return ''
+  if (count === 1) return predicate
+  const left = Math.floor(count / 2)
+  return `(${allPredicates(predicate, left)} AND ${allPredicates(predicate, count - left)})`
+}
+
 /** Extract word/number tokens (Unicode letters, numbers, underscore) from free user text. */
 function extractFtsTokens(query: string): string[] {
   return query.match(/[\p{L}\p{N}_]+/gu) ?? []
@@ -1922,18 +1931,15 @@ export class ChunkDatabase implements RetrievalLane {
     }
 
     const { shortTerms, matchTerms } = lexicalTerms(query)
-    const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
     if (!matchTerms.length) {
       // Cherry's bm25LikeSearch: nothing trigram-indexable (e.g. a bare
       // two-character CJK term) — a pure LIKE scan with one AND-ed filter per
       // token (a single whole-query pattern would demand a verbatim contiguous
       // substring), ordered by text length (dense chunks first) with a
       // length-based score as the relevance proxy.
-      const tokens = extractFtsTokens(query)
+      const tokens = [...new Set(extractFtsTokens(query))]
       if (tokens.length === 0) return { total: (await this.reader.execute(this.db, { count, deadline: deadlineAt }, signal)).total, hits: [] }
-      const filters = tokens
-        .map(() => `(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`)
-        .join(' AND ')
+      const filters = allPredicates(`(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`, tokens.length)
       const sql = `
         SELECT ${ChunkDatabase.SELECT_COLUMNS}, length(c.search_text) AS score_length FROM chunk c
         WHERE ${scopeSql} AND ${filters}
@@ -1961,6 +1967,7 @@ export class ChunkDatabase implements RetrievalLane {
       FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
       WHERE ${scopeSql} AND chunk_fts MATCH ?
     `
+    const likeFilters = allPredicates(`(c.search_text LIKE ? ESCAPE '\\')`, shortTerms.length)
     const matchSql = likeFilters !== ''
       ? `${baseSql} AND ${likeFilters} ORDER BY fts_score ASC LIMIT ?`
       : `${baseSql} ORDER BY fts_score ASC LIMIT ?`
