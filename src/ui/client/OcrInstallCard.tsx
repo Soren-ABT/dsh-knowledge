@@ -64,6 +64,8 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   const [operationError, setError] = useState<string | null>(null)
   const [dir, setDir] = useState('')
   const directoryEdit = useRef(0)
+  const [savedDir, setSavedDir] = useState<string | null>(null)
+  const [directoryError, setDirectoryError] = useState<string | null>(null)
   const [reviewed, review] = useState<OcrInstallStatus | null>(null)
   const confirmRemove = status !== null && reviewed === status
   const [readError, setReadError] = useState<string | null>(null)
@@ -82,12 +84,16 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
       setStatus(next)
       setReadError(null)
     } catch (err) {
-      if (current()) setReadError(message(err))
+      if (current()) {
+        setStatus(null)
+        review(null)
+        setReadError(message(err))
+      }
     }
   }
 
   useEffect(() => {
-    if (busy || (status && !active)) return
+    if (busy || readError !== null || (status && !active)) return
     let cancelled = false
     let timer: number | undefined
     const poll = async (): Promise<void> => {
@@ -99,16 +105,30 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [api, active, busy])
+  }, [api, active, busy, readError])
+
+  const loadDirectory = async (current: () => boolean = () => true): Promise<void> => {
+    const version = directoryEdit.current
+    setSavedDir(null)
+    setDirectoryError(null)
+    try {
+      const config = await api.getConfig()
+      if (!current()) return
+      if (!('ocrInstallDir' in config)) throw new Error(t('pipelineUnavailable'))
+      const path = config.ocrInstallDir ?? ''
+      setSavedDir(path)
+      if (version === directoryEdit.current) setDir(path)
+    } catch (err) {
+      if (current()) setDirectoryError(message(err))
+    }
+  }
 
   useEffect(() => {
+    if (compact) return
     let cancelled = false
-    const version = directoryEdit.current
-    void api.getConfig().then(config => {
-      if (!cancelled && version === directoryEdit.current && 'ocrInstallDir' in config) setDir(config.ocrInstallDir ?? '')
-    }).catch(() => undefined)
+    void loadDirectory(() => !cancelled)
     return () => { cancelled = true }
-  }, [api])
+  }, [api, compact])
 
   const install = async (): Promise<void> => {
     setBusy(true)
@@ -146,6 +166,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
     setError(null)
     review(null)
     try {
+      setStatus(null)
       await api.removeOcrInstall({ root: status.root, revision: status.revision })
     } catch (err) {
       setError(message(err))
@@ -167,6 +188,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
   }
 
   const saveDir = async (): Promise<void> => {
+    if (savedDir === null || dir.trim() === savedDir || busy || active) return
     setBusy(true)
     setError(null)
     try {
@@ -174,6 +196,8 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
       directoryEdit.current++
       const config = await api.setConfig({ ocrInstallDir: dir.trim() })
       setDir(config.ocrInstallDir ?? '')
+      setSavedDir(config.ocrInstallDir ?? '')
+      setStatus(null)
       await refresh()
     } catch (err) {
       setError(message(err))
@@ -238,7 +262,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
       )}
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
-        {readError && !status ? (
+        {readError !== null ? (
           <button className="kb-btn" style={style.button} disabled={busy} onClick={async () => {
             setBusy(true)
             try { await refresh() } finally { setBusy(false) }
@@ -266,21 +290,27 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
       {!compact && (
         <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
           <label style={{ display: 'block', fontSize: 12, fontWeight: 600, marginBottom: 6 }}>{t('ocrInstallDir')}</label>
+          {directoryError !== null && (
+            <div style={style.error}>
+              {directoryError}{' '}
+              <button style={style.button} disabled={busy} onClick={() => loadDirectory()}>{t('localModelRetry')}</button>
+            </div>
+          )}
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <input
               style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
               placeholder={DEFAULT_ROOT}
               value={dir}
-              disabled={active || busy}
+              disabled={active || busy || savedDir === null}
               spellCheck={false}
               onChange={event => { directoryEdit.current++; review(null); setDir(event.target.value) }}
             />
             {pickDirectory !== undefined && (
-              <button className="kb-btn" style={style.button} disabled={active || busy} onClick={() => void browse()}>
+              <button className="kb-btn" style={style.button} disabled={active || busy || savedDir === null} onClick={() => void browse()}>
                 <IconFolderSearch size={13} />
               </button>
             )}
-            <button className="kb-btn" style={style.button} disabled={active || busy} onClick={() => void saveDir()}>
+            <button className="kb-btn" style={style.button} disabled={active || busy || savedDir === null || dir.trim() === savedDir} onClick={() => void saveDir()}>
               {t('save')}
             </button>
           </div>

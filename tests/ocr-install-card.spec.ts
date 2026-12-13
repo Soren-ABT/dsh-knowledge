@@ -119,6 +119,37 @@ describe('managed OCR settings card', () => {
     expect(input().props.value).toBe('/new')
   })
 
+  it('cannot reset a custom directory before configuration loads and allows retry', async () => {
+    const api = apiFixture(status(), { getConfig: vi.fn().mockRejectedValueOnce(new Error('config offline')).mockResolvedValue({ ocrInstallDir: '/my-ocr' }) })
+    const panel = renderer(api)
+    const save = () => button(panel.render(), t('save'))!
+    expect(save().props.disabled).toBe(true)
+    await settle()
+    expect(text(panel.render())).toContain('config offline')
+    expect(save().props.disabled).toBe(true)
+    ;(save().props.onClick as () => void)()
+    expect(api.setConfig).not.toHaveBeenCalled()
+    await (button(panel.render(), t('localModelRetry'))!.props.onClick as () => Promise<void>)()
+    expect(elements(panel.render()).find(el => el.type === 'input')!.props.value).toBe('/my-ocr')
+    expect(save().props.disabled).toBe(true)
+  })
+
+  it('drops a removed installation when its status refresh fails and retries', async () => {
+    const ready = status({ state: 'ready', managed: true, removable: true, revision: 'v1' })
+    const getOcrInstallStatus = vi.fn().mockResolvedValueOnce(ready).mockRejectedValueOnce(new Error('refresh offline')).mockResolvedValue(status())
+    const panel = renderer(apiFixture(ready, { getOcrInstallStatus }))
+    panel.render()
+    await settle()
+    for (const key of ['ocrRemovePipeline', 'ocrConfirmRemove']) {
+      ;(button(panel.render(), t(key))!.props.onClick as () => void)()
+      await settle()
+    }
+    expect(button(panel.render(), t('ocrRemovePipeline'))).toBeUndefined()
+    expect(text(panel.render())).toContain('refresh offline')
+    await (button(panel.render(), t('localModelRetry'))!.props.onClick as () => Promise<void>)()
+    expect(button(panel.render(), t('ocrInstall'))).toBeDefined()
+  })
+
   it('offers cleanup but no managed installation on unsupported platforms', async () => {
     const panel = renderer(apiFixture(status({ supported: false, removable: true, revision: 'v1' })))
     panel.render()
