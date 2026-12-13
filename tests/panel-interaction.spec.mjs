@@ -316,6 +316,17 @@ describe('bound directory rescan (#84)', () => {
     model().dispatchEvent(new page.window.Event('input', { bubbles: true }))
     const submit = () => Array.from(doc.querySelectorAll('button.kb-primary')).find(b => b.textContent === 'rebuildBase')
     await vi.waitFor(() => expect(submit()?.disabled).toBe(false))
+    if (kind === 'local') {
+      for (const choice of ['openai', 'local']) {
+        provider.value = choice
+        provider.dispatchEvent(new page.window.Event('change', { bubbles: true }))
+        await vi.waitFor(() => expect(model().value).toBe(''))
+        expect(submit().disabled).toBe(true)
+      }
+      Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(model(), name)
+      model().dispatchEvent(new page.window.Event('input', { bubbles: true }))
+      await vi.waitFor(() => expect(submit()?.disabled).toBe(false))
+    }
     submit().click()
     await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
       expect.objectContaining({ embeddingModel: name })))

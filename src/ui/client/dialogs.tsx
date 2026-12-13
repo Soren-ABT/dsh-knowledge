@@ -231,6 +231,7 @@ export function RestoreBaseDialog(props: {
         <label style={style.label}>{props.t('embeddingModel')}</label>
         <select style={style.input} value={provider} onChange={(e) => {
           const next = e.target.value as typeof provider
+          setModel('')
           setKeepConnection(true)
           setBaseUrl(next === 'ollama' && next !== props.sourceProvider ? 'http://127.0.0.1:11434' : '')
           setApiKey('')

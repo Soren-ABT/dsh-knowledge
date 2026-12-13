@@ -378,6 +378,25 @@ describe('issue #59 config scope UI', () => {
     } })
   })
 
+  it.each([
+    ['ollama', false, 'noOllamaModels'],
+    ['ollama', true, 'ollamaUnreachable'],
+    ['local', false, 'noLocalModelsReady'],
+    ['local', true, 'pipelineUnavailable'],
+  ] as const)('keeps the saved %s model visible when inventory fails (%s)', async (provider, failed, status) => {
+    const api = makeApi()
+    if (failed) {
+      api.listLocalModels.mockRejectedValue(new Error('offline'))
+      api.listOllamaModels.mockRejectedValue(new Error('offline'))
+    }
+    const ui = renderer('RagConfigPanel', baseProps({ embeddingProvider: provider, embeddingModel: 'saved-id' }, api))
+    ui.render()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    const select = elements(ui.render()).find(el => el.type === 'select' && text(el).includes('saved-id'))!
+    const placeholders = elements(select).filter(el => el.type === 'option' && el.props.value === '')
+    expect(placeholders.map(text)).toEqual(['saved-id — ' + status])
+  })
+
   it('displays escaped separators without silently changing a populated Ollama encoder', async () => {
     const api = makeApi()
     api.listOllamaModels.mockResolvedValue({ models: [{ name: 'small:latest' }] as never[] })

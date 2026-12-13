@@ -100,6 +100,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [suggestions, setSuggestions] = useState<ModelSuggestions>({ embedding: [], local: [], rerank: [], ollamaEmbedding: [], ollamaVision: [] })
   // Models actually downloaded/installed on this machine — the pickers below
   // are dropdowns over these lists, not free-typed names.
+  const [localUnavailable, setLocalUnavailable] = useState(false)
   const [downloadedEmbeddings, setReadyLocalEmbeddings] = useState<string[]>([])
   const defaultEncoder = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
   const [defaultReady, setDefaultReady] = useState(false)
@@ -144,10 +145,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     let cancelled = false
     void api.listLocalModels().then(list => {
       if (cancelled) return
+      setLocalUnavailable(false)
       const ready = list.filter(m => m.status === 'ready').map(m => ({ id: m.id, kind: m.kind as string }))
       setReadyLocalEmbeddings(ready.filter(m => m.kind === 'embedding').map(m => m.id))
       setReadyLocalRerankers(ready.filter(m => m.kind === 'reranking').map(m => m.id))
-    }).catch(() => {})
+    }).catch(() => {
+      if (cancelled) return
+      setLocalUnavailable(true)
+      setReadyLocalEmbeddings([])
+      setReadyLocalRerankers([])
+    })
     return () => { cancelled = true }
   }, [api, canModels])
 
@@ -173,6 +180,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       ? [current, ...installed] : installed
   const embeddingChoices = modelChoices(values.embeddingModel, ollamaEmbeddingModels)
   const captionChoices = modelChoices(values.imageCaptionModel, ollamaCaptionModels)
+  // A single placeholder keeps the saved ID visible even without a catalog.
+  const fallbackOption = (current: string, choices: readonly string[], empty: string, unavailable: boolean) => {
+    if (choices.includes(current)) return null
+    const status = unavailable || !choices.length ? empty : ''
+    const label = status
+      ? (current.trim() ? current + ' — ' : '') + status
+      : current.trim() ? current + t('staleModelSuffix') : t('selectModelPlaceholder')
+    return <option value="">{label}</option>
+  }
+
 
   useEffect(() => {
     setOllamaEmbeddingModels([])
@@ -582,16 +599,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                     value={captionChoices.includes(values.imageCaptionModel) ? values.imageCaptionModel : ''}
                     onChange={(e) => { if (e.target.value !== '') patch({ imageCaptionModel: e.target.value }) }}
                   >
-                    {captionChoices.length === 0 && (
-                      <option value="">{ollamaCaptionUnreachable ? t('ollamaUnreachable') : t('noOllamaModels')}</option>
-                    )}
-                    {!captionChoices.includes(values.imageCaptionModel) && (
-                      <option value="">
-                        {values.imageCaptionModel.trim() !== ''
-                          ? `${values.imageCaptionModel}${t('staleModelSuffix')}`
-                          : t('selectModelPlaceholder')}
-                      </option>
-                    )}
+                    {fallbackOption(values.imageCaptionModel, captionChoices, ollamaCaptionUnreachable ? t('ollamaUnreachable') : t('noOllamaModels'), ollamaCaptionUnreachable)}
                     {captionChoices.map(name => <option key={name} value={name}>{name}</option>)}
                   </select>
                 ) : (
@@ -682,22 +690,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 value={readyLocalEmbeddings.includes(values.embeddingModel) ? values.embeddingModel : ''}
                 onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
               >
-                {readyLocalEmbeddings.length === 0 && (
-                  <option value="">{t('noLocalModelsReady')}</option>
-                )}
-                {/* A stale/unset value must show as its own option — without
-                    this, an empty value makes the browser display the FIRST
-                    list entry as if it were selected while the saved config
-                    stays empty (the 'selection' then never applies). A stale
-                    name is marked 未安装 so it is not mistaken for a real
-                    installed model. */}
-                {!readyLocalEmbeddings.includes(values.embeddingModel) && (
-                  <option value="">
-                    {values.embeddingModel.trim() !== ''
-                      ? `${values.embeddingModel}${t('staleModelSuffix')}`
-                      : t('selectModelPlaceholder')}
-                  </option>
-                )}
+                {fallbackOption(values.embeddingModel, readyLocalEmbeddings, localUnavailable ? t('pipelineUnavailable') : t('noLocalModelsReady'), localUnavailable)}
                 {readyLocalEmbeddings.map(id => <option key={id} value={id}>{id}</option>)}
               </select>}
               {localStatus !== null && (
@@ -735,16 +728,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   value={embeddingChoices.includes(values.embeddingModel) ? values.embeddingModel : ''}
                   onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
                 >
-                  {embeddingChoices.length === 0 && (
-                    <option value="">{ollamaEmbeddingUnreachable ? t('ollamaUnreachable') : t('noOllamaModels')}</option>
-                  )}
-                  {!embeddingChoices.includes(values.embeddingModel) && (
-                    <option value="">
-                      {values.embeddingModel.trim() !== ''
-                        ? `${values.embeddingModel}${t('staleModelSuffix')}`
-                        : t('selectModelPlaceholder')}
-                    </option>
-                  )}
+                  {fallbackOption(values.embeddingModel, embeddingChoices, ollamaEmbeddingUnreachable ? t('ollamaUnreachable') : t('noOllamaModels'), ollamaEmbeddingUnreachable)}
                   {embeddingChoices.map(name => <option key={name} value={name}>{name}</option>)}
                 </select>}
               </div>
