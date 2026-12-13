@@ -1161,9 +1161,6 @@ async function dispatchRoute(
     if (!Array.isArray(bodyRequest.files)) {
       throw new InvalidRequestError('import requires a "files" array')
     }
-    if (bodyRequest.files.length === 0) {
-      throw new InvalidRequestError('import requires at least one file')
-    }
     const conflict = readUploadConflict(bodyRequest.conflict)
     return service.addFilesToDefault({
       files: readUploadItems(bodyRequest.files, conflict, 'import'),
@@ -1871,6 +1868,7 @@ function readUploadConflict(value: unknown): AddFilesRequest['conflict'] {
 }
 
 function readUploadItems(rawFiles: readonly unknown[], conflict: AddFilesRequest['conflict'], route: string): AddFilesItem[] {
+  if (!rawFiles.length) throw new InvalidRequestError(`${route} requires at least one file`)
   return rawFiles.map((file, index) => {
     if (typeof file !== 'object' || file === null || typeof (file as AddFilesItem).fileName !== 'string') {
       throw new InvalidRequestError(`${route} entry ${index} requires a string fileName`)

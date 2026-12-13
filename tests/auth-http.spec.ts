@@ -1580,6 +1580,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const existing = service.listDocuments(base).map(row => row.id)
     const files = [{ fileName: 'first.txt', contentBase64: 'YQ==' }, { fileName: 'empty.txt', contentBase64: '' }]
     for (const path of [`/bases/${base}/files-batch`, '/import']) {
+      for (const conflict of ['detect', 'replace']) {
+        const empty = await call(root, 'POST', path, { cookie, body: { baseId: base, files: [], conflict } })
+        expect(empty.status, path).toBe(400)
+        expect(empty.body.error?.code).toBe('invalid_request')
+      }
       const response = await call(root, 'POST', path, { cookie, body: { baseId: base, files } })
       expect(response.status).toBe(400)
     }

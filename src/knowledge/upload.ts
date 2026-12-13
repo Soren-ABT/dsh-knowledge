@@ -39,6 +39,7 @@ export function safeRawExtension(fileName: string): string {
 }
 
 export function validateUploadBatch(request: Pick<AddFilesRequest, 'files' | 'conflict'>): void {
+  if (!request.files.length) throw new InvalidRequestError('import requires at least one file')
   for (const file of request.files) {
     if (typeof file.fileName !== 'string' || !supportsDocument(file.fileName)) {
       throw new InvalidRequestError(`Unsupported knowledge file type: ${file.fileName}`)

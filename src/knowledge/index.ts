@@ -4676,7 +4676,6 @@ export class KnowledgeService extends Service {
   private async runAddFilesToDefault(request: DefaultImportRequest, quota?: ImportQuota, actor?: SessionUser): Promise<DefaultImportResult> {
     this.assertProcessingActive()
     const store = this.requireStore()
-    if (request.files.length === 0) throw new InvalidRequestError('import requires at least one file')
     validateUploadBatch(request)
     let base: KnowledgeBase
     let baseCreated = false
