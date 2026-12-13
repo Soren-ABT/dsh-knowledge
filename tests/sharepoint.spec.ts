@@ -286,6 +286,29 @@ describe('SharePoint Graph ingestion', () => {
     }
   })
 
+  it('retains the date of changed Graph bytes through a rebuild and rename', async () => {
+    const service = await mountService({ adMockFile: await adUserFile() })
+    const { id } = await service.createBase({ name: 'reports' })
+    await service.renameBase(id, { config: { sharepoint: { target: 'drive', driveId: 'drive' } } })
+    const host = (service as unknown as { sharePointHost(baseId: string, drive: string): SharePointSyncHost }).sharePointHost(id, 'drive')
+    const { documentId } = await host.ingest({
+      baseId: id, driveId: 'drive', itemId: 'A', name: 'report.md', relPath: 'report.md', bytes: Buffer.from('quarterly revenue'),
+      acl: [{ kind: 'user', principal: 'alice', permission: 'read' }],
+    })
+    const actor = toUser('alice')
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const at = store.getDocument(documentId)!.sharePointContentUpdatedAt!
+    expect(at).toBeGreaterThan(0)
+    const copy = await service.restoreBase(id, 'Rebuilt', undefined, actor)
+    const file = service.listDocuments(copy.id)[0]!
+    await service.renameDocument(file.id, 'Annual report')
+    const search = (filter: { updatedAfter?: number; updatedBefore?: number }) =>
+      service.searchAuthorized(actor, { baseId: copy.id, query: 'revenue', mode: 'lexical', filter })
+    expect((await search({ updatedAfter: at + 1 })).hits).toEqual([])
+    expect((await search({ updatedBefore: at - 1 })).hits).toEqual([])
+    expect((await search({ updatedAfter: at, updatedBefore: at })).hits.map(hit => hit.docId)).toEqual([file.id])
+  })
+
   it('keeps identical drive items separate and republishes renamed context with its new grant', async () => {
     const service = await mountService({ adMockFile: await adUserFile() })
     const { id: baseId } = await service.createBase({ name: 'items' })

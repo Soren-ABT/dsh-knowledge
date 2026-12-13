@@ -3005,7 +3005,10 @@ export class KnowledgeService extends Service {
               // snapshots in the rebuilt library, so future delta syncs still map
               // items by id and readers keep the same visibility.
               ...(doc.sharePointDriveId !== undefined ? { sharePointDriveId: doc.sharePointDriveId } : {}),
-              ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
+              ...(doc.sharePointItemId !== undefined ? {
+                sharePointItemId: doc.sharePointItemId,
+                sharePointContentUpdatedAt: doc.sharePointContentUpdatedAt ?? doc.updatedAt ?? doc.createdAt,
+              } : {}),
               ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
               ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
               ...(restoredSourcePath !== undefined ? { sourcePath: restoredSourcePath } : {}),
@@ -10584,6 +10587,7 @@ export class KnowledgeService extends Service {
     /** Microsoft Graph coordinates for a SharePoint/OneDrive document. */
     sharePointDriveId?: string
     sharePointItemId?: string
+    sharePointContentUpdatedAt?: number
     sharePointPath?: string
     /** Per-item Graph permission snapshot used by the ACL layer. */
     acl?: readonly SharePointAclEntry[]
@@ -10655,6 +10659,7 @@ export class KnowledgeService extends Service {
         ...(input.fileMtime !== undefined ? { fileMtime: input.fileMtime } : {}),
         ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),
         ...(input.sharePointItemId !== undefined ? { sharePointItemId: input.sharePointItemId } : {}),
+        ...(input.sharePointContentUpdatedAt !== undefined ? { sharePointContentUpdatedAt: input.sharePointContentUpdatedAt } : {}),
         ...(input.sharePointPath !== undefined ? { sharePointPath: input.sharePointPath } : {}),
         ...(input.acl !== undefined ? { acl: input.acl } : {}),
         // Recovery/reindex of a previously charged row runs without a new
