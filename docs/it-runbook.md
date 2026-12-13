@@ -261,7 +261,7 @@ partial move, verify all child mounts before confirming again.
 
 ### Operation receipts
 
-To track a document rename, import, drive sync, bulk reindex or restore, include a new `operationId` in the JSON body
+To track a document rename, import, drive sync, export, bulk reindex or restore, include a new `operationId` in the JSON body
 of any of these requests.
 
 - `POST /knowledge/import`
@@ -273,6 +273,15 @@ of any of these requests.
 - `PATCH /knowledge/documents/{documentId}` with a `title`
 - `POST /knowledge/documents/reindex`
 - `POST /knowledge/bases/{baseId}/restore`
+- `POST /knowledge/bases/{baseId}/export` with `directory` and a fresh `exportId`
+
+For an [export](USAGE.md#export-one-base), keep both IDs. The job can continue
+during a browser outage. Check the original receipt before starting another job.
+Use `POST /knowledge/bases/{baseId}/export/cancel` with the matching `exportId`
+while `exporting.cancellable` is true. A stopped job records `cancelled` with
+code `export_cancelled` and HTTP status 409. A completed receipt includes
+the archive path and checksum even if `cleanupPending` is true. Check the
+export journal on the next indexer startup if cleanup was deferred.
 
 Use the same ID format as for moves below. If the response is lost, keep the same account
 and grants and query `GET /knowledge/operations/{operationId}`. The status

@@ -20,7 +20,7 @@ async function* original(store: Store, doc: KnowledgeDocument, name: string, sig
   const raw = store.raw
   const size = await raw?.size(doc.rawFilePath)
   const digest = doc.sourceHash ?? doc.processing?.sourceHash
-  if (raw && size != null) {
+  if (raw && size != null && (doc.fileSize === undefined || doc.fileSize === size)) {
     if (raw.openDownload) {
       const source = await raw.openDownload(doc.rawFilePath, size, digest, doc.mimeType ?? 'application/octet-stream', signal)
       if (source) {

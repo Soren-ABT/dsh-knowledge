@@ -1087,6 +1087,7 @@ export class KnowledgeService extends Service {
               }
             }
           }
+          if (result.cleanupPending) this.ctx.logger.warn('knowledge: export saved but temporary file cleanup is pending')
           return { ...result, resumeFailed }
         })
       })
@@ -6276,6 +6277,7 @@ export class KnowledgeService extends Service {
         const saved = { ...store.getDocument(id)!, title: next.title, updatedAt: next.updatedAt,
           ...(next.urlTitleOverride ? { urlTitleOverride: true } : {}) }
         await store.putDocument(saved)
+        await this.touchBase(baseId)
         return saved
       })
     }
@@ -6303,6 +6305,7 @@ export class KnowledgeService extends Service {
         if (embedded && this.indexingFailures.get(id)?.phase === 'embedding') {
           this.indexingFailures.delete(id)
         }
+        await this.touchBase(baseId)
         return published
       })
     } finally {
@@ -7097,6 +7100,7 @@ export class KnowledgeService extends Service {
       await store.putDocument({ ...current, syncApproved: intervalMinutes > 0, syncIntervalMinutes: intervalMinutes,
         updatedAt: nextPublicationTime(current.updatedAt) })
       this.directorySyncScheduler.configure(sourceId, intervalMinutes)
+      await this.touchBase(current.baseId)
       return { intervalMinutes }
     }))
   }
@@ -8552,7 +8556,11 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     await this.withBaseWriteLock(doc.baseId, async () => {
       const live = store.getDocument(doc.id)
-      if (!live || live.createdAt !== doc.createdAt || live.baseId !== doc.baseId || !this.needsRecovery(store, live)) return
+      if (!live || live.createdAt !== doc.createdAt || live.baseId !== doc.baseId) return
+      // An initial failed parse has no resumable checkpoint. An explicit
+      // cancellation must also prevent the integrity worker retrying it.
+      const failedUpload = live.sourceType === 'file' && live.errorCode === 'parse_failed' && !hasPublishedContent(live)
+      if (!failedUpload && !this.needsRecovery(store, live)) return
       const staged = store.getStagedHeader(doc.id)
       // Make the terminal decision durable before dropping any checkpoints.
       // The saved original stays available for an explicit manual retry.

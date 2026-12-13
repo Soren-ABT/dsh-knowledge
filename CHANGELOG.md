@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep cancelled initial repairs out of the integrity queue and refresh idle file lists after renames and schedule changes.
+- Validate recorded original sizes during export. Retain the completed receipt if final cleanup fails and let operators reconnect to a running export. Document the routes and receipts.
+
 - Export an individual knowledge base as a compressed `.tar.7z` snapshot on the indexing server. Estimate size, pause processing, monitor progress, cancel safely and restore the prior pause state. Exclude temporary copies of reference-only originals, mark queued uploads and report cancellation separately from failures. Recover interrupted archive writes on startup.
 
 - Preserve startup repair limits during background checks, interrupt source waits on deletion and reuse copied OCR revisions. Refresh previews after same-size repairs, show accelerator startup and reject malformed citation page fragments in the sidebar.

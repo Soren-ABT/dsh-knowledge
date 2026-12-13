@@ -100,6 +100,21 @@ describe('lost move responses', () => {
     expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'POST', 'GET', 'GET', 'GET'])
   })
 
+  it('retains a base export operation across a sustained outage without resubmission', async () => {
+    vi.useFakeTimers()
+    const api = new KnowledgeApi()
+    const fetch = vi.fn().mockRejectedValue(new TypeError('offline'))
+    vi.stubGlobal('fetch', fetch)
+    const failure = api.exportBase('b', '/archives', 'demo-export-0001').catch(reason => reason)
+    await vi.advanceTimersByTimeAsync(4001)
+    const { operationId } = await failure
+    expect(operationId).toBe(JSON.parse(fetch.mock.calls[0]![1].body).operationId)
+    fetch.mockResolvedValueOnce(Response.json({ ok: true, value: { state: 'completed', result: { path: '/archives/saved.tar.7z' } } }))
+    expect(await api.followBaseExport(operationId)).toMatchObject({ path: '/archives/saved.tar.7z' })
+    expect(fetch.mock.calls.at(-1)![0]).toBe('/knowledge/operations/' + operationId)
+    expect(fetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1)
+  })
+
   it('waits for a pending source edit and reports partial publication without replaying it', async () => {
     vi.useFakeTimers()
     const fetch = vi.fn()

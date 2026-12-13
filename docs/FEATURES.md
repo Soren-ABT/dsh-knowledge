@@ -2031,8 +2031,11 @@ never as filesystem paths.
 | `POST /knowledge/bases/:id/import-directory` | `sync` + base access (404 if inaccessible) | `{path}` | `{jobId, total}` flat scan job. |
 | `POST /knowledge/bases/:id/import-directory-tree` | `sync` + base access (404 if inaccessible) | `{path}` | `DirectoryImportResult`: `imported`, `directories`, `errors`, `sourceId`, `mode`, `sync`. |
 | `POST /knowledge/bases/:id/import-path` | `sync` + base access (404 if inaccessible) | `{path, operationId?}` | `PathImportResult`: `kind`, `imported`, `errors`, optional directory fields. |
-| `GET /knowledge/operations/:operationId` | Same signed-in account and grants | none | Result of a tracked upload, default import, path import, drive sync, bulk reindex or restore. See [operation receipts](it-runbook.md#operation-receipts). |
+| `GET /knowledge/operations/:operationId` | Same signed-in account and grants | none | Result of a tracked upload, default import, path import, drive sync, rename, export, bulk reindex or restore. Export cancellation returns state `cancelled`. See [operation receipts](it-runbook.md#operation-receipts). |
 | `GET /knowledge/maintenance/:operationId` | `settings` | Initiating account only | `running`, `completed` with `result`, `failed` with `message`, or `unknown`. See [move receipts](it-runbook.md#move-receipts). |
+| `POST /knowledge/bases/:id/export/estimate` | `settings` + `read` and access to every item | `{}` | Estimated uncompressed bytes and external reference count. |
+| `POST /knowledge/bases/:id/export` | `settings` + `read` and access to every item | `{directory, exportId?, operationId?}` | Save a [snapshot](USAGE.md#export-one-base) to the indexer. Returns path, byte counts, tar digest, item counts and recovery status. |
+| `POST /knowledge/bases/:id/export/cancel` | `settings` + `read` and base access | `{exportId}` | `{cancelled}`. Only the matching active export can be stopped before publication. |
 | `POST /knowledge/bases/:id/source-path` | `settings` plus `sync` in AD | `{sourceId, path, operationId?}` | `{set: 1}`. Repoints one top-level source. |
 | `POST /knowledge/bases/:id/directories` | `settings` | `{title, parentDirectoryId?, operationId?}` | Created directory container. |
 | `GET /knowledge/bases/:id/sharepoint/status` | `read` + base access | none | Readers see configuration availability and the authorized document count. Full diagnostics require `settings`. |
@@ -2043,7 +2046,7 @@ never as filesystem paths.
 | Method and path | Permission | Request | Response and notes |
 |---|---|---|---|
 | `GET /knowledge/documents/:id` | `read` + document access | query `publication?`, `includeChunks` (default false, first 128 chunks without vectors when true), `rawTextLimit` | Document detail with a 2,000,000-character default prefix and a 5,000,000-character maximum. |
-| `PATCH /knowledge/documents/:id` | `settings` | `{title}` | Renamed document. Updates indexed context and enabled embeddings while retaining chunk IDs. A URL document gains `urlTitleOverride`. |
+| `PATCH /knowledge/documents/:id` | `settings` | `{title, operationId?}` | Renamed document. Updates indexed context and enabled embeddings while retaining chunk IDs. A URL document gains `urlTitleOverride`. |
 | `DELETE /knowledge/documents/:id` | `settings` | `{recursive?, revisions?}` | `{deleted: true}`. For a nonempty directory supply `recursive: true` and `revisions` mapping the root ID to its preview revision. |
 | `DELETE /knowledge/documents` | `settings` | `{ids, recursive?, revisions?}` | `{deleted, roots}`. Folds to outermost roots and preflights all. Recursive deletion requires the preview revisions. |
 | `POST /knowledge/documents/reindex` | `settings` | `{ids, operationId?}` | `{reindexed, skipped, failed, items}`. A bound folder rebuilds its disk files, including unchanged files. Select separately mounted folders, uploads and notes individually. Unbound folders walk their saved children. Reading a live path in AD also requires `sync`. |

@@ -512,7 +512,7 @@ export type KnowledgeKey =
   | 'lexicalOnly' | 'noIndexedChunks' | 'chunksUnavailable'
   | 'lexicalOnlyHint'
   | 'embeddingNotConfigured'
-  | 'exportFinishing' | 'exportCancelled' | 'exportBase' | 'exportFolder' | 'exportHint' | 'exportSize' | 'exportExternal' | 'exportingBase' | 'exportResume' | 'exportIncomplete'
+  | 'exportCleanup' | 'exportReconnect' | 'exportDisconnected' | 'exportFinishing' | 'exportCancelled' | 'exportBase' | 'exportFolder' | 'exportHint' | 'exportSize' | 'exportExternal' | 'exportingBase' | 'exportResume' | 'exportIncomplete'
   | 'rebuildBase'
   | 'encoderChanged'
   | 'encoderUnverified'
@@ -1243,6 +1243,8 @@ export const zh: Record<KnowledgeKey, string> = {
   lexicalOnly: '仅关键词',
   lexicalOnlyHint: '未配置向量化模型，当前仅关键词检索。点右上角「设置」配置嵌入模型可启用语义检索',
   embeddingNotConfigured: '本知识库未配置向量化，目前仅关键词检索。点「去设置」选择嵌入模型（OpenAI / Ollama / 本地模型），保存后重新索引即可启用语义召回。',
+  exportCleanup: '导出已保存。临时文件将在下次启动时清理。', exportReconnect: '重新查询进度',
+  exportDisconnected: '暂时无法确认导出状态。请重新连接后查询进度，避免重复导出。关闭前请保存这两个编号。',
   exportFinishing: '正在完成导出，无法取消', exportCancelled: '导出已取消。未生成归档。',
   exportBase: '导出知识库', exportFolder: '索引服务器上已有文件夹的绝对路径',
   exportHint: '暂时暂停所有知识库的处理并生成未加密的 .tar.7z 文件。完成后恢复原有状态。请选择受保护的文件夹。',
@@ -1952,6 +1954,8 @@ export const en: Record<KnowledgeKey, string> = {
   lexicalOnly: 'Lexical only',
   lexicalOnlyHint: 'No embedding model configured — search is lexical only. Use the Settings button (top right) to configure an embedding model and enable semantic retrieval.',
   embeddingNotConfigured: 'This base has no embedding configured, so search is lexical only. Open Settings to pick an embedding model (OpenAI / Ollama / local), save, then reindex to enable semantic recall.',
+  exportCleanup: 'Archive saved. Check for pending temporary files on the next startup.', exportReconnect: 'Check export status',
+  exportDisconnected: 'The export may still be running. Check its status after reconnecting. Save both IDs before closing.',
   exportFinishing: 'Finalizing export. Cancellation is closed', exportCancelled: 'Export canceled. No archive was saved.',
   exportBase: 'Export base', exportFolder: 'Absolute path to an existing folder on the indexing server',
   exportHint: 'Processing pauses across all bases while the indexer writes an unencrypted .tar.7z file. Choose a private folder. Processing returns to its previous state afterward.',

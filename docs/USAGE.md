@@ -1568,7 +1568,11 @@ A `cancelled: false` response means the request did not stop that export.
 A successful cancellation returns HTTP 409 with code `export_cancelled`
 on the original request and records a `cancelled` receipt.
 The completion result includes
-`path`, `bytes`, `tarBytes`, `tarSha256`, counts and `resumeFailed`.
+`path`, `bytes`, `tarBytes`, `tarSha256`, counts, `resumeFailed` and
+`cleanupPending`. If cleanup is pending, the archive is saved. Check for a
+temporary file after restarting the indexer. If the connection drops, choose
+**Check export status** to retrieve the same receipt without repeating the
+export. Save the two IDs shown in the dialog before closing it.
 Check the SHA-256 of the extracted tar against `tarSha256`.
 
 Format version 1 stores `base.json` and `manifest.json` at the root.

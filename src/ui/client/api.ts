@@ -552,7 +552,7 @@ interface Envelope<T> {
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
 export class OperationUnconfirmed extends Error {
-  constructor() {
+  constructor(readonly operationId?: string) {
     super('Could not confirm completion. Check processing status and the document list before retrying.')
     this.name = 'OperationUnconfirmed'
   }
@@ -639,6 +639,10 @@ export class KnowledgeApi {
     } catch (error) {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
+    return this.followReceipt<T>(path, operationId, scope)
+  }
+
+  private async followReceipt<T>(path: string, operationId: string, scope: 'maintenance' | 'operations'): Promise<T> {
     type Status = { state: 'running' | 'unknown' } | { state: 'failed' | 'cancelled'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
     // A directory walk can outlast the normal request budget, especially
     // across a pause. Keep following its live receipt while the host replies.
@@ -648,7 +652,7 @@ export class KnowledgeApi {
     while (followOperation || Date.now() < deadline) {
       const status = await this.call<Status>('GET', '/' + scope + '/' + operationId, undefined, 10_000).catch(error => {
         if (permanentRequestFailure(error)) {
-          if (scope === 'operations') throw new OperationUnconfirmed()
+          if (scope === 'operations') throw new OperationUnconfirmed(operationId)
           throw error
         }
         return undefined
@@ -662,7 +666,7 @@ export class KnowledgeApi {
       else if (++failures >= 3) break
       await new Promise(resolve => setTimeout(resolve, 2000))
     }
-    if (scope === 'operations') throw new OperationUnconfirmed()
+    if (scope === 'operations') throw new OperationUnconfirmed(operationId)
     throw new Error('Could not confirm the move. It may still be running. Check the saved location before retrying.')
   }
 
@@ -974,8 +978,12 @@ export class KnowledgeApi {
     return this.call('POST', '/bases/' + encodeURIComponent(baseId) + '/export/estimate', {}, DOCUMENT_INDEX_TIMEOUT_MS)
   }
 
-  exportBase(baseId: string, directory: string, exportId: string): Promise<{ path: string; bytes: number; documents: number; external: number; incomplete: number; resumeFailed: boolean }> {
+  exportBase(baseId: string, directory: string, exportId: string): Promise<{ path: string; bytes: number; documents: number; external: number; incomplete: number; resumeFailed: boolean; cleanupPending: boolean }> {
     return this.tracked(`/bases/${encodeURIComponent(baseId)}/export`, { directory, exportId })
+  }
+
+  followBaseExport(operationId: string): ReturnType<KnowledgeApi['exportBase']> {
+    return this.followReceipt('/export', operationId, 'operations')
   }
 
   cancelBaseExport(baseId: string, exportId: string): Promise<{ cancelled: boolean }> {

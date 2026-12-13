@@ -37,7 +37,7 @@ beforeAll(async () => {
           getKnowledgeToggle: async () => ({enabled: true, enabledBaseIds: []}),
         }
         import { OperationUnconfirmed, KnowledgeApiError } from './src/ui/client/api'
-        window.unconfirmed = () => new OperationUnconfirmed()
+        window.unconfirmed = id => new OperationUnconfirmed(id)
         window.apiError = status => new KnowledgeApiError('Source gone', status)
         window.panelApi = api
         const root = createRoot(document.getElementById('root'))
@@ -1619,6 +1619,21 @@ describe('desktop knowledge panel (#83)', () => {
     await vi.waitFor(() => expect(dialog()?.textContent).toContain('/archives/example.tar.7z'))
     expect(save).toHaveBeenCalledWith('b', '/archives', expect.stringMatching(/^[a-f0-9]{32}$/))
     expect(dialog().textContent).toContain('exportExternal')
+  })
+
+  it('allows a disconnected base export to be followed without starting a second archive', async () => {
+    const save = vi.fn(async () => { throw page.window.unconfirmed('operation-00000001') })
+    const follow = vi.fn(async () => ({ path: '/archive/result.tar.7z', bytes: 501, cleanupPending: true }))
+    page.window.panelApi.followBaseExport = follow
+    const dialog = await startBaseExport(save)
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('exportReconnect'))
+    expect(dialog().textContent).toContain(save.mock.calls[0][2])
+    expect(dialog().textContent).toContain('operation-00000001')
+    dialog().querySelector('.kb-primary').click()
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('/archive/result.tar.7z'))
+    expect(dialog().textContent).toContain('exportCleanup')
+    expect(save).toHaveBeenCalledOnce()
+    expect(follow).toHaveBeenCalledWith('operation-00000001')
   })
 
   it('distinguishes base export cancellation from a late request while publishing', async () => {

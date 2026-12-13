@@ -243,6 +243,21 @@ describe('single base export', () => {
     expect(await readdir(dir)).toHaveLength(1)
   })
 
+  it('rejects a truncated legacy original even without a digest', async () => {
+    const { service } = await mount()
+    await waitForBootResumePass(service)
+    const { id: baseId } = await service.createBase({ name: 'Legacy' })
+    const dir = await makeScanDir('legacy-size', {})
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const id = randomUUID()
+    const rawFilePath = await store.raw!.write(baseId, id, '.txt', Buffer.from('truncated'))
+    await store.putDocument({ id, baseId, title: 'Legacy', sourceType: 'file', fileName: 'legacy.txt',
+      rawFilePath, fileSize: 85, charCount: 0, chunkCount: 0, createdAt: Date.now() })
+    await expect(service.exportBase(baseId, dir)).rejects.toThrow(/retained original/)
+    expect(service.processingStatus().paused).toBe(false)
+    expect(await readdir(dir)).toEqual([])
+  })
+
   it('recovers a dead writer without touching live, replaced or published files', async () => {
     const root = await makeScanDir('journal', {})
     const directory = await realpath(await makeScanDir('interrupted-export', {}))
@@ -443,6 +458,55 @@ describe('file integrity sweeps', () => {
     await run
     expect(internal.integrity.status()).toMatchObject({ deferred: 1, attention: 0 })
     expect(service.listDocuments(id)).toHaveLength(0)
+  })
+
+  it('keeps cancelled failed uploads out of integrity repair until an explicit reparse', async () => {
+    const { service } = await mount(2, 60)
+    await waitForBootResumePass(service)
+    const { id: baseId } = await service.createBase({ name: 'Interrupted' })
+    const internal = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      store: import('../src/knowledge/store.js').Store
+      extractDocumentText(input: { signal: AbortSignal }): Promise<unknown>
+    }
+    const extract = vi.spyOn(internal, 'extractDocumentText').mockRejectedValueOnce(new Error('Initial parse failed'))
+    const file = await service.addFileDocument({ baseId, fileName: 'retry.txt', contentBase64: Buffer.from('test upload').toString('base64') })
+    await service.waitForIdle()
+    const current = () => internal.store.getDocument(file.id)!
+    expect(current().errorCode).toBe('parse_failed')
+    extract.mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
+      signal.throwIfAborted()
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    const started = service.reindexDocument(file.id, { mode: 'reparse' }).catch(() => undefined)
+    await waitFor(() => extract.mock.calls.length === 2)
+    expect(await service.cancelProcessing(file.id)).toEqual({ cancelled: true })
+    await started
+    expect(current().errorCode).toBe('interrupted')
+    await internal.integrity.run()
+    expect(extract).toHaveBeenCalledTimes(2)
+    expect(internal.integrity.status()).toMatchObject({ deferred: 1, repaired: 0 })
+    await service.reindexDocument(file.id, { mode: 'reparse' })
+    expect(current().errorCode).toBeUndefined()
+    expect(current().chunkCount).toBeGreaterThan(0)
+  })
+
+  it('advances the base publication on file and folder renames and schedule changes', async () => {
+    const { service } = await mount()
+    const { id } = await service.createBase({ name: 'Watch', config: { embeddingProvider: 'none' } })
+    const dir = await makeScanDir('schedule-change', { 'before.txt': 'Unchanged text' })
+    const { sourceId } = await service.importDirectoryTree(id, dir)
+    await service.waitForIdle()
+    const row = service.listDocuments(id).find(doc => doc.fileName === 'before.txt')!
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const stamp = () => store.getBase(id)!.updatedAt
+    let previous = stamp()
+    for (const change of [() => service.renameDocument(row.id, 'After'), () => service.renameDocument(sourceId, 'Folder'),
+      () => service.setDirectorySyncInterval(sourceId, 15), () => service.setDirectorySyncInterval(sourceId, 0)]) {
+      await change()
+      expect(stamp()).toBeGreaterThan(previous)
+      previous = stamp()
+    }
   })
 
   it('requests completed extraction reuse only on automatic upload repair', async () => {

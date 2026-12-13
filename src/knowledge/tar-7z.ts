@@ -103,6 +103,9 @@ export async function writeTar7z(directory: string, entries: AsyncIterable<Archi
     }
   }
   let record: string | undefined
+  let archiveBytes = 0
+  let published = false
+  let cleanupPending = false
   try {
     if (recoveryRoot) record = await recordExport(recoveryRoot, directory, token, file)
     await pipeline(Readable.from(source(), { objectMode: false }), createDeflateRaw({ level: 3, chunkSize: 128 * 1024 }),
@@ -113,6 +116,7 @@ export async function writeTar7z(directory: string, entries: AsyncIterable<Archi
         }
       }, { signal })
     const { next, signature } = sevenHeaders(packed, size, checksum)
+    archiveBytes = 32 + packed + next.length
     await put(next, 32 + packed)
     await put(signature, 0)
     await file.sync()
@@ -120,12 +124,19 @@ export async function writeTar7z(directory: string, entries: AsyncIterable<Archi
     await validate()
     signal.throwIfAborted()
     await link(temp, path)
-    return { path, bytes: 32 + packed + next.length, tarBytes: size, tarSha256: digest.digest('hex') }
+    published = true
   } finally {
     try { await file.close() } finally {
-      await unlink(temp)
-      // A stale receipt is harmless. Recovery will remove it on startup.
-      if (record) await unlink(record).catch(() => {})
+      try {
+        await unlink(temp)
+        if (record) await unlink(record)
+      } catch (error) {
+        // Publication is final. Preserve the receipt and leave the journal
+        // for recovery if the destination becomes unavailable afterwards.
+        if (!published) throw error
+        cleanupPending = true
+      }
     }
   }
+  return { path, bytes: archiveBytes, tarBytes: size, tarSha256: digest.digest('hex'), cleanupPending }
 }
