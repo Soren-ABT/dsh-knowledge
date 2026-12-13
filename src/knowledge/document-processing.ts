@@ -83,6 +83,7 @@ export interface ProcessFileInput {
   readonly resume?: boolean
   /** A sync retry can reuse the result without consuming a startup recovery attempt. */
   readonly reuseCompleted?: boolean
+  readonly published?: DocumentProcessingInfo
   readonly sourceIdentity?: string
   readonly replacementTarget?: string
   /** Only the operator's explicit Reparse action may replace a lost receipt. */
@@ -142,6 +143,16 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
   if ((pending && !accepted)
     || (accepted && accepted.fingerprint !== fingerprint && accepted.submissionFingerprint !== submissionFingerprint)) {
     throw Object.assign(new Error('Check the existing MinerU job or restore its original settings before explicitly reparsing.'), { code: 'result_not_saved' })
+  }
+  // Rebuilt bases can own a complete parsed revision without a provider
+  // job. A pending submission above always takes priority over a copy.
+  const copy = input.published
+  if (!prior && remote && input.reuseCompleted && !input.retrySubmission && !target
+    && copy?.sourceHash === sourceHash && copy.optionsFingerprint === fingerprint) {
+    const parsed = await artifacts.load(baseId, documentId, copy)
+    if (parsed.sourceHash === sourceHash && parsed.optionsFingerprint === fingerprint) {
+      return { text: parsed.text, parsed, processing: { ...copy, reused: true } }
+    }
   }
   const reusable = input.resume || (remote && input.reuseCompleted && prior?.state === 'completed')
   const matching = accepted ?? (reusable && prior?.fingerprint === fingerprint ? prior : undefined)

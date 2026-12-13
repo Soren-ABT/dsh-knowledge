@@ -292,6 +292,9 @@ describe('BasePipelinePanel polling', () => {
       value = { ...value, active: [{documentId: 'new', title: 'Upload', stage: 'parsing'}] }
       tick()
       await vi.waitFor(() => expect(window.onReindexChange).toHaveBeenCalledTimes(5))
+      value = { ...value, publication: 12 }
+      tick()
+      await vi.waitFor(() => expect(window.onReindexChange).toHaveBeenCalledTimes(6))
     } finally { window.unmountPipeline(); window.close() }
   })
 

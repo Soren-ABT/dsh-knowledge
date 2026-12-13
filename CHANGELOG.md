@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Preserve startup repair limits during background checks, interrupt source waits on deletion and reuse copied OCR revisions. Refresh previews after same-size repairs, show accelerator startup and reject malformed citation page fragments in the sidebar.
+
 - Defer interrupted files and unresolved folder moves during integrity checks. Reuse matching completed remote OCR for upload repairs and let removal stop blocked repairs.
 - Show active integrity scans in the pipeline and failed single-device embedding workers in setup.
 

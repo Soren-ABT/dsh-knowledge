@@ -31,6 +31,7 @@ interface JobSnapshot {
 }
 
 interface PipelineSnapshot {
+  publication?: number
   processing?: ProcessingSnapshot
   scanning: { total: number; done: boolean; unit?: 'files' | 'items' | 'documents' }
   import: JobSnapshot | null
@@ -140,7 +141,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
     const jobs = [base.value.import, base.value.reindex]
     // An ordinary upload or integrity repair can bypass both job queues.
     // Ignore progress ticks while the same set of documents is active.
-    const key = JSON.stringify([baseId, base.value.embedding.documents, base.value.embedding.chunks,
+    const key = JSON.stringify([baseId, base.value.publication, base.value.embedding.documents, base.value.embedding.chunks,
       base.value.active.map(item => item.documentId).sort(),
       jobs.map(job => job && [job.jobId ?? job.startedAt, job.done])])
     const previous = lastJobs.current

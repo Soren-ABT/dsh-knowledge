@@ -127,7 +127,8 @@ function parseTarget(href: string): CitationTarget | undefined {
     const quote = url.searchParams.get('quote')?.trim() || undefined
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
     const page = citationFragmentIndex(url.hash)
-    const invalidPage = url.hash.startsWith('#page=') && page === undefined && !chunkId && !quote && !quoteHint
+    const invalidPage = url.hash.startsWith('#page=') && page === undefined
+      && (!/^#page=[1-9][0-9]*$/.test(url.hash) || (!chunkId && !quote && !quoteHint))
     return { docId: match[1]!, processingRevision, quoteHint, excerpt: url.searchParams.get('excerpt') ?? undefined, invalidPage, ...(chunkId !== undefined ? { chunkId } : {}), ...(page !== undefined ? { page } : {}), ...(quote !== undefined ? { quote } : {}), href: url.href }
   } catch {
     return undefined
@@ -623,7 +624,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   const pendingScroll = useRef<'citation' | 'reading' | undefined>(undefined)
   useEffect(() => {
     if (docId === undefined) { setError(new Error(t('viewerNoDocument'))); return }
-    if (target?.invalidPage && !chunkId) { setError(new Error(t('viewerInvalidPage'))); return }
+    if (target?.invalidPage) { setError(new Error(t('viewerInvalidPage'))); return }
     const request = new AbortController()
     const query = new URLSearchParams()
     if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)

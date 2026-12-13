@@ -1293,6 +1293,7 @@ export class KnowledgeService extends Service {
       }
       const limit = config.autoRepairMaxDocuments ?? 2000
       if (!KnowledgeService.shouldAutoRepairChunkless(documents.length, limit)) {
+        this.deferRepairs(documents)
         this.ctx.logger.warn(`knowledge: ${documents.length} interrupted documents exceed autoRepairMaxDocuments=${limit} for base ${baseId}; skipping automatic resume`)
         continue
       }
@@ -1303,6 +1304,7 @@ export class KnowledgeService extends Service {
     // individually deferred bases must not consume another base's budget.
     const limit = this.getConfig().autoRepairMaxDocuments ?? 2000
     if (!KnowledgeService.shouldAutoRepairChunkless(count, limit)) {
+      for (const group of eligible) this.deferRepairs(group.ids)
       this.ctx.logger.warn(`knowledge: ${count} interrupted documents exceed autoRepairMaxDocuments=${limit}; skipping automatic resume (run a manual reindex when convenient)`)
       return
     }
@@ -1564,6 +1566,14 @@ export class KnowledgeService extends Service {
     }).finally(() => { this.newJobsDuringRecovery = undefined }))
   }
 
+  private readonly deferredRepairs = new Map<string, number>()
+  private deferRepairs(ids: readonly string[]): void {
+    for (const id of ids) {
+      const row = documentHeaderById(this.requireStore(), id)
+      if (row) this.deferredRepairs.set(id, row.updatedAt ?? row.createdAt)
+    }
+  }
+
   private integrity?: IntegrityWorker
   private integrityCheck?: { base: string; id: string; controller: AbortController }
 
@@ -1615,7 +1625,8 @@ export class KnowledgeService extends Service {
   }
 
   private approvedIntegrityPath(doc: KnowledgeDocument): boolean {
-    if (!doc.parentDirectoryId) return this.authMode === 'none'
+    const needsSchedule = this.authMode !== 'none' && !!doc.sourcePath && !doc.sharePointItemId
+    if (!doc.parentDirectoryId) return !needsSchedule
     // An operator interval does not grant access to paths opened with a
     // user's identity. Only a current, approved root schedule permits this.
     let parent = doc.parentDirectoryId
@@ -1626,8 +1637,8 @@ export class KnowledgeService extends Service {
       if (row?.sourceType !== 'directory' || row.baseId !== doc.baseId) return false
       // A partial move can retain children pointing at the old volume.
       if (row.relocatingSource) return false
-      if (!row.parentDirectoryId) return this.authMode === 'none' || !!(row.syncApproved && row.syncIntervalMinutes && row.sourcePath
-        && withinLocalRoot(row.sourcePath, doc.sourcePath))
+      if (!row.parentDirectoryId) return !needsSchedule || !!(row.syncApproved && row.syncIntervalMinutes && row.sourcePath
+        && withinLocalRoot(row.sourcePath, doc.sourcePath!))
       parent = row.parentDirectoryId
     }
     return false
@@ -1638,11 +1649,12 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
     if (!doc || doc.baseId !== base || doc.sourceType !== 'file' || this.indexing.has(id)
-      || doc.processingAccountId || doc.errorCode === 'interrupted' || this.deletingBases.has(base)) return 'deferred'
+      || doc.processingAccountId || doc.incomplete || doc.errorCode === 'interrupted' || this.deletingBases.has(base)
+      || this.deferredRepairs.get(id) === (doc.updatedAt ?? doc.createdAt) || !this.approvedIntegrityPath(doc)) return 'deferred'
+    this.deferredRepairs.delete(id)
     const counts = store.vectorProgress(base, [id])
     const missing = counts.chunks !== doc.chunkCount || !this.hasCurrentIndex(doc, counts.vectors !== counts.chunks)
     if (doc.sourcePath && !doc.sharePointItemId) {
-      if (!this.approvedIntegrityPath(doc)) return 'deferred'
       const result = await this.syncDirectoryFile(doc, doc.sourcePath, { missingVectors: missing, integritySignal })
       return result === 'updated' ? 'repaired' : 'verified'
     }
@@ -1650,7 +1662,7 @@ export class KnowledgeService extends Service {
     const graph = !!doc.sharePointItemId && !!doc.sharePointDriveId
     if (doc.externalOriginal && !graph) return 'attention'
     if (!store.raw && !doc.externalOriginal) return 'deferred'
-    const valid = !!expected && (doc.externalOriginal || await this.savedSourceDigest(doc) === expected)
+    const valid = !!expected && (doc.externalOriginal || await this.savedSourceDigest(doc, integritySignal) === expected)
     const live = documentHeaderById(store, id)
     if (!live || live.updatedAt !== doc.updatedAt || live.sourceHash !== doc.sourceHash || this.indexing.has(id)) return 'deferred'
     if (graph) {
@@ -4705,6 +4717,7 @@ export class KnowledgeService extends Service {
       .map(([docId, progress]) => ({ documentId: docId, title: byId.get(docId)?.title ?? docId, stage: progress.stage, progress: progress.progress }))
     return {
       baseId,
+      publication: base.updatedAt,
       processing: privileged ? this.processingStatus() : this.processingState(),
       scanning: {
         total: job?.total ?? documentCount,
@@ -6689,7 +6702,7 @@ export class KnowledgeService extends Service {
       const runOnce = (): Promise<ProcessedFile> => this.processingQueue.run(() => withSourceRequestGuard(attempt => this.beforeProviderSend(input.baseId, attempt ?? budget.signal, grant?.authorize), async () => {
         await grant?.authorize(budget.signal)
         admitted = true
-        return processDocumentFile({ ...file, sourceIdentity, config, resume, shutdown: this.shutdown.signal, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
+        return processDocumentFile({ ...file, sourceIdentity, published: header?.processing, config, resume, shutdown: this.shutdown.signal, artifacts: this.artifacts, signal: budget.signal, gate: this.processingGate,
           retryLocal: work => this.withProcessorRetry(work, budget.signal, input.documentId),
           retryStorage: work => this.withProcessorRetry(work, budget.signal, input.documentId,
             error => ['EAGAIN', 'EBUSY', 'EINTR', 'ETIMEDOUT', 'EMFILE', 'ENFILE'].includes(processorErrorCode(error))),
@@ -7700,7 +7713,7 @@ export class KnowledgeService extends Service {
     let { missingVectors } = options
     const other = !ownsAdmission && this.pathAdmissions.get(this.fileAdmissionKey(document.baseId, sourcePath))
     if (other) {
-      await other
+      await untilAbort(other, options.integritySignal)
       const live = this.requireStore().getDocument(document.id)
       if (!live) throw new ConflictError('Source file changed during import')
       document = live
@@ -7709,8 +7722,8 @@ export class KnowledgeService extends Service {
     if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const [info, storedHash] = await Promise.all([
-      prefetched ?? this.importDigest(document.baseId, sourcePath, document),
-      this.savedSourceDigest(document),
+      prefetched ?? this.importDigest(document.baseId, sourcePath, document, options.integritySignal),
+      this.savedSourceDigest(document, options.integritySignal),
     ])
     const publishedHash = document.sourceHash ?? document.processing?.sourceHash
     const matchesPublication = !publishedHash || publishedHash === storedHash
@@ -7750,7 +7763,7 @@ export class KnowledgeService extends Service {
     await this.processingGate.wait(document.baseId)
     const owner = this.storagePayer(document)
     const account = owner && owner !== quota?.userId ? await this.beginStorageQuota(owner) : quota
-    const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath, undefined, document)
+    const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath, options.integritySignal, document)
     try {
       verifyAdoption(snapshot.sourceHash)
       const result = await this.continueReindex(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, integritySignal: options.integritySignal, replacementPath: moved ? sourcePath : undefined })
@@ -8510,7 +8523,8 @@ export class KnowledgeService extends Service {
       : lanes?.length && lanes.every(lane => !lane.enabled && lane.lastError)
     if (failed) return { model, status: 'error', progress: 0, runtimeState: 'error', message: 'No embedding worker available. Check worker status.' }
     const loaded = lanes ? lanes.some(lane => lane.qualified) : !!lastDevice
-    const runtimeState = loaded ? 'loaded' : lanes?.some(lane => lane.pending) ? 'loading' : 'unloaded'
+    const loading = this.localEmbedder instanceof IgpuEmbedder ? this.localEmbedder.loading : lanes?.some(lane => lane.pending)
+    const runtimeState = loaded ? 'loaded' : loading ? 'loading' : 'unloaded'
     return { model, status: 'ready', progress: 100, runtimeState, message: 'Accelerator model files verified' }
   }
 
@@ -11442,7 +11456,7 @@ export class KnowledgeService extends Service {
    * never turn a published generation into a failed or deleted document. */
   private async touchBase(baseId: string): Promise<void> {
     try {
-      await this.requireStore().patchBase(baseId, base => ({ ...base, updatedAt: Date.now() }))
+      await this.requireStore().patchBase(baseId, base => ({ ...base, updatedAt: nextPublicationTime(base.updatedAt) }))
     } catch (error) {
       throw Object.assign(new MetadataWriteError(new Error('Change saved, but the base timestamp could not be updated', { cause: error })), { published: true })
     }

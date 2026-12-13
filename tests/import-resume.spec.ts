@@ -616,6 +616,26 @@ describe('directory import resume', () => {
     expect((second.service as unknown as typeof internal).store.getDocument(id)?.errorCode).toBe('interrupted')
   })
 
+  it('keeps interrupted files deferred across a sweep when startup repair exceeds the limit', async () => {
+    const first = await mountService()
+    await waitForBootResumePass()
+    const base = await first.service.createBase({ name: 'Ceiling' })
+    const { store } = first.service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const ids = [randomUUID(), randomUUID()]
+    for (const id of ids) {
+      const rawFilePath = await store.raw!.write(base.id, id, '.md', Buffer.from('pending'))
+      await store.putDocument({ id, baseId: base.id, sourceType: 'file', title: id + '.md', fileName: id + '.md',
+        rawFilePath, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+    }
+    await first.fiber.dispose()
+    const second = await mountService({ autoRepairMaxDocuments: 1, integrityScanMinutes: 60 })
+    await waitForBootResumePass()
+    const { integrity } = second.service as unknown as { integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker }
+    await integrity.run()
+    expect(integrity.status()).toMatchObject({ deferred: 2, repaired: 0 })
+    for (const id of ids) expect(second.service.listChunks(id)).toHaveLength(0)
+  })
+
   it('drains paused uploads during shutdown without turning them into settled parser failures', async () => {
     const first = await mountService({ importConcurrency: 1 })
     await waitForBootResumePass()

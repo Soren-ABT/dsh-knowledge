@@ -71,7 +71,8 @@ export class IgpuEmbedder {
   }
   private disposed = false
   private workerFailed = false
-  get failed(): boolean { return this.workerFailed }
+  get loading(): boolean { return this.pending.size > 0 && !this.lastDevice }
+  get failed(): boolean { return this.workerFailed && !this.loading }
 
   constructor(private readonly options: IgpuEmbedderOptions) {}
 

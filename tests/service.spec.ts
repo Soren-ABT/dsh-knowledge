@@ -2851,6 +2851,9 @@ describe('KnowledgeService', () => {
     const lane = new IgpuEmbedder({ python: process.execPath, modelDir: '.', device: 'NPU',
       workerPath: resolve('tests/fixtures/fake-igpu-worker.mjs') })
     Object.assign(service, { localEmbedder: lane })
+    const starting = lane.embed(['fast'])
+    expect((await service.getLocalModelStatus()).runtimeState).toBe('loading')
+    await starting
     await expect(lane.embed(['null'])).rejects.toThrow(/envelope/)
     expect((await service.setupStatus()).steps[0]).toMatchObject({ id: 'embedding', state: 'error' })
     await lane.embed(['fast'])

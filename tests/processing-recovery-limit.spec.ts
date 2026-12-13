@@ -144,6 +144,20 @@ describe('bounded automatic startup recovery (#37)', () => {
     } finally { submit.mockRestore() }
   })
 
+  it('reuses a rebuilt PDF revision even when the new base has no provider receipt', async () => {
+    const input = await interrupted(0)
+    const config = { ...input.config, documentProcessorProvider: 'mineru' as const, mineruApiKey: 'fixture' }
+    const submit = vi.spyOn(await import('../src/knowledge/mineru.js'), 'extractPdfWithMineru').mockResolvedValue('cloud result')
+    try {
+      const { processing } = await processDocumentFile({ ...input, config })
+      const copy = await input.artifacts.copyRevision(input.baseId, input.documentId, processing, 'copy', 'new')
+      const result = await processDocumentFile({ ...input, config, baseId: 'copy', documentId: 'new',
+        published: copy.processing, reuseCompleted: true })
+      expect(result.processing.reused).toBe(true)
+      expect(submit).toHaveBeenCalledOnce()
+    } finally { submit.mockRestore() }
+  })
+
   it('reuses a completed cloud replacement after the unpublished candidate is discarded', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-replacement-result-'))
     onTestFinished(() => rm(dir, { recursive: true, force: true }))

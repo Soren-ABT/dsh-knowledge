@@ -176,6 +176,16 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('rejects malformed page fragments even with a chunk', async () => {
+    const load = vi.fn()
+    const { window, doc, close } = browser(load)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1#page=not-a-number')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Invalid page number'))
+      expect(load).not.toHaveBeenCalled()
+    } finally { close() }
+  })
+
   it('explains a permanent PDF limit without offering a futile retry', async () => {
     const { window, doc, close } = browser(url => url.pathname.endsWith('/text-window')
       ? { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Report', revision: 'r' }
