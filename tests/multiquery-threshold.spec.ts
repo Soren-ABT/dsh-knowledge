@@ -176,6 +176,41 @@ describe('multi-query relevance thresholds (issue #59)', () => {
     expect(rerankMock).toHaveBeenCalledTimes(1)
   })
 
+  it.each([false, true])('uses the shared reranker before applying individual thresholds (variants %s)', async variants => {
+    const service = await mountWithEmbeddings()
+    const ids = []
+    for (const threshold of [0.95, 0.5]) {
+      const base = await service.createBase({ name: 'rules' + threshold, config: {
+        searchMode: 'lexical', rerankModel: 'common', rerankCandidates: 2, rerankBaseUrl: 'https://example.invalid',
+        similarityThreshold: threshold, siblingChunks: ids.length,
+      } })
+      await service.addTextDocument({ baseId: base.id, title: 'Rule', content: 'rule ' + threshold })
+      ids.push(base.id)
+    }
+    rerankMock.mockImplementation(async (_url, _model, _key, _query, items, options) =>
+      new Map(items.map((item: { id: string; text: string }) => [item.id, item.text.includes('0.95') ? 0.9 : 0.8])
+        .sort((a: number[], b: number[]) => b[1] - a[1]).slice(0, options.topN)))
+    const result = await service.search({ query: 'rule', queries: variants ? ['rules'] : undefined, baseIds: ids, topK: 1 })
+    expect(rerankMock).toHaveBeenCalledTimes(1)
+    expect(rerankMock.mock.calls[0]![1]).toBe('common')
+    expect(rerankMock.mock.calls[0]![5].topN).toBe(2)
+    expect(result.hits.map(hit => hit.baseId)).toEqual([ids[1]])
+  })
+
+  it('keeps the best lexical match when only the context radius differs', async () => {
+    const service = await mountWithEmbeddings()
+    const ids = []
+    for (const content of ['alpha ' + 'noise '.repeat(50), 'alpha beta']) {
+      const base = await service.createBase({ name: 'library' + ids.length, config: { siblingChunks: ids.length } })
+      await service.addTextDocument({ baseId: base.id, title: 'Policy', content })
+      ids.push(base.id)
+    }
+    for (const baseIds of [ids, [...ids].reverse()]) {
+      const result = await service.search({ query: 'alpha beta', mode: 'lexical', baseIds, topK: 1 })
+      expect(result.hits.map(hit => hit.baseId)).toEqual([ids[1]])
+    }
+  })
+
   it('still applies the threshold to rerank relevance scores', async () => {
     const service = await mountWithEmbeddings()
     const baseId = await seed(service)

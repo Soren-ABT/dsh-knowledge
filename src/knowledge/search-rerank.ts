@@ -15,6 +15,11 @@ const RERANK_EVIDENCE_TOKENS = 352
 const RERANK_QUERY_TOKENS = 128
 const RERANK_TITLE_TOKENS = 64
 
+export interface ResultPolicy {
+  radius(hit: SearchHit): number
+  threshold(hit: SearchHit): number
+}
+
 export class SearchReranker {
   private readonly rerankLogState = new Map<string, string>()
 
@@ -35,6 +40,7 @@ export class SearchReranker {
     observed?: string,
     omitted?: ReadonlySet<string>,
     deadlineAt?: number,
+    policy?: ResultPolicy,
   ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
     throwIfAborted(signal)
     const cap = config.rerankCandidates ?? 0
@@ -58,7 +64,7 @@ export class SearchReranker {
       store,
       candidates,
       query,
-      config.siblingChunks,
+      policy?.radius ?? config.siblingChunks,
       RERANK_EVIDENCE_TOKENS,
       hit => rerankTitleReserve(hit.documentTitle),
       omitted,
@@ -99,7 +105,9 @@ export class SearchReranker {
             const published = publishedHits(store, observed)
             if (!contextual.every(hit => published(hit) && (!accepts || accepts(hit.docId)))) throw new Error('Rerank passage access changed')
           },
-          topN: topK,
+          // A stricter library can reject the highest score while a lower
+          // score is eligible in another library. Keep the capped set then.
+          topN: policy && new Set(contextual.map(policy.threshold)).size > 1 ? contextual.length : topK,
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,
           retries: rerankModel.startsWith('local:') ? 0 : 1,

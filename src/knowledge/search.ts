@@ -7,7 +7,7 @@ import { assertSearchScope } from './search-scope.js'
 import { throwIfAborted } from './net.js'
 import { maximalMarginalRelevance, mmrTarget, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
-import { SearchReranker } from './search-rerank.js'
+import { SearchReranker, type ResultPolicy } from './search-rerank.js'
 import type { Store } from './store.js'
 import type {
   KnowledgeChunk, KnowledgeConfig, RetrievalStatus, SearchHit, SearchMode, SearchRequest, SearchResult, SearchScoreKind,
@@ -38,6 +38,17 @@ const SEARCH_EVIDENCE_TOKENS = 768
 
 const QUERY_VECTOR_CACHE_MAX = 256
 
+// A combined query reranks once. Use the shared override only if the
+// selected libraries agree, otherwise keep the global reranking policy.
+function sharedRerank(global: KnowledgeConfig, bases: KnowledgeConfig[]): KnowledgeConfig {
+  const first = bases[0]
+  if (!first || first === global) return global
+  const fields = ['rerankModel', 'rerankBaseUrl', 'rerankApiKey', 'rerankCandidates', 'localRerankTimeoutMs'] as const
+  if (!bases.every(base => fields.every(field => base[field] === first[field]))) return global
+  return { ...global, rerankModel: first.rerankModel, rerankBaseUrl: first.rerankBaseUrl, rerankApiKey: first.rerankApiKey,
+    rerankCandidates: first.rerankCandidates, localRerankTimeoutMs: first.localRerankTimeoutMs }
+}
+
 export class KnowledgeSearch {
   private readonly reranker: SearchReranker
   private readonly queryVectors = new Map<string, number[]>()
@@ -65,9 +76,14 @@ export class KnowledgeSearch {
     const allowRerank = execution.rerank !== 'skip'
     const store = this.getStore()
     const scope = request.baseId ? [request.baseId] : [...new Set(request.baseIds ?? store.listBases().map(base => base.id))]
-    const config = this.getConfigFor(scope.length === 1 ? scope[0] : request.baseId)
+    const defaults = this.getConfigFor(scope.length === 1 ? scope[0] : request.baseId)
     const settings = new Map(scope.filter(id => store.getBase(id)).map(id =>
-      [id, scope.length === 1 ? config : this.getConfigFor(id)] as const))
+      [id, scope.length === 1 ? defaults : this.getConfigFor(id)] as const))
+    const config = sharedRerank(defaults, [...settings.values()])
+    const resultPolicy: ResultPolicy = {
+      radius: hit => (settings.get(hit.baseId) ?? config).siblingChunks,
+      threshold: hit => request.threshold ?? (settings.get(hit.baseId) ?? config).similarityThreshold,
+    }
     const modes = new Set([...settings.values()].map(base => base.searchMode))
     const requestedMode = request.mode ?? (modes.size > 1 ? 'auto' : modes.values().next().value ?? config.searchMode)
     const executionMode = execution.lexicalOnly ? 'lexical' : requestedMode
@@ -130,8 +146,10 @@ export class KnowledgeSearch {
         skippedEncoder = true
         if (mode === 'vector') { skippedVectorBase = true; continue }
       }
-      const policy = JSON.stringify([mode, key, request.threshold ?? encoder.similarityThreshold,
-        encoder.mmrDiversity, encoder.rrfVectorWeight, encoder.siblingChunks])
+      // Keep comparable rankings together. Context and thresholds apply
+      // to individual hits and must never partition a BM25 corpus.
+      const policy = !key ? mode : JSON.stringify([mode, key,
+        request.mmr === false ? 0 : encoder.mmrDiversity, mode === 'vector' ? 0 : encoder.rrfVectorWeight])
       const group = groups.get(policy) ?? { ids: [], encoder, mode, key }
       group.ids.push(id)
       groups.set(policy, group)
@@ -145,7 +163,7 @@ export class KnowledgeSearch {
     const tasks = [...groups.values()].flatMap(({ key, ids, encoder, mode }) => variants.map(variant => () => this.searchSingle({
       ...request, query: variant, queries: undefined, mode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
-    }, single && allowRerank, startedAt, config, encoder, key, () => {
+    }, single && allowRerank, startedAt, config, resultPolicy, encoder, key, () => {
       if (!key) return Promise.resolve(undefined)
       const id = JSON.stringify([key, variant])
       const vector = vectors.get(id) ?? this.embedQuery(encoder, key, variant, execution.signal)
@@ -159,7 +177,7 @@ export class KnowledgeSearch {
       results.push(...await Promise.all(tasks.slice(i, i + 4).map(run => run())))
       throwIfAborted(execution.signal)
     }
-    const merged = await this.finishMultiQuerySearch(config, settings, query, executionMode, results, variants.length, topK, request.threshold,
+    const merged = await this.finishMultiQuerySearch(config, resultPolicy, query, executionMode, results, variants.length, topK,
       startedAt, allowRerank, execution.signal, accepts, observed, execution.omitted, execution.deadlineAt)
     let total = 0
     for (let i = 0; i < results.length; i += variants.length) {
@@ -175,6 +193,7 @@ export class KnowledgeSearch {
     allowRerank: boolean,
     startedAt: number,
     config: KnowledgeConfig,
+    resultPolicy: ResultPolicy,
     encoder: KnowledgeConfig,
     key: string | undefined,
     queryEmbedding: () => Promise<number[] | undefined>,
@@ -201,7 +220,6 @@ export class KnowledgeSearch {
       return emptySearchResult(query, requestedMode, 0)
     }
 
-    const threshold = request.threshold ?? encoder.similarityThreshold
 
     const lane = store.retrievalLane
     if (lane !== undefined) {
@@ -323,7 +341,7 @@ export class KnowledgeSearch {
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, config, encoder.siblingChunks, query, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted, deadlineAt)
+      return this.finishSearch(store, config, resultPolicy, query, ranked, byId, topK, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted, deadlineAt)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -371,19 +389,18 @@ export class KnowledgeSearch {
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
-    return this.finishSearch(store, config, encoder.siblingChunks, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted, deadlineAt)
+    return this.finishSearch(store, config, resultPolicy, query, ranked, byId, topK, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted, deadlineAt)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
   private async finishMultiQuerySearch(
     config: KnowledgeConfig,
-    settings: ReadonlyMap<string, KnowledgeConfig>,
+    resultPolicy: ResultPolicy,
     query: string,
     requestedMode: SearchMode,
     results: readonly SearchResult[],
     variantCount: number,
     topK: number,
-    requestedThreshold: number | undefined,
     startedAt: number,
     allowRerank: boolean,
     signal?: AbortSignal,
@@ -416,18 +433,17 @@ export class KnowledgeSearch {
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, Math.max(topK * 4, 20)))
-    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt)
+    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt, resultPolicy)
     hits = applied.hits.filter(publishedHits(store, observed)).filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
     const mode = retrieval.effectiveMode
-    const policy = (hit: SearchHit) => settings.get(hit.baseId) ?? config
     // Each variant already threshold-filtered its own lane scores inside
     // finishSearch (raw cosine for a vector query). After fusion the score is
     // an RRF rank value, so the vector threshold must not be re-applied here —
     // only rerank relevance scores share the threshold's 0–1 semantics.
-    if (applied.reranked) hits = hits.filter(hit => hit.score >= (requestedThreshold ?? policy(hit).similarityThreshold))
-    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, hit => policy(hit).siblingChunks, SEARCH_EVIDENCE_TOKENS, undefined, omitted)
+    if (applied.reranked) hits = hits.filter(hit => hit.score >= resultPolicy.threshold(hit))
+    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, resultPolicy.radius, SEARCH_EVIDENCE_TOKENS, undefined, omitted)
     return {
       query,
       mode,
@@ -445,12 +461,11 @@ export class KnowledgeSearch {
   private async finishSearch(
     store: Store,
     config: KnowledgeConfig,
-    siblingChunks: number,
+    resultPolicy: ResultPolicy,
     query: string,
     initial: RankedHit[],
     byId: ReadonlyMap<string, KnowledgeChunk>,
     topK: number,
-    threshold: number,
     total: number,
     startedAt: number,
     // Required, and placed before the optional tail so the compiler enforces it:
@@ -478,7 +493,7 @@ export class KnowledgeSearch {
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
-    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt)
+    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt, resultPolicy)
 
     // Cherry's applyRelevanceThreshold: only 'relevance' scores are
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked
@@ -490,10 +505,10 @@ export class KnowledgeSearch {
       applied.hits
         .filter(publishedHits(store, observed))
         .filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
-        .filter(hit => (relevanceScores ? hit.score >= threshold : true))
+        .filter(hit => (relevanceScores ? hit.score >= resultPolicy.threshold(hit) : true))
         .slice(0, topK),
       query,
-      siblingChunks,
+      resultPolicy.radius,
       SEARCH_EVIDENCE_TOKENS, undefined, omitted,
     )
 
