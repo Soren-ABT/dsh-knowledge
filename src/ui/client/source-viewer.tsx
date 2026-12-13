@@ -124,7 +124,8 @@ function parseTarget(href: string): CitationTarget | undefined {
     if (url.searchParams.has('publication')) return undefined
     const chunkId = url.searchParams.get('chunk') ?? undefined
     const processingRevision = url.searchParams.get('processingRevision') ?? undefined
-    const quote = url.searchParams.get('quote')?.trim() || undefined
+    // An explicitly blank exact quote opts out of highlighting, even with an excerpt.
+    const quote = url.searchParams.get('quote') ?? undefined
     const quoteHint = url.searchParams.get('quoteHint')?.trim() || undefined
     const page = citationFragmentIndex(url.hash)
     const invalidPage = url.hash.startsWith('#page=') && page === undefined
@@ -158,7 +159,7 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
 }
 
 function applyCitationHint(url: URL, anchor: HTMLAnchorElement, opening = false): void {
-  if (url.searchParams.has('excerpt') || url.searchParams.get('quote')?.trim() || url.searchParams.get('quoteHint')?.trim()) return
+  if (url.searchParams.has('excerpt') || url.searchParams.has('quote') || url.searchParams.get('quoteHint')?.trim()) return
   const hint = (opening ? savedQuote(anchor) : undefined) ?? quoteBefore(anchor)
   if (hint) url.searchParams.set('quoteHint', hint)
 }
@@ -339,7 +340,7 @@ function TextDocument({ target, title, revision, reload }: {
       query.set('quoteOnly', '1')
     }
     if (target.excerpt) query.set('excerpt', target.excerpt)
-    if (target.quote) query.set('quote', target.quote)
+    if (target.quote !== undefined) query.set('quote', target.quote)
     else if (target.quoteHint) query.set('quoteHint', target.quoteHint)
     if (revision) query.set('revision', revision)
     void fetchJson<CitationTextWindow>(`${path}?${query}`, request.signal).then(part => {

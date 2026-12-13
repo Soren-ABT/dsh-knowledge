@@ -413,6 +413,35 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each(['', '   '])('preserves an explicitly blank exact quote %j in both tabs', async quote => {
+    const requests = new Map()
+    const { window, doc, close } = browser(url => {
+      requests.set(url.pathname.split('/').pop(), url.searchParams)
+      if (url.pathname.endsWith('/citation-view')) return {
+        kind: 'no-match', page: 0, pageCount: 1, width: 500, height: 690, revision: 'r1', boxes: [],
+      }
+      return { start: 0, end: 8, total: 8, text: 'evidence', line: 1, title: 'Plan', revision: 'r1' }
+    })
+    try {
+      const href = '/knowledge/documents/doc/raw?inline=1&chunk=c1&quote=' + encodeURIComponent(quote)
+      const row = doc.createElement('p')
+      row.innerHTML = '<a href="' + href + '">chunk</a>'
+      const preceding = doc.createElement('blockquote')
+      preceding.textContent = 'A different phrase next to the citation'
+      doc.body.append(preceding, row)
+      window.setup()
+      await vi.waitFor(() => expect(row.querySelector('.kb-original-link')).toBeTruthy())
+      const link = new URL(row.querySelector('.kb-original-link').href)
+      expect(link.searchParams.has('quoteHint')).toBe(false)
+      for (const [original, route] of [[false, 'text-window'], [true, 'citation-view']]) {
+        window.show(original, href + '&excerpt=0-8')
+        await vi.waitFor(() => expect(requests.has(route)).toBe(true))
+        expect(requests.get(route).get('quote')).toBe(quote)
+        expect(requests.get(route).has('quoteHint')).toBe(false)
+      }
+    } finally { close() }
+  })
+
   it('retains exactly the supplied original when it streams in after a citation', async () => {
     const { window, doc, close } = browser(() => ({ ready: true }))
     try {
