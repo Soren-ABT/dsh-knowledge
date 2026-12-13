@@ -1,16 +1,16 @@
 // @ts-check
 // The viewer bundle and the Node evaluation tools must agree on complete quantities.
 // Text may wrap across rows, but an adjacent pair of numbers on separate
-// rows is not a single grouped amount. Keep offsets in PDF/OCR runs stable.
+// rows or columns is not a single grouped amount. Keep offsets in PDF/OCR runs stable.
 /** @param {string} text */
 export function joinCitationRows(text) {
-  return text.replace(/(?<!\p{N})\n|\n(?!\p{N})/gu, ' ')
+  return text.replace(/(?<!\p{N})[\n\t]|[\n\t](?!\p{N})/gu, ' ')
 }
 
 /** @param {string} text */
 export function foldCitationWhitespace(text) {
-  if (!/[\r\n\u2028\u2029]/u.test(text)) return text.replace(/\s+/gu, ' ')
-  return joinCitationRows(text.replace(/\s+/gu, gap => /[\r\n\u2028\u2029]/u.test(gap) ? '\n' : ' '))
+  if (!/[\t\r\n\u2028\u2029]/u.test(text)) return text.replace(/\s+/gu, ' ')
+  return joinCitationRows(text.replace(/\s+/gu, gap => /[\r\n\u2028\u2029]/u.test(gap) ? '\n' : gap.includes('\t') ? '\t' : ' '))
 }
 
 // Preserve the whole-number boundary when NFKC expands 5½ to 51⁄2.
@@ -66,9 +66,11 @@ const magnitude = new RegExp('^(?:' + scaleWord + '|' + scaledCurrency + ')(?![\
 // the digits. Treat the entire prefix as one unit, even across PDF runs.
 const currencyAmount = new RegExp('^' + currencyWord + /\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.source, 'iu')
 const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + currencyWord + '$', 'iu')
-const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|days?|weeks?|months?|years?|inches|feet|miles?)(?![\p{L}\p{M}])/u
+const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi)(?![\p{L}\p{M}])/u
+const duration = /(?:business|working|calendar|banking|trading|school|fiscal)\s+(?:hours?|days?|weeks?|months?|quarters?|years?)(?![\p{L}\p{M}])/iu.source
+const namedUnit = new RegExp('^(?:' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|days?|weeks?|months?|years?|inches|feet|miles?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
-const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + unitName + '|' + wordUnit + ')' + unitPower
+const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
@@ -107,7 +109,7 @@ function splitsUnit(source, left, right, before, suffix) {
   if (!/[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^+±(){}\[\]-]$/u.test(before)) return false
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
   // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
-  if (/\p{N}$/u.test(before) && (recognizedUnit.test(next) || spacedUnit.test(next) || magnitude.test(next)
+  if (/\p{N}$/u.test(before) && (recognizedUnit.test(next) || spacedUnit.test(next) || namedUnit.test(next) || magnitude.test(next)
     || (left === right && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next)))) return true
   if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
@@ -163,7 +165,7 @@ export function splitsNumber(source, at) {
   // PDF and OCR normalization can turn thin digit-group separators into
   // ordinary spaces. A three-digit group is ambiguous, so decline the box.
   if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)
-    && !/[\r\n\u2028\u2029]/u.test(source.slice(left, right))) return true
+    && !/[\t\r\n\u2028\u2029]/u.test(source.slice(left, right))) return true
   // Numeric separators may be isolated in a PDF run. Apostrophes and
   // Arabic separators and fraction slashes belong to the same amount.
   if (/\p{N}$/u.test(before) && /^['’ʼ٬٫/⁄∕]\s*\p{N}/u.test(after)) return true

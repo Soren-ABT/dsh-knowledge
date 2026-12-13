@@ -2,6 +2,10 @@
 export const partialUnitQuotes: [string, string][] = [
   ['Net change − US $500 million.', '$500 million'],
   ['Net change − US $500 million.', 'US $500 million'],
+  ['Notice requires 5 business days.', 'Notice requires 5 business'],
+  ['Notice requires 5 business days.', 'Notice requires 5'],
+  ['Notice requires 5 CALENDAR DAYS.', 'Notice requires 5'],
+  ['Notice requires 5 DAYS.', 'Notice requires 5'],
   ['Notice requires 5 days.', 'Notice requires 5'],
   ['Notice requires 5 weeks.', 'Notice requires 5'],
   ['Notice requires 5 months.', 'Notice requires 5'],

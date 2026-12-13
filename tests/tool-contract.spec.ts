@@ -623,7 +623,9 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.answer).toBeUndefined()
   })
 
-  it.each([['# First\nalpha\n\n---\n\nbeta', 'alpha', 'alpha beta'], ['Notice requires 5 days.', 'Notice', 'Notice requires 5']])(
+  it.each([['# First\nalpha\n\n---\n\nbeta', 'alpha', 'alpha beta'], ['Notice requires 5 days.', 'Notice', 'Notice requires 5'],
+    ['Notice requires 5 business days.', 'Notice', 'Notice requires 5'], ['Notice requires 5 DAYS.', 'Notice', 'Notice requires 5'],
+    ['Invoices 42\t123', 'Invoices', '42 123']])(
     'rejects an incomplete or stitched finding in %s', async (content, query, quote) => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'sections', config: { smartChunk: true } })
