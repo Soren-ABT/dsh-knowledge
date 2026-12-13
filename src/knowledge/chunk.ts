@@ -70,6 +70,7 @@ export function chunkText(
 }
 
 function windowOrKeep(blockText: string, size: number, overlap: number, heading: string | undefined): ChunkPiece[] {
+  if (!blockText.trim()) return []
   if (blockText.length <= size) return [{ text: blockText, ...(heading !== undefined ? { heading } : {}) }]
   return windowBlock(blockText, size, overlap)
     // A window whose overlap lands inside a run of whitespace trims to the
@@ -328,7 +329,9 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     }
   }
 
-  const readSection = (prose: string): void => {
+  const readSection = (prose: string, separated = false): void => {
+    const initialLength = blocks.length
+    const titles: string[] = []
     let paragraph: string[] = []
     const flush = (): void => {
       if (!paragraph.length) return
@@ -340,6 +343,7 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       const heading = matchHeading(line)
       if (heading !== undefined) {
         flush()
+        if (separated) titles.push(line)
         headings.length = heading.level
         headings[heading.level - 1] = heading.title
         path = headings.filter(Boolean).join(' > ')
@@ -352,6 +356,9 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       }
     }
     flush()
+    if (separated && blocks.length === initialLength && titles.length) {
+      append(titles.join('\n\n').trim())
+    }
   }
 
   // Mark custom boundaries before a paragraph or heading can consume them.
@@ -360,7 +367,7 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     if (!options.separator || options.separator === '\n\n') return readSection(prose)
     for (const [index, section] of prose.split(options.separator).entries()) {
       if (index > 0) sectionStart = blocks.length
-      readSection(section)
+      readSection(section, true)
     }
   }
   let offset = 0
@@ -374,7 +381,7 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
     // Heading-only documents still have searchable text, even if rules between
     // the headings were discarded.
     const titles = text.split('\n').filter(line => matchHeading(line) !== undefined)
-    blocks.push({ text: titles.join('\n\n').trim() })
+    if (titles.length) blocks.push({ text: titles.join('\n\n').trim() })
   } else if (blocks.length === 0 && options.separator !== undefined && delimiterConsumedText(text, options.separator)) {
     blocks.push({ text: text.trim() })
   }

@@ -11,6 +11,15 @@ describe('chunkText', () => {
     expect(mergeSemanticSegments(segments, [[1], [1]], 800).map(p => p.text)).toEqual(['Alpha', 'Beta'])
   })
 
+  it('retains heading-only fragments isolated by literal separators', () => {
+    const text = '||# Receipt||# VAT'
+    const options = { separator: '||' }
+    const expected = ['# Receipt', '# VAT']
+    expect(chunkText(text, 800, 0, options).map(p => p.text)).toEqual(expected)
+    expect(splitSemanticSegments(text, options).map(p => p.text)).toEqual(expected)
+    expect(chunkText(text + '||Details', 800, 0, options).map(p => p.text)).toEqual([...expected, 'Details'])
+  })
+
   it('honors hard custom separators under smart chunking and windows long semantic candidates', () => {
     const pieces = ['a'.repeat(70), 'b'.repeat(70)]
     expect(chunkText(pieces.join('||'), 800, 0, { smartChunk: true, separator: '||' }).map(p => p.text)).toEqual(pieces)
