@@ -679,6 +679,30 @@ describe('processing pause (service)', () => {
     for (const doc of [note, matched, local]) expect(calls.mock.calls.filter(([id]) => id === doc.id)).toHaveLength(1)
   })
 
+  it.each(['base', 'selection'])('reports each failed leaf in nested manual folders for %s reindex', async mode => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'manual' })
+    const parent = await service.createDirectory(base.id, 'parent')
+    const nested = await service.createDirectory(base.id, 'sub', parent.id)
+    const leaves: Awaited<ReturnType<typeof service.addTextDocument>>[] = []
+    for (const title of ['one', 'two', 'three']) {
+      leaves.push(await service.addTextDocument({ baseId: base.id, parentDirectoryId: nested.id, title, content: title }))
+    }
+    await service.waitForIdle()
+    const original = service.reindexDocument.bind(service)
+    vi.spyOn(service, 'reindexDocument').mockImplementation(async (id, opts) => {
+      if (id === leaves[0]!.id) throw new Error('failed read')
+      if (id === leaves[1]!.id) return { ...leaves[1]!, embeddingError: 'failed embedding' }
+      return original(id, opts)
+    })
+    const result = mode === 'base' ? await service.reindexBase(base.id) : await service.reindexDocuments([parent.id])
+    expect(result).toMatchObject({ reindexed: 0, failed: 2 })
+    expect(result.items).toEqual(expect.arrayContaining(leaves.slice(0, 2).map(doc => expect.objectContaining({
+      relativePath: 'sub/' + doc.title, documentId: doc.id, action: 'failed',
+    }))))
+    expect(service.reindexDocument).toHaveBeenCalledWith(leaves[2]!.id, expect.anything())
+  })
+
   it.each(['root first', 'upload first', 'base', 'background'].flatMap(mode => [true, false].map(nested => ({ mode, nested }))))(
     'rebuilds an adopted upload exactly once ($mode, nested=$nested)', async ({ mode, nested }) => {
     const service = await mountService({ importConcurrency: 4 })

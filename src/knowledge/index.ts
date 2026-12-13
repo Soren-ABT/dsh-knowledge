@@ -6191,8 +6191,7 @@ export class KnowledgeService extends Service {
       // reindex-subtree job keeps going; failing leaves are surfaced, not
       // fatal). Failures are collected and reported as a summary after the
       // sweep, so the user sees "N failed" instead of a silent partial run.
-      let failed = 0
-      let firstError = ''
+      const failures: DirectorySyncItem[] = []
       for (const child of children ?? documentHeaders(store, document.baseId)) {
         if (child.parentDirectoryId !== document.id) continue
         await this.processingGate.wait(document.baseId)
@@ -6203,14 +6202,21 @@ export class KnowledgeService extends Service {
           const quota = child.sourceType === 'directory' || options.quota?.userId === payer
             ? options.quota : await this.beginStorageQuota(payer)
           const result = await this.continueReindex(child.id, { ...options, quota })
-          if (result.embeddingError || result.sync?.failed) throw new Error(result.embeddingError ?? 'directory sync failed')
+          if (result.embeddingError) throw new Error(result.embeddingError)
+          for (const item of result.sync?.items ?? []) {
+            if (item.action !== 'failed') continue
+            failures.push({ ...item, relativePath: item.relativePath === '.' ? child.title : child.title + '/' + item.relativePath })
+          }
         } catch (error) {
-          failed += 1
-          if (firstError === '') firstError = error instanceof Error ? error.message : String(error)
+          failures.push({ relativePath: child.title, documentId: child.id, action: 'failed',
+            kind: child.sourceType === 'directory' ? 'directory' : 'file', error: this.directoryItemError(error) })
         }
       }
-      if (failed > 0) {
-        throw new Error(`directory reindex finished with ${failed} failed item(s): ${firstError}`)
+      if (failures.length) {
+        // A synchronous selection folds a manual tree into a single root.
+        // Preserve the individual failures for its caller, even through nested folders.
+        if (options.selection) return { ...document, sync: { sourceId: id, status: 'partial', ...directoryCounts(failures), items: failures } }
+        throw new Error('directory reindex finished with ' + failures.length + ' failed item(s): ' + failures[0]?.error?.message)
       }
       // Refresh the container row's timestamp too (Cherry's updatedAt moves
       // with every status flip of the item).
