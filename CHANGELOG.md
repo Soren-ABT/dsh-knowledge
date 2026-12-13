@@ -1,5 +1,7 @@
 ## Unreleased
 
+- Rebuild a library with embeddings disabled and no model probe. Preserve links to surviving passages and flag gaps even after a restart updates the stored count.
+
 - Keep a text index available when a first import is renamed and embedding fails. Show the result of the final embedding attempt and give unnamed text imports a visible title.
 - Resolve research passages by their stored index. Stop paging and report an incomplete index if the saved chunk count exceeds the available rows.
 

@@ -313,7 +313,7 @@ export function TextDocumentDialog(props: {
 }
 
 /** Embedding configuration chosen for the rebuilt base (undefined = keep the source base's config). */
-export interface RestoreEmbeddingConfig {
+export type RestoreEmbeddingConfig = { provider: 'none' } | {
   provider: 'openai' | 'ollama' | 'local'
   baseUrl?: string
   model: string
@@ -329,14 +329,12 @@ export function RestoreBaseDialog(props: {
   onClose: () => void
 }): JSX.Element {
   const [name, setName] = useState(props.defaultName)
-  // Cherry's restore dialog lets the rebuild switch embedding models (the
-  // "换模型 → 重建" route); empty model = keep the source base's config.
-  const [provider, setProvider] = useState<'none' | 'openai' | 'ollama' | 'local'>('none')
+  const [provider, setProvider] = useState<'keep' | RestoreEmbeddingConfig['provider']>('keep')
   const [model, setModel] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
   const [keepConnection, setKeepConnection] = useState(true)
-  const modelChanged = provider !== 'none'
+  const modelChanged = provider !== 'keep' && provider !== 'none'
   const remote = provider === 'openai' || provider === 'ollama'
   const sameRemote = remote && provider === props.sourceProvider
   const useSaved = sameRemote && keepConnection
@@ -357,7 +355,8 @@ export function RestoreBaseDialog(props: {
           setApiKey('')
           setProvider(next)
         }}>
-          <option value="none">{props.t('restoreKeepModel')}</option>
+          <option value="keep">{props.t('restoreKeepModel')}</option>
+          <option value="none">{props.t('providerNone')}</option>
           <option value="openai">{props.t('providerOpenAI')}</option>
           <option value="ollama">Ollama</option>
           <option value="local">{props.t('providerLocal')}</option>
@@ -432,7 +431,7 @@ export function RestoreBaseDialog(props: {
               ? { provider, model: model.trim(), ...(useSaved ? {} : {
                   baseUrl: baseUrl.trim(), apiKey: apiKey.trim(),
                 }) }
-              : undefined,
+              : provider === 'none' ? { provider } : undefined,
           )}
         >
           {props.t('rebuildBase')}

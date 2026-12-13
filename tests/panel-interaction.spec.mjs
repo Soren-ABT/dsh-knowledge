@@ -335,7 +335,7 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toMatch(/embeddingModelMissingHint|localModelNotReadyTitle/)
   })
 
-  it.each([[false, 'local'], [true, 'local'], [false, 'openai'], [true, 'openai'], [false, 'ollama'], [false, 'openai', true], [false, 'openai', 'cancel']])('offers model migration alongside normal base controls (stale=%s, %s, reset=%s)', async (staleEmbeddings, kind, reset) => {
+  it.each([[false, 'none'], [false, 'keep'], [false, 'local'], [true, 'local'], [false, 'openai'], [true, 'openai'], [false, 'ollama'], [false, 'openai', true], [false, 'openai', 'cancel']])('offers model migration alongside normal base controls (stale=%s, %s, reset=%s)', async (staleEmbeddings, kind, reset) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
     const totals = { documentCount: 2, charCount: 16, chunkCount: 2, embedded: true, staleEmbeddings }
@@ -347,7 +347,7 @@ describe('bound directory rescan (#84)', () => {
       probeEmbeddingDimensions, restoreBase,
       getConfig: async () => ({ hfEndpoint: '', embeddingProvider: 'local', embeddingModel: 'default' }),
       listBases: async () => [{ id: 'b', name: 'Handbook', canSyncDrive: true, ...totals,
-        config: { embeddingProvider: kind, embeddingModel: 'prior' } }],
+        config: { embeddingProvider: ['none', 'keep'].includes(kind) ? 'local' : kind, embeddingModel: 'prior' } }],
       listDocuments: async () => [], stats: async () => totals, getIndexingStatus: async () => [],
     })
     doc.querySelector('.kb-sidebar-action').click()
@@ -368,6 +368,16 @@ describe('bound directory rescan (#84)', () => {
     const name = kind === 'local' ? 'Xenova/gte-small' : 'new-model'
     provider.dispatchEvent(new page.window.Event('change', { bubbles: true }))
     const model = () => doc.querySelector('input[list="kb-restore-model-list"]')
+    if (kind === 'none' || kind === 'keep') {
+      await vi.waitFor(() => expect(model()).toBeNull())
+      const button = Array.from(doc.querySelectorAll('button.kb-primary')).find(b => b.textContent === 'rebuildBase')
+      expect(button.disabled).toBe(false)
+      button.click()
+      await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
+        kind === 'none' ? { embeddingProvider: 'none' } : undefined))
+      expect(probeEmbeddingDimensions).not.toHaveBeenCalled()
+      return
+    }
     await vi.waitFor(() => expect(model()).toBeTruthy())
     if (kind !== 'local') {
       const keep = Array.from(doc.querySelectorAll('label')).find(el => el.textContent.includes('restoreKeepConnection'))

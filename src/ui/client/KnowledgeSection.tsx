@@ -1381,7 +1381,7 @@ function KnowledgeWorkspace(props: {
       // restore up front instead of mid-rebuild.
       // The optional probe needs models permission. Restore validates
       // the actual candidate before publishing it for all settings users.
-      if (config !== undefined && canModels) {
+      if (config !== undefined && config.provider !== 'none' && canModels) {
         try {
           await api.probeEmbeddingDimensions({
             baseId: selectedBaseId,
@@ -1401,7 +1401,9 @@ function KnowledgeWorkspace(props: {
       setDialog(null)
       const submitted = dialogGeneration.current
       notify('info', t('rebuildSubmitted'))
-      const created = await api.restoreBase(selectedBaseId, name, config !== undefined
+      const created = await api.restoreBase(selectedBaseId, name, config?.provider === 'none'
+        ? { embeddingProvider: 'none' }
+        : config !== undefined
         ? {
             embeddingProvider: config.provider,
             embeddingModel: config.model,
