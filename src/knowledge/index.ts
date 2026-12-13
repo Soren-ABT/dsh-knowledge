@@ -511,6 +511,10 @@ function setupModels(config: KnowledgeConfig, accelerator?: EmbeddingRuntime) {
 // Startup tolerates older profiles. Reject invalid new layouts before
 // committing settings or replacing the currently working encoder.
 function checkLayout(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConfig): void {
+  if (config.embeddingProvider === 'openai' && !config.embeddingBaseUrl.trim() &&
+      (patch?.embeddingProvider !== undefined || patch?.embeddingBaseUrl !== undefined || patch?.embeddingModel !== undefined)) {
+    throw new InvalidRequestError('An embedding base URL is required')
+  }
   if (!patch || !('localEmbeddingLanes' in patch || 'localEmbeddingMainGpu' in patch || 'localEmbeddingDevice' in patch)) return
   validateLaneSelection(config)
 }
@@ -2592,10 +2596,6 @@ export class KnowledgeService extends Service {
     }
     const previous = this.getConfig()
     const proposed = resolveConfig(this.baseConfig, next)
-    if (proposed.embeddingProvider === 'openai' && !proposed.embeddingBaseUrl.trim() &&
-        (overrides.embeddingBaseUrl !== undefined || overrides.embeddingProvider !== undefined)) {
-      throw new InvalidRequestError('An embedding base URL is required')
-    }
     const changing = runtimeSettings(previous) !== runtimeSettings(proposed)
     const checking = changing || previous.localModelCacheDir !== proposed.localModelCacheDir
     if (proposed.ovPython && proposed.ovPython !== this.baseConfig.ovPython) throw new Error('Configure ovPython in the host profile')
@@ -2743,7 +2743,7 @@ export class KnowledgeService extends Service {
     // Resolve the graph target before any durable write: a bad URL/UPN or
     // missing app credentials must not leave an empty half-created base.
     let config = request.config
-    checkLayout(resolveConfigFor(this.baseConfig, store.getConfigOverrides(), config), config)
+    checkLayout(resolveConfigFor(this.baseConfig, store.getConfigOverrides(), config && compactBaseConfig(config)), config)
     const graphTarget = request.sharepoint?.target?.trim()
     if (graphTarget !== undefined && graphTarget !== '') {
       const resolved = await this.resolveSharePoint(graphTarget)
@@ -8310,6 +8310,7 @@ export class KnowledgeService extends Service {
     if (!doc) throw new NotFoundError('document not found')
     const parsing = this.processingControllers.get(id)
     const task = this.indexing.get(id)
+    if (parsing || task) this.progressLinger.delete(id)
     parsing?.abort(userCancellation)
     task?.controller?.abort(userCancellation)
     if (task?.queued) {
@@ -10898,8 +10899,18 @@ export class KnowledgeService extends Service {
       this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
     })
     this.evictCitationCaches(document.id)
-    if (document.embeddingError === undefined) this.indexingFailures.delete(document.id)
-    else if (chunks.length && !chunks.some(chunk => chunk.embedding !== undefined)) {
+    // Completed means the publication transaction committed. An aborted
+    // inference or a failed metadata write must never leave a success row.
+    this.progressLinger.delete(document.id)
+    if (document.embeddingError === undefined) {
+      this.indexingFailures.delete(document.id)
+      if (this.indexing.get(document.id)?.phase === 'embedding') {
+        this.progressLinger.set(document.id, {
+          baseId: document.baseId, title: document.title, phase: 'embedding',
+          progress: 100, expireAt: Date.now() + PROGRESS_LINGER_TTL_MS,
+        })
+      }
+    } else if (chunks.length && !chunks.some(chunk => chunk.embedding !== undefined)) {
       this.ctx.logger.warn('knowledge: published lexical-only chunks after embedding failure')
     }
     await this.reconcileExemptStorage(document)
@@ -11007,6 +11018,7 @@ export class KnowledgeService extends Service {
     let embeddingErrorCode: 'dimension_mismatch' | 'embedding_provider' | undefined
     if (config.embeddingProvider !== 'none' && chunks.length > 0) {
       const taskController = this.indexing.get(docId)?.controller
+      this.progressLinger.delete(docId)
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
       let claimed = false
       try {
@@ -11152,18 +11164,6 @@ export class KnowledgeService extends Service {
         // Checkpoints now carry the width. Never pin a retired model's
         // dimension in memory after the last in-flight writer finishes.
         if (key && claimed && --this.encoderClaims.get(key)!.users === 0) this.encoderClaims.delete(key)
-        const active = this.indexing.get(docId)
-        // Cherry's linger: keep the final percentage visible for ~60s so the
-        // UI does not blank it while the row still reads processing.
-        if (active !== undefined) {
-          this.progressLinger.set(docId, {
-            baseId,
-            title,
-            phase: active.phase,
-            progress: active.progress,
-            expireAt: Date.now() + PROGRESS_LINGER_TTL_MS,
-          })
-        }
       }
     }
     assertEncoder()
@@ -11365,7 +11365,7 @@ function compactBaseConfig(config: BaseConfig): BaseConfig {
   const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(config)) {
     if (typeof value === 'string') {
-      if (value.trim().length > 0) next[key] = value
+      if ((key === 'chunkSeparator' ? value : value.trim()).length > 0) next[key] = value
     } else if (typeof value === 'boolean') {
       next[key] = value
     } else if (value != null && (Number.isFinite(value) || typeof value === 'object')) {
@@ -11386,7 +11386,7 @@ function intersectFilter(filter: SearchFilter | undefined, allowed: ReadonlySet<
 function mergeBaseConfig(existing: BaseConfig | undefined, patch: BaseConfig): BaseConfig | undefined {
   const merged: Record<string, unknown> = { ...(existing ?? {}) }
   for (const [key, value] of Object.entries(patch)) {
-    if (value == null || (typeof value === 'string' && value.trim() === '')) {
+    if (value == null || (typeof value === 'string' && (key === 'chunkSeparator' ? value : value.trim()) === '')) {
       delete merged[key]
     } else {
       merged[key] = value

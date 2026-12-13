@@ -80,6 +80,20 @@ describe('global embedding configuration', () => {
     expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).model).toBe('old-model')
   })
 
+  it('keeps whitespace delimiters through persistence and rejects incomplete remote connections', async () => {
+    const { service } = await mount()
+    const config = { embeddingProvider: 'openai' as const, embeddingModel: 'new' }
+    await expect(service.createBase({ name: 'bad', config })).rejects.toThrow(/base URL/)
+    const base = await service.createBase({ name: 'columns', config: { smartChunk: false, chunkSeparator: '\n' } })
+    expect(service.getConfigFor(base.id).chunkSeparator).toBe('\n')
+    await expect(service.renameBase(base.id, { config })).rejects.toThrow(/base URL/)
+    await service.renameBase(base.id, { config: { chunkSeparator: '\t' } })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'cells', content: 'Alpha\tBeta' })
+    expect(service.listChunks(doc.id).map(chunk => chunk.text)).toEqual(['Alpha', 'Beta'])
+    await service.renameBase(base.id, { config: { chunkSeparator: '' } })
+    expect(service.getConfigFor(base.id).chunkSeparator).toEqual(service.getConfig().chunkSeparator)
+  })
+
   it('detects model changes when only the provider is overridden per base', async () => {
     const { service } = await mount()
     await service.setConfig(EMBEDDING)

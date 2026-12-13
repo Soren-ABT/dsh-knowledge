@@ -366,6 +366,23 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     expect((await service.restoreBase(base.id, 'correct copy', config)).name).toBe('correct copy')
   })
 
+  it('never reports an upload cancelled during embedding as complete', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'cancel', config: {
+      embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'remote',
+    } })
+    let id = ''
+    embedTextsMock.mockImplementationOnce(async () => {
+      id = service.indexingStatus().find(s => s.baseId === base.id)!.docId
+      await service.cancelProcessing(id)
+      return [[1, 0]]
+    })
+    await expect(service.addTextDocument({ baseId: base.id, title: 'new', content: 'new text' })).rejects.toBeDefined()
+    await service.waitForIdle()
+    expect((service as unknown as { store: Store }).store.getDocument(id)?.errorCode).toBe('interrupted')
+    expect(service.indexingStatus().some(row => row.docId === id && row.status === 'completed')).toBe(false)
+  })
+
   it('checks encoder width even for a new document with no overlapping chunks', async () => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'dimensions', config: {
@@ -506,6 +523,8 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     embedTextsMock.mockClear()
     await service.reindexDocument(doc.id)
     expect(embedTextsMock).not.toHaveBeenCalled()
+
+    expect(service.indexingStatus().find(entry => entry.docId === doc.id)).toMatchObject({ status: 'completed', progress: 100 })
 
     // A chunk-size change re-embeds only the newly sliced chunks.
     embedTextsMock.mockClear()

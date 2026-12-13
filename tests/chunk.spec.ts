@@ -5,6 +5,7 @@ describe('chunkText', () => {
   it('honors hard custom separators under smart chunking and windows long semantic candidates', () => {
     const pieces = ['a'.repeat(70), 'b'.repeat(70)]
     expect(chunkText(pieces.join('||'), 800, 0, { smartChunk: true, separator: '||' }).map(p => p.text)).toEqual(pieces)
+    expect(chunkText(pieces.join('\t'), 800, 0, { smartChunk: true, separator: '\t' }).map(p => p.text)).toEqual(pieces)
     const body = 'x'.repeat(1000)
     const segments = splitSemanticSegments('# Title\n' + body, { size: 64, overlap: 0 })
     expect(segments.map(s => s.text).join('')).toBe(body)

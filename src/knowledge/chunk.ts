@@ -333,7 +333,7 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       const raw = paragraph.join('\n')
       paragraph = []
       if (options.separator !== undefined && raw.includes(options.separator)) {
-        const boundary = options.separator.trim().length > 0
+        const boundary = options.separator !== '\n\n'
         for (const piece of splitDelimited(raw, options.separator)) {
           if (boundary) sectionStart = blocks.length
           append(piece)
