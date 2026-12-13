@@ -13,6 +13,7 @@ export const settingLimits = {
   mmrDiversity: { min: 0, max: 1 },
   rrfVectorWeight: { min: 0.1, max: 5 },
   semanticChunkThreshold: { min: 0, max: 1 },
+  rerankCandidates: { min: 0, max: Number.MAX_SAFE_INTEGER },
   localRerankTimeoutMs: { min: 10_000, max: 300_000 },
   documentProcessingTimeoutMs: { min: 10_000, max: 7_200_000 },
 }

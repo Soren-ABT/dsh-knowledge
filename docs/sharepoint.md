@@ -87,6 +87,12 @@ HTTP surface:
 
 ## Sync behavior
 
+When a Graph read or download returns HTTP 429, the indexer retries once
+within the same request deadline. It honors a `Retry-After` of up to 15
+seconds, or waits one second if the header is absent. For a longer delay
+or another failure, the item stays unresolved for the next sync. The
+indexer keeps the last successful delta cursor until reconciliation succeeds.
+
 - `/drives/{driveId}/root/delta` is paged until a delta link is returned;
   `@odata.nextLink`/`@odata.deltaLink` are accepted alongside the SDK-style
   `nextLink`/`deltaLink` names. A repeating page fails the sync without

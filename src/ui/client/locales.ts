@@ -454,6 +454,7 @@ export type KnowledgeKey =
   | 'experimentalSupport'
   | 'rerankRevalidate'
   | 'rerankValidating'
+  | 'rerankCandidates' | 'rerankCandidatesHint'
   | 'localRerankTimeoutMs'
   | 'localRerankTimeoutHint'
   | 'hfMirror'
@@ -1164,6 +1165,8 @@ export const zh: Record<KnowledgeKey, string> = {
   experimentalSupport: '实验性',
   rerankRevalidate: '重新验证',
   rerankValidating: '正在验证兼容性',
+  rerankCandidates: '重排候选数上限',
+  rerankCandidatesHint: '0 表示对全部候选结果进行重排。正数上限不会低于请求的结果数。',
   localRerankTimeoutMs: '本地重排超时（毫秒）',
   localRerankTimeoutHint: '包含排队等待；超时后保留原始检索顺序，并自动隔离卡住的重排进程。',
   hfMirror: 'Hugging Face 镜像站',
@@ -1875,6 +1878,8 @@ export const en: Record<KnowledgeKey, string> = {
   experimentalSupport: 'Experimental',
   rerankRevalidate: 'Revalidate',
   rerankValidating: 'Validating compatibility',
+  rerankCandidates: 'Rerank candidate limit',
+  rerankCandidatesHint: 'For search reranking, 0 keeps all candidates. A positive limit always allows at least the requested number of results.',
   localRerankTimeoutMs: 'Local rerank timeout (ms)',
   localRerankTimeoutHint: 'Includes queue wait. On timeout, retrieval order is preserved and the stuck rerank process is isolated.',
   hfMirror: 'Hugging Face mirror',

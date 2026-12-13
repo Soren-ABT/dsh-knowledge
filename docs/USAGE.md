@@ -1484,6 +1484,17 @@ unpaused after a restart.
 
 If the ceiling blocked recovery, raise the relevant base or profile ceiling and restart. You can also reindex local files manually from a saved copy. An AD path import still needs the original account and access to the source. See [Recovery from an interrupted import](#77-recovery-from-an-interrupted-import).
 
+### Reranking and chat omissions
+
+**Rerank candidate limit** in the search settings controls how many search
+candidates reach the configured reranker. The default of 0 keeps all candidates.
+A positive number still allows at least as many as the requested result count.
+Smaller limits can reduce processing time and omit useful evidence.
+
+A chat can omit up to 4,096 distinct visible passages. Unknown IDs are ignored.
+A request above the limit leaves earlier choices unchanged. Start a new chat
+to clear those choices.
+
 ### 7.5 Disk usage and capacity
 
 Measured in this environment, not a general promise:

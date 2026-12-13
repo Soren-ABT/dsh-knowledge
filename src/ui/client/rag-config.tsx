@@ -839,6 +839,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             />
             {inheritKey('rerankApiKey')}
           </div>
+          <div style={{ marginTop: 10 }}>
+            <label style={style.label}>{t('rerankCandidates')}
+              <input aria-label={t('rerankCandidates')} type="number" style={style.input}
+                {...settingLimits.rerankCandidates} step={1} {...numberField('rerankCandidates', 0)} />
+            </label>
+            <div style={style.hint}>{t('rerankCandidatesHint')}</div>
+          </div>
           {values.rerankModel.startsWith('local:') && (
             <div style={{ marginTop: 10 }}>
               <label style={style.label}>{t('localRerankTimeoutMs')}</label>

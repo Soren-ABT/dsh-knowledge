@@ -2009,7 +2009,7 @@ never as filesystem paths.
 | `GET /knowledge/admin/users` | `settings` | none | Array of overview rows plus `disabled` and `storageLimitBytes`. |
 | `GET /knowledge/admin/auth-events` | `settings` | `limit` (1–1,000; default 100) | Array of `{userId, kind, ok, detail, at}` admitted sign-in attempts, newest first. Excludes requests declined before authentication, including throttling. |
 | `PATCH /knowledge/admin/users/:id` | `settings` | `{disabled?, storageLimitBytes?}` | `{userId, disabled, storageLimitBytes}` with both resulting settings. An unlimited account has a `null` ceiling. 400 for invalid types or no fields. Disabling yourself or a built-in account returns 409. |
-| `GET /knowledge/groups` | `read` | none | Sorted group names. |
+| `GET /knowledge/groups` | `read` | none | Group names linked to visible bases. Operators with `settings` see every label, including empty groups. |
 | `POST /knowledge/groups` | `settings` | `{name}` | Sorted group names after creation. 409 for a duplicate and 400 for an empty name. |
 | `PATCH /knowledge/groups` | `settings` | `{from, to}` | Sorted group names after rename; bases in the old group are updated. 400 for an empty name, 404 for a missing source and 409 for a duplicate target. |
 | `DELETE /knowledge/groups` | `settings` | `{name}` | `{deleted: true}`. Bases in the group become ungrouped. Deleting a missing group is a no-op. Empty names return 400. |

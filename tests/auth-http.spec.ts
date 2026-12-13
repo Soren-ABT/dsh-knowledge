@@ -1965,6 +1965,9 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.listGroups()).not.toContain('injected')
     await service.createGroup('existing')
     expect((await call(root, 'PATCH', `/bases/${privateBaseId}`, { cookie: alice, body: { group: 'existing' } })).status).toBe(200)
+    expect((await call(root, 'GET', '/groups', { cookie: alice })).body.value).toContain('existing')
+    expect((await call(root, 'GET', '/groups', { cookie: carol })).body.value).not.toContain('existing')
+    expect((await call(root, 'GET', '/groups', { cookie: bob })).body.value).toContain('existing')
     expect((await service.filterDocumentIds(carolUser, [privateDocumentId])).size).toBe(0)
     expect((await service.filterDocumentIds(aliceUser, [privateDocumentId])).has(privateDocumentId)).toBe(true)
 

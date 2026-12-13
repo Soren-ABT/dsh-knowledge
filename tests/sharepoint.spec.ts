@@ -1376,6 +1376,32 @@ describe('SharePoint Graph vocabulary', () => {
     await expect(client.get('/drive?token=secret')).rejects.toThrow(/^Graph request failed \(403\)$/)
   })
 
+  it.each(['list', 'download'])('retries a transient Graph throttle once on %s', async mode => {
+    let reads = 0
+    const before = vi.fn(async () => {})
+    const client = new GraphClient({ tenantId: 't', clientId: 'i', clientSecret: 'fixture' }, async url => {
+      if (String(url).includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      if (!reads++) return new Response('', { status: 429, headers: { 'retry-after': '0' } })
+      return mode === 'list' ? Response.json({ value: [] }) : new Response('hello')
+    }, before)
+    if (mode === 'list') expect(await client.get('/drive')).toEqual({ value: [] })
+    else expect(new TextDecoder().decode(await client.downloadItem('drive', 'item'))).toBe('hello')
+    expect(reads).toBe(2)
+    // One sign-in, the initial request and the retry all pass the pause gate.
+    expect(before).toHaveBeenCalledTimes(3)
+  })
+
+  it('leaves a long Graph throttle for the next sync without retrying early', async () => {
+    let reads = 0
+    const client = new GraphClient({ tenantId: 't', clientId: 'i', clientSecret: 'fixture' }, async url => {
+      if (String(url).includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      reads++
+      return new Response('', { status: 429, headers: { 'retry-after': '300' } })
+    })
+    await expect(client.get('/drive')).rejects.toThrow(/429/)
+    expect(reads).toBe(1)
+  })
+
   it('keeps opaque personal-site paths separate from explicit UPNs', () => {
     expect(oneDriveUpn('alice@contoso.com')).toBe('alice@contoso.com')
     expect(oneDriveUpn('https://contoso-my.sharepoint.com/personal/alice_research_contoso_com')).toBeUndefined()

@@ -762,7 +762,11 @@ async function dispatchRoute(
 
   // /groups
   if (segments[0] === 'groups') {
-    if (method === 'GET') return service.listGroups()
+    if (method === 'GET') {
+      if (user.permissions.includes('settings')) return service.listGroups()
+      const visible = new Set((await service.listBasesFor(user, disconnect)).map(base => base.group))
+      return service.listGroups().filter(group => visible.has(group))
+    }
     if (method === 'POST') return service.createGroup(typeof body.name === 'string' ? body.name : '')
     if (method === 'PATCH') {
       return service.renameGroup(

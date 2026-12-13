@@ -3469,12 +3469,19 @@ export class KnowledgeService extends Service {
   omitChunks(agentId: string | undefined, chunkIds: readonly string[]): number {
     if (!agentId) throw new InvalidRequestError('Omitting results requires an active conversation')
     const set = this.omittedChunks.get(agentId) ?? new Set<string>()
-    let added = 0
+    // Never evict an earlier choice silently or apply half of a request.
+    if (chunkIds.length > 4096) throw new InvalidRequestError('At most 4096 omissions per conversation.')
+    const store = this.requireStore()
+    const additions = new Set<string>()
     for (const id of chunkIds) {
-      if (typeof id === 'string' && id.length > 0 && !set.has(id)) { set.add(id); added += 1 }
+      if (typeof id !== 'string' || !id || id.length > 256 || set.has(id) || additions.has(id)) continue
+      const chunk = store.getChunk(id, false)
+      if (chunk && this.documentVisibleToService(chunk.docId)) additions.add(id)
     }
-    if (added) this.omittedChunks.set(agentId, set)
-    return added
+    if (set.size + additions.size > 4096) throw new InvalidRequestError('At most 4096 omissions per conversation.')
+    for (const id of additions) set.add(id)
+    if (additions.size) this.omittedChunks.set(agentId, set)
+    return additions.size
   }
 
   /** Chunk ids already dropped for this agent. */

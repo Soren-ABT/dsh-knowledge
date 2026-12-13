@@ -145,6 +145,19 @@ describe('issue #59 config scope UI', () => {
     expect(api.updateBase).toHaveBeenLastCalledWith('wiki', { config: { topK: 9 } })
   })
 
+  it('saves a rerank limit override without changing the global default', async () => {
+    const api = makeApi()
+    const props = baseProps({}, api, { rerankCandidates: 0 })
+    const ui = renderer('RagConfigPanel', props)
+    const control = elements(ui.render()).find(el => el.props['aria-label'] === 'rerankCandidates')!
+    expect(control.props.value).toBe(0)
+    ;(control.props.onChange as Function)({ target: { value: '24' } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    expect(api.updateBase).toHaveBeenCalledWith('wiki', { config: { rerankCandidates: 24 } })
+    expect(props.globalConfig.rerankCandidates).toBe(0)
+  })
+
   it('preserves a new value for the same field during a save', () => {
     expect(settingsDraft.remainingEdits({ rerankModel: 'new', topK: 9 }, { rerankModel: '', topK: 9 })).toEqual({ rerankModel: 'new' })
   })

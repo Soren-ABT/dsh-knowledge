@@ -12,6 +12,7 @@
  * @module dsh-knowledge/knowledge/sharepoint
  */
 
+import { setTimeout as delay } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { supportsDocument as isSupportedSharePointFile } from './parse.js'
 import { sameAcl } from './publication.js'
@@ -245,6 +246,24 @@ export class GraphClient {
     return path
   }
 
+  /** Retry one throttled Graph read within the original request deadline.
+   * A longer delay stays with the next sync instead of pinning a worker. */
+  private async readGraph(url: string, init: RequestInit, signal: AbortSignal): Promise<Response> {
+    const response = await this.fetchImpl(url, { ...init, signal })
+    if (response.status !== 429) return response
+    const retry = response.headers.get('retry-after')?.trim()
+    const wait = !retry ? 1000 : /^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now()
+    if (!Number.isFinite(wait) || wait > 15_000) return response
+    await response.body?.cancel().catch(() => {})
+    await delay(Math.max(0, wait), undefined, { signal })
+    signal.throwIfAborted()
+    const token = await this.requestToken()
+    signal.throwIfAborted()
+    const headers = new Headers(init.headers)
+    headers.set('authorization', `Bearer ${token}`)
+    return this.fetchImpl(url, { ...init, headers, signal })
+  }
+
   /** GET a Graph path (relative) or an absolute next/delta link. */
   async get<T>(path: string, signal?: AbortSignal): Promise<T> {
     if (/^https?:\/\//i.test(path)) this.validateCursor(path)
@@ -254,11 +273,10 @@ export class GraphClient {
       : `${this.graphRoot()}${path.startsWith('/') ? path : `/${path}`}`
     const timeout = AbortSignal.timeout(60_000)
     const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
-    const response = await this.fetchImpl(url, {
+    const response = await this.readGraph(url, {
       headers: { authorization: `Bearer ${token}`, accept: 'application/json' },
       redirect: 'error',
-      signal: combined,
-    })
+    }, combined)
     if (!response.ok) {
       await response.body?.cancel().catch(() => {})
       throw new GraphHttpError(response.status)
@@ -279,13 +297,12 @@ export class GraphClient {
     // unbounded arrayBuffer would let one huge file exhaust the process.
     const timeout = AbortSignal.timeout(120_000)
     const combined = signal === undefined ? timeout : AbortSignal.any([signal, timeout])
-    const response = await this.fetchImpl(
+    const response = await this.readGraph(
       `${this.graphRoot()}/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(itemId)}/content`,
       {
         headers: { authorization: `Bearer ${token}` },
         redirect: 'follow',
-        signal: combined,
-      },
+      }, combined,
     )
     if (response.status !== 200 || response.headers.has('content-range')) {
       await response.body?.cancel().catch(() => {})
