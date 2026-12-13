@@ -48,7 +48,10 @@ const recognizedUnit = new RegExp('^(?:' + unitName + '|[十百千万萬亿億�
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
 const scaleWord = /(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|mn|bn/iu.source
-const currencyWord = /(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source
+const currencyWord = /(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|CHF|HKD|SGD|NZD|KRW|BRL|ZAR|SEK|NOK|DKK|MXN|TWD|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source
+const currencyEnd = new RegExp(currencyWord + '$', 'iu')
+const rangeOperator = new RegExp(/(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?/u.source
+  + '(?:' + currencyWord + '|\\p{Sc})?' + / ?[+±-]? ?(?=[.,]? ?\p{N})/u.source, 'giu')
 const scaledCurrency = '(?:(?:' + scaleWord + ')\\s+' + currencyWord + '|' + currencyWord + '\\s+(?:' + scaleWord + '))(?![\\p{L}\\p{M}])'
 const magnitude = /^(?:(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB)\s+(?:thousand|million|billion|trillion)|mn|bn)(?![\p{L}\p{M}])/iu
 const spacedUnit = /^(?:°|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
@@ -71,15 +74,15 @@ const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:${compoundUnit}|[%‰‱
 function splitsQuantity(source, left, right) {
   const tail = source.slice(right, right + 96)
   if (!/[±∓+/⁄∕−\p{Pd}~∼.to至到\p{Sc}]$/iu.test(source.slice(Math.max(0, left - 2), left).normalize('NFKC'))
-    && !/[±∓+−\p{Pd}~∼.～…至到]|to/iu.test(tail)) return false
+    && !/[±∓+−\p{Pd}~∼.～…至到]|to/iu.test(tail)
+    && !currencyEnd.test(source.slice(Math.max(0, left - 12), left))) return false
   // Preserve spaces between words and digits. Otherwise a page label on
   // the next line ("Revenue 42\nPage 1-2") looks like a unit on 42.
   /** @param {string} s */
   const normalized = (s) => boundarySigns(normalizeCitationGlyphs(s)).replace(/\s+/gu, ' ')
   const prefix = normalized(source.slice(Math.max(0, left - 96), left))
   const value = prefix + (left < right ? ' ' : '') + normalized(tail)
-  const operators = /(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?\p{Sc}? ?(?=[.,]? ?\p{N})/giu
-  for (const sign of value.matchAll(operators)) {
+  for (const sign of value.matchAll(rangeOperator)) {
     if (sign.index + sign[0].length < prefix.length) continue
     const amount = quantityEnd.exec(value.slice(0, sign.index).trimEnd())
     if (amount && amount.index < prefix.length) return true

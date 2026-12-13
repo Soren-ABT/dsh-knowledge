@@ -1,5 +1,8 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Budget USD 5 million to USD 8 million.', 'Budget USD 5 million'],
+  ['Budget USD 5 million to USD 8 million.', 'USD 8 million'],
+  ['Budget USD 5 million to USD 8 million.', '8 million'],
   ['Budget 5 million USD to 8 million USD.', '8 million USD'],
   ['Budget 5 million USD to 8 million USD.', 'Budget 5 million USD'],
   ['Budget 5 million USD.', 'Budget 5 million'], ['Budget 5 USD million.', 'Budget 5 USD'],
