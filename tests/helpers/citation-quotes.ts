@@ -1,5 +1,12 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Cargo weighed 5 million tonnes.', 'Cargo weighed 5 million'],
+  ['Capacity 10 thousand kWh.', 'Capacity 10 thousand'],
+  ['Deliver within 5 hundred working days.', 'Deliver within 5 hundred'],
+  ['期限为5个工作日。', '期限为5'],
+  ['期限为5個工作日。', '期限为5個'],
+  ['期限为5工作日。', '期限为5'],
+  ['期限为5个月。', '期限为5'],
   ['Interest is 5% per month.', 'Interest is 5%'],
   ['Interest is 5% per 30 days.', 'Interest is 5% per 30'],
   ['Growth 5‰/year.', 'Growth 5‰'],

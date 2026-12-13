@@ -48,7 +48,8 @@ const unsegmented = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Scr
 // A multiplier and its following unit belong to the same quantity.
 const hanScale = /[十百千万萬亿億兆]{1,4}/u.source
 const simpleUnit = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|克|公吨|吨|噸|斤|磅|毫升|公升|升|小时|小時|分钟|分鐘|毫秒|秒|天|日|月|年|周|週|摄氏度|華氏度|攝氏度|华氏度|度|千瓦时|千瓦|瓦|毫安|安培|伏特|美元|港元|澳元|欧元|歐元|加元|日元|人民币|人民幣|元|倍|件|人|ミリ|キロ/u.source
-const unitName = '(?:' + hanScale + '\\s*(?:' + simpleUnit + ')?|' + simpleUnit + ')'
+const countedDuration = /(?:个|個)?(?:工作日|工作天|工作小时|工作小時|自然日|日历日|日曆日|交易日|营业日|營業日|星期|月|季度|小时|小時|星期天)/u.source
+const unitName = '(?:' + countedDuration + '|' + hanScale + '\\s*(?:' + simpleUnit + ')?|' + simpleUnit + ')'
 const recognizedUnit = new RegExp('^' + unitName, 'u')
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
@@ -73,7 +74,10 @@ const duration = /(?:business|working|calendar|banking|trading|school|fiscal)(?:
 const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?|basis(?:\s+|\s*-\s*)points?|bps?)(?![\p{L}\p{M}])/iu.source
 const namedUnit = new RegExp('^(?:' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
-const unitFactor = '(?:[%‰‱٪]|°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|metric\\s+tons?\\b|' + unitName + '|' + wordUnit + ')' + unitPower
+// Magnitudes also qualify physical measures, not just currency. Only
+// consume a recognized unit so "5 million people" can still end at million.
+const scaledMeasure = '(?:' + scaleWord + ')\\s+(?:' + namedUnit.source.slice(1) + '|' + spacedUnit.source.slice(1) + ')'
+const unitFactor = '(?:' + scaledMeasure + '|[%‰‱٪]|°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|metric\\s+tons?\\b|' + unitName + '|' + wordUnit + ')' + unitPower
 // A denominator may include a scale, as in mg/100 mL or % per 30 days.
 // Keep the scale next to the unit, separate from ordinary numeric fractions.
 const denominatorScale = /(?:\p{N}+(?:[.,]\p{N}+)*\s*)?/u.source
