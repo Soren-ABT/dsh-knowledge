@@ -81,7 +81,10 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
   const [mirror, setMirror] = useState('')
   const [mirrorLoaded, setMirrorLoaded] = useState(false)
   const [cacheDir, setCacheDir] = useState('')
-  const [workerIdleTimeoutMs, setWorkerIdleTimeoutMs] = useState(60_000)
+  const [idleDraft, setIdleDraft] = useState('60000')
+  const workerIdleTimeoutMs = Number(idleDraft)
+  const validTimeout = idleDraft.trim() !== '' && Number.isInteger(workerIdleTimeoutMs)
+    && workerIdleTimeoutMs >= 0 && workerIdleTimeoutMs <= 86_400_000
   // Ollama: base URL + model picker + pull progress.
   const [ollamaBase, setOllamaBase] = useState(canConfigure ? 'http://127.0.0.1:11434' : '')
   const [ollamaModel, setOllamaModel] = useState('')
@@ -154,7 +157,7 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
       if (!('hfEndpoint' in config)) { setMirrorLoaded(false); return }
       setMirror(config.hfEndpoint)
       setCacheDir(config.localModelCacheDir)
-      setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
+      setIdleDraft(String(config.localWorkerIdleTimeoutMs))
       setMirrorLoaded(true)
     }).catch(() => { if (active) setMirrorLoaded(false) })
     return () => { active = false }
@@ -204,16 +207,17 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
 
   const saveWorkerIdleTimeout = useCallback(async (): Promise<void> => {
     setError(null)
+    if (!validTimeout) return
     setSavingTimeout(true)
     try {
       const config = await api.setConfig({ localWorkerIdleTimeoutMs: workerIdleTimeoutMs })
-      setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
+      setIdleDraft(String(config.localWorkerIdleTimeoutMs))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setSavingTimeout(false)
     }
-  }, [api, workerIdleTimeoutMs])
+  }, [api, workerIdleTimeoutMs, validTimeout])
 
   const browseCacheDir = useCallback(async (): Promise<void> => {
     setError(null)
@@ -505,17 +509,14 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
               min={0}
               max={86_400_000}
               step={60_000}
-              value={workerIdleTimeoutMs} disabled={savingTimeout}
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                if (Number.isFinite(next)) setWorkerIdleTimeoutMs(next)
-              }}
+              value={idleDraft} disabled={savingTimeout} required aria-invalid={!validTimeout}
+              onChange={e => setIdleDraft(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} disabled={savingTimeout} onClick={() => void saveWorkerIdleTimeout()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={savingTimeout || !validTimeout} onClick={() => void saveWorkerIdleTimeout()}>{t('hfMirrorSave')}</button>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
             {([{ value: 60_000, label: 'modelIdleEconomy' }, { value: 900_000, label: 'modelIdleWarm' }, { value: 0, label: 'modelIdleResident' }] as const).map(preset => (
-              <button key={preset.value} type="button" style={style.button} disabled={savingTimeout} onClick={() => setWorkerIdleTimeoutMs(preset.value)}>
+              <button key={preset.value} type="button" style={style.button} disabled={savingTimeout} onClick={() => setIdleDraft(String(preset.value))}>
                 {t(preset.label)}
               </button>
             ))}

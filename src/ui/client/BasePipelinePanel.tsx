@@ -138,11 +138,15 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
     // The table stops polling while idle. A job started elsewhere can
     // appear and finish between two pipeline samples.
     const jobs = [base.value.import, base.value.reindex]
-    const key = JSON.stringify(jobs.map(job => job && [job.jobId ?? job.startedAt, job.done]))
+    // An ordinary upload or integrity repair can bypass both job queues.
+    // Ignore progress ticks while the same set of documents is active.
+    const key = JSON.stringify([baseId, base.value.embedding.documents, base.value.embedding.chunks,
+      base.value.active.map(item => item.documentId).sort(),
+      jobs.map(job => job && [job.jobId ?? job.startedAt, job.done])])
     const previous = lastJobs.current
     lastJobs.current = key
-    if (previous !== key && (previous !== undefined || jobs.some(job => job && !job.done))) onReindexChange?.()
-  }, [base.value, onReindexChange])
+    if (previous !== key && (previous !== undefined || base.value.active.length || jobs.some(job => job && !job.done))) onReindexChange?.()
+  }, [baseId, base.value, onReindexChange])
 
   if (!processing && !base.value && !global.failed && !base.failed) return null
   const phase = snapshot.processing?.phase ?? (snapshot.processing?.paused ? 'released' : 'running')

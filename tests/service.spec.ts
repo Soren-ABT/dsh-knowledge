@@ -2112,9 +2112,12 @@ describe('KnowledgeService', () => {
       expect(doc.title).toBe('Live Page')
       expect(doc.rawText).toContain('first version text')
 
-      // Refresh with an unchanged page: no-op.
+      // Even with automatic refresh disabled, remember the successful check.
+      await new Promise(resolve => setTimeout(resolve, 5))
+      const checkedAfter = Date.now()
       const unchanged = await service.refreshUrlDocument(doc.id)
       expect(unchanged.changed).toBe(false)
+      expect(service.getDocumentHeader(doc.id).urlCheckedAt).toBeGreaterThanOrEqual(checkedAfter)
 
       // Refresh with changed content: snapshot + index update.
       page = '<html><head><title>Live Page</title></head><body><p>second version text</p></body></html>'

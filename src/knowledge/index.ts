@@ -5886,7 +5886,7 @@ export class KnowledgeService extends Service {
       const title = current.urlTitleOverride ? current.title : extracted.title.trim() || current.title
       const urlCheckedAt = Date.now()
       if (extracted.text === current.rawText && title === current.title) {
-        if (this.getConfigFor(current.baseId).urlRefreshHours > 0) await this.withProcessingPublication(current.baseId, signal, () => undefined, async () => {
+        await this.withProcessingPublication(current.baseId, signal, () => undefined, async () => {
           const live = store.getDocument(id)
           if (live && samePublication(current, live)) await store.putDocument({ ...live, urlCheckedAt })
         })

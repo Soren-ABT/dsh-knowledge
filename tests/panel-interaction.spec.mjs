@@ -214,6 +214,16 @@ describe('model settings permissions', () => {
     })
     const saves = () => [...doc.querySelectorAll('button')].filter(b => b.textContent === 'hfMirrorSave')
     await vi.waitFor(() => expect(saves()).toHaveLength(3))
+    const idle = doc.querySelector('input[max="86400000"]')
+    const updateIdle = value => {
+      Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(idle, value)
+      idle.dispatchEvent(new page.window.Event('input', {bubbles: true}))
+    }
+    updateIdle('')
+    await vi.waitFor(() => expect(idle.parentElement.querySelector('button').disabled).toBe(true))
+    expect(idle.value).toBe('')
+    updateIdle('0')
+    await vi.waitFor(() => expect(idle.parentElement.querySelector('button').disabled).toBe(false))
     for (const save of saves()) {
       const section = save.parentElement.parentElement
       save.click()
