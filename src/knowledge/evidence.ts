@@ -1,7 +1,7 @@
 import { estimateContextTokens } from './context.js'
 import type { KnowledgeDocument } from './types.js'
 import type { DocumentEvidence, ParsedBlock, ParsedDocument } from './processing-types.js'
-import { snapSliceStart } from './text-safety.js'
+import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
 /** A caller-supplied evidence cursor must not surface as a server failure. */
 export class EvidenceRequestError extends Error {
@@ -38,11 +38,12 @@ export function composeDocumentEvidence(doc: KnowledgeDocument, parsed: ParsedDo
     const crop = (length: number): ParsedBlock => ({ ...block, text: block.text.slice(from, from + length), textStart: block.textStart + from, textEnd: block.textStart + from + length })
     let low = 0, high = block.text.length - from
     while (low < high) {
-      const middle = Math.ceil((low + high) / 2)
+      // JSON escapes a lone surrogate, so a split pair can cost more than
+      // the whole character. Keep both search bounds on code point edges.
+      const middle = snapSliceStart(block.text, from + Math.ceil((low + high) / 2)) - from
       if (estimateContextTokens(JSON.stringify(crop(middle))) <= available) low = middle
-      else high = middle - 1
+      else high = snapSliceEnd(block.text, from + middle - 1) - from
     }
-    if (low > 0 && from + low < block.text.length && /[\uD800-\uDBFF]/.test(block.text[from + low - 1]!) && /[\uDC00-\uDFFF]/.test(block.text[from + low]!)) low--
     if (low === 0 && block.text.length > from) {
       if (blocks.length === 0) throw new EvidenceRequestError('invalid_request', 'evidence metadata exceeds this budget; increase maxTokens')
       next = { blockId: block.id, blockOffset: from }; break

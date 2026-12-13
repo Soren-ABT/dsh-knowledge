@@ -17,6 +17,21 @@ afterEach(async () => {
 })
 
 describe('evidence HTTP boundary', () => {
+  it.each(['', 'prefix'])('fits a complete emoji at the exact budget after "%s"', prefix => {
+    const text = prefix + '📝'
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
+    const parsed = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
+    const block = { ...parsed.blocks[0]!, heading: '' }
+    const excerpt = { ...block, text: '📝', textStart: prefix.length }
+    block.heading = 'a'.repeat(512 - JSON.stringify(excerpt).length)
+    const evidence = composeDocumentEvidence(doc, { ...parsed, blocks: [block] }, {
+      blockId: block.id, blockOffset: prefix.length, maxTokens: 128,
+    })
+    expect(evidence.blocks[0]?.text).toBe('📝')
+    expect(evidence.estimatedTokens).toBe(128)
+    expect(evidence.next).toBeUndefined()
+  })
+
   it('advances past exhausted headings and never repeats an oversized metadata cursor', () => {
     const text = 'a'.repeat(600)
     const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
