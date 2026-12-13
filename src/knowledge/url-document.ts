@@ -114,6 +114,9 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
         continue
       }
       if (!response.ok) throw new Error(`URL fetch failed: HTTP ${response.status}`)
+      if (response.status !== 200 || response.headers.has('content-range')) {
+        throw new Error('URL did not return a complete document (HTTP ' + response.status + ')')
+      }
       const mime = response.headers.get('content-type') ?? ''
       const type = mime.split(';', 1)[0].trim().toLowerCase()
       const format = documentFormat(current, type)

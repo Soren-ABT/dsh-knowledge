@@ -1649,6 +1649,14 @@ describe('local-path import source tracking', () => {
       const download = await service.openRawDownload(imported.id)
       try { expect(download).toMatchObject(metadata) } finally { download?.release() }
       const originalChunks = service.listChunks(imported.id)
+      for (const status of [206, 200]) {
+        fetchMock.mockResolvedValueOnce(new Response('prefix', { status, headers: {
+          'content-type': 'text/markdown', 'content-range': 'bytes 0-5/100',
+        } }))
+        await expect(service.refreshUrlDocument(imported.id)).rejects.toThrow(/complete document/)
+        expect(store.getDocument(imported.id)).toEqual(imported)
+        expect(service.listChunks(imported.id)).toEqual(originalChunks)
+      }
       const raw = store.raw!
       expect(await raw.listAll()).toEqual([imported.rawFilePath])
       await expect(service.addUrlDocument(request)).rejects.toThrow(/duplicate/)
