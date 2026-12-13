@@ -179,7 +179,7 @@ export function apply(ctx: Context) {
   ctx.on('agent/request', ({ agent }, next) => agent?.id ? client.selectProvider(agent.id, next) : next())
   ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') client.end(agent.id) })
   // Idle closes the watch, but only disposal ends the retrieval lifetime.
-  const lifetimes = new Map<string, string>()
+  const lifetimes = new Map<string, { lifetime: string; delivered: boolean }>()
   ctx.on('agent/disposed', ({ agent }) => {
     lifetimes.delete(agent.id)
     client.end(agent.id)
@@ -192,16 +192,19 @@ export function apply(ctx: Context) {
     const source = prompt.source
     const rpc = source && 'rpcId' in source && typeof source.rpcId === 'string' ? source.rpcId : undefined
     try {
-      const lifetime = lifetimes.get(agent.id) ?? randomUUID()
-      lifetimes.set(agent.id, lifetime)
+      const state = lifetimes.get(agent.id) ?? { lifetime: randomUUID(), delivered: false }
+      lifetimes.set(agent.id, state)
       await client.watch(agent.id, prompt.id, rpc, () => {
         if (agent.status === 'running') agent.cancel({ kind: 'user' }, { keepInbox: true })
       })
       const text = userTextOf(messages)
       if (!text || text.length > 16000) return decision
-      const folded = await client.request(agent.id, signal, { kind: 'context', text, lifetime },
+      const folded = await client.request(agent.id, signal, { kind: 'context', text, ...state },
         message => foldBackground(decision.messages, messages, message as never))
-      if (folded && !signal.aborted) return { ...decision, messages: folded }
+      if (folded && !signal.aborted) {
+        state.delivered = true
+        return { ...decision, messages: folded }
+      }
     } catch {
       signal.throwIfAborted()
       // A disconnected indexer must not prevent unrelated chat. Explicit

@@ -249,6 +249,22 @@ describe('autoRetrieveBackground', () => {
     expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
   })
 
+  it('remembers first delivery after unrelated agents evict the query history', async () => {
+    const search = async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('报销流程和发票要求', 0.95)],
+    })
+    const knowledge = stubKnowledge({ search, autoRetrieveMode: 'first' })
+    const agent = stubAgent()
+    const ask = (who: typeof agent) => buildAutoRetrieveMessage(knowledge, who, '请说明报销流程和发票要求')
+    const first = await ask(agent)
+    expect(first).toBeDefined()
+    first!.commit()
+    for (let i = 0; i < 4096; i++) await buildAutoRetrieveMessage(knowledge, stubAgent(), '')
+    expect(await ask(agent)).toBeUndefined()
+    expect(await ask(stubAgent())).toBeDefined()
+  })
+
   it('requires approval only for permanent delete tools', () => {
     expect(knowledgeDestructiveApprovalReason('knowledge_delete_base')).toContain('permanently')
     expect(knowledgeDestructiveApprovalReason('knowledge_delete_document')).toContain('permanently')

@@ -259,9 +259,9 @@ describe('model-facing knowledge tool contracts', () => {
       client.end('off')
       await knowledge.setEnabled(true)
       await knowledge.setConfig({ autoRetrieve: true, autoRetrieveMode: 'first' })
-      const context = async (lifetime: string, message: string) => {
+      const context = async (lifetime: string, message: string, delivered = false) => {
         await client.watch('reuse', message, undefined, vi.fn())
-        const result = await client.request('reuse', signal, { kind: 'context', text: 'needle invoice policy', lifetime })
+        const result = await client.request('reuse', signal, { kind: 'context', text: 'needle invoice policy', lifetime, delivered })
         client.end('reuse')
         return result
       }
@@ -273,6 +273,12 @@ describe('model-facing knowledge tool contracts', () => {
       client.end('reuse')
       expect(await context(first, 'm1')).toBeTruthy()
       expect(await context(first, 'm2')).toBeNull()
+      // A cold indexer has no history for this lifetime. The chat still does.
+      const resumed = '32100000-0000-4000-8000-000000000003'
+      expect(await context(resumed, 'resumed', true)).toBeNull()
+      await knowledge.setConfig({ autoRetrieveMode: 'every' })
+      expect(await context(resumed, 'every', true)).toBeTruthy()
+      await knowledge.setConfig({ autoRetrieveMode: 'first' })
       expect(await context('32100000-0000-4000-8000-000000000002', 'm3')).toBeTruthy()
       for (const placement of ['harness', 'indexer'] as const) {
         const name = 'chat-' + placement

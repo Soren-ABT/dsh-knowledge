@@ -29,8 +29,14 @@ export function registerAutoRetrieve(ctx: Context): void {
     return { kind: 'enter', messages: folded }
   })
   // Forget this agent's throttle + context when it goes away.
-  ctx.on('agent/disposed', ({ agent }) => { retrievalHistories.get(knowledge)?.delete(agent.id) })
-  ctx.effect(() => () => { retrievalHistories.delete(knowledge) }, 'knowledge: forget retrieval history')
+  ctx.on('agent/disposed', ({ agent }) => {
+    retrievalHistories.get(knowledge)?.delete(agent.id)
+    localDeliveries.get(knowledge)?.delete(agent.id)
+  })
+  ctx.effect(() => () => {
+    retrievalHistories.delete(knowledge)
+    localDeliveries.delete(knowledge)
+  }, 'knowledge: forget retrieval history')
 }
 
 // Both deployment modes remember the same bounded, cleaned search terms
@@ -97,6 +103,7 @@ export function foldBackground<T>(
 /** Minimal structural view of an agent the auto-retriever folds into. */
 interface AutoRetrieveAgent {
   readonly historyId?: string
+  readonly delivered?: boolean
   readonly id: string
   inject(message: unknown): void
 }
@@ -155,6 +162,9 @@ interface RetrievalHistory {
   chunks: Set<string>
 }
 
+// Only the owner of the agent can reliably observe disposal. Keep one marker
+// per live local agent. Remote agents bring their marker from the chat bridge.
+const localDeliveries = new WeakMap<KnowledgeService, Set<string>>()
 const retrievalHistories = new WeakMap<KnowledgeService, Map<string, RetrievalHistory>>()
 
 function retrievalHistory(knowledge: KnowledgeService, agentId: string): RetrievalHistory {
@@ -216,14 +226,17 @@ export async function buildAutoRetrieveMessage(
     const scope = knowledge.resolveInvocationScope()
     const namedBase = findNamedBase(scope.all, text)
     const history = retrievalHistory(knowledge, agent.historyId ?? agent.id)
+    const delivered = () => history.firstInjected || (portable
+      ? agent.delivered === true
+      : localDeliveries.get(knowledge)?.has(agent.id) === true)
     const eligible = (id: string) => {
       if (namedBase && id !== namedBase.id || knowledge.baseVisibleToService?.(id) === false) return false
       const config = knowledge.getConfigFor(id)
       return config.autoRetrieve && config.autoRetrieveWeight > 0
         && config.autoRetrieveMode !== 'manual'
-        && !(config.autoRetrieveMode === 'first' && history.firstInjected)
+        && !(config.autoRetrieveMode === 'first' && delivered())
     }
-    if (retrievalMode === 'first' && history.firstInjected) return undefined
+    if (retrievalMode === 'first' && delivered()) return undefined
     const bases = scope.enabled.filter(base => eligible(base.id))
     if (bases.length === 0) return undefined
     // Recheck the original selection at each asynchronous handoff. A changed
@@ -231,7 +244,7 @@ export async function buildAutoRetrieveMessage(
     const scopeCurrent = () => {
       const config = knowledge.getConfig()
       if (!knowledge.isEnabled() || !config.autoRetrieve || config.autoRetrieveMode === 'manual'
-        || (config.autoRetrieveMode === 'first' && history.firstInjected)) return false
+        || (config.autoRetrieveMode === 'first' && delivered())) return false
       const active = new Set(knowledge.resolveInvocationScope().enabled.map(base => base.id))
       return bases.every(base => active.has(base.id) && eligible(base.id))
     }
@@ -440,6 +453,11 @@ export async function buildAutoRetrieveMessage(
         committed = true
         history.lastInjection = Date.now()
         history.firstInjected = true
+        if (!portable) {
+          let agents = localDeliveries.get(knowledge)
+          if (!agents) localDeliveries.set(knowledge, agents = new Set())
+          agents.add(agent.id)
+        }
         history.keywords = topicSignal
         const nextInjected = history.chunks
         for (const chunkId of rendered.chunkIds) nextInjected.add(chunkId)
