@@ -122,6 +122,25 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it('keeps a pending dimension check and its errors in their original scope', async () => {
+    const api = makeApi()
+    let fail!: (err: Error) => void
+    api.probeEmbeddingDimensions.mockImplementationOnce(() => new Promise((_, reject) => { fail = reject }))
+    const url = 'https://example.invalid/v1'
+    const ui = renderer('RagConfigPanel', baseProps({ embeddingProvider: 'openai', embeddingModel: 'embed', embeddingBaseUrl: url }, api))
+    const field = elements(ui.render()).find(e => e.type === 'input' && e.props.value === url)!
+    ;(field.props.onChange as Function)({ target: { value: url + '/different' } })
+    const button = (key: string) => elements(ui.render()).find(e => e.type === 'button' && text(e) === key)!
+    const pending = (button('save').props.onClick as Function)()
+    expect(button('scopeGlobal').props.disabled).toBe(true)
+    fail(new Error('Failed base probe'))
+    await pending
+    await vi.waitFor(() => expect(button('scopeGlobal').props.disabled).toBe(false))
+    expect(text(ui.render())).toContain('Failed base probe')
+    ;(button('scopeGlobal').props.onClick as Function)()
+    expect(text(ui.render())).not.toContain('Failed base probe')
+  })
+
   it('warns for a changed remote encoder endpoint and localizes its conflict', async () => {
     const api = makeApi()
     const url = 'https://example.invalid/v1'

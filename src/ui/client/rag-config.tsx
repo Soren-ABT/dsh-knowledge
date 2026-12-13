@@ -118,6 +118,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [ollamaCaptionUnreachable, setOllamaCaptionUnreachable] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
   /** Cherry's dimension probe is running (save button shows a pending state). */
+  const [saving, setSaving] = useState(false)
   const [probing, setProbing] = useState(false)
   const [processorChecking, setProcessorChecking] = useState(false)
   const [processorGeneration, setProcessorGeneration] = useState(0)
@@ -282,7 +283,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // different rows (base overrides vs. global defaults), so carrying a
   // half-edited value across could apply it to the wrong one.
   const switchScope = (next: 'base' | 'global'): void => {
-    if (next === scope) return
+    if (saving || next === scope) return
     setScope(next)
     setProcessorGeneration(n => n + 1)
     setDraft(undefined)
@@ -362,7 +363,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     setDraft(previous => previous === draft ? undefined : previous)
   }
 
-  const save = async (): Promise<void> => {
+  const saveScope = async (): Promise<void> => {
     setSaveError(null)
     // Cherry's dimension probe: before saving a changed embedding config, embed
     // a probe text so a wrong-dimension or unavailable model fails the save up
@@ -447,6 +448,12 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     }
   }
 
+  const save = async (): Promise<void> => {
+    if (saving) return
+    setSaving(true)
+    try { await saveScope() } finally { setSaving(false) }
+  }
+
   // Hybrid and Auto may fall back to vector-only scores.
   const usesThreshold = values.rerankModel.trim() !== '' || values.searchMode !== 'lexical'
 
@@ -459,6 +466,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               key={item}
               type="button"
               style={{ ...style.button, ...(scope === item ? { color: C.accent, borderColor: C.accent, background: accentSoft } : {}) }}
+              disabled={saving}
               onClick={() => switchScope(item)}
             >
               {t(item === 'base' ? 'scopeBase' : 'scopeGlobal')}
@@ -1092,12 +1100,12 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
         <button
           style={{ ...style.ghostButton, opacity: dirty ? 1 : 0.45 }}
-          disabled={!dirty || busy}
+          disabled={!dirty || busy || saving}
           onClick={() => { setDraft(undefined); setEdits({}); setShared(base.config?.shared === true); setSaveError(null) }}
         >
           <IconRefresh size={13} />{t('reset')}
         </button>
-        <button className="kb-primary" style={style.primary} disabled={!dirty || busy || probing} onClick={() => void save()}>
+        <button className="kb-primary" style={style.primary} disabled={!dirty || busy || saving} onClick={() => void save()}>
           {probing ? t('dimensionProbing') : t('save')}
         </button>
       </div>

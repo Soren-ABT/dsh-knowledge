@@ -276,7 +276,7 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toMatch(/embeddingModelMissingHint|localModelNotReadyTitle/)
   })
 
-  it.each([[false, 'local'], [true, 'local'], [false, 'openai'], [true, 'openai'], [false, 'ollama'], [false, 'openai', true]])('offers model migration alongside normal base controls (stale=%s, %s, reset=%s)', async (staleEmbeddings, kind, reset) => {
+  it.each([[false, 'local'], [true, 'local'], [false, 'openai'], [true, 'openai'], [false, 'ollama'], [false, 'openai', true], [false, 'openai', 'cancel']])('offers model migration alongside normal base controls (stale=%s, %s, reset=%s)', async (staleEmbeddings, kind, reset) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
     const totals = { documentCount: 2, charCount: 16, chunkCount: 2, embedded: true, staleEmbeddings }
@@ -326,6 +326,18 @@ describe('bound directory rescan (#84)', () => {
       Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(model(), name)
       model().dispatchEvent(new page.window.Event('input', { bubbles: true }))
       await vi.waitFor(() => expect(submit()?.disabled).toBe(false))
+    }
+    if (reset === 'cancel') {
+      let finish
+      probeEmbeddingDimensions.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      submit().click()
+      await vi.waitFor(() => expect(probeEmbeddingDimensions).toHaveBeenCalledOnce())
+      button('cancel').click()
+      await vi.waitFor(() => expect(model()).toBeNull())
+      finish(1024)
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(restoreBase).not.toHaveBeenCalled()
+      return
     }
     submit().click()
     await vi.waitFor(() => expect(restoreBase).toHaveBeenCalledWith('b', expect.any(String),
@@ -584,6 +596,15 @@ describe('bound directory rescan (#84)', () => {
       two().click()
       await vi.waitFor(() => expect(two().getAttribute('aria-checked')).toBe('true'))
     }
+    if (kind === 'bulk') {
+      const button = key => [...doc.querySelectorAll('button')].find(b => b.textContent.includes(key))
+      button('recallTest').click()
+      const input = () => doc.querySelector('input[placeholder="searchPlaceholder"]')
+      await vi.waitFor(() => expect(input()).toBeTruthy())
+      Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input(), 'test')
+      input().dispatchEvent(new page.window.Event('input', { bubbles: true }))
+      await vi.waitFor(() => expect(button('searchButton')?.disabled).toBe(false))
+    }
     expect(submit).toHaveBeenCalledOnce()
     expect(row().textContent).toContain('statusParsing')
     finish({ reindexed: 1, failed: 0, skipped: 0, items: [] })
@@ -792,7 +813,7 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.querySelector('iframe')).toBeNull()
   })
 
-  it.each(['delete', 'reindex', 'mixed'])('limits bulk %s to shown siblings and previews every selected root', async action => {
+  it.each(['delete', 'reindex', 'mixed', 'dismiss'])('limits bulk %s to shown siblings and previews every selected root', async action => {
     const totals = { documentCount: 4, storedDocCount: 2, charCount: 48, tokenCount: 12, chunkCount: 2 }
     const common = { baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
     const docs = [
@@ -818,7 +839,7 @@ describe('bound directory rescan (#84)', () => {
     const button = text => [...doc.querySelectorAll('button')].filter(el => el.textContent === text).at(-1)
     doc.querySelector('.kb-card').click()
     await vi.waitFor(() => expect(doc.querySelector('[aria-label="Manuals"]')).toBeTruthy())
-    if (action !== 'mixed') {
+    if (action !== 'mixed' && action !== 'dismiss') {
       doc.querySelector('[aria-label="Manuals"]').closest('.kb-row').click()
       await vi.waitFor(() => expect(doc.querySelector('[aria-label="Note"]')).toBeTruthy())
     }
@@ -834,8 +855,19 @@ describe('bound directory rescan (#84)', () => {
       other.click()
       await vi.waitFor(() => expect(other.getAttribute('aria-checked')).toBe('false'))
     }
+    let finish
+    if (action === 'dismiss') impact.mockImplementationOnce(ids => new Promise(resolve => { finish = () => resolve(ids.map(preview)) }))
     await click(() => button('bulkDelete'))
     await click(() => [...doc.querySelectorAll('button')].filter(el => el.textContent === 'bulkDelete')[1])
+    if (action === 'dismiss') {
+      await vi.waitFor(() => expect(impact).toHaveBeenCalledOnce())
+      button('✕').click()
+      finish()
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(doc.body.textContent).not.toContain('confirmCascadeBulkDeleteTitle')
+      expect(remove).not.toHaveBeenCalled()
+      return
+    }
     if (action === 'mixed') {
       await vi.waitFor(() => expect(doc.body.textContent).toContain('cascadeImpactChunks: 103'))
       expect(doc.body.textContent).toContain('cascadeImpactFiles: 3')

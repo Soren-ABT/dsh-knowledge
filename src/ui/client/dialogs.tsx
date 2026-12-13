@@ -87,7 +87,7 @@ export function ConfirmDialog(props: {
       <p style={{ fontSize: 13, margin: '0 0 16px', lineHeight: 1.6 }}>{props.message}</p>
       {props.details !== undefined && props.details.length > 0 && (
         <ul style={{ margin: '0 0 16px', padding: '8px 12px 8px 28px', fontSize: 12, lineHeight: 1.8, background: C.surface2, borderRadius: 6 }}>
-          {props.details.map(detail => <li key={detail}>{detail}</li>)}
+          {props.details.map((detail, index) => <li key={index}>{detail}</li>)}
         </ul>
       )}
       <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>

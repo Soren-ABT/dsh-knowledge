@@ -422,7 +422,15 @@ function KnowledgeWorkspace(props: {
   const [busy, setBusy] = useState(false)
   const [syncingBaseId, setSyncingBaseId] = useState<string | null>(null)
   const [toasts, setToasts] = useState<Toast[]>([])
-  const [dialog, setDialog] = useState<DialogState>(null)
+  const [dialog, showDialog] = useState<DialogState>(null)
+  const dialogGeneration = useRef(0)
+  const setDialog = useCallback((value: DialogState) => {
+    dialogGeneration.current++
+    showDialog(value)
+  }, [])
+  useEffect(() => () => { dialogGeneration.current++ }, [])
+  const searchSeq = useRef(0)
+  const [searching, setSearching] = useState(false)
   const [recallHistory, setRecallHistory] = useState<RecallEntry[]>([])
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; doc: DocumentSummary } | null>(null)
   // Optimistic processing marks: rows flip to 解析中 the moment a reindex is
@@ -496,8 +504,12 @@ function KnowledgeWorkspace(props: {
     const seq = ++navSeq.current
     const rows = ++reloadSequence.current
     selectedBaseRef.current = id
+    setDialog(null)
+    searchSeq.current++
+    setSearching(false)
     setDirectoryScans([])
     setSelectedBaseId(id)
+    setContextMenu(null)
     setSelectedDocId(null)
     setCurrentDirectoryId(null)
     setCheckedDocIds(new Set())
@@ -1212,7 +1224,9 @@ function KnowledgeWorkspace(props: {
     await run(async () => {
       // A non-empty directory takes its whole subtree with it, so the exact
       // scope is fetched and confirmed before any destructive call is issued.
+      const request = dialogGeneration.current
       const impact = confirmed ?? await api.getDeleteImpact(doc.id)
+      if (request !== dialogGeneration.current || selectedBaseRef.current !== doc.baseId) return
       if (!confirmed && impact.requiresRecursive) {
         setDialog({ kind: 'confirmCascadeDelete', doc, impact })
         return
@@ -1220,8 +1234,7 @@ function KnowledgeWorkspace(props: {
       setDialog(null)
       await api.deleteDocument(doc.id, impact)
       notify('success', `${t('delete')}: ${doc.title}`)
-      if (selectedDocId === doc.id) setSelectedDocId(null)
-      setDialog(null)
+      setSelectedDocId(current => current === doc.id ? null : current)
       await reloadDocuments()
     })
   }, [api, run, reloadDocuments, notify, selectedDocId, t])
@@ -1371,8 +1384,12 @@ function KnowledgeWorkspace(props: {
   }, [api, runDocumentTask, notify, checkedDocs, checkedDocIds, t, optimisticProcessing, canReindexSource])
 
   const bulkDelete = useCallback(async (ids: string[], confirmed?: DeleteImpact[]): Promise<void> => {
+    const request = dialogGeneration.current
+    const baseId = selectedBaseRef.current
+    if (!baseId) return
     await run(async () => {
       const impacts = confirmed ?? await api.getDeleteImpacts(ids)
+      if (request !== dialogGeneration.current || selectedBaseRef.current !== baseId) return
       if (!confirmed && impacts.some(impact => impact.requiresRecursive)) {
         setDialog({ kind: 'confirmCascadeBulkDelete', ids, impacts })
         return
@@ -1380,14 +1397,20 @@ function KnowledgeWorkspace(props: {
       setDialog(null)
       const result = await api.deleteDocuments(ids, impacts)
       notify('success', `${t('delete')}: ${result.deleted}`)
-      setCheckedDocIds(new Set())
-      setDialog(null)
-      await reloadDocuments()
+      setCheckedDocIds(current => {
+        const next = new Set(current)
+        for (const id of ids) next.delete(id)
+        return next
+      })
+      await reloadDocuments(true, baseId)
     })
   }, [api, run, reloadDocuments, notify, t])
 
   const restoreBase = useCallback(async (name: string, config?: RestoreEmbeddingConfig): Promise<void> => {
     if (selectedBaseId === null) return
+    const request = dialogGeneration.current
+    const navigation = navSeq.current
+    const current = () => request === dialogGeneration.current && navigation === navSeq.current
     await run(async () => {
       // Cherry's restore flow probes the new embedding model's dimension
       // before committing — a wrong-dimension/unavailable model fails the
@@ -1404,10 +1427,16 @@ function KnowledgeWorkspace(props: {
             ...(config.apiKey === undefined ? {} : config.apiKey ? { apiKey: config.apiKey } : { inheritApiKey: true }),
           })
         } catch (error) {
+          if (!current()) return
           notify('error', `${t('dimensionProbeFailed')}: ${error instanceof Error ? error.message : String(error)}`)
           return
         }
       }
+      if (!current()) return
+      // Once submitted the copy is a server operation. Remove Cancel.
+      setDialog(null)
+      const submitted = dialogGeneration.current
+      notify('info', t('rebuildSubmitted'))
       const created = await api.restoreBase(selectedBaseId, name, config !== undefined
         ? {
             embeddingProvider: config.provider,
@@ -1418,15 +1447,13 @@ function KnowledgeWorkspace(props: {
         : undefined).catch(async error => {
         if (!(error instanceof OperationUnconfirmed)) throw error
         notify('warning', t('operationUnconfirmed'))
-        setDialog(null)
         await refreshBases()
         return undefined
       })
       if (!created) return
       notify('success', `${t('rebuildBase')}: ${created.name}`)
-      setDialog(null)
       await refreshBases()
-      await selectBase(created.id)
+      if (navigation === navSeq.current && submitted === dialogGeneration.current) await selectBase(created.id)
     })
   }, [api, canModels, run, refreshBases, selectBase, notify, selectedBaseId, t])
 
@@ -1445,9 +1472,9 @@ function KnowledgeWorkspace(props: {
   // Search results are guarded against out-of-order responses: typing a new
   // query (or switching base) while the previous search is still in flight
   // must not let the stale response overwrite the newer one.
-  const searchSeq = useRef(0)
   const editRecallQuery = useCallback((value: string): void => {
     searchSeq.current++
+    setSearching(false)
     setSearchQuery(value)
     setRecallResult(null)
   }, [])
@@ -1458,13 +1485,18 @@ function KnowledgeWorkspace(props: {
     const nav = navSeq.current
     setSearchQuery(trimmed)
     setRecallResult(null)
-    await run(async () => {
+    setSearching(true)
+    try {
       const result = await api.search({ query: trimmed, baseId: selectedBaseId ?? undefined })
       if (seq !== searchSeq.current || nav !== navSeq.current) return
       setRecallResult(result)
       setRecallHistory(prev => [{ id: Date.now(), query: trimmed, time: Date.now() }, ...prev].slice(0, 20))
-    })
-  }, [api, run, selectedBaseId])
+    } catch (error) {
+      if (seq === searchSeq.current && nav === navSeq.current) notify('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      if (seq === searchSeq.current) setSearching(false)
+    }
+  }, [api, notify, selectedBaseId])
 
   const removeRecallHistory = useCallback((id: number): void => {
     setRecallHistory(prev => prev.filter(entry => entry.id !== id))
@@ -1640,6 +1672,7 @@ function KnowledgeWorkspace(props: {
     { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
   ].filter(item => item.key === 'dir' && folder ? false : item.key === 'path' ? canImportPath : canUpload && (item.key === 'file' || canManage))
 
+  const menuDocument = contextMenu && documents.find(doc => doc.id === contextMenu.doc.id)
   const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
     const bindSource: MenuEntry[] = []
     if (canBindPath && !processingPaused && !doc.parentDirectoryId && (doc.sourceType === 'directory' || doc.sourceType === 'file')) {
@@ -2341,7 +2374,7 @@ function KnowledgeWorkspace(props: {
           <SidePanel title={t('recallTest')} onClose={() => setRecallOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
             <RecallPanel
               t={t}
-              busy={busy}
+              busy={searching}
               searchQuery={searchQuery}
               result={recallResult}
               history={recallHistory}
@@ -2471,7 +2504,8 @@ function KnowledgeWorkspace(props: {
         <ConfirmDialog
           title={t('confirmCascadeBulkDeleteTitle')}
           message={t('confirmCascadeBulkDelete')}
-          details={cascadeImpactDetails(dialog.impacts)}
+          details={[selectedBase?.name ?? '', ...documents.filter(doc => dialog.ids.includes(doc.id)).map(doc => doc.title),
+            ...cascadeImpactDetails(dialog.impacts)]}
           confirmLabel={`${t('cascadeDeleteConfirm')} (${dialog.ids.length})`}
           busy={busy}
           onConfirm={() => void bulkDelete(dialog.ids, dialog.impacts)}
@@ -2484,7 +2518,7 @@ function KnowledgeWorkspace(props: {
           message={t('confirmBulkDelete').replace('{count}', String(dialog.ids.length))}
           confirmLabel={t('bulkDelete')}
           busy={busy}
-          onConfirm={() => { setDialog(null); void bulkDelete(dialog.ids) }}
+          onConfirm={() => void bulkDelete(dialog.ids)}
           onClose={() => setDialog(null)}
         />
       )}
@@ -2616,11 +2650,11 @@ function KnowledgeWorkspace(props: {
         }}
       />
 
-      {contextMenu !== null && (
+      {contextMenu !== null && menuDocument && (
         <ContextMenu
           x={contextMenu.x}
           y={contextMenu.y}
-          entries={docRowMenu(contextMenu.doc)}
+          entries={docRowMenu(menuDocument)}
           onClose={() => setContextMenu(null)}
         />
       )}

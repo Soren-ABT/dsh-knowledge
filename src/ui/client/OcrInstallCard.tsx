@@ -238,7 +238,12 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
       )}
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
-        {active ? (
+        {readError && !status ? (
+          <button className="kb-btn" style={style.button} disabled={busy} onClick={async () => {
+            setBusy(true)
+            try { await refresh() } finally { setBusy(false) }
+          }}>{t('localModelRetry')}</button>
+        ) : active ? (
           <button className="kb-btn" style={style.button} disabled={busy || status?.state === 'finalizing'} onClick={() => void cancel()}>
             {t('cancel')}
           </button>

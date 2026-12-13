@@ -521,7 +521,7 @@ export type KnowledgeKey =
   | 'statusProcessing'
   | 'statusParsing'
   | 'statusImporting'
-  | 'restoreHint'
+  | 'rebuildSubmitted' | 'restoreHint'
   | 'restoreKeepModel'
   | 'restoreKeepConnection'
   | 'restoreConnectionHint'
@@ -1260,7 +1260,8 @@ export const zh: Record<KnowledgeKey, string> = {
   errorParseFailed: '文档解析失败',
   errorEmbeddingProvider: '嵌入服务/模型调用失败',
   statusImporting: '导入中',
-  restoreHint: '将使用当前嵌入模型新建一个知识库，并重新索引所有文档。可选更换嵌入模型（换模型重建）。',
+  rebuildSubmitted: '已提交重建请求。关闭此面板不会取消重建。',
+  restoreHint: '复制后，请在切换前重新启用文件夹自动同步并确认权限。将使用当前嵌入模型新建一个知识库，并重新索引所有文档。可选更换嵌入模型（换模型重建）。',
   restoreKeepModel: '沿用原库配置',
   restoreKeepConnection: '沿用原库的连接设置',
   restoreConnectionHint: '留空将移除副本的对应设置，并使用全局设置。',
@@ -1961,7 +1962,8 @@ export const en: Record<KnowledgeKey, string> = {
   errorParseFailed: 'Document parse failed',
   errorEmbeddingProvider: 'Embedding provider/model call failed',
   statusImporting: 'Importing',
-  restoreHint: 'A new base will be created and all documents re-indexed. Optionally switch the embedding model (rebuild-with-new-model).',
+  rebuildSubmitted: 'Rebuild submitted. Closing the panel will not cancel it.',
+  restoreHint: 'A new base will be created and all documents re-indexed. You can choose a different embedding model. Re-enable and approve scheduled folder sync on the copy before switching over.',
   restoreKeepModel: 'Keep the source base config',
   restoreKeepConnection: 'Keep the source connection',
   restoreConnectionHint: 'Leave a field blank to use the global setting for the new copy.',

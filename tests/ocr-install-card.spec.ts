@@ -128,6 +128,17 @@ describe('managed OCR settings card', () => {
     expect(text(panel.render())).toContain(t('ocrInstallUnsupported'))
   })
 
+  it('lets the operator retry a failed initial OCR status read', async () => {
+    const api = apiFixture(status(), { getOcrInstallStatus: vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(status()) })
+    const panel = renderer(api)
+    panel.render()
+    await settle()
+    expect(text(panel.render())).toContain('offline')
+    await (button(panel.render(), t('localModelRetry'))!.props.onClick as () => Promise<void>)()
+    expect(button(panel.render(), t('ocrInstall'))).toBeDefined()
+    expect(text(panel.render())).not.toContain('offline')
+  })
+
   it('shows an install button when idle and starts the managed install', async () => {
     const api = apiFixture(status())
     const panel = renderer(api)
