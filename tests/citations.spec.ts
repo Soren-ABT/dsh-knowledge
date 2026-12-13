@@ -221,6 +221,13 @@ describe('original-source citation paths', () => {
     expect(rendered).not.toContain('chunk=chunk-1#page=3) [↗ original]')
   })
 
+  it('does not request a citation from a search that returned no passages', () => {
+    const empty: SearchResult = { query: 'chicken', mode: 'lexical', total: 0, reranked: false, elapsedMs: 1, hits: [] }
+    const response = renderKnowledgeSearchResult(empty, () => 'Wikipedia', () => undefined)
+    expect(response).toContain('no matches')
+    expect(response).not.toMatch(/cite|source link|hooks/i)
+  })
+
   it('renders a clickable link for available originals and a marker otherwise', () => {
     const value: SearchResult = {
       query: 'needle', mode: 'lexical', total: 1, reranked: false, elapsedMs: 1,
