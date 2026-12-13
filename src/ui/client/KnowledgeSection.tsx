@@ -49,7 +49,7 @@ import {
   toggleChunkExpansion,
 } from './chunk-expansion.js'
 import { useDocumentTasks } from './use-document-tasks.js'
-import { displayParents, hasScheduledUpdates } from './document-tree.js'
+import { MAX_BULK_ROOTS, displayParents, hasScheduledUpdates } from './document-tree.js'
 import {
   IconBook,
   IconCheck,
@@ -656,6 +656,7 @@ function KnowledgeWorkspace(props: {
 
   const { optimisticProcessing, setPollKick, runDocumentTask } = useDocumentTasks({
     api, selectedBaseId, documents, setDocuments, reloadDocuments, run, refreshAfterMutation,
+    onOverlap: () => notify('warning', t('taskOverlap')),
   })
 
   // ── base actions ────────────────────────────────────────────────────────
@@ -1288,6 +1289,7 @@ function KnowledgeWorkspace(props: {
     (doc.sourcePath === undefined && doc.sourceBound !== true) || canSync
       || (auth.mode !== 'ad' && doc.sourceType !== 'directory'), [canSync, auth.mode])
   const checkedDocs = renderedDocuments.filter(doc => checkedDocIds.has(doc.id))
+  const overBulkLimit = checkedDocs.length > MAX_BULK_ROOTS
   const allChecked = renderedDocuments.length > 0 && checkedDocs.length === renderedDocuments.length
   const someChecked = checkedDocs.length > 0 && !allChecked
 
@@ -2039,14 +2041,16 @@ function KnowledgeWorkspace(props: {
                     )}
                     {canManage && (someChecked || allChecked) ? (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-                        <span style={{ fontSize: 13, fontWeight: 600 }}>{t('selected')} {checkedDocs.length}</span>
+                        <span style={{ fontSize: 13, fontWeight: 600 }}>{t('selected')} {checkedDocs.length}
+                          {overBulkLimit && <span role="alert" style={{ color: C.danger }}> {t('bulkLimit').replace('{count}', MAX_BULK_ROOTS.toLocaleString())}</span>}
+                        </span>
                         <span style={style.actionsRow}>
-                          <button style={style.button} disabled={busy || processingPaused} onClick={() => void bulkReindex()}>
+                          <button style={style.button} disabled={busy || overBulkLimit || processingPaused} onClick={() => void bulkReindex()}>
                             <IconRefresh size={13} />{t('bulkReindex')}
                           </button>
                           <button
                             className="kb-danger-primary" style={style.primaryDanger}
-                            disabled={busy}
+                            disabled={busy || overBulkLimit}
                             onClick={() => setDialog({ kind: 'confirmBulkDelete', ids: checkedDocs.map(doc => doc.id) })}
                           >
                             <IconTrash size={13} />{t('bulkDelete')}
@@ -2215,6 +2219,8 @@ function KnowledgeWorkspace(props: {
                                       <span className="kb-spinner" style={{ ...style.spinner, width: 10, height: 10, borderWidth: 2 }} />
                                       {t('directoryScanRunning')}
                                     </span>
+                                  ) : doc.lastDirectorySync ? (
+                                    <DirectoryRowOutcome last={doc.lastDirectorySync} t={t} />
                                   ) : (
                                     // Cherry's directory completed → ready badge (dsh used a
                                     // bare '—' here, which read as 'no model running').
@@ -2653,6 +2659,25 @@ function failureReasonLabel(doc: DocumentSummary, t: Translate): string {
     default:
       return doc.embeddingError ?? t('embeddingFailed')
   }
+}
+
+function DirectoryRowOutcome({ last, t }: { last: DirectorySyncRun; t: Translate }): JSX.Element {
+  const incomplete = last.status === 'failed' || last.status === 'partial' || last.failed > 0 || last.unprocessed !== undefined
+  const parts = [scanOutcome(t, last.status)]
+  if (!last.countsRedacted) {
+    if (last.failed > 0) {
+      const count = t('syncFailed') + ' ' + last.failed
+      if (last.status === 'failed') parts[0] = count
+      else parts.push(count)
+    }
+    if (last.unprocessed !== undefined) parts.push(unstartedFiles(t, last.unprocessed))
+  }
+  return (
+    <span style={{ fontSize: 11, overflowWrap: 'anywhere', color: incomplete ? C.danger : C.success }}
+      title={[new Date(last.finishedAt).toLocaleString(), last.error].filter(Boolean).join(' · ')}>
+      {t('directoryLastSync')} · {parts.join(' · ')}
+    </span>
+  )
 }
 
 function RecallPanel(props: {
@@ -3094,7 +3119,7 @@ function DocumentDetailPanel(props: {
   const originalPdf = `/knowledge/documents/${encodeURIComponent(id)}/raw`
     + (publication ? '?publication=' + encodeURIComponent(publication) : '')
   const [pdfUrl, setPdfUrl] = useState<string | null>(null)
-  const [pdfPreviewError, setPdfPreviewError] = useState<{ message: string; oversized?: boolean } | null>(null)
+  const [pdfPreviewError, setPdfPreviewError] = useState<{ message: string; downloadable?: boolean } | null>(null)
   useEffect(() => {
     if (!isPdfPreview || mode !== 'preview') return
     let disposed = false
@@ -3112,14 +3137,17 @@ function DocumentDetailPanel(props: {
         let blob = await readPreviewBlob(response, PDF_PREVIEW_MAX_BYTES)
         if (disposed) return
         if (!blob) {
-          setPdfPreviewError({ message: t('pdfTooLarge'), oversized: true })
+          setPdfPreviewError({ message: t('pdfTooLarge'), downloadable: true })
+          return
+        }
+        // A filename-derived MIME type can survive a failed parse.
+        const header = await blob.slice(0, 1024).text()
+        if (disposed) return
+        if (!header.includes('%PDF-')) {
+          setPdfPreviewError({ message: t('pdfFormatUnknown'), downloadable: true })
           return
         }
         if (blob.type.split(';', 1)[0]?.trim().toLowerCase() !== 'application/pdf') {
-          // Older hosts can still serve a PDF as generic bytes. Give only a
-          // recognizable PDF to the embedded viewer under an explicit PDF type.
-          const header = await blob.slice(0, 1024).text()
-          if (!header.includes('%PDF-')) throw new Error(t('pdfFormatUnknown'))
           blob = blob.slice(0, blob.size, 'application/pdf')
         }
         if (disposed) return
@@ -3173,7 +3201,7 @@ function DocumentDetailPanel(props: {
               <div style={style.empty}>
                 <div style={{ fontSize: 13, fontWeight: 600, color: C.danger, marginBottom: 6 }}>{t('pdfPreviewFailed')}</div>
                 <div style={{ fontSize: 12, color: C.muted, wordBreak: 'break-all' }}>{pdfPreviewError.message}</div>
-                {pdfPreviewError.oversized && <a href={originalPdf} download data-knowledge-source-external style={{ color: C.accent }}>{t('pdfDownload')}</a>}
+                {pdfPreviewError.downloadable && <a href={originalPdf} download data-knowledge-source-external style={{ color: C.accent }}>{t('pdfDownload')}</a>}
               </div>
             ) : pdfUrl === null ? (
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 320 }}>

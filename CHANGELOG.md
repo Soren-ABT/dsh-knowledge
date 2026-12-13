@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Show the latest directory scan outcome in the file list, explain blocked overlapping jobs, and limit bulk selection actions to 10,000 roots per batch.
+- Offer a download when a PDF lacks its header and show the resolved local embedding model for saved default settings.
+
 - Keep a blank exact quote from marking the entire passage. Check quantities across tabs in prose while respecting spreadsheet columns.
 - Keep newer settings edits when a save finishes, including when the save clears an override. Track document jobs independently of panel navigation.
 

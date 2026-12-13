@@ -564,7 +564,9 @@ returns. The menu includes:
 - Rescan directory / bind source path / auto-sync (directory rows);
 - Delete (with a cascade confirmation for non-empty directories).
 
-Bulk selection supports reindex and delete. A batch delete preflights every
+Select up to 10,000 items per batch to reindex or delete. A folder counts
+as one item, including its contents. For larger selections, use smaller
+batches or select their parent folders. A batch delete preflights every
 outermost root and asks for a recursive confirmation when any directory is
 non-empty.
 

@@ -612,6 +612,45 @@ describe('bound directory rescan (#84)', () => {
     }
   })
 
+  it('reports an overlapping child rebuild after returning to its folder and keeps saved scan outcomes visible', async () => {
+    const common = { baseId: 'b', status: 'completed', createdAt: 1, updatedAt: 1, chunkCount: 1 }
+    const rows = [
+      { ...common, id: 'parent', title: 'Manuals', sourceType: 'directory' },
+      { ...common, id: 'child', title: 'Note', sourceType: 'text', parentDirectoryId: 'parent' },
+      { ...common, id: 'tracked', title: 'Archive', sourceType: 'directory', sourceBound: true,
+        lastDirectorySync: {status: 'failed', finishedAt: 1, failed: 2, unprocessed: 5} },
+      { ...common, id: 'masked', title: 'Shared', sourceType: 'directory', sourceBound: true,
+        lastDirectorySync: {status: 'partial', finishedAt: 1, countsRedacted: true, failed: 2, unprocessed: 5} },
+    ]
+    let finish
+    const submit = vi.fn(() => new Promise(resolve => { finish = resolve }))
+    Object.assign(page.window.panelApi, {
+      listDocuments: async () => rows, stats: async () => ({ documentCount: 4 }), getIndexingStatus: async () => [],
+      reindexDocument: submit,
+    })
+    const row = name => doc.querySelector('[aria-label="' + name + '"]')?.closest('.kb-row')
+    const reindex = async name => {
+      await vi.waitFor(() => expect(row(name)).toBeTruthy())
+      row(name).dispatchEvent(new page.window.MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+      const entry = () => [...doc.querySelectorAll('button.kb-menuitem')].find(el => el.textContent === 'reindexButton')
+      await vi.waitFor(() => expect(entry()).toBeTruthy())
+      entry().click()
+      await vi.waitFor(() => expect(entry()).toBeUndefined())
+    }
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(row('Archive')?.textContent).toContain('syncFailed'))
+    expect(row('Archive').textContent).toContain('Files not started (at least) · 5')
+    expect(row('Shared').textContent).toContain('directoryScanPartial')
+    expect(row('Shared').textContent).not.toContain('Files not started')
+    row('Manuals').click()
+    await reindex('Note')
+    ;[...doc.querySelectorAll('button')].find(el => el.textContent.includes('backToParent')).click()
+    await reindex('Manuals')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('taskOverlap'))
+    expect(submit).toHaveBeenCalledOnce()
+    finish({})
+  })
+
   it.each(['single', 'bulk'])('keeps pending %s reindex state independent of later clicks', async kind => {
     const rows = ['One', 'Two'].map(title => ({ id: title, baseId: 'b', title, sourceType: 'text', status: 'completed',
       createdAt: 1, updatedAt: 1, chunkCount: 1 }))
@@ -837,7 +876,7 @@ describe('bound directory rescan (#84)', () => {
     expect(listChunks.mock.calls.map(call => call.slice(2, 4))).toEqual([[0,'first'], [1,'first'], [0,'second'], [1,'second']])
   })
 
-  it.each([200, 401])('handles oversized or expired original PDF requests (%s)', async status => {
+  it.each([200, 401, 'application/pdf', 'application/octet-stream'])('handles oversized, expired or damaged original PDFs (%s)', async status => {
     const totals = { documentCount: 1, storedDocCount: 1, charCount: 48, tokenCount: 12, chunkCount: 1 }
     const pdf = { id: 'large', title: 'Manual', fileName: 'manual.pdf', sourceType: 'file', baseId: 'b',
       status: 'completed', createdAt: 1, updatedAt: 1, ...totals }
@@ -847,7 +886,11 @@ describe('bound directory rescan (#84)', () => {
     })
     const cleared = vi.fn()
     page.window.addEventListener('dsh-knowledge-session', event => cleared(event.detail))
-    page.window.fetch = vi.fn(async () => new Response(null, { status, headers: { 'content-length': String(100 * 1024 * 1024 + 1) } }))
+    // Match the native Response here. jsdom's older Blob lacks text().
+    page.window.Blob = Blob
+    page.window.fetch = vi.fn(async () => typeof status === 'string'
+      ? new Response('damaged file', {headers: {'content-type': status}})
+      : new Response(null, { status, headers: { 'content-length': String(100 * 1024 * 1024 + 1) } }))
     doc.querySelector('.kb-card').click()
     await vi.waitFor(() => expect(doc.querySelector('[aria-label="Manual"]')).toBeTruthy())
     doc.querySelector('[aria-label="Manual"]').closest('.kb-row').click()
@@ -857,6 +900,7 @@ describe('bound directory rescan (#84)', () => {
     }
     await vi.waitFor(() => expect(doc.querySelector('a[download]')).toBeTruthy())
     const link = doc.querySelector('a[download]')
+    if (typeof status === 'string') expect(doc.body.textContent).toContain('pdfFormatUnknown')
     expect(link.getAttribute('href')).toBe('/knowledge/documents/large/raw')
     expect(link.hasAttribute('data-knowledge-source-external')).toBe(true)
     expect(doc.querySelector('iframe')).toBeNull()

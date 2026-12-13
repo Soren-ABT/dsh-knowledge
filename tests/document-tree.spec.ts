@@ -1,5 +1,11 @@
 import { expect, it } from 'vitest'
-import { collectSubtreeIds, displayParents, hasScheduledUpdates } from '../src/ui/client/document-tree.js'
+import { MAX_BULK_ROOTS, collectSubtreeIds, displayParents, hasScheduledUpdates } from '../src/ui/client/document-tree.js'
+
+it('leaves enough space for all revisions in the largest supported confirmed delete', () => {
+  const ids = Array.from({ length: MAX_BULK_ROOTS }, (_, i) => '00000000-0000-4000-8000-' + String(i).padStart(12, '0'))
+  const revisions = Object.fromEntries(ids.map(id => [id, 'f'.repeat(64)]))
+  expect(Buffer.byteLength(JSON.stringify({ ids, recursive: true, revisions }))).toBeLessThan(2 * 1024 * 1024)
+})
 
 it('shows authorized notes and folders at the root when a parent is unavailable', () => {
   const rows = [

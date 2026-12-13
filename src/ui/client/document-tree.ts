@@ -39,3 +39,7 @@ export function collectSubtreeIds(
   }
   return ids
 }
+
+// A confirmed delete sends each UUID twice plus a 64-character revision.
+// Leave room under the 2 MiB JSON limit for the envelope and encoding.
+export const MAX_BULK_ROOTS = 10_000

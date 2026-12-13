@@ -162,6 +162,8 @@ export type KnowledgeKey =
   | 'fileTooLarge'
   | 'noSupportedFiles'
   | 'emptyFilesSkipped' | 'skippedFiles'
+  | 'taskOverlap'
+  | 'bulkLimit'
   | 'bulkReindexSkipped'
   | 'bulkReindexRequiresSync'
   | 'bulkReindexNone'
@@ -861,6 +863,8 @@ export const zh: Record<KnowledgeKey, string> = {
   emptyFilesSkipped: '已跳过 {count} 个空文件',
   skippedFiles: '已跳过 {count} 个不支持的文件',
   bulkReindexRequiresSync: '跳过 {count} 项（需要同步权限）',
+  taskOverlap: '所选项目或其子项目正在处理。未提交新任务，请在处理完成后重试。',
+  bulkLimit: '请每次选择不超过 {count} 个项目。文件夹计为一个项目。',
   bulkReindexSkipped: '跳过处理中 {count}',
   bulkReindexNone: '所选文档都还在处理中，稍后再试',
   dragToUpload: '松开上传文件',
@@ -1563,6 +1567,8 @@ export const en: Record<KnowledgeKey, string> = {
   emptyFilesSkipped: 'Skipped {count} empty file(s)',
   skippedFiles: 'Skipped {count} unsupported files',
   bulkReindexRequiresSync: 'skipped {count} requiring sync permission',
+  taskOverlap: 'A selected item or one of its files is already processing. No new work started. Try again when it finishes.',
+  bulkLimit: 'Select up to {count} items per batch. Each folder counts as one item.',
   bulkReindexSkipped: 'skipped {count} in progress',
   bulkReindexNone: 'All selected documents are still processing — try again later',
   dragToUpload: 'Drop to upload',

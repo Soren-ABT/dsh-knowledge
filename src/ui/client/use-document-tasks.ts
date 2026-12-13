@@ -8,6 +8,7 @@ interface DocumentTaskOptions {
   documents: DocumentSummary[]
   setDocuments: (update: (rows: DocumentSummary[]) => DocumentSummary[]) => void
   reloadDocuments: (kickPoll: boolean) => Promise<void>
+  onOverlap: () => void
   run: (work: () => Promise<void>) => Promise<void>
   refreshAfterMutation: (baseId: string) => Promise<void>
 }
@@ -20,7 +21,7 @@ function sameSet(a: Set<string>, b: Set<string>): boolean {
 
 // Task ownership survives navigation. Poll only the visible library.
 export function useDocumentTasks({
-  api, selectedBaseId, documents, setDocuments, reloadDocuments, run, refreshAfterMutation,
+  api, selectedBaseId, documents, setDocuments, reloadDocuments, run, refreshAfterMutation, onOverlap,
 }: DocumentTaskOptions) {
   // Small jobs can finish before the first poll. Mark rows on submission.
   const [optimisticProcessing, setOptimisticProcessing] = useState<Set<string>>(new Set())
@@ -72,7 +73,10 @@ export function useDocumentTasks({
   const runDocumentTask = useCallback(async (baseId: string, roots: string[], work: () => Promise<void>, optimistic = false) => {
     const tasks = pendingDocumentTasks.current
     const ids = optimistic ? collectSubtreeIds(documents, roots) : new Set(roots)
-    if ([...ids].some(id => tasks.has(id))) return
+    if ([...ids].some(id => tasks.has(id))) {
+      onOverlap()
+      return
+    }
     for (const id of ids) tasks.set(id, baseId)
     // Only the owner can mark and clear the subtree.
     if (optimistic) setOptimisticProcessing(prev => new Set([...prev, ...ids]))
@@ -92,7 +96,7 @@ export function useDocumentTasks({
       })
       setPollKick(kick => kick + 1)
     }
-  }, [run, refreshAfterMutation, documents])
+  }, [run, refreshAfterMutation, onOverlap, documents])
 
   return { optimisticProcessing, setPollKick, runDocumentTask }
 }
