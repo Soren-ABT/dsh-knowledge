@@ -84,13 +84,22 @@ export class IndexClient implements ResearchBridge {
     }
   }
 
-  async request(session: string, signal: AbortSignal, payload: Record<string, unknown>) {
+  async request(session: string, signal: AbortSignal, payload: Record<string, unknown>,
+    fold?: (message: AutoRetrieveBackground['message']) => unknown) {
     const { run, lifetime } = await this.current(session)
     return exchange(this.path, AbortSignal.any([lifetime, signal, AbortSignal.timeout(payload.kind === 'search' ? SEARCH_RESPONSE_MS : 60_000)]), async peer => {
       peer.send({ ...payload, session, run })
       const reply = await peer.read()
       if (reply.kind !== 'result') throw new Error('The indexer could not complete this request.')
-      return reply.value
+      if (payload.kind !== 'context' || !reply.value) return reply.value
+      signal.throwIfAborted()
+      lifetime.throwIfAborted()
+      const folded = fold ? fold(reply.value) : reply.value
+      signal.throwIfAborted()
+      lifetime.throwIfAborted()
+      peer.send({ kind: 'folded' })
+      if ((await peer.read()).kind !== 'committed') throw new Error('The retrieved context expired.')
+      return folded
     })
   }
 
@@ -174,8 +183,9 @@ export function apply(ctx: Context) {
       })
       const text = userTextOf(messages)
       if (!text || text.length > 16000) return decision
-      const message: AutoRetrieveBackground['message'] | null = await client.request(agent.id, signal, { kind: 'context', text, lifetime })
-      if (message && !signal.aborted) return { ...decision, messages: foldBackground(decision.messages, messages, message as never) }
+      const folded = await client.request(agent.id, signal, { kind: 'context', text, lifetime },
+        message => foldBackground(decision.messages, messages, message as never))
+      if (folded && !signal.aborted) return { ...decision, messages: folded }
     } catch {
       signal.throwIfAborted()
       // A disconnected indexer must not prevent unrelated chat. Explicit

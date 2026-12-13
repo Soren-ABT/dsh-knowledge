@@ -234,11 +234,18 @@ describe('autoRetrieveBackground', () => {
       query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
       hits: [hit('报销流程和发票要求', 0.95)],
     })
-    const knowledge = stubKnowledge({ search, autoRetrieveMode: 'first' })
+    const settings = { search, autoRetrieveMode: 'first' as 'first' | 'manual', enabled: true }
+    const knowledge = stubKnowledge(settings)
     const agent = stubAgent()
     const first = await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')
     expect(first).toBeDefined()
     first!.commit()
+    settings.enabled = false
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
+    settings.enabled = true
+    settings.autoRetrieveMode = 'manual'
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
+    settings.autoRetrieveMode = 'first'
     expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
   })
 

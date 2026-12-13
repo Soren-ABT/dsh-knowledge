@@ -207,6 +207,11 @@ describe('model-facing knowledge tool contracts', () => {
         return result
       }
       const first = '32100000-0000-4000-8000-000000000001'
+      const cancelled = new AbortController()
+      await client.watch('reuse', 'aborted', undefined, vi.fn())
+      await expect(client.request('reuse', cancelled.signal, { kind: 'context', text: 'needle invoice policy', lifetime: first },
+        () => cancelled.abort())).rejects.toThrow()
+      client.end('reuse')
       expect(await context(first, 'm1')).toBeTruthy()
       expect(await context(first, 'm2')).toBeNull()
       expect(await context('32100000-0000-4000-8000-000000000002', 'm3')).toBeTruthy()

@@ -147,8 +147,12 @@ export function indexHandler(ctx: Context) {
       check()
       if (!context?.current()) return send(null)
       send(context.message)
+      // Writing to the socket does not mean the agent accepted the message.
+      const receipt = await untilAbort(connection.read(), AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+      check()
+      if (receipt.kind !== 'folded' || !context.current()) return send(null)
       context.commit()
-      return
+      return connection.send({ kind: 'committed' })
     }
     if (!researchRequest(service, req).bases.length) return connection.send({ kind: 'disabled' })
     const config = service.getConfig()

@@ -37,6 +37,8 @@ export function registerAutoRetrieve(ctx: Context): void {
 // so a short follow-up can refer to the previous subject.
 export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRetrieveAgent,
   text: string, signal: AbortSignal, portable = false): Promise<AutoRetrieveBackground | undefined> {
+  const config = knowledge.getConfig()
+  if (!knowledge.isEnabled() || !config.autoRetrieve || config.autoRetrieveMode === 'manual') return
   const prior = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)?.recent ?? []
   const remembered = cleanRetrieveQuery(text)
   const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
@@ -203,10 +205,9 @@ export async function buildAutoRetrieveMessage(
   try {
     if (signal?.aborted) return undefined
     const retrievalMode = knowledge.getConfig().autoRetrieveMode ?? 'every'
-    if (!knowledge.isEnabled() || !knowledge.getConfig().autoRetrieve || retrievalMode === 'manual') {
-      retrievalHistories.get(knowledge)?.delete(agent.historyId ?? agent.id)
-      return undefined
-    }
+    // A disabled turn does not start a new agent lifetime. Keep the
+    // first-delivery marker, but exclude this turn from follow-up queries.
+    if (!knowledge.isEnabled() || !knowledge.getConfig().autoRetrieve || retrievalMode === 'manual') return undefined
 
     // Resolve an explicit base against the complete registry BEFORE enabled
     // scope and auto-retrieve switches/weights. Naming an inaccessible or
