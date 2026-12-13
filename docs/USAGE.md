@@ -420,7 +420,7 @@ The menu has five entries:
 
 The panel allows 90 MiB per file. It splits a selection into requests of at most 90 MiB of raw data. Base64 expands that to about 120 MiB, leaving room for names and JSON within the server’s 128 MiB request limit. For larger files use Path on a host that can read them.
 
-**Files** checks the whole selection for repeated names and matches in the destination folder. The dialog counts distinct conflicting names. Choose **Rename all** to keep both, **Replace existing**, or cancel the entire selection. The dialog does not offer a skip option. **Directory** creates the chosen folder inside the open folder, skips unsupported extensions and submits each supported file separately. Single-file uploads that omit a conflict choice use the server's `conflictStrategy`, which can also keep an existing file and skip the upload.
+**Files** checks the whole selection for repeated names and matches in the destination folder. The dialog counts distinct conflicting names. Choose **Rename all** to keep both, **Replace existing**, or cancel the entire selection. The dialog closes as soon as you choose. During replacement you can still pause processing or cancel from the original file’s menu. The dialog does not offer a skip option. **Directory** creates the chosen folder inside the open folder, skips unsupported extensions and submits each supported file separately. Single-file uploads that omit a conflict choice use the server's `conflictStrategy`, which can also keep an existing file and skip the upload.
 
 When you drop files with no base selected, the panel creates a new base named after the first accepted file. Reader-created bases start private. The trusted API’s default-base import remains a separate route. It uses the configured default and can create a first base from the first file name.
 
@@ -981,7 +981,7 @@ The service rejects new processing requests with HTTP 409 and
 `processing_paused`. If two service mounts overlap during a reload, pausing one leaves the other mount’s jobs running.
 
 Choose **Resume all** to continue the same jobs. Local batches can restart.
-Resume checks the saved local model inventory. If this check fails, restore
+Resume checks the saved local model inventory, including CPU models used by unfinished batches. Restoring identical file contents is enough. If this check fails, restore
 the original model and tokenizer files and try **Resume all** again.
 Workers load on demand. A successful resume can happen before the first
 hardware request. Check worker qualification and completed texts once work

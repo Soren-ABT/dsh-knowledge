@@ -1395,7 +1395,7 @@ export class KnowledgeService extends Service {
           if (this.shutdown.signal.aborted) return
           try {
             const doc = store.getDocument(id)
-            if (doc === undefined || doc.baseId !== baseId || this.indexing.has(id) || !this.needsRecovery(store, doc)) continue
+            if (doc === undefined || doc.baseId !== baseId || this.documentTask(id) || !this.needsRecovery(store, doc)) continue
             const account = this.interruptedAccount(doc)
             const { incomplete: _resumableMarker, ...rest } = doc
             await store.putDocument({
@@ -2403,7 +2403,7 @@ export class KnowledgeService extends Service {
       stagedRaw = store.getStagedHeader(id)?.rawFilePath
       // A live reindex/import already owns this document; recovery must not
       // start a second generation for it.
-      if (this.indexing.has(id)) return
+      if (this.documentTask(id)) return
       const account = this.interruptedAccount(doc)
       if (account) {
         this.deferredDocuments.set(id, account)
@@ -2557,7 +2557,7 @@ export class KnowledgeService extends Service {
         if (owner) await this.withBaseWriteLock(owner.baseId, async () => {
           const current = store.getDocument(id)
           if (!current || !samePublication(owner, current) || !this.needsRecovery(store, current)
-            || (!reserved && this.indexing.has(id))) return
+            || (!reserved && this.documentTask(id))) return
           await store.putDocument({ ...current, incomplete: false, embeddingError: processorErrorMessage(error),
             errorCode: current.rawText === undefined ? 'parse_failed' : 'embedding_provider', updatedAt: nextPublicationTime(current.updatedAt) })
         })
@@ -2577,7 +2577,7 @@ export class KnowledgeService extends Service {
     const { id } = doc
     await this.withBaseWriteLock(doc.baseId, async () => {
       const live = store.getDocument(id)
-      if (!live || !samePublication(doc, live) || (!reserved && this.indexing.has(id))) return
+      if (!live || !samePublication(doc, live) || (!reserved && this.documentTask(id))) return
       if (!doc.reindexPrior && doc.errorCode !== 'parse_failed' && doc.chunkCount === 0) {
         await this.discardQuotaRejectedImport(doc)
       } else {
@@ -3382,6 +3382,7 @@ export class KnowledgeService extends Service {
       cleanupFailure = { error }
     }
     for (const doc of documents) {
+      this.clearIndexingHistory(doc.id)
       this.evictCitationCaches(doc.id)
       this.directorySyncScheduler.remove(doc.id)
       this.deferredDocuments.delete(doc.id)
@@ -4523,6 +4524,17 @@ export class KnowledgeService extends Service {
       }
       throw error
     } finally {
+      // Failed staging rows are private and never enter the catalog.
+      // Keep the failure visible on the original, unless it was deleted.
+      const failure = this.indexingFailures.get(id)
+      if (failure) {
+        this.indexingFailures.delete(id)
+        const row = documentHeaderById(store, previous.id)
+        if (row && !signal.aborted) {
+          this.progressLinger.delete(row.id)
+          this.indexingFailures.set(row.id, { ...failure, title: row.title })
+        }
+      }
       this.replacing.delete(previous.id)
       this.indexing.delete(id)
       this.processingProgress.delete(id)
@@ -5127,7 +5139,7 @@ export class KnowledgeService extends Service {
                   prefetched.release()
                   prefetched = undefined
                   try {
-                    if (this.indexing.has(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
+                    if (this.documentTask(existing.id)) throw new Error(`"${existing.title}" is still being indexed — try again when it finishes`)
                     await this.processingGate.wait(job.baseId)
                     const repaired = await this.continueReindex(existing.id, {
                       mode: 'reparse', quota: job.quota, repairSourceHash,
@@ -6276,6 +6288,7 @@ export class KnowledgeService extends Service {
   private async removePublishedDocument(doc: KnowledgeDocument, credits: readonly PendingQuotaCredit[]): Promise<void> {
     const store = this.requireStore()
     await store.deleteDocument(doc.id)
+    this.clearIndexingHistory(doc.id)
     this.evictCitationCaches(doc.id)
     this.deferredDocuments.delete(doc.id)
     this.directorySyncScheduler.remove(doc.id)
@@ -6318,6 +6331,7 @@ export class KnowledgeService extends Service {
     const existing = store.getDocument(id)
     if (!existing) throw new NotFoundError('document not found')
     const { baseId } = existing
+    if (this.replacing.has(id)) throw new ConflictError('Finish indexing before renaming this document.')
     const next = { ...existing, title: title.trim() || existing.title,
       updatedAt: nextPublicationTime(existing.updatedAt),
       ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
@@ -6505,7 +6519,7 @@ export class KnowledgeService extends Service {
         try {
           // A manual selection can fold explicit children into this root.
           // Report a partial rebuild instead of silently losing a busy child.
-          if (this.indexing.has(child.id)) throw new Error('Still being indexed. Retry the rebuild when indexing finishes.')
+          if (this.documentTask(child.id)) throw new Error('Still being indexed. Retry the rebuild when indexing finishes.')
           const payer = this.storagePayer(child)
           const quota = child.sourceType === 'directory' || options.quota?.userId === payer
             ? options.quota : await this.beginStorageQuota(payer)
@@ -6538,7 +6552,7 @@ export class KnowledgeService extends Service {
         return next
       })
     }
-    if (this.indexing.has(id)) {
+    if (this.documentTask(id)) {
       throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     }
     // Re-read and re-parse the original source when it was persisted (Cherry's
@@ -7871,7 +7885,7 @@ export class KnowledgeService extends Service {
       document = live
       missingVectors = undefined
     }
-    if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
+    if (this.documentTask(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     const store = this.requireStore()
     const [info, storedHash] = await Promise.all([
       prefetched ?? this.importDigest(document.baseId, sourcePath, document, options.integritySignal),
@@ -8182,7 +8196,7 @@ export class KnowledgeService extends Service {
             await settled(id)
             continue
           }
-          if (!doc || doc.baseId !== baseId || (this.indexing.has(id) && !(plan.mode === 'full' && this.directoryScans.has(id)))
+          if (!doc || doc.baseId !== baseId || (this.documentTask(id) && !(plan.mode === 'full' && this.directoryScans.has(id)))
             || (doc.sourceType === 'directory' && (doc.sourcePath === undefined || plan.mode !== 'full'))
             || (plan.mode === 'damaged' && !isDamageCandidate(doc))) {
             job.skipped++
@@ -8292,7 +8306,7 @@ export class KnowledgeService extends Service {
       await this.processingGate.wait(store.getDocument(id)?.baseId, signal)
       const document = store.getDocument(id)
       if (document === undefined) continue
-      if (this.indexing.has(id)) {
+      if (this.documentTask(id)) {
         skipped += 1
         continue
       }
@@ -8558,6 +8572,11 @@ export class KnowledgeService extends Service {
     return { baseId, totalItems: summaries.length, nodes }
   }
 
+  private clearIndexingHistory(id: string): void {
+    this.progressLinger.delete(id)
+    this.indexingFailures.delete(id)
+  }
+
   private expireIndexingHistory(): void {
     const now = Date.now()
     for (const [id, entry] of this.progressLinger) if (entry.expireAt <= now) this.progressLinger.delete(id)
@@ -8573,6 +8592,9 @@ export class KnowledgeService extends Service {
       const target = targets.get(workId)
       const row = target ? documentHeaderById(this.requireStore(), target) : undefined
       if (row && this.indexing.has(row.id)) continue
+      // A replacement can still be unwinding after deletion. Until
+      // publication neither a deleted target nor its staging ID is visible.
+      if (target && !row && !documentHeaderById(this.requireStore(), workId)) continue
       out.push({ docId: row?.id ?? workId, status: 'running', baseId: entry.baseId, title: row?.title ?? entry.title,
         phase: entry.phase, progress: entry.progress,
         ...(this.processingProgress.has(workId) ? { processingProgress: this.processingProgress.get(workId)! } : {}),
@@ -11258,6 +11280,7 @@ export class KnowledgeService extends Service {
       if (!(error instanceof DocumentGenerationCommitError)) throw error
       this.ctx.logger.warn('knowledge: generation published, journal acknowledgement deferred')
     })
+    if (options?.replace) this.clearIndexingHistory(options.replace.id)
     this.evictCitationCaches(document.id)
     // Completed means the publication transaction committed. An aborted
     // inference or a failed metadata write must never leave a success row.

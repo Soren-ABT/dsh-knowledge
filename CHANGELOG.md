@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Check active CPU models when resuming. Accept byte-identical restorations and keep processing paused on changed or missing files.
+- Close the upload dialog while a replacement runs. Skip busy replacements during reindex and report embedding failures on the original file until retry or expiry.
+
 - Show pending same-name replacements on the original row. Cancel or delete stops both the original task and its staged replacement.
 
 - Show readers only the groups used by their visible bases. Bound chat omissions, expose the rerank candidate limit and retry short Graph throttles once.

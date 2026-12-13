@@ -171,7 +171,10 @@ The path is shared by files, directories, URLs, and SharePoint items:
 New file uploads return after step 2. Parsing and embedding run on a
 per-base queue with concurrency 5 (`INGEST_CONCURRENCY`). Replacing a
 same-name file waits for parsing, embedding and publication. The old
-document remains available until the replacement commits.
+document remains available until the replacement commits. The dialog
+closes when you choose a resolution. Reindex sweeps skip a busy file.
+If replacement embedding fails, the original ID carries the failure in
+indexing history. Publishing a successful retry retires that history.
 
 ### 1.5 Retrieval pipeline
 

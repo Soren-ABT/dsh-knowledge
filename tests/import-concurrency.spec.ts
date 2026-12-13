@@ -208,6 +208,49 @@ describe('headless indexing history', () => {
 })
 
 describe('staged replacement controls', () => {
+  it('skips a busy replacement in both sweep modes and rejects direct reindex', async () => {
+    const { service } = await mount()
+    const { id: baseId } = await service.createBase({ name: 'Busy' })
+    const file = (s: string) => ({ baseId, fileName: 'note.txt', contentBase64: Buffer.from(s).toString('base64') })
+    const original = await service.addFileDocument(file('old text'))
+    await service.waitForIdle()
+    let release!: () => void
+    const blocked = new Promise<void>(resolve => { release = resolve })
+    const fetcher = vi.mocked(fetch)
+    const send = fetcher.getMockImplementation()!
+    fetcher.mockImplementationOnce(async (...args) => { await blocked; return send(...args) })
+    const pending = service.addFileDocument({ ...file('new text'), conflict: 'replace' })
+    try {
+      await waitFor(() => service.indexingStatus().some(row => row.status === 'running' && row.phase === 'embedding'))
+      await expect(service.reindexBase(baseId)).resolves.toMatchObject({ reindexed: 0, skipped: 1, failed: 0 })
+      await expect(service.reindexDocuments([original.id])).resolves.toMatchObject({ skipped: 1 })
+      await expect(service.reindexDocument(original.id)).rejects.toThrow(/still being indexed/)
+      await expect(service.renameDocument(original.id, 'stale title')).rejects.toThrow(/Finish indexing/)
+      const job = await service.startReindexBase(baseId)
+      await waitFor(() => !!service.reindexJobStatus(job.jobId)?.done)
+      expect(service.reindexJobStatus(job.jobId)).toMatchObject({ skipped: 1, imported: 0 })
+    } finally {
+      release()
+      await pending
+    }
+  })
+
+  it('reports a failed replacement on the original and retires its history after success', async () => {
+    const { service } = await mount()
+    const { id: baseId } = await service.createBase({ name: 'History' })
+    const file = (s: string) => ({ baseId, fileName: 'note.txt', contentBase64: Buffer.from(s).toString('base64') })
+    const original = await service.addFileDocument(file('original text'))
+    await service.waitForIdle()
+    const replacement = { ...file('new text'), conflict: 'replace' as const }
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ data: [{ embedding: [1, 0] }] })))
+    await expect(service.addFileDocument(replacement)).rejects.toThrow(/embedding failed/)
+    expect(service.indexingStatus()).toMatchObject([{ docId: original.id, status: 'failed', phase: 'embedding' }])
+    const published = await service.addFileDocument(replacement)
+    expect(service.indexingStatus()).toMatchObject([{ docId: published.id, status: 'completed' }])
+    await service.deleteDocument(published.id)
+    expect(service.indexingStatus()).toEqual([])
+  })
+
   it.each(['extract', 'embed', 'paused'] as const)('cancels or deletes by visible ID during %s', async stage => {
     for (const action of ['cancel', 'delete']) {
       const { service } = await mount()
