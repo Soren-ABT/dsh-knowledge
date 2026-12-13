@@ -1,4 +1,5 @@
 /** Harness-only role. No knowledge store, file handling or model installer. */
+import { shouldPreemptForProvider } from './knowledge/interactive-provider.js'
 import { randomUUID } from 'node:crypto'
 import { SEARCH_RESPONSE_MS } from './knowledge/search-timeout.js'
 import type { Context } from '@deepseek-ai/cordis'
@@ -14,7 +15,7 @@ import { foldBackground, userTextOf, type AutoRetrieveBackground } from './tool-
 import { modelSearchScope } from './knowledge/search-scope.js'
 import { untilAbort } from './knowledge/shared-work.js'
 
-interface Watch { message: string; stop: AbortController; ready: Promise<string> }
+interface Watch { message: string; stop: AbortController; ready: Promise<string>; preempt?: () => void }
 function unavailable(reason: string): ResearchReport {
   return { status: 'unavailable', gaps: [reason], steps: [], plan: [], findings: [] }
 }
@@ -31,12 +32,13 @@ export class IndexClient implements ResearchBridge {
     let resolve!: (run: string) => void
     let reject!: (error: unknown) => void
     const promise = new Promise<string>((ok, fail) => { resolve = ok; reject = fail })
-    const watch = { message, stop, ready: promise }
+    const watch: Watch = { message, stop, ready: promise }
     this.turns.set(session, watch)
     void exchange(this.path, stop.signal, async peer => {
       peer.send({ kind: 'watch', session, message, rpc, origin: this.origin })
       const ack = await untilAbort(peer.read(), AbortSignal.timeout(10000))
       if (ack.kind !== 'watching' || typeof ack.run !== 'string') throw new Error('Index connection unavailable.')
+      if (ack.sharedHardware === true) watch.preempt = () => peer.send({ kind: 'interactive' })
       resolve(ack.run)
       // A long chat can reach its approval step late in the turn. Keep the
       // watch alive independently of the five-minute research deadline.
@@ -57,6 +59,18 @@ export class IndexClient implements ResearchBridge {
     })
     return promise
   }
+  // A local turn can use several model requests. Hold once on its existing
+  // watch so disposal, idle and disconnection all release the same reservation.
+  async selectProvider<T extends { provider?: string } | undefined>(session: string, next: () => Promise<T>): Promise<T> {
+    const watch = this.turns.get(session)
+    const selected = await next()
+    if (watch?.preempt && this.turns.get(session) === watch && shouldPreemptForProvider(selected?.provider)) {
+      try { watch.preempt() } catch { this.end(session) }
+      watch.preempt = undefined
+    }
+    return selected
+  }
+
   end(session: string) {
     this.turns.get(session)?.stop.abort()
     this.turns.delete(session)
@@ -162,6 +176,7 @@ export function apply(ctx: Context) {
   registerActivity(ctx)
   registerResearchTool(ctx, client)
   ctx.on('llm/stream', (options, next) => citeChat(options, next(), origin))
+  ctx.on('agent/request', ({ agent }, next) => agent?.id ? client.selectProvider(agent.id, next) : next())
   ctx.on('agent/status', ({ agent, status }) => { if (status === 'idle') client.end(agent.id) })
   // Idle closes the watch, but only disposal ends the retrieval lifetime.
   const lifetimes = new Map<string, string>()

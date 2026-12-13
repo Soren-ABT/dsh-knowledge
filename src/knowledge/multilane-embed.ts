@@ -40,18 +40,9 @@ import { completeIgpuModel, IgpuEmbedder, NeedsFullLength } from './igpu-embed.j
 
 export type EmbeddingLaneKind = 'igpu' | 'npu' | 'cpu' | 'main'
 
+export { shouldPreemptForProvider } from './interactive-provider.js'
+
 /** One worker slot in the pool. `device` is the user-facing status name. */
-/** Providers that run the model on this machine and therefore need its GPU and cores. */
-const LOCAL_INTERACTIVE_PROVIDERS = new Set(['ollama', 'local', 'llama.cpp', 'vllm', 'lmstudio'])
-
-/**
- * Whether an interactive model request should park bulk embedding.
- * Remote providers (for example DeepSeek's API) leave the indexing pipeline running.
- */
-export function shouldPreemptForProvider(provider: string | undefined): boolean {
-  return LOCAL_INTERACTIVE_PROVIDERS.has(provider?.trim().toLowerCase() ?? '')
-}
-
 export interface EmbeddingLaneDescriptor {
   readonly kind: EmbeddingLaneKind
   readonly device: string

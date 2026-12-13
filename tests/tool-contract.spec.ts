@@ -159,6 +159,47 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ injectUsagePrompt: true, acknowledgeFirst: true })
   })
 
+  it.runIf(process.platform !== 'win32')('holds shared hardware only for a live, co-located local chat', async () => {
+    const { knowledge, ctx } = await mountHarness()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-priority-'))
+    const path = join(dir, 'index.sock')
+    const stop = await serveIndex(path, indexHandler(ctx))
+    const client = new IndexClient(path, 'https://kb.example')
+    const hold = vi.spyOn(knowledge, 'beginInteractiveEmbedding')
+    const release = vi.spyOn(knowledge, 'endInteractiveEmbedding')
+    const local = async () => ({ provider: 'ollama' })
+    vi.stubEnv('DSH_KNOWLEDGE_PUBLIC_ORIGIN', 'https://kb.example')
+    try {
+      vi.stubEnv('DSH_KNOWLEDGE_SHARED_HARDWARE', '0')
+      await client.watch('remote', 'first', undefined, vi.fn())
+      await client.selectProvider('remote', local)
+      vi.stubEnv('DSH_KNOWLEDGE_SHARED_HARDWARE', '1')
+      await client.watch('here', 'first', undefined, vi.fn())
+      await client.selectProvider('here', async () => ({ provider: 'cloud' }))
+      expect(hold).not.toHaveBeenCalled()
+      await client.selectProvider('here', local)
+      await client.selectProvider('here', local)
+      await vi.waitFor(() => expect(hold).toHaveBeenCalledTimes(1))
+      client.end('here')
+      await vi.waitFor(() => expect(release).toHaveBeenCalledWith(hold.mock.calls[0]![0]))
+      await client.watch('here', 'second', undefined, vi.fn())
+      const late = client.selectProvider('here', local)
+      client.end('here')
+      await late
+      await client.watch('other', 'third', undefined, vi.fn())
+      await client.selectProvider('other', local)
+      await vi.waitFor(() => expect(hold).toHaveBeenCalledTimes(2))
+      client.dispose()
+      await vi.waitFor(() => expect(release).toHaveBeenCalledTimes(2))
+    } finally {
+      client.dispose()
+      await stop()
+      await ctx.fiber.dispose()
+      vi.unstubAllEnvs()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.runIf(process.platform !== 'win32')('keeps originals on the indexer and runs both placement policies over a real private connection', async () => {
     const { knowledge, ctx, primaryBase, foreignDoc, primaryDoc } = await mountHarness()
     const dir = await mkdtemp(join(tmpdir(), 'kb-link-'))

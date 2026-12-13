@@ -2909,8 +2909,11 @@ dead the embed call rejects. Disposal kills all children. The parent applies a
 cosine?, pending, completed, batches?, lastError?, blockedReason?, freeMiB?, modelDir?}`, `texts`, and
 `throughput` (texts per second over a five-second sliding window). Explicit `cpu` uses Node ONNX. Explicit `igpu` or `npu` and automatic mode with an empty layout use a single OpenVINO worker when available. The status describes global settings. A base with different runtime settings uses its own CPU fallback for local embeddings.
 
-Bulk lanes are preempted automatically for interactive model calls that run on
-this machine. DSH emits `agent/request` before each model request; when the
+A combined profile automatically parks bulk lanes for local interactive calls.
+For two profiles on one machine, set `DSH_KNOWLEDGE_SHARED_HARDWARE=1`
+on the indexer to enable the same behavior for connected Harness turns.
+The reservation ends on idle, disposal or disconnection. Leave the setting
+unset when chat runs on a separate machine. DSH emits `agent/request` before each model request; when the
 resolved provider is `ollama`, `local`, `llama.cpp`, `vllm`, or `lmstudio`, the
 plugin immediately parks the CPU and `GPU.1` lanes, kills their in-flight
 batches, and requeues those texts, so the model gets the cores and the card

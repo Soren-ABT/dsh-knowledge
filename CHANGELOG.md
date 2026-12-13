@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Respect library search modes and relevance settings in combined results. Share query embeddings for libraries using the same encoder.
+- Preserve the SharePoint content date across a library rebuild and subsequent renames.
+- Let a split deployment on shared hardware give local chat priority over bulk CPU and GPU embeddings. Set `DSH_KNOWLEDGE_SHARED_HARDWARE=1` on the indexer.
+
 - Verify signed values on separate worksheet rows independently and retain hyphenated units such as “5-day” and “basis-point” in quotes.
 - Schedule web refreshes from the last successful fetch, including after renaming a document or copying its library.
 

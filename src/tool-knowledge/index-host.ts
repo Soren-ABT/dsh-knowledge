@@ -118,17 +118,28 @@ export function indexHandler(ctx: Context) {
       if (req.origin !== service.citationOrigin()) throw new Error('Public origins must match.')
       if (watchers.has(req.session)) throw new Error('Turn already running.')
       watchers.set(req.session, connection)
+      const sharedHardware = process.env.DSH_KNOWLEDGE_SHARED_HARDWARE === '1'
+      let reservation: string | undefined
       try {
         presence.begin(req.session, req.message, req.rpc, () => {
           if (!connection.signal.aborted) connection.send({ kind: 'cancel' })
         })
-        connection.send({ kind: 'watching', run: presence.currentRun(req.session) })
+        const run = presence.currentRun(req.session)
+        connection.send({ kind: 'watching', run, sharedHardware })
         for (;;) {
           const frame = await untilAbort(connection.read(), signal)
+          if (frame.kind === 'interactive' && sharedHardware) {
+            if (!reservation) {
+              reservation = 'bridge:' + run
+              service.beginInteractiveEmbedding(reservation)
+            }
+            continue
+          }
           if (frame.kind !== 'ping') return
           connection.send({ kind: 'pong' })
         }
       } finally {
+        if (reservation) service.endInteractiveEmbedding(reservation)
         watchers.delete(req.session)
         presence.end(req.session)
       }

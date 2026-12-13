@@ -169,6 +169,7 @@ Use these service environment variables. The socket transport requires Unix. Win
 | Service | Variable | Example |
 | --- | --- | --- |
 | Both | `DSH_KNOWLEDGE_PUBLIC_ORIGIN` | `https://research.example.org` without a trailing slash. Both sides must agree. |
+| Indexer | `DSH_KNOWLEDGE_SHARED_HARDWARE` | Set to `1` only when the two profiles share a CPU and GPU. Leave unset on separate machines. |
 | Indexer | `DSH_KNOWLEDGE_INDEX_SOCKET` | `/run/kb-index/index.sock` |
 | Harness | `DSH_KNOWLEDGE_BRIDGE_SOCKET` | `/run/kb-chat/index.sock` |
 | Indexer | `DSH_KNOWLEDGE_RESEARCH_PROVIDER` | Provider ID registered in the indexing profile |
@@ -178,6 +179,8 @@ Use these service environment variables. The socket transport requires Unix. Win
 2. Route `/knowledge/` and its descendants directly from the public origin to the indexing profile. Route the rest, including the chat WebSocket, to Harness. Preserve the configured origin and browser request headers. Support streaming and disconnects. Set timeouts to cover approval and a five-minute investigation. Enforce sign-in at both destinations. Never publish a trusted local profile as a shared service.
 3. Import documents through **Knowledge** on the indexing profile. Ordinary Harness attachments follow the host's own upload path. Configure the host separately if those must be disallowed. Harness receives the question, metadata, selected passages, model output and step history. Its transcripts can contain sensitive material. Chat tools operate as the service identity. Browser sign-in does not delegate AD credentials to the model.
 4. Verify an allowed and a withheld document in both the browser and chat. Check the two citation links in the browser network panel and verify only the indexing service handled document requests. Stop the staging tunnel and verify explicit searches report unavailability. Restore it and start a new turn. Inspect the profile logs if the socket directory, origin or model route fails validation.
+
+When the profiles share hardware and you enable the setting above, a local model request in a connected chat turn parks the bulk CPU and discrete GPU embedding lanes. Check the worker panel during a local turn. They should resume after the last local turn goes idle or disconnects. Remote model calls leave indexing alone. For other clients, use `POST /knowledge/embeddings/interactive` and pair each active period with a release.
 
 The bridge fetches current usage guidance with each prompt assembly. Disabling knowledge or turning off usage guidance for every selected base removes that guidance. A disabled or empty selection cannot request confirmation for research. If the indexer exits abruptly, it can reclaim its own inactive socket on restart. A live listener or another kind of file at the same path blocks startup of the connection. Check the indexer log before testing chat.
 
