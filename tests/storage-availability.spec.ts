@@ -10,6 +10,8 @@ import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { knowledgeUsage } from '../src/tool-knowledge/tool-access.js'
+import { retrieveForTurn } from '../src/tool-knowledge/auto-retrieve.js'
 import { Config } from '../src/knowledge/config.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
@@ -21,18 +23,23 @@ afterEach(async () => {
 })
 
 describe('missing storageDomain', () => {
-  it('refuses the implicit in-memory fallback and reports 503 over HTTP', async () => {
+  it.each([true, false])('skips optional chat context and reports missing storage explicitly (autoRetrieve=%s)', async autoRetrieve => {
     vi.stubEnv('DSH_KNOWLEDGE_ALLOW_MEMORY', '0')
     const dir = await mkdtemp(join(tmpdir(), 'kb-storage-missing-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true }))
     const ctx = new Context()
     ctx.provide('webServer', { register: () => () => {} })
     const fiber = await ctx.plugin(KnowledgeService, {
-      ...Config(), embeddingProvider: 'none', embeddingModel: '', chunkStorePath: join(dir, 'chunks.sqlite'),
+      ...Config(), autoRetrieve, embeddingProvider: 'none', embeddingModel: '', chunkStorePath: join(dir, 'chunks.sqlite'),
     })
     cleanups.push(() => fiber.dispose())
     const service = ctx.get('knowledge') as KnowledgeService
     await service.whenReady()
+    expect(knowledgeUsage(service)).toBe('')
+    const agent = { id: 'test', inject: vi.fn() }
+    expect(await retrieveForTurn(service, agent, 'Ordinary chat', new AbortController().signal)).toBeUndefined()
+    expect(agent.inject).not.toHaveBeenCalled()
+    expect(() => service.isEnabled()).toThrow(StorageUnavailableError)
     expect(() => service.listBases()).toThrow(StorageUnavailableError)
 
     const route = knowledgeRoute(service)

@@ -2674,6 +2674,10 @@ export class KnowledgeService extends Service {
 
   // ── invocation toggle ─────────────────────────────────────────────────────
 
+  /** Optional chat hooks can skip retrieval during startup or a failed open.
+   * Explicit requests still go through requireStore and report the failure. */
+  get storageUnavailable(): boolean { return this.store === undefined }
+
   isEnabled(): boolean {
     return this.requireStore().getEnabled()
   }

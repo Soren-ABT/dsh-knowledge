@@ -55,7 +55,7 @@ export function requireDocumentEnabled(knowledge: KnowledgeService, documentId: 
 }
 
 export function knowledgeUsage(knowledge: KnowledgeService): string {
-  if (!knowledge.isEnabled()) return ''
+  if (knowledge.storageUnavailable || !knowledge.isEnabled()) return ''
   const bases = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.getConfigFor(base.id).injectUsagePrompt !== false)
   const visible = bases.filter(base => knowledge.baseVisibleToService(base.id))
   if (visible.length === 0) return ''

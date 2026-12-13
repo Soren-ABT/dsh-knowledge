@@ -37,8 +37,9 @@ export function registerAutoRetrieve(ctx: Context): void {
 // so a short follow-up can refer to the previous subject.
 export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRetrieveAgent,
   text: string, signal: AbortSignal, portable = false): Promise<AutoRetrieveBackground | undefined> {
+  if (knowledge.storageUnavailable) return
   const config = knowledge.getConfig()
-  if (!knowledge.isEnabled() || !config.autoRetrieve || config.autoRetrieveMode === 'manual') return
+  if (!config.autoRetrieve || !knowledge.isEnabled() || config.autoRetrieveMode === 'manual') return
   const prior = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)?.recent ?? []
   const remembered = cleanRetrieveQuery(text)
   const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
