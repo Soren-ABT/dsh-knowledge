@@ -329,6 +329,7 @@ export interface Store {
   hasCandidates?(baseId: string, filter?: RetrievalDocumentFilter): boolean
   getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined
   precedingChunkTexts(docId: string, index: number): Iterable<string>
+  lastChunkIndex(docId: string): number | undefined
   listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` (sibling context around a search hit). */
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[]
@@ -1071,6 +1072,10 @@ class DomainStore implements Store {
     return this.chunkDb.listChunksByDoc(docId, limit, offset, includeEmbeddings)
   }
 
+  lastChunkIndex(docId: string): number | undefined {
+    return this.chunkDb.lastChunkIndex(docId)
+  }
+
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
     return this.chunkDb.listChunksByIndexRange(docId, fromIdx, toIdx, includeEmbeddings)
   }
@@ -1676,6 +1681,14 @@ class MemoryStore implements Store {
 
   precedingChunkTexts(docId: string, index: number): Iterable<string> {
     return this.listChunksByDoc(docId).filter(chunk => chunk.index < index).map(chunk => chunk.text)
+  }
+
+  lastChunkIndex(docId: string): number | undefined {
+    let last: number | undefined
+    for (const chunk of this.chunks.values()) {
+      if (chunk.docId === docId && (last === undefined || chunk.index > last)) last = chunk.index
+    }
+    return last
   }
 
   listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[] {

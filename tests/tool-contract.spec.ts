@@ -1337,6 +1337,26 @@ describe('model-facing knowledge tool contracts', () => {
     } finally { list.mockRestore() }
   })
 
+  it('retains sparse passage anchors and reports the gap after count reconciliation', async () => {
+    const { knowledge, primaryDoc: doc, ctx } = harness
+    const store = (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const all = knowledge.listChunks(doc.id)
+    const original = store.getDocument(doc.id)!
+    try {
+      await store.deleteChunks(doc.id)
+      await store.putChunks([all[0]!, all[2]!])
+      await store.putDocument({ ...original, chunkCount: 2 })
+      const page = await execute(ctx, 'knowledge_get_document', { documentId: doc.id })
+      expect.soft(resultText(page)).toContain('incomplete')
+      expect.soft(resultText(page)).toContain('alpha continuation evidence')
+      expect(() => knowledge.getDocumentContext(doc.id, { anchorIndex: 1 })).toThrow(/outside/)
+      expect(knowledge.getDocumentContext(doc.id, { anchorIndex: 2 }).contextWindow.anchorIndex).toBe(2)
+    } finally {
+      await store.putChunks(all)
+      await store.putDocument(original)
+    }
+  })
+
   it('keeps legacy chunk pagination bounded and reports page continuation', async () => {
     const result = await execute(harness.ctx, 'knowledge_get_document', {
       documentId: harness.primaryDoc.id,

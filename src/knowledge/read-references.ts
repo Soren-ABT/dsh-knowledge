@@ -28,11 +28,17 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
   // Structured chunks follow block order. Skip whole earlier blocks on
   // long documents. A repeated table header can recur within one block,
   // so only use block boundaries here, never a row or text occurrence.
+  // Reconciliation counts surviving rows without renumbering them. Only
+  // use index ranges as row offsets when those coordinates still agree.
+  const sparse = store.lastChunkIndex(doc.id) !== doc.chunkCount - 1
+  const page = (offset: number, count: number) => sparse
+    ? store.listChunksByDoc(doc.id, count, offset, false)
+    : store.listChunksByIndexRange(doc.id, offset, offset + count - 1, false)
   let fromIndex = 0
   let toIndex = doc.chunkCount
   while (blocks.size && toIndex - fromIndex > 128) {
     const middle = Math.floor((toIndex + fromIndex) / 2)
-    const spans = store.listChunksByIndexRange(doc.id, middle, middle, false)[0]?.sourceSpans
+    const spans = page(middle, 1)[0]?.sourceSpans
     if (!spans?.length || spans.some(span => span.revision !== doc.processing?.revision)) break
     const first = blocks.get(spans[0]!.blockId), last = blocks.get(spans[spans.length - 1]!.blockId)
     if (!first || !last) break
@@ -41,7 +47,7 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
     else break
   }
   for (let i = fromIndex; i < toIndex; i += 128) {
-    for (const chunk of store.listChunksByIndexRange(doc.id, i, Math.min(i + 127, toIndex - 1), false)) {
+    for (const chunk of page(i, Math.min(128, toIndex - i))) {
       if (chunk.sourceSpans?.length && blocks.size) {
         let first: { at: number; from: number; to: number; page?: number } | undefined
         for (const span of chunk.sourceSpans) {

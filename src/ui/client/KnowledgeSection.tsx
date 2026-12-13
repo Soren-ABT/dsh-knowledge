@@ -3245,7 +3245,7 @@ function DocumentDetailPanel(props: {
           )
         ) : (
           <>
-            {exhausted && chunks.length !== doc.chunkCount && (
+            {((exhausted && chunks.length !== doc.chunkCount) || chunks.some((row, i) => row.index !== i)) && (
               <div style={style.warningHint}>{t('incompleteChunkIndex')}</div>
             )}
             {chunksTruncated && (

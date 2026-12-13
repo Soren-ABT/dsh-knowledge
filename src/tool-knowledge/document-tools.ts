@@ -198,7 +198,8 @@ export function registerDocumentTools(ctx: Context): void {
       const chunks = rows.slice(0, limit)
       const nextChunkOffset = offset + chunks.length
       const more = rows.length > limit && nextChunkOffset < doc.chunkCount
-      const incomplete = !more && (nextChunkOffset !== doc.chunkCount || rows.length > limit)
+      const incomplete = rows.some((row, i) => row.index !== offset + i)
+        || (!more && (nextChunkOffset !== doc.chunkCount || rows.length > limit))
       return toolOutput({
         ...readCitations(knowledge, doc, chunks),
         readMode: 'page' as const,

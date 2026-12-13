@@ -52,8 +52,9 @@ export function renderKnowledgeDocumentPage(value: {
   return ensureWellFormed(`document "${value.title}" (${value.chunkCount} chunks; returned ${value.chunks.length})\n`
     + (value.processing ? `[processor ${value.processing.provider}; completeness=${value.processing.completeness}]\n` : '')
     + value.chunks.map(chunk => `[chunk ${chunk.index}${chunk.heading !== undefined ? `; ${chunk.heading}` : ''}]\n${sourceSpanLabel(chunk.sourceSpans)}${chunk.text}`).join('\n\n')
-    + (value.incompleteIndex ? '\n\n[The index is incomplete. Reindex the document before continuing.]'
-      : value.truncated ? `\n\n[truncated; continue with chunkOffset=${value.nextChunkOffset}]` : '\n\n[complete]'))
+    + (value.incompleteIndex ? '\n\n[The index is incomplete. Reindex the document to recover missing passages.]' : '')
+    + (value.nextChunkOffset !== undefined ? `\n\n[truncated; continue with chunkOffset=${value.nextChunkOffset}]`
+      : value.truncated ? '' : '\n\n[complete]'))
 }
 
 export function renderKnowledgeEvidence(value: DocumentEvidence, selection: { pageIndex?: number; maxTokens?: number } = {}): string {

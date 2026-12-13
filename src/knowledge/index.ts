@@ -9204,7 +9204,7 @@ export class KnowledgeService extends Service {
       if (anchor === undefined) throw new Error('anchor chunk is stale or no longer exists; run knowledge_search again')
     } else {
       const requestedIndex = options.anchorIndex!
-      if (!Number.isInteger(requestedIndex) || requestedIndex < 0 || requestedIndex >= doc.chunkCount) {
+      if (!Number.isSafeInteger(requestedIndex) || requestedIndex < 0) {
         throw new Error('anchorIndex is outside this document')
       }
       anchor = this.chunkAtIndex(documentId, requestedIndex)
