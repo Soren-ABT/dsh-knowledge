@@ -642,6 +642,7 @@ function KnowledgeWorkspace(props: {
   // (detects state flips and refreshes the list), STOPS when idle — a new
   // import re-kicks it via reloadDocuments (every user action refreshes).
   const [pollKick, setPollKick] = useState(0)
+  const refreshingUrls = useRef(new Map<string, string>())
   useEffect(() => {
     if (selectedBaseId === null) return
     let disposed = false
@@ -651,13 +652,14 @@ function KnowledgeWorkspace(props: {
     let activeIdsBefore = new Set(documents.filter(doc => doc.baseId === selectedBaseId &&
       (doc.status === 'processing' || doc.indexingPhase)).map(doc => doc.id))
     const poll = async (): Promise<void> => {
-      let anyActive = false
+      // A first status response can beat registration of the URL task.
+      let anyActive = [...refreshingUrls.current.values()].includes(selectedBaseId)
       try {
         const entries = (await api.getIndexingStatus()).filter(entry =>
           entry.baseId === selectedBaseId && (!entry.status || entry.status === 'running'))
         const byId = new Map(entries.map(entry => [entry.docId, entry]))
         const activeIds = new Set(byId.keys())
-        anyActive = activeIds.size > 0
+        anyActive ||= activeIds.size > 0
         const changed = !sameSet(activeIdsBefore, activeIds)
         if (!disposed) {
           setDocuments(current => current.map(doc => {
@@ -1269,14 +1271,21 @@ function KnowledgeWorkspace(props: {
   }, [api, run, reloadDocuments, notify, notifySync, t, documents, requestDirectoryRescan])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
-    if (pausedRef.current) return
+    if (pausedRef.current || refreshingUrls.current.has(doc.id)) return
+    refreshingUrls.current.set(doc.id, doc.baseId)
+    setPollKick(kick => kick + 1)
     await run(async () => {
-      const result = await api.refreshUrlDocument(doc.id)
-      notify('success', result.changed
-        ? `${t('urlRefreshed')}: ${doc.title}`
-        : `${t('urlUnchanged')}: ${doc.title}`)
-      if (selectedDocId === doc.id) setSelectedDocId(null)
-      await reloadDocuments()
+      try {
+        const result = await api.refreshUrlDocument(doc.id)
+        notify('success', result.changed
+          ? `${t('urlRefreshed')}: ${doc.title}`
+          : `${t('urlUnchanged')}: ${doc.title}`)
+        if (selectedDocId === doc.id) setSelectedDocId(null)
+      } finally {
+        refreshingUrls.current.delete(doc.id)
+        setPollKick(kick => kick + 1)
+        await reloadDocuments(true, doc.baseId)
+      }
     })
   }, [api, run, reloadDocuments, notify, selectedDocId, t])
 

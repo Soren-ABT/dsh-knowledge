@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Link consecutive quotations to their own pages and preserve literal citation markers in line-wrapped quotes.
+- Show processing status and Cancel while refreshing a URL manually. Refresh the document list after cancellation or failure.
+
 - Let chat tools finish writes and reindex documents or whole libraries while bulk embedding is on hold for the local chat model. A manual processing pause still takes priority.
 - Rank keyword results together across different context sizes. Honor shared reranker settings and apply each library’s threshold before taking the top results.
 - Preserve literal references inside quotes, resolve duplicate document names using unique quoted text and keep measurements and spreadsheet cells intact when verifying evidence.
