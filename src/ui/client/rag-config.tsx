@@ -7,6 +7,7 @@
  */
 
 import { useEffect, useMemo, useState } from 'react'
+import { encoderAddress } from '../../encoder-endpoint.js'
 import { limitSetting, settingLimits, overlapLimits, type NumericSetting } from '../../setting-limits.js'
 import { watchLocalModel, KnowledgeApi } from './api.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
@@ -299,8 +300,19 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // as "my selection did nothing".
   const embeddingChanged = values.embeddingProvider !== initial.embeddingProvider
     || values.embeddingModel !== initial.embeddingModel
-  const hadModel = initial.embeddingProvider !== 'none' && (initial.embeddingModel ?? '').trim() !== ''
-  const needsRebuild = embeddingChanged && hadModel && (base.documentCount ?? 0) > 0
+  const modelId = (config: KnowledgeConfig) => config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? defaultEncoder : '')
+  const endpoint = (config: KnowledgeConfig) => encoderAddress({ ...config,
+    embeddingBaseUrl: config.embeddingBaseUrl.trim() || (scope === 'base' ? globalConfig.embeddingBaseUrl : '') })
+  const encoderChanged = values.embeddingProvider !== initial.embeddingProvider || modelId(values) !== modelId(initial)
+    || (initial.embeddingProvider !== 'local' && endpoint(values) !== endpoint(initial))
+  const needsRebuild = encoderChanged && initial.embeddingProvider !== 'none' && !!modelId(initial) && (base.documentCount ?? 0) > 0
+  const configError = (error: unknown) => {
+    const code = (error as { code?: string } | null)?.code
+    if (code === 'embedding_rebuild') return t('embeddingSwitchWarning')
+    if (code === 'embedding_busy') return t('embeddingBusy')
+    if (code === 'embedding_source_missing') return t('embeddingSourceMissing')
+    return error instanceof Error ? error.message : String(error)
+  }
 
   const patch = (p: Partial<KnowledgeConfig>): void => {
     if (processorKeys.some(key => key in p)) setProcessorGeneration(n => n + 1)
@@ -389,7 +401,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         clearSaved()
         onSaved()
       } catch (err) {
-        setSaveError(err instanceof Error ? err.message : String(err))
+        setSaveError(configError(err))
       }
       return
     }
@@ -409,7 +421,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     } catch (err) {
       // The host refuses switching an already-configured embedding model on a
       // non-empty base (Cherry's restore route) — surface that guidance.
-      setSaveError(err instanceof Error ? err.message : String(err))
+      setSaveError(configError(err))
     }
   }
 

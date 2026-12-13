@@ -2660,14 +2660,14 @@ export class KnowledgeService extends Service {
     const documents = documentHeaders(this.requireStore(), base.id)
     if (documents.length === 0) return false
     if (hasEncoder(before)) {
-      throw new Error(`知识库「${base.name}」切换嵌入模型会使已有向量全部失效——请使用「重建知识库」以新模型重建（Cherry Studio 语义）`)
+      throw new ConflictError('Rebuild base "' + base.name + '" before changing the embedding provider, model or endpoint.', 'embedding_rebuild')
     }
     this.assertProcessingActive()
     if (this.indexing.size > 0) {
-      throw new Error('有文档正在处理中——请等待导入/重建完成后再启用嵌入模型（Cherry Studio 语义）')
+      throw new ConflictError('Wait for indexing to finish before enabling embeddings.', 'embedding_busy')
     }
     if (documents.some(doc => doc.sourceType !== 'directory' && !doc.hasRawText && doc.rawFilePath === undefined)) {
-      throw new Error(`知识库「${base.name}」存在无源文本的文档，无法回填向量——请删除后重新添加（Cherry Studio 语义）`)
+      throw new ConflictError('Restore missing source documents in "' + base.name + '" before enabling embeddings.', 'embedding_source_missing')
     }
     return true
   }

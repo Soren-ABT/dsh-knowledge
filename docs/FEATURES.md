@@ -611,7 +611,7 @@ Embedding:
 
 ### 2.8 Atomic commit and staged generations
 
-A vector is usable only with its encoder identity. Remote identities include a
+The settings panel warns when a populated base needs a rebuild to change its embedding provider, model or remote endpoint. A vector is usable only with its encoder identity. Remote identities include a
 SHA-256 digest of the normalized server endpoint. Managed local workers pin the
 model fingerprint across batches, pause, resume and publication. Search groups
 bases by compatible identity, embeds the query for each group and merges ranks.

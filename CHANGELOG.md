@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Keep currency units with quoted amounts and preserve Unicode characters when shortening research titles.
+- Ignore HTML encoding hints in comments, decode escaped Excel cell text and download web snapshots as Markdown regardless of the page title.
+- Warn before changing the embedding endpoint on a populated base. The API now distinguishes a required rebuild, active indexing and missing sources through separate HTTP 409 codes.
+
 - Preserve headings without body text and paragraphs between embedded graphics. HTML imports read the document title without matching comments.
 - Duration quotes include their units. Reindexing a manual folder reports failures by document.
 - Library initials retain complete Unicode characters. Legacy import settings display the same worker limit the indexer uses.

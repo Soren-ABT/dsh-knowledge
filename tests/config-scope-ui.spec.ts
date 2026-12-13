@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { watchLocalModel, type LocalModelStatus } from '../src/ui/client/api.js'
+import * as endpoint from '../src/encoder-endpoint.js'
 import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
 import { accentSoft, avatarInitial, C, style } from '../src/ui/client/theme.js'
@@ -41,6 +42,7 @@ function renderer(exportName: string, props: Record<string, unknown>) {
   const modules: Record<string, unknown> = {
     react,
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '../../encoder-endpoint.js': endpoint,
     '../../setting-limits.js': limits,
     './api.js': { watchLocalModel: () => () => {}, KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
@@ -120,6 +122,21 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it('warns for a changed remote encoder endpoint and localizes its conflict', async () => {
+    const api = makeApi()
+    const url = 'https://example.invalid/v1'
+    const ui = renderer('RagConfigPanel', baseProps({ embeddingProvider: 'openai', embeddingModel: 'embed', embeddingBaseUrl: url }, api))
+    const field = elements(ui.render()).find(e => e.type === 'input' && e.props.value === url)!
+    ;(field.props.onChange as Function)({ target: { value: url + '/' } })
+    expect(text(ui.render())).not.toContain('embeddingSwitchWarning')
+    ;(field.props.onChange as Function)({ target: { value: url + '/different' } })
+    expect(text(ui.render())).toContain('embeddingSwitchWarning')
+    api.updateBase.mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 'embedding_busy' }))
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    await (save.props.onClick as Function)()
+    await vi.waitFor(() => expect(text(ui.render())).toContain('embeddingBusy'))
+  })
+
   it('labels service activity read only while keeping the account action available', async () => {
     const users = ['service', 'alice'].map(userId => ({ userId, searches: 1, tokens: 2, avgMs: 1, lastAt: 0, storageBytes: 0 }))
     const api = { ...makeApi(), usage: async () => ({ users, totals: { searches: 2, tokens: 4, users: 1, storageBytes: 0, totalMs: 2 } }),

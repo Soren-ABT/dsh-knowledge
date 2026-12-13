@@ -1,3 +1,4 @@
+import { encoderAddress } from '../encoder-endpoint.js'
 import { hasOnnxArtifacts } from './onnx-cache.js'
 import { createHash } from 'node:crypto'
 import { createReadStream, readdirSync, statSync } from 'node:fs'
@@ -103,15 +104,7 @@ export function cpuModelLocation(config: KnowledgeConfig): { root: string; cache
 
 /** Canonicalize the public endpoint. Never persist credentials with a chunk. */
 export function encoderEndpoint(config: KnowledgeConfig): string {
-  const raw = config.embeddingBaseUrl.trim() || (config.embeddingProvider === 'ollama' ? 'http://127.0.0.1:11434' : '')
-  let address = raw
-  try {
-    const url = new URL(raw)
-    url.username = url.password = url.hash = ''
-    url.pathname = url.pathname.replace(/\/+$/, '')
-    url.searchParams.sort()
-    address = url.href
-  } catch { /* Invalid endpoints cannot embed. Still isolate their cache. */ }
+  const address = encoderAddress(config)
   return createHash('sha256').update(address).digest('hex')
 }
 

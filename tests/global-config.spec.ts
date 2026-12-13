@@ -49,8 +49,8 @@ async function mount() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('global embedding configuration', () => {
-  it.each([{ embeddingModel: 'new-model' }, { embeddingProvider: 'ollama' as const }])(
-    'rejects $embeddingModel$embeddingProvider on populated inheriting bases before saving any fields', async patch => {
+  it.each([{ embeddingModel: 'new-model' }, { embeddingProvider: 'ollama' as const }, { embeddingBaseUrl: 'https://replacement.invalid' }])(
+    'rejects $embeddingModel$embeddingProvider$embeddingBaseUrl on populated inheriting bases before saving any fields', async patch => {
       const { service, store, fetchMock } = await mount()
       await service.setConfig(EMBEDDING)
       const base = await service.createBase({ name: 'inherited' })
@@ -58,7 +58,7 @@ describe('global embedding configuration', () => {
       const before = service.getConfig()
       const chunks = store.listChunks(base.id)
       fetchMock.mockClear()
-      await expect(service.setConfig({ ...patch, topK: 13 })).rejects.toThrow(/inherited.*重建知识库/)
+      await expect(service.setConfig({ ...patch, topK: 13 })).rejects.toMatchObject({ code: 'embedding_rebuild', message: expect.stringContaining('inherited') })
       expect(service.getConfig()).toEqual(before)
       expect(store.listChunks(base.id)).toEqual(chunks)
       expect(fetchMock).not.toHaveBeenCalled()
@@ -99,7 +99,7 @@ describe('global embedding configuration', () => {
     await service.setConfig(EMBEDDING)
     const base = await service.createBase({ name: 'partial override', config: { embeddingProvider: 'openai' } })
     await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
-    await expect(service.setConfig({ embeddingModel: 'new-model' })).rejects.toThrow('重建知识库')
+    await expect(service.setConfig({ embeddingModel: 'new-model' })).rejects.toMatchObject({ code: 'embedding_rebuild' })
     expect(service.getConfigFor(base.id).embeddingModel).toBe('old-model')
   })
 
@@ -190,7 +190,7 @@ describe('global embedding configuration', () => {
     await service.waitForIdle()
     await store.putDocument({ ...store.getDocument(doc.id)!, rawText: undefined, rawFilePath: undefined })
     const reindex = vi.spyOn(service, 'reindexDocument')
-    await expect(service.setConfig(EMBEDDING)).rejects.toThrow(/missing source.*无法回填/)
+    await expect(service.setConfig(EMBEDDING)).rejects.toMatchObject({ code: 'embedding_source_missing', message: expect.stringContaining('missing source') })
     expect(service.getConfig().embeddingProvider).toBe('none')
     expect(reindex).not.toHaveBeenCalled()
     expect(store.listChunks(ready.id).every(chunk => chunk.embedding === undefined)).toBe(true)
@@ -207,7 +207,7 @@ describe('global embedding configuration', () => {
     const pending = service.addTextDocument({ baseId: busy.id, title: 'beta', content: 'beta evidence' })
     try {
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
-      await expect(service.setConfig(EMBEDDING)).rejects.toThrow('有文档正在处理中')
+      await expect(service.setConfig(EMBEDDING)).rejects.toMatchObject({ code: 'embedding_busy' })
       expect(service.getConfig().embeddingProvider).toBe('none')
     } finally {
       release(new Response(JSON.stringify({ data: [{ embedding: [0, 1] }] })))

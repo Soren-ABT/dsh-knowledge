@@ -254,10 +254,9 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       writeJson(res, error.code === 'not_found' ? 404 : 400, { ok: false, error: { code: error.code, message: error.message } })
       return
     }
-    // Same-name conflicts surface as 409 so callers can re-submit with a
-    // conflict strategy instead of treating the import as a server error.
+    // Preserve the conflict code so clients can offer the right recovery.
     if (error instanceof ConflictError) {
-      writeJson(res, 409, { ok: false, error: { code: 'conflict', message: error.message } })
+      writeJson(res, 409, { ok: false, error: { code: error.code, message: error.message } })
       return
     }
     // A deliberate operator pause is a retryable state, not a server fault:

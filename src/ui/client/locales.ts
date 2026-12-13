@@ -418,7 +418,7 @@ export type KnowledgeKey =
   | 'noOllamaModels'
   | 'selectModelPlaceholder'
   | 'ollamaUnreachable'
-  | 'embeddingSwitchWarning'
+  | 'embeddingSwitchWarning' | 'embeddingBusy' | 'embeddingSourceMissing'
   | 'staleModelSuffix'
   | 'localModelStatusLabel'
   | 'goToSettings'
@@ -1123,7 +1123,9 @@ export const zh: Record<KnowledgeKey, string> = {
   noOllamaModels: '暂无已安装的 Ollama 模型，请在「设置 → 本地模型」拉取',
   selectModelPlaceholder: '请选择模型',
   ollamaUnreachable: '无法连接 Ollama（检查地址或是否已启动）',
-  embeddingSwitchWarning: '⚠ 切换嵌入模型会使本库已有向量全部失效，保存会被拒绝——请改用「重建知识库」以新模型重建（或先清空本库文档）',
+  embeddingSwitchWarning: '更改嵌入服务、模型或地址需要重建已有向量的知识库。请使用「重建知识库」。',
+  embeddingBusy: '请等待索引完成后再启用向量化。',
+  embeddingSourceMissing: '请先恢复缺失的源文档，再启用向量化。',
   staleModelSuffix: '（未安装）',
   localModelStatusLabel: '本地嵌入模型',
   goToSettings: '去设置',
@@ -1819,7 +1821,9 @@ export const en: Record<KnowledgeKey, string> = {
   noOllamaModels: 'No installed Ollama models — pull one in Settings → Local Models',
   selectModelPlaceholder: 'Select a model',
   ollamaUnreachable: 'Cannot reach Ollama (check the address or whether it is running)',
-  embeddingSwitchWarning: '⚠ Switching the embedding model invalidates this base\'s stored vectors, so the save will be refused — rebuild via \u201cRebuild base\u201d with the new model instead (or empty the base first)',
+  embeddingSwitchWarning: 'Use Rebuild base to change the embedding provider, model or endpoint for a library with existing vectors.',
+  embeddingBusy: 'Wait for indexing to finish before enabling embeddings.',
+  embeddingSourceMissing: 'Restore missing source documents before enabling embeddings.',
   staleModelSuffix: ' (not installed)',
   localModelStatusLabel: 'Local embedding model',
   goToSettings: 'Settings',
