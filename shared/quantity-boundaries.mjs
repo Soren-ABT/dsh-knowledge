@@ -53,7 +53,11 @@ const currencyEnd = new RegExp(currencyWord + '$', 'iu')
 const rangeOperator = new RegExp(/(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?/u.source
   + '(?:' + currencyWord + '|\\p{Sc})?' + / ?[+±-]? ?(?=[.,]? ?\p{N})/u.source, 'giu')
 const scaledCurrency = '(?:(?:' + scaleWord + ')\\s+' + currencyWord + '|' + currencyWord + '\\s+(?:' + scaleWord + '))(?![\\p{L}\\p{M}])'
-const magnitude = /^(?:(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB)\s+(?:thousand|million|billion|trillion)|mn|bn)(?![\p{L}\p{M}])/iu
+const magnitude = new RegExp('^(?:' + scaleWord + '|' + scaledCurrency + ')(?![\\p{L}\\p{M}])', 'iu')
+// A sign can precede a currency name or sit between the currency and
+// the digits. Treat the entire prefix as one unit, even across PDF runs.
+const currencyAmount = new RegExp('^' + currencyWord + /\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.source, 'iu')
+const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + currencyWord + '$', 'iu')
 const spacedUnit = /^(?:°|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:' + scaledCurrency + '|' + unitName + '|' + wordUnit + ')' + unitPower
@@ -124,6 +128,9 @@ export function splitsNumber(source, at) {
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true
   const after = boundaryText(suffix)
+  if (/[+±(<>=~∼-≿⩦-⪯-]$/u.test(before) && currencyAmount.test(after)) return true
+  if (/^(?:[.,]\s*)?\p{N}/u.test(after) && signedCurrencyEnd.test(boundaryText(source.slice(Math.max(0, left - 96), left)))) return true
+  if (/^[+±-]\s*(?:[.,]\s*)?\p{N}/u.test(after) && currencyEnd.test(boundaryText(source.slice(Math.max(0, left - 12), left)))) return true
   // Parentheses can mark negative amounts. Comparisons and unit signs
   // change the meaning even when a PDF puts them in separate text runs.
   // Unicode has several families of comparison, equality and approximation
