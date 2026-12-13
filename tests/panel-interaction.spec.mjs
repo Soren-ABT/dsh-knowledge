@@ -1248,6 +1248,42 @@ describe('desktop knowledge panel (#83)', () => {
     expect(panel.isConnected).toBe(true)
   })
 
+  it.each(['signIn', 'panelNeedsRead', 'failed'])('closes the %s panel with Escape', async label => {
+    escape()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    page.window.panelApi.authStatus = async () => {
+      if (label === 'failed') throw new Error(label)
+      return { mode: 'ad', signedIn: label === 'panelNeedsRead', user: { permissions: [] } }
+    }
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain(label))
+    expect(escape().defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+  })
+
+  it.each([true, false])('keeps group actions reachable with an empty base list or a long menu (empty %s)', async empty => {
+    escape()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    page.window.panelApi.listGroups = async () => Array.from({ length: 30 }, (_, i) => 'Team ' + i)
+    if (empty) page.window.panelApi.listBases = async () => []
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Team 29'))
+    const button = label => [...doc.querySelectorAll('button.kb-menuitem')].find(el => el.textContent.includes(label))
+    doc.querySelector(empty ? 'aside .kb-iconbtn' : '.kb-card .kb-iconbtn').click()
+    await vi.waitFor(() => expect(button('rename')).toBeTruthy())
+    if (empty) {
+      expect(button('delete')).toBeTruthy()
+      return
+    }
+    button('moveToGroup').click()
+    await vi.waitFor(() => expect(button('Team 29')).toBeTruthy())
+    const submenu = button('Team 29').parentElement.parentElement
+    expect(submenu.style.overflowY).toBe('auto')
+    submenu.dispatchEvent(new page.window.Event('scroll'))
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(button('Team 29')).toBeTruthy()
+  })
+
   it('yields Escape to IME composition and host dialogs, and ignores a held key', () => {
     const panel = doc.querySelector('.kb-panel-in')
     expect(escape({isComposing: true}).defaultPrevented).toBe(false)

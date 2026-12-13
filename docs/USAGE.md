@@ -251,9 +251,10 @@ several gigabytes and many minutes. Existing OCR installations are reused.
 Set `autoInstallOcr: false` in the deployment configuration before first
 launch to skip automatic OCR installation.
 
-The browser polls `GET /knowledge/setup-status` every three seconds. During
-downloads, look for **Configuring and downloading models…** at the bottom
-right. The progress bar gives each required setup step equal weight.
+The browser polls `GET /knowledge/setup-status` every three seconds.
+Expand the left sidebar and look just above **Knowledge**. Select the
+setup status line to open the progress details and available actions.
+The progress bar gives each required setup step equal weight.
 Verification can take time even after the files arrive. Each step shows one
 of the following indicators.
 

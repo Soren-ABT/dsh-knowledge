@@ -2388,7 +2388,7 @@ the user-text extraction, so an injection cannot trigger another retrieval.
   top-level knowledge page.
 - A Settings section "Local Models" hosts model downloads, OCR installation,
   Ollama, cache directory management, and custom rerankers.
-- Citation links open the Original tab in the right sidebar, including text-only documents.
+- Select the citation filename to open the indexed text in **Source** in the right sidebar. Select the separate **original** link to open the original file in **Original** when available.
 - A document-level observer implements working-details collapse.
 
 ### 9.2 Panel layout
@@ -2581,7 +2581,8 @@ response.
 ### 9.10 Setup banner
 
 The source-viewer module polls `GET /knowledge/setup-status` every 3 seconds
-and shows a fixed bottom-right banner while required steps are not ready.
+and shows progress above **Knowledge** in the left sidebar while required steps
+are pending. Expand the sidebar and select the status line to see the steps and retry controls.
 
 - The progress bar averages progress for required steps (`optional !== true`).
   A step counts as complete only after it reports ready.

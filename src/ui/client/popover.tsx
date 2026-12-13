@@ -48,7 +48,10 @@ export function PopoverMenu(props: {
       if (menuRef.current !== null && menuRef.current.contains(target)) return
       setOpen(false)
     }
-    const onScroll = (): void => setOpen(false)
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return
+      setOpen(false)
+    }
     const onResize = (): void => setOpen(false)
     document.addEventListener('mousedown', onDocumentClick)
     window.addEventListener('scroll', onScroll, true)
@@ -115,6 +118,7 @@ export function PopoverMenu(props: {
             left: pos.left,
             width: MENU_WIDTH,
             maxWidth: 'calc(100vw - 16px)',
+            maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', boxSizing: 'border-box',
             // Body-level portal: sit above the whole panel (zIndex 300) so the
             // menu can never be buried by list rows or clipped by a scrollable
             // sidebar's overflow.
@@ -202,6 +206,7 @@ function MenuItems(props: { entries: readonly MenuEntry[]; onCloseAll: () => voi
                     left: openSub.position.left,
                     width: MENU_WIDTH,
                     maxWidth: 'calc(100vw - 16px)',
+                    maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', boxSizing: 'border-box',
                     zIndex: 1001,
                   }}
                     onMouseEnter={cancelClose}
@@ -244,7 +249,10 @@ export function ContextMenu(props: {
     const onDown = (event: MouseEvent): void => {
       if (ref.current !== null && !ref.current.contains(event.target as Node)) props.onClose()
     }
-    const onScroll = (): void => props.onClose()
+    const onScroll = (event: Event): void => {
+      if (event.target instanceof Node && ref.current?.contains(event.target)) return
+      props.onClose()
+    }
     document.addEventListener('mousedown', onDown)
     window.addEventListener('scroll', onScroll, true)
     return () => {

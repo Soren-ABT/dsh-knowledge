@@ -195,6 +195,8 @@ interface RecallEntry {
  *  goes straight to the workspace, exactly as before. */
 function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void }): JSX.Element {
   const { api, t, onClose } = props
+  const pendingPanel = useRef<HTMLDivElement>(null)
+  useEffect(() => listenForEscape(pendingPanel.current, onClose))
   const [auth, setAuth] = useState<AuthStatus | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
@@ -225,7 +227,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const needsRead = auth?.mode === 'ad' && auth.signedIn && !auth.user?.permissions.includes('read')
   if (auth === null || needsRead) {
     return (
-      <div style={style.panel} className="kb-panel-in" role="dialog" aria-modal="true" aria-label={t('nav')}>
+      <div ref={pendingPanel} style={style.panel} className="kb-panel-in" role="dialog" aria-modal="true" aria-label={t('nav')}>
         <div className="kb-titlebar-band" style={style.titlebarBand} aria-hidden="true" />
         <div style={style.header}>
           <span style={style.headerLeft}><IconBook size={20} color={C.accent} /><span style={style.headerTitle}>{t('nav')}</span></span>
@@ -264,6 +266,8 @@ function SignInScreen(props: {
   onSignedIn: (status: AuthStatus) => void
 }): JSX.Element {
   const { api, t, status, onClose, onSignedIn } = props
+  const signInPanel = useRef<HTMLDivElement>(null)
+  useEffect(() => listenForEscape(signInPanel.current, onClose), [onClose])
   const bootstrap = status.mode === 'local' && status.bootstrap
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
@@ -288,7 +292,7 @@ function SignInScreen(props: {
     }
   }
   return (
-    <div style={style.panel} className="kb-panel-in" role="dialog" aria-modal="true" aria-label={t('signIn')}>
+    <div ref={signInPanel} style={style.panel} className="kb-panel-in" role="dialog" aria-modal="true" aria-label={t('signIn')}>
       <div className="kb-titlebar-band" style={style.titlebarBand} aria-hidden="true" />
       <div style={style.header}>
         <span style={style.headerLeft}><IconBook size={20} color={C.accent} /><span style={style.headerTitle}>{t('nav')}</span></span>
@@ -1753,7 +1757,7 @@ function KnowledgeWorkspace(props: {
           {canManage && <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
             <IconPlus />{t('newGroup')}
           </button>}
-          {filteredBases.length === 0
+          {filteredBases.length === 0 && (!hasGroups || filterText !== '')
             ? <div style={style.empty}>{t('noBases')}</div>
             : !hasGroups && filterText === ''
               ? filteredBases.map(renderBaseRow)

@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Citation checks recognize signed amounts with prefixed currency symbols. Custom Markdown headings keep passage links, and direct reads link both sides of omitted dividers.
+- Empty libraries show saved groups. Long group menus scroll, and Escape closes Knowledge before sign-in. The guides distinguish the Source and Original tabs and show where to find setup progress.
+
 - Split retrieval waits for the chat bridge to accept evidence. Pausing automatic retrieval keeps the first-delivery history. Heading-only passages remain searchable with custom delimiters.
 - Local rerankers keep failed checks across restarts. Model cards offer removal for incomplete custom entries, localized guidance and a longer self-test timeout. Model selection ignores surrounding spaces.
 - Document menus include Rename. Numeric settings keep partial input until the field loses focus or the user saves.
