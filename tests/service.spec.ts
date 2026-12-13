@@ -848,6 +848,20 @@ describe('KnowledgeService', () => {
     expect(() => service.getDocumentContext(doc.id, { anchorChunkId: otherChunk.id })).toThrow(/does not belong/)
   })
 
+  it('keeps decimal worksheet cells on separate rows when locating excerpts', async () => {
+    const service = await mountService()
+    const { id: baseId } = await service.createBase({ name: 'prices' })
+    const book = new JSZip()
+    book.file('xl/worksheets/sheet1.xml', '<worksheet><row><c><v>123</v></c></row><row><c t="inlineStr"><is><t>.45</t></is></c></row></worksheet>')
+    const doc = await service.addFileDocument({ baseId, fileName: 'values.xlsx', contentBase64: await book.generateAsync({ type: 'base64' }) })
+    await service.waitForIdle()
+    const chunkId = service.listChunks(doc.id)[0]!.id
+    const view = (quote: string) => service.getCitationText(doc.id, { chunkId, quoteOnly: true, quote })
+    expect((await view('123 .45')).focus).toBeUndefined()
+    expect((await view('123')).focus).toEqual({ start: 0, end: 3 })
+    expect((await view('.45')).focus).toEqual({ start: 4, end: 7 })
+  })
+
   it('preserves the workbook parser when renaming a suffix-only upload', async () => {
     const service = await mountService()
     const { id: baseId } = await service.createBase({ name: 'workbooks' })

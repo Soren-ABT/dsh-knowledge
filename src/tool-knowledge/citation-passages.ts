@@ -1,5 +1,5 @@
-import { locateCitationText } from '../knowledge/citation-text.js'
-import { quoteAfterLabel } from '../knowledge/inline-quote.js'
+import { citationCells, locateCitationText } from '../knowledge/citation-text.js'
+import { quoteAfterLabel, quoteBeforeLabel } from '../knowledge/inline-quote.js'
 import { withExcerpt } from '../knowledge/citations.js'
 
 export interface PassageSource {
@@ -30,7 +30,8 @@ export function noteEvidence(source: PassageSource, excerpt: string, revision: s
 function match(source: PassageSource, phrase: string) {
   if (!source.passage || !phrase || phrase.length > 600) return
   if (source.visible && !source.visible.some(v => v.includes(fold(phrase)))) return
-  const range = locateCitationText(source.passage, source.passage, () => [], phrase)
+  const cells = citationCells(source.passage, source.label)
+  const range = locateCitationText(cells, cells, () => [], citationCells(phrase, source.label))
   if (range) {
     const offset = source.offset ?? 0
     return { ...source, href: withExcerpt(source.href, { start: range.start + offset, end: range.end + offset }) }
@@ -39,10 +40,10 @@ function match(source: PassageSource, phrase: string) {
 
 // Resolve verbatim spans only. On a paraphrase accept a contiguous run
 // of actual source words, never a date or number by itself.
-export function preciseSource(sources: PassageSource[], source: PassageSource, before: string, after: string) {
-  const related = sources.filter(s => s.doc === source.doc && s.passage && s.research === source.research)
+export function preciseSource(sources: PassageSource[], source: PassageSource, before: string, after: string, documents?: ReadonlySet<string>) {
+  const related = sources.filter(s => s.passage && (documents ? documents.has(s.doc) : s.doc === source.doc && s.research === source.research))
   const block = before.trim().startsWith('>') ? before.trim().slice(1).trim().replaceAll('**', '') : undefined
-  const literal = quoteAfterLabel(after) ?? [...before.matchAll(/["“]([^"”\n]{8,600})["”]/g)].at(-1)?.[1] ?? block
+  const literal = quoteAfterLabel(after) ?? quoteBeforeLabel(before) ?? block
   if (literal) {
     // Case is part of the evidence, especially for units such as MW and mW.
     const found = related.flatMap(s => match(s, literal) ?? [])
@@ -50,7 +51,7 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
     const hits = [...new Map(found.map(hit => [hit.href, hit])).values()]
     return hits.length === 1 ? { ...hits[0]!, quoted: true } : source
   }
-  if (source.research) return source
+  if (source.research || documents) return source
   const words = fold(before.replaceAll('**', '').replace(/[\s(,.:;-]+$/, '')).split(' ').slice(-36)
   if (words.length < 4) return source
   const passages = related.map(s => ({ source: s, text: fold(s.passage!) }))

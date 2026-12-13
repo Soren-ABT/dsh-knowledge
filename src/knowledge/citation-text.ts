@@ -38,6 +38,13 @@ export function citationFormat(title: string, provider = 'builtin', mimeType?: s
 
 const WIDTH = 64 * 1024
 
+// Worksheet cell text already escapes embedded line breaks. In a matching
+// copy only, give row breaks the same hard boundary as a column separator.
+// All UTF-16 positions remain offsets into the original worksheet.
+export function citationCells(text: string, fileName?: string): string {
+  return /\.xlsx(?:, p\. \d+)?$/iu.test(fileName ?? '') ? text.replace(/[\r\n\u2028\u2029]/gu, '\t') : text
+}
+
 export function exactCitationOffset(source: string, quote: string, from = 0): number {
   if (!quote) return -1
   for (let start = source.indexOf(quote, from); start >= 0; start = source.indexOf(quote, start + 1)) {
@@ -184,9 +191,10 @@ export function citationQuote(chunk: string | undefined, exact?: string, hint?: 
 // Split tables can repeat headers and wrappers. Translate verified pieces
 // directly from their immutable block coordinates into document offsets.
 export function locateMappedText(source: string, chunk: string, quote: string | undefined, revision: string,
-  spans: readonly DocumentSourceSpan[], parsed: ParsedDocument): TextRange | undefined {
+  spans: readonly DocumentSourceSpan[], parsed: ParsedDocument, fileName?: string): TextRange | undefined {
   if (parsed.text !== source) return undefined
-  const wanted = locateCitationText(chunk, chunk, () => [], quote)
+  const cells = citationCells(chunk, fileName)
+  const wanted = locateCitationText(cells, cells, () => [], quote)
   if (!wanted) return undefined
   const blocks = new Map(parsed.blocks.map(block => [block.id, block]))
   const runs: Array<TextRange & { from: number; to: number; table: boolean }> = []
@@ -207,7 +215,7 @@ export function locateMappedText(source: string, chunk: string, quote: string | 
   if (quote?.trim()) {
     const run = runs[0]
     return runs.length === 1 && run.start === wanted.start && run.end === wanted.end
-      && completeCitationRange(source, run.from, run.to) ? { start: run.from, end: run.to } : undefined
+      && completeCitationRange(citationCells(source, fileName), run.from, run.to) ? { start: run.from, end: run.to } : undefined
   }
   // For an unquoted continuation, center the body between its repeated
   // header and optional HTML footer. A single contiguous chunk keeps its range.

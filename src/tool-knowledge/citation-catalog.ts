@@ -1,4 +1,5 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
+import { quotation } from '../knowledge/inline-quote.js'
 import { noteEvidence, preciseSource, type PassageReader, type PassageSource as Source } from './citation-passages.js'
 import { excerptRange, parseOriginalSourceUrl } from '../knowledge/citations.js'
 
@@ -234,7 +235,7 @@ export class CitationCatalog {
       this.bibliography = false
       return line
     }
-    if (!line.includes('`') && !/\[[KS]\d+\]/i.test(line)) return this.resolveText(line)
+    if (!/[`\["“'‘>]/u.test(line)) return this.resolveText(line)
     // Keep literal handles out of every rewrite, including duplicate removal.
     // Restore them before checking the quote against the original passage.
     const literals: string[] = []
@@ -246,9 +247,10 @@ export class CitationCatalog {
     // Backticked document IDs must stay visible to metadata cleanup.
     let masked = line.replace(/(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)/gu, (span, ticks, body) =>
       /^[\w-]+$/.test(body) ? span : ticks + hold(body) + ticks)
-    const protect = (text: string) => text.replace(/\[[KS]\d+\]/gi, hold)
-    masked = masked.replace(/"[^"\n]*"|“[^”\n]*”/gu, protect)
-    if (/^ {0,3}>/.test(masked) && /\[[KS]\d+\]/i.test(masked)) {
+    // Hide quoted evidence as a whole. Its text can include filenames,
+    // URLs and even complete Markdown links copied from the source.
+    masked = masked.replace(quotation, span => span[0] + hold(restore(span.slice(1, -1))) + span.at(-1))
+    if (/^ {0,3}>/.test(masked)) {
       // A blockquote can end in a real citation or in a literal marker.
       // Give the verbatim line priority when it occurs in the evidence.
       const evidence = [...this.sources, ...this.crops]
@@ -263,7 +265,13 @@ export class CitationCatalog {
         if (evidence.some(s => s.passage?.includes(body))) break
         at = tail.index
       }
-      masked = protect(masked.slice(0, at)) + masked.slice(at)
+      const prefix = masked.slice(0, at)
+      const body = restore(prefix.trimStart().slice(1).trim())
+      if (body && evidence.some(s => s.passage?.includes(body))) {
+        masked = prefix.replace(/^( {0,3}>\s*)(.+)$/u, (_, start, text) => start + hold(restore(text))) + masked.slice(at)
+      } else {
+        masked = prefix.replace(/\[[KS]\d+\]/gi, hold) + masked.slice(at)
+      }
     }
     return restore(this.resolveText(masked, restore))
   }
@@ -303,7 +311,7 @@ export class CitationCatalog {
             this.used.set(only.href, only)
             return ''
           }
-          if (only && this.citedClaims.has(only.href + '\n' + note.replace(/[.]$/, ''))) return ''
+          if (only && this.citedClaims.has(only.href + '\n' + restore(note).replace(/[.]$/, ''))) return ''
           // A naked filename is ambiguous in regular prose. Here the model
           // explicitly supplied it as the citation on a source-list row.
           if (only && index == null && reference[1] === only.label && !reference[2]!.startsWith('(') &&
@@ -403,8 +411,9 @@ export class CitationCatalog {
       // invents the page number. Require one unique quote in that document.
       const needsQuote = !named.length && (matches.length > 1 || !line.includes(source.doc))
       if (needsQuote) {
-        if (matches[0] !== source || matches.some(s => s.doc !== source.doc)) continue
+        if (matches[0] !== source) continue
       } else if (matches.length > 1 && (named.length !== 1 || named[0] !== source)) continue
+      const documents = needsQuote && matches.some(s => s.doc !== source.doc) ? new Set(matches.map(s => s.doc)) : undefined
       const escaped = title.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
       const pattern = new RegExp('(?<![\\p{L}\\p{N}/_\\[\\x60-])(?:\\*\\*)?' + escaped + '(?:\\*\\*)?(?![\\p{L}\\p{N}\\]\\x60_-])', 'gu')
       let previousTitle = 0
@@ -421,7 +430,8 @@ export class CitationCatalog {
         // A filename introducing a series of explicit references is prose.
         // Let the handles anchor each quote unless the label is adjacent.
         if (explicit.has(source) && tail === after) return label
-        const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, restore(before), restore(after))
+        const pool = (!documents && this.findingGroups.get(source)) || [...this.sources, ...this.crops]
+        const hit = preciseSource(pool, source, restore(before), restore(after), documents)
         if (needsQuote && (hit === source || !hit.quoted)) return label
         previousTitle = pos + label.length
         inline.add(source)

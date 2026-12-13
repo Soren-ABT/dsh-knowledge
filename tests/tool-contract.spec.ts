@@ -668,6 +668,7 @@ describe('model-facing knowledge tool contracts', () => {
     ['Growth was 12 percent.', 'Growth', 'Growth was 12'], ['Change of 12 basis points.', 'Change', 'Change of 12 basis'],
     ['Notice requires 5 business days.', 'Notice', 'Notice requires 5'], ['Notice requires 5 DAYS.', 'Notice', 'Notice requires 5'],
     ['Invoices 42\n-123', 'Invoices', '42 -123'], ['A 12 basis-point increase.', 'increase', 'A 12 basis'],
+    ['Cargo weighed 5 tonnes.', 'Cargo', 'Cargo weighed 5'], ['Notice requires 3 quarters.', 'Notice', 'Notice requires 3'],
     ['A 5-day notice.', 'notice', 'A 5'], ['Invoices 42\t123', 'Invoices', '42 123'], ['Invoices 42\t-123', 'Invoices', '42 -123']])(
     'rejects an incomplete or stitched finding in %s', async (content, query, quote) => {
     const { knowledge } = harness

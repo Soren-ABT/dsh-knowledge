@@ -71,9 +71,9 @@ const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + cu
 const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi)(?![\p{L}\p{M}])/u
 const duration = /(?:business|working|calendar|banking|trading|school|fiscal)(?:\s+|\s*-\s*)(?:hours?|days?|weeks?|months?|quarters?|years?)(?![\p{L}\p{M}])/iu.source
 const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?|basis(?:\s+|\s*-\s*)points?|bps?)(?![\p{L}\p{M}])/iu.source
-const namedUnit = new RegExp('^(?:' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|days?|weeks?|months?|years?|inches|feet|miles?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
+const namedUnit = new RegExp('^(?:' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
-const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|' + unitName + '|' + wordUnit + ')' + unitPower
+const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|metric\\s+tons?\\b|' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'

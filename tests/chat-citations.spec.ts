@@ -51,11 +51,12 @@ describe('shared chat citations', () => {
   })
 
   it.each(['combined', 'split'])('keeps literal handles in quotations and resolves the adjacent citation on %s', async provider => {
-    const fact = 'Remove [K99] and retain [K1]'
+    const fact = 'See [Report.pdf, p. 1]. Remove [K99] and retain [K1]'
     const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=rule]',
       fact, { start: 0, end: fact.length }, { href: href(0), label: files[0] })
-    for (const draft of ['> ' + fact + '\n\n[K1]', '> ' + fact + ' [K1]', '“' + fact + '” [K1]', '[K1]: "' + fact + '"']) {
-      const { streamed } = await run([question, ...read(3, 'knowledge_search', result)], draft, [fact], provider)
+    const report = result.replace('Handover.txt', 'Report.pdf, p. 1')
+    for (const draft of ["'" + fact + "' [K1]", '‘' + fact + '’ [K1]', '> ' + fact + '\n\n[K1]', '> ' + fact + ' [K1]', '“' + fact + '” [K1]', '[K1]: "' + fact + '"']) {
+      const { streamed } = await run([question, ...read(3, 'knowledge_search', report)], draft, [fact], provider)
       const body = streamed.split('**Sources**')[0]!
       expect(body).toContain(fact)
       expect(body).toContain('excerpt=0-' + fact.length)
@@ -72,6 +73,23 @@ describe('shared chat citations', () => {
     const [body, footer] = streamed.split('**Sources**')
     facts.forEach((fact, i) => expect(body).toContain('excerpt=0-' + fact.length + '#page=' + (i + 1)))
     expect(footer!.match(/Manual\.pdf/g)).toHaveLength(1)
+  })
+
+  it.each(['combined', 'split'])('matches a duplicate title only if one passage supports the quote on %s', async provider => {
+    const fact = 'Second rule applies weekly.'
+    for (const first of [fact, 'This is the other policy.']) {
+      const facts = [first, fact]
+      const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-' + i + '; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
+        text, { start: 0, end: text.length }, { href: href(i), label: 'Manual.pdf' }))
+      const draft = '“' + fact + '” (Manual.pdf)'
+      const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], draft, facts, provider)
+      const body = streamed.split('**Sources**')[0]!.trim()
+      if (first === fact) expect(body).toBe(draft)
+      else {
+        expect(body).toContain('/doc-1/')
+        expect(body).toContain('excerpt=0-' + fact.length)
+      }
+    }
   })
 
   it.each(['demo', 'split'])('requires the literal case of quoted unit prefixes on %s', async provider => {

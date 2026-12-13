@@ -1,7 +1,7 @@
 import type { KnowledgeService } from '../knowledge/index.js'
 import { foldCitationWhitespace } from '../../shared/quantity-boundaries.mjs'
 import { withExcerpt } from '../knowledge/citations.js'
-import { locateCitationText } from '../knowledge/citation-text.js'
+import { citationCells, locateCitationText } from '../knowledge/citation-text.js'
 import { untilAbort } from '../knowledge/shared-work.js'
 import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
@@ -77,6 +77,18 @@ function shortTitle(title: string): string {
   return title.slice(0, snapSliceEnd(title, 120))
 }
 
+function quoteRange(service: KnowledgeService, hit: SearchHit, quote: string) {
+  let fileName: string
+  try {
+    fileName = service.getDocumentHeader?.(hit.docId)?.fileName ?? hit.documentTitle
+  } catch {
+    // The evidence may have been removed since retrieval.
+    return undefined
+  }
+  const text = citationCells(hit.text, fileName)
+  return locateCitationText(text, text, () => [], citationCells(quote, fileName))
+}
+
 function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
   if (!object(value)) return undefined
   const claim = text(value.claim, 600)
@@ -86,7 +98,7 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
   // PDF lines wrap mid-sentence. Match only whitespace differences, keeping
   // separate numeric rows distinct. Always return the actual stored text.
   const { hit } = source
-  const range = locateCitationText(hit.text, hit.text, () => [], proposed)
+  const range = quoteRange(service, hit, proposed)
   if (!range || range.end - range.start > 600) return undefined
   const quote = hit.text.slice(range.start, range.end)
   if (!source.ranges.some(r => r.start <= range.start && range.end <= r.end) || foldCitationWhitespace(quote) !== foldCitationWhitespace(proposed)) return undefined
@@ -131,7 +143,7 @@ export async function runResearch(service: KnowledgeService, input: {
     const excerpt = verifiedQuote ?? source.excerpt
     const { hit } = source
     const path = service.citationPathFor(hit)
-    const range = path && verifiedQuote ? locateCitationText(hit.text, hit.text, () => [], excerpt) : undefined
+    const range = path && verifiedQuote ? quoteRange(service, hit, excerpt) : undefined
     const href = path && range ? withExcerpt(path, range) : path
     return { title: shortTitle(hit.documentTitle), text: excerpt, ...(href && { href }) }
   }
