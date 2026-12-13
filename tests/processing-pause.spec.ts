@@ -1,3 +1,4 @@
+import { isolatedHome } from './helpers/isolated-home.js'
 import { latch } from './helpers/latch.js'
 import { cpuCache } from './helpers/cpu-cache.js'
 /**
@@ -8,7 +9,7 @@ import { cpuCache } from './helpers/cpu-cache.js'
  * permission, the trusted-panel header on mutations, and the 409 shape an
  * import/upload receives while paused.
  */
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -26,6 +27,8 @@ vi.mock('node:child_process', async original => {
   const module = await original<typeof import('node:child_process')>()
   return { ...module, fork: vi.fn(module.fork) }
 })
+
+beforeEach(isolatedHome)
 
 const cleanups: Array<() => Promise<void>> = []
 afterEach(async () => {

@@ -1,3 +1,4 @@
+import { isolatedHome } from './helpers/isolated-home.js'
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
 import { createServer } from 'node:http'
@@ -5,7 +6,7 @@ import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, truncate, utimes
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Ocr3Installer } from '../src/knowledge/ocr3-installer.js'
 import type { OcrInstallStatus } from '../src/knowledge/ocr3-installer.js'
 import { findLegacyOcr3Install, findManagedOcr3Install, legacyOcr3Root, ocr3Paths, ocr3Pin, OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from '../src/knowledge/ocr3-release.js'
@@ -15,10 +16,11 @@ import { CudaDevice } from '../src/knowledge/cuda-device.js'
 import { findOvisInstall, resetOvisInstallCache, disposeOvis, ovisOcrPdfPages } from '../src/knowledge/ovis.js'
 import { verifyPinnedAsset } from '../src/knowledge/ocr3-download.js'
 
+beforeEach(isolatedHome)
+
 const directories: string[] = []
 afterEach(async () => {
   setConfiguredOcr3Root(undefined)
-  delete process.env.DSH_HOME
   await Promise.all(directories.splice(0).map(root => rm(root, { recursive: true, force: true })))
 })
 
@@ -356,7 +358,7 @@ describe('managed OvisOCR3 installer state machine', () => {
 
   it('protects a managed scan across mounts and invalidates discovery after removal', async () => {
     const { root, parent } = await fixture()
-    process.env.DSH_HOME = join(parent, 'home')
+    vi.stubEnv('DSH_HOME', join(parent, 'home'))
     const first = new Map(), second = new Map()
     withNativeOwner(first, () => setConfiguredOcr3Root(root))
     withNativeOwner(second, () => setConfiguredOcr3Root(root))
@@ -379,7 +381,6 @@ describe('managed OvisOCR3 installer state machine', () => {
       controller.abort()
       release()
       admission.mockRestore()
-      vi.unstubAllEnvs()
       await expect(scan).rejects.toBeDefined()
       await withNativeOwner(first, disposeOvis)
     }
@@ -390,7 +391,7 @@ describe('managed OvisOCR3 installer state machine', () => {
 
   it('allows a separate managed installation beside a partially restored legacy model', async () => {
     const { root, parent } = await fixture()
-    process.env.DSH_HOME = join(parent, 'home')
+    vi.stubEnv('DSH_HOME', join(parent, 'home'))
     const legacy = legacyOcr3Root()
     const model = join(legacy, 'models', 'partial')
     const release = join(legacy, 'releases', 'r1')
@@ -414,7 +415,7 @@ describe('managed OvisOCR3 installer state machine', () => {
     const parent = await mkdtemp(join(tmpdir(), 'ocr3-remove-'))
     directories.push(parent)
     const home = join(parent, 'home')
-    process.env.DSH_HOME = home
+    vi.stubEnv('DSH_HOME', home)
     setConfiguredOcr3Root(undefined)
     const root = resolveOcr3Root('')
     const manifest = manifestFixture()
@@ -489,7 +490,7 @@ describe('pinned asset verification', () => {
     const parent = await mkdtemp(join(tmpdir(), 'ocr3-symlink-'))
     directories.push(parent)
     const home = join(parent, 'home')
-    process.env.DSH_HOME = home
+    vi.stubEnv('DSH_HOME', home)
     const legacy = join(home, 'storages', 'knowledge-markdown-v1', 'ocr', 'ocr3')
     await mkdir(legacy, { recursive: true })
     const link = join(parent, 'managed-link')

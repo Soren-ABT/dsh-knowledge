@@ -1,6 +1,7 @@
+import { isolatedHome } from './helpers/isolated-home.js'
 import { splitMarkedPages } from '../src/knowledge/page-markers.js'
 import { EventEmitter } from 'node:events'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { averageLineLength, extractFromHtml, extractHtmlDocument, parseDocumentBuffer, readZipEntryText } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
@@ -125,6 +126,8 @@ describe('averageLineLength (text-layer quality gate)', () => {
 })
 
 describe('parseDocumentBuffer — PDF', () => {
+  beforeEach(isolatedHome)
+
   it('extracts text from a valid PDF', async () => {
     const pdf = makePdf('Hello PDF World')
     const text = await parseDocumentBuffer(pdf, 'doc.pdf', 'application/pdf')
