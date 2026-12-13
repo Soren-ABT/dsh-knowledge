@@ -1,5 +1,5 @@
 import { citationCells, locateCitationText } from '../knowledge/citation-text.js'
-import { quoteAfterLabel, quoteBeforeLabel } from '../knowledge/inline-quote.js'
+import { quoteAtLabel } from '../knowledge/inline-quote.js'
 import { withExcerpt } from '../knowledge/citations.js'
 
 export interface PassageSource {
@@ -43,7 +43,7 @@ function match(source: PassageSource, phrase: string) {
 export function preciseSource(sources: PassageSource[], source: PassageSource, before: string, after: string, documents?: ReadonlySet<string>) {
   const related = sources.filter(s => s.passage && (documents ? documents.has(s.doc) : s.doc === source.doc && s.research === source.research))
   const block = before.trim().startsWith('>') ? before.trim().slice(1).trim().replaceAll('**', '') : undefined
-  const literal = quoteAfterLabel(after) ?? quoteBeforeLabel(before) ?? block
+  const literal = quoteAtLabel(before, after) ?? block
   if (literal) {
     // Case is part of the evidence, especially for units such as MW and mW.
     const found = related.flatMap(s => match(s, literal) ?? [])

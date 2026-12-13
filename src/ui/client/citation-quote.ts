@@ -8,7 +8,7 @@
  * @module dsh-knowledge/client/citation-quote
  */
 
-import { quoteAfterLabel, quoteBeforeLabel } from '../../knowledge/inline-quote.js'
+import { quoteAtLabel } from '../../knowledge/inline-quote.js'
 import { foldCitationWhitespace } from '../../../shared/quantity-boundaries.mjs'
 
 /** Source metadata that marks the line after the quote. */
@@ -142,9 +142,7 @@ function beside(anchor: HTMLAnchorElement, forward: boolean): string {
 }
 
 function adjacentQuote(anchor: HTMLAnchorElement): string | undefined {
-  const following = quoteAfterLabel(beside(anchor, true))
-  if (following) return following
-  return quoteBeforeLabel(beside(anchor, false), true)
+  return quoteAtLabel(beside(anchor, false), beside(anchor, true), true)
 }
 
 // Resolve at click time. Never put a recovered quotation in the displayed

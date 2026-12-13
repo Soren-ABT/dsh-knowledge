@@ -243,6 +243,26 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('uses the preceding quote for adjacent citations and respects explicit introductions', async () => {
+    const { window, doc } = browser(() => ({}))
+    try {
+      const row = doc.createElement('p')
+      const link = '<a href="/knowledge/documents/A/raw?inline=1&chunk=c1#page=1">Manual</a>'
+      row.innerHTML = '“First rule applies daily.” ' + link + ' “Second rule applies weekly.” ' +
+        link.replace('c1', 'c2') + ' “Prior text here.” ' + link.replace('c1', 'c3') + ': “New rule applies.”'
+      doc.body.append(row)
+      window.setup()
+      const expected = ['First rule applies daily.', 'Second rule applies weekly.', 'New rule applies.']
+      const links = row.querySelectorAll('a')
+      expect(links).toHaveLength(6)
+      for (const [i, anchor] of links.entries()) {
+        anchor.click()
+        expect(new URL(window.openedHref).searchParams.get('quoteHint')).toBe(expected[Math.floor(i / 2)])
+      }
+      window.cleanup()
+    } finally { window.close() }
+  })
+
   it('recovers a saved quote after the filename for inline and Cited links, without changing history', async () => {
     const { window, doc } = browser(() => ({}))
     try {

@@ -1,5 +1,5 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { quotation } from '../knowledge/inline-quote.js'
+import { quotation, quotationLineEnd } from '../knowledge/inline-quote.js'
 import { noteEvidence, preciseSource, type PassageReader, type PassageSource as Source } from './citation-passages.js'
 import { excerptRange, parseOriginalSourceUrl } from '../knowledge/citations.js'
 
@@ -23,6 +23,7 @@ export class CitationCatalog {
   private readonly findingGroups = new Map<Source, Source[]>()
   private pending = ''
   private firstLine = true
+  private waitingForBreak = false
   private bibliography = false
   private readonly citedClaims = new Set<string>()
   private fence = ''
@@ -176,6 +177,9 @@ export class CitationCatalog {
   push(text: string, end = false): string {
     if (!this.sources.length) return text
     this.pending += text
+    // Do not rescan the entire wrapped quotation on each token.
+    if (this.waitingForBreak && !end && !text.includes('\n') && this.pending.length < 4096) return ''
+    this.waitingForBreak = false
     // An occasional reply puts evidence before an explicitly labelled
     // answer. Move that paragraph intact, including its citations. Keep the
     // normal line stream for replies that already start with an answer.
@@ -201,6 +205,13 @@ export class CitationCatalog {
     while (this.pending) {
       const newline = this.pending.indexOf('\n')
       let take = newline >= 0 ? newline + 1 : this.pending.length
+      if (newline >= 0 && !this.fence && !/^\s*(?:`{3,}|~{3,})/.test(this.pending)) {
+        take = quotationLineEnd(this.pending, newline, end)
+        if (!take) {
+          this.waitingForBreak = true
+          break
+        }
+      }
       if (!end && newline < 0) {
         if (take < 4096) break
         take = this.pending.lastIndexOf(' ', 640) + 1

@@ -64,6 +64,33 @@ describe('shared chat citations', () => {
     }
   })
 
+  it.each(['combined', 'split'])('preserves line-wrapped literal handles in streamed quotes on %s', async provider => {
+    const fact = 'The manual says retain [K1] and remove [K99].'
+    const facts = ['Another policy.', fact]
+    const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-' + i + '; chunkId=passage-' + i + '; chunkIndex=0; title=rule]',
+      text, { start: 0, end: text.length }, { href: href(i), label: files[i] }))
+    for (const quote of ['“The manual says\nretain [K1] and remove [K99].”', "'The manual says\nretain [K1]\nand remove [K99].'"]) {
+      const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], quote + ' [K2]\n', facts, provider)
+      const body = streamed.split('**Sources**')[0]!
+      expect(body).toContain(quote)
+      expect(body).not.toContain('doc-0/')
+      expect(body).toContain('excerpt=0-' + fact.length)
+    }
+  })
+
+  it.each(['combined', 'split'])('links adjacent quotes to their own pages on %s', async provider => {
+    const facts = ['First rule applies daily.', 'Second rule applies weekly.']
+    const targets = facts.map((_, i) => ({ href: href(i).replace('doc-' + i, 'doc-0'), label: 'Manual.pdf, p. ' + (i + 1) }))
+    const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-0; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
+      text, { start: 0, end: text.length }, targets[i]!))
+    for (const labels of [['[K1]', '[K2]'], targets.map(t => '[' + t.label + '](' + t.href + ')')]) {
+      const draft = facts.map((text, i) => '“' + text + '” ' + labels[i]).join(' ')
+      const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], draft, facts, provider)
+      const body = streamed.split('**Sources**')[0]!
+      expect(body.match(/excerpt=\d+-\d+#page=\d+/g)).toEqual(facts.map((text, i) => 'excerpt=0-' + text.length + '#page=' + (i + 1)))
+    }
+  })
+
   it.each(['combined', 'split'])('links each quoted occurrence of the same filename on %s', async provider => {
     const facts = ['First rule applies daily.', 'Second rule applies weekly.']
     const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-0; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
