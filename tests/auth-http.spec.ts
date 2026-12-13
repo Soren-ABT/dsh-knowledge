@@ -1459,6 +1459,21 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.getDocumentHeader(pubId)).toEqual(before)
   })
 
+  it.each(['single', 'bulk', 'base'])('records a caller-scoped receipt for %s deletion', async kind => {
+    const { service, root, engineeringBaseId: baseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const id = (await service.addTextDocument({ baseId, title: 'delete', content: 'test' })).id
+    const target = kind === 'base' ? '/bases/' + baseId : kind === 'bulk' ? '/documents' : '/documents/' + id
+    const operationId = 'tracked-delete-' + kind
+    const req = { cookie, body: { operationId, ...(kind === 'bulk' ? { ids: [id] } : {}) } }
+    const reply = await call(root, 'DELETE', target, req)
+    expect(reply.status).toBe(200)
+    const read = (cookie: string) => call(root, 'GET', '/operations/' + operationId, { cookie })
+    expect((await read(cookie)).body.value).toEqual({ state: 'completed', result: reply.body.value })
+    expect((await read(await login(root, 'alice', 'alice-pw'))).body.value).toEqual({ state: 'unknown' })
+    expect((await call(root, 'DELETE', target, req)).status).toBe(409)
+  })
+
   it('binds recursive confirmation to the previewed roots and descendants', async () => {
     const { service, root, engineeringBaseId: baseId, noteId } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')

@@ -678,14 +678,16 @@ async function route(
   const execute = () => dispatchRoute(service, method, segments, body, query, user, disconnect)
   const id = body.operationId
   const rename = method === 'PATCH' && first === 'documents' && segments.length === 2
-  if ((!rename && method !== 'POST') || id === undefined) return execute()
+  const deletion = method === 'DELETE' && ((first === 'bases' && segments.length === 2)
+    || (first === 'documents' && (segments.length === 1 || segments.length === 2)))
+  if ((!rename && !deletion && method !== 'POST') || id === undefined) return execute()
   const move = (first === 'local-models' && second === 'migrate') || (first === 'bases' && third === 'source-path')
   const ingest = first === 'import' || (first === 'bases' && (third === 'files-batch' || third === 'documents' || third === 'directories' || third === 'import-path'
     || (third === 'sharepoint' && fourth === 'sync')))
   const rebuild = first === 'documents' && second === 'reindex' && segments.length === 2 ? 'bulk'
     : first === 'bases' && third === 'export' && segments.length === 3 ? 'export'
     : first === 'bases' && third === 'restore' && segments.length === 3 ? 'restore' : undefined
-  if (!move && !ingest && !rebuild && !rename) return execute()
+  if (!move && !ingest && !rebuild && !rename && !deletion) return execute()
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(id)) throw new InvalidRequestError('Invalid operation ID')
   const key = owner(move ? 'maintenance' : 'operations')
   if (service.maintenance.get(key, id)) throw new ConflictError('Operation ID already in use')

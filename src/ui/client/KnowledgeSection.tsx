@@ -797,10 +797,26 @@ function KnowledgeWorkspace(props: {
     })
   }, [api, run, refreshBases])
 
+  // A missing receipt cannot tell us whether the server completed the delete.
+  // Refresh the affected view without resubmitting or announcing success.
+  const confirmDeletion = useCallback(async <T,>(pending: Promise<T>, baseId?: string): Promise<{ result: T } | undefined> => {
+    const request = dialogGeneration.current
+    try {
+      return { result: await pending }
+    } catch (error) {
+      if (!(error instanceof OperationUnconfirmed)) throw error
+      if (request === dialogGeneration.current) setDialog(null)
+      notify('warning', t('operationUnconfirmed'))
+      if (baseId) await refreshAfterMutation(baseId)
+      else await refreshBases()
+      return undefined
+    }
+  }, [refreshAfterMutation, refreshBases, notify, t])
+
   const removeBase = useCallback(async (base: BaseSummary): Promise<void> => {
     await run(async () => {
       const request = dialogGeneration.current
-      await api.deleteBase(base.id)
+      if (!await confirmDeletion(api.deleteBase(base.id))) return
       // Drop the old default and its selection in one render. A delayed
       // or failed list refresh must never make it an upload target again.
       setBases(current => current.filter(row => row.id !== base.id))
@@ -809,7 +825,7 @@ function KnowledgeWorkspace(props: {
       if (request === dialogGeneration.current) setDialog(null)
       await refreshBases()
     })
-  }, [api, run, refreshBases, notify, resetSelection, t])
+  }, [api, run, confirmDeletion, refreshBases, notify, resetSelection, t])
 
   const saveBaseConfig = useCallback(async (): Promise<void> => {
     const results = await Promise.allSettled([refreshBases(), reloadDocuments()])
@@ -1219,12 +1235,12 @@ function KnowledgeWorkspace(props: {
         return
       }
       setDialog(null)
-      await api.deleteDocument(doc.id, impact)
+      if (!await confirmDeletion(api.deleteDocument(doc.id, impact), doc.baseId)) return
       notify('success', `${t('delete')}: ${doc.title}`)
       setSelectedDocId(current => current === doc.id ? null : current)
       await refreshAfterMutation(doc.baseId)
     })
-  }, [api, run, refreshAfterMutation, notify, selectedDocId, t])
+  }, [api, run, confirmDeletion, refreshAfterMutation, notify, selectedDocId, t])
 
   // Impact lines for the cascading-delete confirmation, summed over the roots
   // the host reported so the dialog names the exact scope being destroyed.
@@ -1359,7 +1375,9 @@ function KnowledgeWorkspace(props: {
         return
       }
       setDialog(null)
-      const result = await api.deleteDocuments(ids, impacts)
+      const receipt = await confirmDeletion(api.deleteDocuments(ids, impacts), baseId)
+      if (!receipt) return
+      const { result } = receipt
       notify('success', `${t('delete')}: ${result.deleted}`)
       setCheckedDocIds(current => {
         const next = new Set(current)
@@ -1368,7 +1386,7 @@ function KnowledgeWorkspace(props: {
       })
       await refreshAfterMutation(baseId)
     })
-  }, [api, run, refreshAfterMutation, notify, t])
+  }, [api, run, confirmDeletion, refreshAfterMutation, notify, t])
 
   const restoreBase = useCallback(async (name: string, config?: RestoreEmbeddingConfig): Promise<void> => {
     if (selectedBaseId === null) return

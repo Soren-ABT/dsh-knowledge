@@ -632,21 +632,21 @@ export class KnowledgeApi {
   }
 
   /** A lost response is ambiguous. Read the original result without resubmitting work. */
-  private async tracked<T>(path: string, body: Record<string, unknown>, scope: 'maintenance' | 'operations' = 'operations', method: 'POST' | 'PATCH' = 'POST'): Promise<T> {
+  private async tracked<T>(path: string, body: Record<string, unknown>, scope: 'maintenance' | 'operations' = 'operations', method: 'POST' | 'PATCH' | 'DELETE' = 'POST'): Promise<T> {
     const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
     try {
       return await this.call<T>(method, path, { ...body, operationId }, DOCUMENT_INDEX_TIMEOUT_MS)
     } catch (error) {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
-    return this.followReceipt<T>(path, operationId, scope)
+    return this.followReceipt<T>(path, operationId, scope, method === 'DELETE')
   }
 
-  private async followReceipt<T>(path: string, operationId: string, scope: 'maintenance' | 'operations'): Promise<T> {
+  private async followReceipt<T>(path: string, operationId: string, scope: 'maintenance' | 'operations', deletion = false): Promise<T> {
     type Status = { state: 'running' | 'unknown' } | { state: 'failed' | 'cancelled'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
     // A directory walk can outlast the normal request budget, especially
     // across a pause. Keep following its live receipt while the host replies.
-    const followOperation = path.endsWith('/import-path') || path.endsWith('/restore') || path.endsWith('/export') || path === '/documents/reindex'
+    const followOperation = deletion || path.endsWith('/import-path') || path.endsWith('/restore') || path.endsWith('/export') || path === '/documents/reindex'
     const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
     let failures = 0
     while (followOperation || Date.now() < deadline) {
@@ -913,7 +913,7 @@ export class KnowledgeApi {
   }
 
   deleteBase(id: string): Promise<{ deleted: boolean }> {
-    return this.call('DELETE', `/bases/${encodeURIComponent(id)}`)
+    return this.tracked(`/bases/${encodeURIComponent(id)}`, {}, 'operations', 'DELETE')
   }
 
   listGroups(): Promise<string[]> {
@@ -1054,7 +1054,7 @@ export class KnowledgeApi {
     mode: 'created' | 'synced'
     sync: DirectorySyncResult
   }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/import-directory-tree`, { baseId, path })
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/import-directory-tree`, { baseId, path }, DOCUMENT_INDEX_TIMEOUT_MS)
   }
 
   /** Import a local directory or single file by its absolute path (validated server-side). */
@@ -1170,16 +1170,18 @@ export class KnowledgeApi {
   }
 
   deleteDocument(id: string, impact?: DeleteImpact): Promise<{ deleted: boolean }> {
-    return this.call('DELETE', `/documents/${encodeURIComponent(id)}`, impact && {
+    return this.tracked(`/documents/${encodeURIComponent(id)}`, impact ? {
       recursive: impact.requiresRecursive, revisions: { [id]: impact.revision },
-    })
+    } : {}, 'operations', 'DELETE')
   }
 
   /** Delete a selection. `deleted` is the number of documents removed (including
    *  the descendants of a selected directory); `roots` is the folded count. */
   deleteDocuments(ids: string[], impacts?: DeleteImpact[]): Promise<{ deleted: number; roots: number }> {
     const revisions = impacts && Object.fromEntries(impacts.map(item => [item.documentId, item.revision]))
-    return this.call('DELETE', '/documents', { ids, recursive: impacts?.some(item => item.requiresRecursive) ?? false, revisions })
+    return this.tracked('/documents', {
+      ids, recursive: impacts?.some(item => item.requiresRecursive) ?? false, revisions,
+    }, 'operations', 'DELETE')
   }
 
   listChunks(documentId: string, limit?: number, offset = 0, publication?: string, signal?: AbortSignal): Promise<ChunkView[]> {

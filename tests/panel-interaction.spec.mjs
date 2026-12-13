@@ -1228,6 +1228,22 @@ describe('desktop knowledge panel (#83)', () => {
     return { libraries, select, button, click }
   }
 
+  it('warns and refreshes after an unconfirmed bulk deletion without repeating it', async () => {
+    const deleteDocuments = vi.fn().mockRejectedValue(page.window.unconfirmed())
+    const listDocuments = vi.fn(async id => [{ id: id + '-file', title: id + ' entry', baseId: id, sourceType: 'file', status: 'completed' }])
+    const { button, click } = await twoLibraries({
+      listDocuments, deleteDocuments,
+      getDeleteImpacts: async ids => ids.map(documentId => ({ documentId, revision: 'v1', requiresRecursive: false })),
+    })
+    await click(() => doc.querySelector('[aria-label="selectAll"]'))
+    await click(() => button('bulkDelete'))
+    const before = listDocuments.mock.calls.length
+    await click(() => [...doc.querySelectorAll('button')].filter(el => el.textContent === 'bulkDelete')[1])
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('operationUnconfirmed'))
+    expect(listDocuments.mock.calls.length).toBeGreaterThan(before)
+    expect(deleteDocuments).toHaveBeenCalledOnce()
+  })
+
   it('updates sidebar totals when deletion finishes in an inactive library', async () => {
     let release
     const { libraries, select, button, click } = await twoLibraries({

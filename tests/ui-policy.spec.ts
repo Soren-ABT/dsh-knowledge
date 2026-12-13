@@ -87,11 +87,32 @@ describe('knowledge UI policy', () => {
       expect(calls[0]?.url).not.toContain('recursive')
       // The batch flag travels in the body, exactly as the host reads it.
       expect(calls[1]?.url).toBe('/knowledge/documents')
-      expect(JSON.parse(calls[1]?.body ?? '{}')).toEqual({ ids: ['a', 'b'], recursive: true, revisions: { a: impact.revision } })
+      expect(JSON.parse(calls[1]?.body ?? '{}')).toEqual({ ids: ['a', 'b'], recursive: true, revisions: { a: impact.revision }, operationId: expect.any(String) })
       expect(calls[2]?.url).toContain('/delete-impact')
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  it.each(['base', 'single', 'bulk'])('checks the original %s delete receipt without repeating the deletion', async kind => {
+    const api = new KnowledgeApi()
+    let id = ''
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'DELETE') {
+        id = JSON.parse(String(init.body ?? '{}')).operationId
+        throw new TypeError('lost response')
+      }
+      expect(url).toBe('/knowledge/operations/' + id)
+      return Response.json({ ok: true, value: { state: 'completed', result: { deleted: true } } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const result = kind === 'base' ? await api.deleteBase('b') : kind === 'single'
+        ? await api.deleteDocument('a') : await api.deleteDocuments(['a'])
+      expect(id).toMatch(/^[a-f0-9]{32}$/)
+      expect(result).toEqual({ deleted: true })
+      expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(['DELETE', 'GET'])
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('sends the trusted-local CSRF header on every mutating call and not on reads', async () => {
