@@ -26,7 +26,7 @@ export { InvalidRequestError } from './service-errors.js'
 import { estimateFileStorageBytes, estimatePathImportBytes } from './storage-estimate.js'
 import { originalContentType } from './text-encoding.js'
 import { mimeTypeForFileName } from './parse.js'
-import type { ConfigOverrides } from './domain.js'
+import { baseConfigSchema, clearsBaseSetting, configOverridesSchema } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 import { OcrInstallError } from './ocr3-release.js'
@@ -491,9 +491,21 @@ function requireTrustedKnowledgeMutation(req: IncomingMessage): void {
   }
 }
 
+function requiredTitle(value: unknown): string {
+  if (typeof value !== 'string' || !value.trim()) throw new InvalidRequestError('title must be a nonempty string')
+  return value.trim()
+}
+
 function validateBaseMetadata(service: KnowledgeService, user: SessionUser, body: Record<string, unknown>): void {
-  if (body.config !== undefined && (body.config === null || typeof body.config !== 'object' || Array.isArray(body.config))) {
-    throw new InvalidRequestError('config must be an object')
+  if (body.config !== undefined) {
+    if (body.config === null || typeof body.config !== 'object' || Array.isArray(body.config)) {
+      throw new InvalidRequestError('config must be an object')
+    }
+    // Base patches pass null and blank fields through to clear an override.
+    // Validate only the values that will remain after this merge.
+    const values = Object.entries(body.config).filter(([key, value]) => !clearsBaseSetting(key, value))
+    const checked = baseConfigSchema.safeParse(Object.fromEntries(values))
+    if (!checked.success) throw new InvalidRequestError('Invalid base setting: ' + checked.error.issues[0]?.path.join('.'))
   }
   for (const field of ['name', 'description']) {
     if (body[field] !== undefined && typeof body[field] !== 'string') throw new InvalidRequestError(field + ' must be a string')
@@ -733,7 +745,11 @@ async function dispatchRoute(
   }
   if (segments[0] === 'config') {
     if (method === 'GET') return configFor(service, user)
-    if (method === 'PUT') return service.setConfig(body as ConfigOverrides)
+    if (method === 'PUT') {
+      const checked = configOverridesSchema.safeParse(body)
+      if (!checked.success) throw new InvalidRequestError('Invalid setting: ' + checked.error.issues[0]?.path.join('.'))
+      return service.setConfig(checked.data)
+    }
     return undefined
   }
 
@@ -1390,7 +1406,7 @@ async function dispatchRoute(
       if (segments[2] === 'directories' && method === 'POST') {
         return service.createDirectory(
           baseId,
-          typeof body.title === 'string' ? body.title : 'directory',
+          requiredTitle(body.title),
           destinationId(body, 'parentDirectoryId'),
         )
       }
@@ -1503,7 +1519,7 @@ async function dispatchRoute(
         const includeChunks = query.get('includeChunks') === 'true'
         return redactDocumentForReader(service.getDocument(documentId, { includeChunks, rawTextLimit, chunkLimit: 128, includeEmbeddings: false }), user)
       }
-      if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
+      if (method === 'PATCH') return service.renameDocument(documentId, requiredTitle(body.title))
       if (method === 'DELETE') {
         return service.deleteDocument(documentId, deleteOptions(body, query.get('recursive') === 'true'))
           .then(() => ({ deleted: true }))

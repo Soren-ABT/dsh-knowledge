@@ -48,7 +48,7 @@ import { webhookSinks, type NotificationSink } from './notify.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { IntegrityWorker, type FileCheck } from './integrity-worker.js'
 import { DirectorySyncScheduler } from './directory-sync-scheduler.js'
-import type { ConfigOverrides } from './domain.js'
+import { clearsBaseSetting, type ConfigOverrides } from './domain.js'
 import {
   DEFAULT_LOCAL_MODEL,
   disposeLocalModelWorker,
@@ -11764,7 +11764,7 @@ function compactBaseConfig(config: BaseConfig): BaseConfig {
   const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(config)) {
     if (typeof value === 'string') {
-      if ((key === 'chunkSeparator' ? value : value.trim()).length > 0) next[key] = value
+      if (!clearsBaseSetting(key, value)) next[key] = value
     } else if (typeof value === 'boolean') {
       next[key] = value
     } else if (value != null && (Number.isFinite(value) || typeof value === 'object')) {
@@ -11785,7 +11785,7 @@ function intersectFilter(filter: SearchFilter | undefined, allowed: ReadonlySet<
 function mergeBaseConfig(existing: BaseConfig | undefined, patch: BaseConfig): BaseConfig | undefined {
   const merged: Record<string, unknown> = { ...(existing ?? {}) }
   for (const [key, value] of Object.entries(patch)) {
-    if (value == null || (typeof value === 'string' && (key === 'chunkSeparator' ? value : value.trim()) === '')) {
+    if (clearsBaseSetting(key, value)) {
       delete merged[key]
     } else {
       merged[key] = value

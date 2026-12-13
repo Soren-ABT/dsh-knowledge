@@ -102,6 +102,12 @@ const sharedSettings = {
   injectUsagePrompt: z.boolean().optional(),
 }
 
+/** Base edits clear an override by sending null or a blank field.
+ * Whitespace is meaningful when it separates chunks. */
+export function clearsBaseSetting(key: string, value: unknown): boolean {
+  return value == null || (typeof value === 'string' && (key === 'chunkSeparator' ? value : value.trim()) === '')
+}
+
 /** Per-base config overrides, validated at the durable boundary. Unknown keys
  *  are stripped on read (never rejected), so a store written by an older release
  *  with a removed switch still opens. */

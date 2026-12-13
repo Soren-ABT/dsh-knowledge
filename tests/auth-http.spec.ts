@@ -461,6 +461,20 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     }
   })
 
+  it('rejects invalid document and directory titles without changing the publication', async () => {
+    const { root, service, pubId, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const prior = service.getDocumentHeader(pubId)
+    const count = service.listDocuments(engineeringBaseId).length
+    for (const title of [undefined, null, 42, '   ']) {
+      const body = { title }
+      expect((await call(root, 'PATCH', '/documents/' + pubId, { cookie, body })).status).toBe(400)
+      expect((await call(root, 'POST', '/bases/' + engineeringBaseId + '/directories', { cookie, body })).status).toBe(400)
+    }
+    expect(service.getDocumentHeader(pubId)).toEqual(prior)
+    expect(service.listDocuments(engineeringBaseId)).toHaveLength(count)
+  })
+
   it('rejects stale publication reads for a renamed document across the panel routes', async () => {
     const { root, service, pubId, engineeringBaseId } = await adFixture()
     const cookie = await login(root, 'alice', 'alice-pw')
@@ -1453,6 +1467,26 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(service.getDocument(added.id).title).toBe('arrived during confirmation')
     expect(service.getDocument(noteId)).toBeDefined()
     expect((await remove(await preview())).body.value).toEqual({ roots: 2, deleted: 4 })
+  })
+
+  it('validates nested settings before resolving or publishing a configuration', async () => {
+    const { root, service, engineeringBaseId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const path = '/bases/' + engineeringBaseId
+    const before = service.getConfigFor(engineeringBaseId)
+    for (const config of [{ rerankModel: 42 }, { embeddingModel: {} }, { smartChunk: 'false' }, { topK: [] }]) {
+      for (const [method, url] of [['PUT', '/config'], ['POST', '/bases'], ['PATCH', path], ['POST', path + '/restore']] as const) {
+        const body = method === 'PUT' ? config : { name: 'invalid settings', config }
+        const result = await call(root, method, url, { cookie, body })
+        expect(result.status, method + ' ' + url + ' ' + JSON.stringify(body)).toBe(400)
+        expect(result.body.error?.code).toBe('invalid_request')
+      }
+    }
+    expect(service.getConfigFor(engineeringBaseId)).toEqual(before)
+    for (const topK of [3, null, 4, '']) {
+      expect((await call(root, 'PATCH', path, { cookie, body: { config: { topK } } })).status).toBe(200)
+      expect(service.getConfigFor(engineeringBaseId).topK).toBe(topK || before.topK)
+    }
   })
 
   it('rejects malformed config and restore names before dispatching a library change', async () => {
