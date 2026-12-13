@@ -42,7 +42,7 @@ interface PanelProps {
   currentUserId?: string
   canManageShared?: boolean
   canModels?: boolean
-  onSaved: () => void
+  onSaved: () => void | Promise<void>
 }
 
 export function RagConfigPanel(props: PanelProps): JSX.Element {
@@ -106,8 +106,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [defaultReady, setDefaultReady] = useState(false)
   // The accelerator can be installed without a second CPU ONNX download.
   const hasDefault = localStatus?.model === defaultEncoder ? localStatus.status === 'ready' : defaultReady
-  const readyLocalEmbeddings = hasDefault
-    ? [defaultEncoder, ...downloadedEmbeddings.filter(id => id !== defaultEncoder)] : downloadedEmbeddings
+  // Inventory is a snapshot. The active encoder can finish downloading
+  // (or disappear) while this panel stays open.
+  const readyEncoders = new Set(hasDefault ? [defaultEncoder, ...downloadedEmbeddings] : downloadedEmbeddings)
+  if (localStatus?.model) {
+    if (localStatus.status === 'ready') readyEncoders.add(localStatus.model)
+    else readyEncoders.delete(localStatus.model)
+  }
+  const readyLocalEmbeddings = [...readyEncoders]
   const [readyLocalRerankers, setReadyLocalRerankers] = useState<string[]>([])
   const [ollamaEmbeddingModels, setOllamaEmbeddingModels] = useState<string[]>([])
   const [ollamaCaptionModels, setOllamaCaptionModels] = useState<string[]>([])
@@ -422,7 +428,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           }))
         }
         clearSaved()
-        onSaved()
+        await onSaved()
       } catch (err) {
         setSaveError(configError(err))
       }
@@ -440,7 +446,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       await api.updateBase(base.id, { config: overrides })
       if (processorDirty) setProcessorGeneration(n => n + 1)
       clearSaved()
-      onSaved()
+      await onSaved()
     } catch (err) {
       // The host refuses switching an already-configured embedding model on a
       // non-empty base (Cherry's restore route) — surface that guidance.
@@ -491,7 +497,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           }}>
             <input
               type="checkbox"
-              checked={shared}
+              checked={shared} disabled={saving || busy}
               style={{ marginTop: 2 }}
               onChange={event => setShared(event.target.checked)}
             />

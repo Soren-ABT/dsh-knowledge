@@ -175,6 +175,32 @@ it('limits Graph creation to settings users and closes stale Graph forms', async
 })
 
 describe('model settings permissions', () => {
+  it('locks reranker registration and discards the older pending inventory', async () => {
+    let release, old
+    const listLocalModels = vi.fn().mockImplementationOnce(() => new Promise(resolve => { old = resolve })).mockResolvedValue([])
+    page.window.showModels({
+      authStatus: async () => ({ mode: 'ad', signedIn: true, user: { permissions: ['read','models'] } }),
+      listLocalModels, getModelSuggestions: async () => ({}), listActiveOllamaPulls: async () => ({ pulls: [] }),
+      registerCustomLocalReranker: () => new Promise(resolve => { release = resolve }),
+    })
+    const input = () => doc.querySelector('[placeholder="owner/onnx-reranker-model"]')
+    await vi.waitFor(() => expect(input()).toBeTruthy())
+    const checkbox = input().parentElement.parentElement.querySelector('input[type=checkbox]')
+    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input(), 'test/new')
+    input().dispatchEvent(new page.window.Event('input', {bubbles:true}))
+    checkbox.click()
+    const add = input().parentElement.querySelector('button')
+    await vi.waitFor(() => expect(add.disabled).toBe(false))
+    add.click()
+    await vi.waitFor(() => expect(input().disabled && checkbox.disabled).toBe(true))
+    release()
+    await vi.waitFor(() => expect(listLocalModels).toHaveBeenCalledTimes(2))
+    old([{ id: 'test/old', name: 'Old model', kind: 'reranking', status: 'ready', support: 'experimental' }])
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(doc.body.textContent).toContain('noLocalModels')
+    expect(input().disabled).toBe(false)
+  })
+
   it('locks the model setting being saved, including presets and cache actions', async () => {
     page.window.HTMLDialogElement.prototype.close = vi.fn()
     const config = { hfEndpoint: '', localModelCacheDir: '/cache', localWorkerIdleTimeoutMs: 60000 }
@@ -1094,6 +1120,23 @@ describe('desktop knowledge panel (#83)', () => {
     return { libraries, select, button, click }
   }
 
+  it('updates sidebar totals when deletion finishes in an inactive library', async () => {
+    let release
+    const { libraries, select, button, click } = await twoLibraries({
+      getDeleteImpacts: async ids => ids.map(documentId => ({documentId, revision:'v1', requiresRecursive:false})),
+      deleteDocuments: () => new Promise(resolve => { release = () => resolve({deleted:1}) }),
+    })
+    await click(() => doc.querySelector('[aria-label="selectAll"]'))
+    await click(() => button('bulkDelete'))
+    await click(() => [...doc.querySelectorAll('button')].filter(el => el.textContent === 'bulkDelete')[1])
+    await vi.waitFor(() => expect(release).toBeTruthy())
+    await select('South')
+    libraries[0].documentCount = 7
+    release()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card').textContent).toContain('7docCount'))
+    expect(doc.body.textContent).toContain('South entry')
+  })
+
   it('queues overlapping file conflicts with their own destination', async () => {
     let release
     const addFiles = vi.fn(async (base, files, mode) => {
@@ -1224,6 +1267,11 @@ describe('desktop knowledge panel (#83)', () => {
     await vi.waitFor(() => expect(doc.querySelector('input[type="file"]')?.disabled).toBe(true), { timeout: 3200 })
     const button = Array.from(doc.querySelectorAll('button')).find(b => b.textContent === 'tabFile')
     expect(button.disabled).toBe(true)
+    const enter = new page.window.Event('dragenter', { bubbles: true, cancelable: true })
+    Object.defineProperty(enter, 'dataTransfer', {value: {types: ['Files']}})
+    button.dispatchEvent(enter)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(doc.querySelector('main [style*="dashed"][style*="outline"]')).toBeNull()
     const drop = new page.window.Event('drop', { bubbles: true, cancelable: true })
     Object.defineProperty(drop, 'dataTransfer', {value: {types: ['Files'], files: [new page.window.File(['hi'], 'first.txt')]}})
     button.dispatchEvent(drop)

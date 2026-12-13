@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Keep scaled weights and working-day counts intact in quoted evidence. Report busy files inside manual folder rebuilds.
+- Protect the OCR directory while configuration loads, and allow a fresh status check after installation changes.
+- Keep model inventory and embedding choices current. Protect sharing edits and custom reranker registration during saves.
+- Refresh library totals after background changes and clear the file drop indicator on pause.
+
 - Check scaled rates and percentages against the whole quote in text, PDF and OCR.
 - Show the destination for each import conflict and keep overlapping selections queued. Refresh library totals after background imports without interrupting newer dialogs or changing the active library.
 - Protect model download, cache and idle timeout settings during saves.

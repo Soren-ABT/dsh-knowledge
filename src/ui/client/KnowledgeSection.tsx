@@ -856,7 +856,7 @@ function KnowledgeWorkspace(props: {
 
   // ── document actions ─────────────────────────────────────────────────────
 
-  const refreshAfterUpload = useCallback(async (baseId: string): Promise<void> => {
+  const refreshAfterMutation = useCallback(async (baseId: string): Promise<void> => {
     if (!panelRef.current) return
     try {
       if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)
@@ -877,9 +877,9 @@ function KnowledgeWorkspace(props: {
       }
       // Publication may have completed even when the response was lost.
       if (closeOnSuccess && request === dialogGeneration.current) setDialog(null)
-      await refreshAfterUpload(baseId)
+      await refreshAfterMutation(baseId)
     })
-  }, [notify, run, refreshAfterUpload, t])
+  }, [notify, run, refreshAfterMutation, t])
 
   const promptForUrl = useCallback((): void => {
     if (selectedBaseId === null) return
@@ -1140,8 +1140,8 @@ function KnowledgeWorkspace(props: {
       if (skipped > 0) notify('warning', `${skipped} ${t('conflictSkipped')}`)
       if (failed > 0) notify('warning', `${failed} ${t('uploadUnconfirmed')} ${firstError}`)
     }
-    await refreshAfterUpload(baseId)
-  }, [api, notify, refreshAfterUpload, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase, parentOf, documents, bases])
+    await refreshAfterMutation(baseId)
+  }, [api, notify, refreshAfterMutation, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase, parentOf, documents, bases])
 
   const resolveConflict = useCallback((resolution: 'rename' | 'replace' | 'cancel'): void => {
     if (pendingConflict === null || pendingResolution !== null) return
@@ -1162,6 +1162,12 @@ function KnowledgeWorkspace(props: {
 
   const dragCarriesFiles = (event: DragEvent): boolean => Array.from(event.dataTransfer?.types ?? []).includes('Files')
 
+  const clearDrag = useCallback((): void => {
+    dragDepth.current = 0
+    setDragOver(false)
+  }, [])
+  useEffect(() => { clearDrag() }, [processingPaused, selectedBaseId, clearDrag])
+
   const handleDragEnter = useCallback((event: DragEvent): void => {
     if (!dragCarriesFiles(event)) return
     event.preventDefault()
@@ -1181,8 +1187,7 @@ function KnowledgeWorkspace(props: {
   const handleDrop = useCallback((event: DragEvent): void => {
     if (!dragCarriesFiles(event)) return
     event.preventDefault()
-    dragDepth.current = 0
-    setDragOver(false)
+    clearDrag()
     const files = Array.from(event.dataTransfer?.files ?? [])
     if (files.length === 0) return
     // The drop path bypasses the file picker's accept filter — filter to
@@ -1193,7 +1198,7 @@ function KnowledgeWorkspace(props: {
       return
     }
     void runFileImport(files).catch(reportImportFailure)
-  }, [runFileImport, notify, t])
+  }, [runFileImport, notify, t, clearDrag])
 
   const [folderTransfers, setFolderTransfers] = useState<Map<string, FolderUpload>>(new Map())
   const folder = selectedBaseId ? folderTransfers.get(selectedBaseId) : undefined
@@ -1224,7 +1229,7 @@ function KnowledgeWorkspace(props: {
       job.running = false
       if (!resumable) removeTransfer(job.baseId)
       else setFolderTransfers(current => new Map(current))
-      await refreshAfterUpload(job.baseId)
+      await refreshAfterMutation(job.baseId)
     }
   }
 
@@ -1245,9 +1250,9 @@ function KnowledgeWorkspace(props: {
       await api.renameDocument(doc.id, title)
       notify('success', t('save'))
       if (request === dialogGeneration.current) setDialog(null)
-      await reloadDocuments()
+      await refreshAfterMutation(doc.baseId)
     })
-  }, [api, run, reloadDocuments, notify, t])
+  }, [api, run, refreshAfterMutation, notify, t])
 
   const removeDocument = useCallback(async (doc: DocumentSummary, confirmed?: DeleteImpact): Promise<void> => {
     await run(async () => {
@@ -1264,9 +1269,9 @@ function KnowledgeWorkspace(props: {
       await api.deleteDocument(doc.id, impact)
       notify('success', `${t('delete')}: ${doc.title}`)
       setSelectedDocId(current => current === doc.id ? null : current)
-      await reloadDocuments()
+      await refreshAfterMutation(doc.baseId)
     })
-  }, [api, run, reloadDocuments, notify, selectedDocId, t])
+  }, [api, run, refreshAfterMutation, notify, selectedDocId, t])
 
   // Impact lines for the cascading-delete confirmation, summed over the roots
   // the host reported so the dialog names the exact scope being destroyed.
@@ -1293,7 +1298,7 @@ function KnowledgeWorkspace(props: {
     try {
       await run(work)
     } finally {
-      await run(() => reloadDocuments(true, baseId))
+      await refreshAfterMutation(baseId)
       for (const id of ids) tasks.delete(id)
       if (optimistic) setOptimisticProcessing(prev => {
         const next = new Set(prev)
@@ -1302,7 +1307,7 @@ function KnowledgeWorkspace(props: {
       })
       setPollKick(kick => kick + 1)
     }
-  }, [run, reloadDocuments, documents])
+  }, [run, refreshAfterMutation, documents])
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
     if (pausedRef.current) return
@@ -1330,7 +1335,7 @@ function KnowledgeWorkspace(props: {
       notify('success', result.changed
         ? `${t('urlRefreshed')}: ${doc.title}`
         : `${t('urlUnchanged')}: ${doc.title}`)
-      if (selectedDocId === doc.id) setSelectedDocId(null)
+      setSelectedDocId(current => current === doc.id ? null : current)
     })
   }, [api, runDocumentTask, notify, selectedDocId, t])
 
@@ -1338,11 +1343,11 @@ function KnowledgeWorkspace(props: {
     try {
       const result = await api.cancelProcessing(doc.id)
       notify('info', `${t(result.cancelled ? 'cancel' : 'noActiveProcessing')}: ${doc.title}`)
-      await reloadDocuments()
+      await refreshAfterMutation(doc.baseId)
     } catch (error) {
       notify('error', error instanceof Error ? error.message : String(error))
     }
-  }, [api, notify, reloadDocuments, t])
+  }, [api, notify, refreshAfterMutation, t])
 
   // ── bulk selection ────────────────────────────────────────────────────────
 
@@ -1431,9 +1436,9 @@ function KnowledgeWorkspace(props: {
         for (const id of ids) next.delete(id)
         return next
       })
-      await reloadDocuments(true, baseId)
+      await refreshAfterMutation(baseId)
     })
-  }, [api, run, reloadDocuments, notify, t])
+  }, [api, run, refreshAfterMutation, notify, t])
 
   const restoreBase = useCallback(async (name: string, config?: RestoreEmbeddingConfig): Promise<void> => {
     if (selectedBaseId === null) return
@@ -1876,10 +1881,10 @@ function KnowledgeWorkspace(props: {
           {selectedBaseId === null || selectedBase === null ? (
             <div
               style={{ ...style.card, ...style.empty, ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
-              onDragEnter={handleDragEnter}
+              onDragEnter={processingPaused ? undefined : handleDragEnter}
               onDragOver={handleDragOver}
               onDragLeave={handleDragLeave}
-              onDrop={processingPaused ? event => event.preventDefault() : handleDrop}
+              onDrop={processingPaused ? event => { event.preventDefault(); clearDrag() } : handleDrop}
             >
               <div style={{ fontSize: 30, marginBottom: 8, color: C.muted }}><IconBook size={30} color={C.muted} /></div>
               <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 4 }}>{t('selectBase')}</div>
@@ -2086,7 +2091,7 @@ function KnowledgeWorkspace(props: {
                     onDragEnter={canUpload ? handleDragEnter : undefined}
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
-                    onDrop={canUpload ? handleDrop : event => event.preventDefault()}
+                    onDrop={canUpload ? handleDrop : event => { event.preventDefault(); clearDrag() }}
                   >
                     {dragOver && (
                       <div style={{
@@ -2394,7 +2399,7 @@ function KnowledgeWorkspace(props: {
               currentUserId={auth.user?.id}
               canManageShared={auth.canConfigure}
               canModels={canModels}
-              onSaved={() => void saveBaseConfig()}
+              onSaved={saveBaseConfig}
             />
           </SidePanel>
         )}

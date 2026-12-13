@@ -23,7 +23,7 @@ beforeAll(async () => {
 
 /** Same lightweight React stand-in the issue #57 UI spec uses: callbacks and
  *  rendered elements are inspected without pulling the DSH shell into tests. */
-function renderer(exportName: string, props: Record<string, unknown>) {
+function renderer(exportName: string, props: Record<string, unknown>, watch: typeof watchLocalModel = () => () => {}) {
   const states: unknown[] = []
   const effects: Array<() => unknown> = []
   let cursor = 0
@@ -44,7 +44,7 @@ function renderer(exportName: string, props: Record<string, unknown>) {
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '../../encoder-endpoint.js': endpoint,
     '../../setting-limits.js': limits,
-    './api.js': { watchLocalModel: () => () => {}, KnowledgeApi: class {} },
+    './api.js': { watchLocalModel: watch, KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
@@ -122,6 +122,36 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it('keeps sharing locked until the library refresh finishes', async () => {
+    let release!: () => void
+    const ui = renderer('RagConfigPanel', { ...baseProps(), canManageShared: true,
+      onSaved: () => new Promise<void>(done => { release = done }) })
+    const sharing = () => elements(elements(ui.render()).find(el => el.type === 'label' && text(el).includes('availableToEveryone'))).find(el => el.type === 'input')!
+    ;(sharing().props.onChange as Function)({ target: { checked: true } })
+    const save = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'save')!
+    ;(save.props.onClick as Function)()
+    await vi.waitFor(() => expect(release).toBeDefined())
+    expect(sharing().props.disabled).toBe(true)
+    release()
+    await vi.waitFor(() => expect(sharing().props.disabled).toBe(false))
+  })
+
+  it('includes a watched ready encoder even when the inventory is still empty', async () => {
+    const api = makeApi()
+    const model = 'test/encoder'
+    let publish!: (status: LocalModelStatus) => void
+    const ui = renderer('RagConfigPanel', baseProps({ embeddingProvider: 'local', embeddingModel: model }, api),
+      (_api, _model, _base, update) => { publish = update; return () => {} })
+    ui.render()
+    await Promise.resolve()
+    const selected = () => elements(ui.render()).some(el => el.type === 'select' && el.props.value === model)
+    expect(selected()).toBe(false)
+    publish({ model, status: 'ready', progress: 100, message: '', runtimeState: 'unloaded' })
+    expect(selected()).toBe(true)
+    publish({ model, status: 'idle', progress: 0, message: '', runtimeState: 'unloaded' })
+    expect(selected()).toBe(false)
+  })
+
   it('keeps a pending dimension check and its errors in their original scope', async () => {
     const api = makeApi()
     let fail!: (err: Error) => void

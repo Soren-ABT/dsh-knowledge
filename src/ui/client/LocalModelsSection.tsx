@@ -111,9 +111,14 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
   const [ollamaSuggestions, setOllamaSuggestions] = useState<{ ollamaEmbedding: string[]; ollamaVision: string[] }>({ ollamaEmbedding: [], ollamaVision: [] })
 
   const [stopPolling, setStopPolling] = useState(false)
+  const inventorySequence = useRef(0)
+  const inventoryPending = useRef(false)
   const refresh = useCallback(async (): Promise<void> => {
+    const sequence = ++inventorySequence.current
+    inventoryPending.current = true
     try {
       const next = await api.listLocalModels()
+      if (sequence !== inventorySequence.current) return
       setModels(next)
       // The poll clears only ITS OWN failure slot. Clearing the shared error slot
       // here erased every action's message within a second (the poll runs every
@@ -121,16 +126,23 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
       // failed download looked like it had silently succeeded.
       setPollError(null)
     } catch (err) {
+      if (sequence !== inventorySequence.current) return
       if (permanentRequestFailure(err)) setStopPolling(true)
       setPollError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (sequence === inventorySequence.current) inventoryPending.current = false
     }
   }, [api])
 
   useEffect(() => {
     if (!canModels || stopPolling) return
     void refresh()
-    const timer = window.setInterval(() => { void refresh() }, 1000)
-    return () => window.clearInterval(timer)
+    const timer = window.setInterval(() => { if (!inventoryPending.current) void refresh() }, 1000)
+    return () => {
+      inventorySequence.current++
+      inventoryPending.current = false
+      window.clearInterval(timer)
+    }
   }, [refresh, canModels, stopPolling])
 
   // Load the current mirror + cache-dir settings once.
@@ -529,7 +541,7 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
           <input
             style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
             placeholder="owner/onnx-reranker-model"
-            value={customRerankerId}
+            value={customRerankerId} disabled={busyId !== null}
             onChange={(event) => setCustomRerankerId(event.target.value)}
           />
           <button className="kb-btn" style={style.button} disabled={customRerankerId.trim() === '' || !customRerankerAccepted || busyId !== null} onClick={() => void registerCustomReranker()}>
@@ -538,7 +550,7 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
         </div>
         <p style={{ marginTop: 8, fontSize: 12, color: C.muted, lineHeight: 1.55 }}>{t('customRerankHint')}</p>
         <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>
-          <input type="checkbox" checked={customRerankerAccepted} onChange={(event) => setCustomRerankerAccepted(event.target.checked)} />
+          <input type="checkbox" checked={customRerankerAccepted} disabled={busyId !== null} onChange={(event) => setCustomRerankerAccepted(event.target.checked)} />
           {t('customRerankAccept')}
         </label>
       </div>
