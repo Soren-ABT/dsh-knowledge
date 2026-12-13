@@ -73,6 +73,10 @@ function object(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function shortTitle(title: string): string {
+  return title.slice(0, snapSliceEnd(title, 120))
+}
+
 function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
   if (!object(value)) return undefined
   const claim = text(value.claim, 600)
@@ -129,7 +133,7 @@ export async function runResearch(service: KnowledgeService, input: {
     const path = service.citationPathFor(hit)
     const range = path && verifiedQuote ? locateCitationText(hit.text, hit.text, () => [], excerpt) : undefined
     const href = path && range ? withExcerpt(path, range) : path
-    return { title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), text: excerpt, ...(href && { href }) }
+    return { title: shortTitle(hit.documentTitle), text: excerpt, ...(href && { href }) }
   }
   const log = (kind: ResearchStep['kind'], request: string, response: string, passages: ResearchStep['passages'] = []) => {
     input.progress?.(response || request, { kind, request, response, passages, ...(input.placement && { placement: input.placement }) })
@@ -184,7 +188,7 @@ export async function runResearch(service: KnowledgeService, input: {
     const turn: ResearchTurn = {
       question, plan, history: steps, remaining: limit - step, searchesRemaining: 12 - seen.size, feedback,
       evidence: [...sources.values()].flatMap(({ id, hit, ranges }) => ranges.map(({ start, end }) => ({
-        source: id, title: hit.documentTitle.slice(0, snapSliceEnd(hit.documentTitle, 120)), index: hit.index,
+        source: id, title: shortTitle(hit.documentTitle), index: hit.index,
         text: (start ? '…' : '') + hit.text.slice(start, end) + (end < hit.text.length ? '…' : ''),
       }))),
     }
@@ -258,7 +262,7 @@ export async function runResearch(service: KnowledgeService, input: {
       }
       for (const row of findings) {
         const source = sources.get(row.source)!
-        log('verify', row.claim, 'Matched the quotation in ' + source.hit.documentTitle.slice(0, 120), [passage(source, row.quote)])
+        log('verify', row.claim, 'Matched the quotation in ' + shortTitle(source.hit.documentTitle), [passage(source, row.quote)])
       }
       log('review', question, gaps.length ? gaps.join('\n') : answer || 'Evidence checked.')
       steps.push('Finished evidence review')
@@ -345,12 +349,12 @@ export async function runResearch(service: KnowledgeService, input: {
       if (!source || typeof offset !== 'number' || !Number.isInteger(offset) || Math.abs(offset) > 2) continue
       const index = source.hit.index + offset
       const focus = text(args.focus, 200) ?? question
-      input.progress?.('Reading ' + source.hit.documentTitle.slice(0, 120))
+      input.progress?.('Reading ' + shortTitle(source.hit.documentTitle))
       const chunk = index >= 0 ? service.listChunks(source.hit.docId, 1, index, undefined, false)[0] : undefined
       const id = chunk && chunk.index === index && add({ ...chunk, chunkId: chunk.id,
         documentTitle: source.hit.documentTitle, score: 0 }, source.current, focus, true)
       const read = id && sources.get(id)
-      log('read', focus, read ? `${read.hit.documentTitle.slice(0, 120)} · passage ${index + 1}` : 'Passage unavailable.',
+      log('read', focus, read ? `${shortTitle(read.hit.documentTitle)} · passage ${index + 1}` : 'Passage unavailable.',
         read ? [passage(read)] : [])
       invalidDecisions = 0
       steps.push(`Read ${source.id} at offset ${offset} — ${id || 'unavailable'}`)

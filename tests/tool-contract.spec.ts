@@ -661,13 +661,13 @@ describe('model-facing knowledge tool contracts', () => {
     expect(result.findings[0]?.quote).toBe(quote)
   })
 
-  it.each(['123.45', '123'])('checks a numeric quote against the full publication for %s', async amount => {
+  it.each(['123.45', '123 USD', '123'])('checks a numeric quote against the full publication for %s', async amount => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'invoice', config: { smartChunk: false, chunkSize: 64, chunkOverlap: 0 } })
     onTestFinished(() => knowledge.deleteBase(base.id))
     const quote = 'Total due 123'
     const doc = await knowledge.addTextDocument({ baseId: base.id, title: 'Total due',
-      content: 'a'.repeat(242) + ' Total due ' + amount + ' USD ' + 'b'.repeat(62 - amount.length) })
+      content: 'a'.repeat(242) + ' Total due ' + amount + ' and ' + 'b'.repeat(62 - amount.length) })
     await knowledge.waitForIdle()
     expect(knowledge.listChunks(doc.id)[0]?.text).toMatch(/Total due 123$/)
     const report = await runResearch(knowledge, { question: 'Total due?', baseIds: [base.id], signal, maxSteps: 3 }, async turn => {
@@ -684,10 +684,11 @@ describe('model-facing knowledge tool contracts', () => {
     onTestFinished(() => knowledge.deleteBase(base.id))
     const first = 'Handover requires approval.'
     const last = 'Certification requires a clearance letter.'
-    await knowledge.addTextDocument({ baseId: base.id, title: 'Report', content: first + ' Filing procedures.'.repeat(330) + ' ' + last })
+    await knowledge.addTextDocument({ baseId: base.id, title: 'a'.repeat(119) + '📚', content: first + ' Filing procedures.'.repeat(330) + ' ' + last })
     await knowledge.waitForIdle()
     const turns: ResearchTurn[] = []
     const logs: Array<{ kind: string; passages: Array<{ text: string }> }> = []
+    onTestFinished(() => { expect(JSON.stringify(logs)).not.toMatch(/\\ud83d(?!\\udcda)/i) })
     const report = await runResearch(knowledge, { question: 'Handover?', baseIds: [base.id], signal, maxSteps: 5,
       progress: (_, step) => { if (step) logs.push(step) } }, async turn => {
       turns.push(turn)

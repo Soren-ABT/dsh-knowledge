@@ -147,6 +147,8 @@ describe('citation text offsets', () => {
   })
 
   it('does not attach the next amount’s currency to the preceding number', () => {
+    const next = 'Balance 500 EUR 100'
+    expect(locateCitationText(next, next, () => [], 'Balance 500')).toEqual({ start: 0, end: 11 })
     const text = 'Balance 500 €100'
     expect(locateCitationText(text, text, () => [], 'Balance 500')).toEqual({ start: 0, end: 11 })
   })

@@ -56,6 +56,8 @@ const scaleWord = /(?:hundred|thousand|million|billion|trillion|quadrillion|lakh
 const currencyPrefix = /(?:US|CA|AU|NZ|HK|SG|NT|MX|BR|CN|JP|IN|TW|USD|CAD|AUD|HKD|NZD|SGD|[ARS])\s+\p{Sc}/iu.source
 const currencyWord = '(?:' + currencyPrefix + '|' + /(?:[a-z]{1,3}\p{Sc}|USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|CHF|HKD|SGD|NZD|KRW|BRL|ZAR|SEK|NOK|DKK|MXN|TWD|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source + ')'
 const currencyEnd = new RegExp(currencyWord + '$', 'iu')
+const denomination = new RegExp('^' + currencyWord + /(?![\p{L}\p{M}])/u.source, 'iu')
+const denominationBefore = new RegExp(/(?:^|[^\p{L}\p{M}])/u.source + currencyWord + '$', 'iu')
 const rangeOperator = new RegExp(/(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?/u.source
   + '(?:' + currencyWord + '|\\p{Sc})?' + / ?[+±-]? ?(?=[.,]? ?\p{N})/u.source, 'giu')
 const scaledCurrency = '(?:(?:' + scaleWord + ')\\s+' + currencyWord + '|' + currencyWord + '\\s+(?:' + scaleWord + '))(?![\\p{L}\\p{M}])'
@@ -134,6 +136,11 @@ export function splitsNumber(source, at) {
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true
   const after = boundaryText(suffix)
+  // A standalone currency code may follow this price or prefix the next.
+  // Leave the preceding amount independent when a new price starts here.
+  if (/\p{N}$/u.test(before) && denomination.test(after) && !currencyAmount.test(after)) return true
+  if (/^[+±-]?\s*(?:[.,]\s*)?\p{N}/u.test(after) &&
+    denominationBefore.test(boundaryText(source.slice(Math.max(0, left - 24), left)))) return true
   // A cut anywhere inside US$, USD or another currency prefix can
   // change the denomination as well as drop the leading sign.
   if (/[a-z]$/iu.test(before) && /^[a-z\p{Sc}]/iu.test(after)) {
