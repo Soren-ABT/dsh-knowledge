@@ -817,6 +817,7 @@ export class KnowledgeApi {
     baseUrl?: string
     model?: string
     apiKey?: string
+    inheritApiKey?: boolean
   } = {}): Promise<number> {
     return this.call('POST', '/probe-embedding-dimensions', options)
   }

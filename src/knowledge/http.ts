@@ -936,6 +936,7 @@ async function dispatchRoute(
       ...(typeof body.baseUrl === 'string' ? { baseUrl } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
+      ...(baseId && body.inheritApiKey === true ? { inheritApiKey: true } : {}),
       redirect: 'manual',
     }))
   }

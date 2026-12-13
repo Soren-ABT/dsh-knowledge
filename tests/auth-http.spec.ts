@@ -344,12 +344,14 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     await service.probeEmbeddingDimensions({ baseId, model: 'next' })
     await service.probeEmbeddingDimensions({ baseId, baseUrl: configured })
     await service.probeEmbeddingDimensions({ baseId, apiKey: '' })
+    await service.probeEmbeddingDimensions({ baseId, baseUrl: configured + '/', inheritApiKey: true })
+    await service.probeEmbeddingDimensions({ baseId, baseUrl: other, inheritApiKey: true })
     await service.probeEmbeddingDimensions({ baseId, baseUrl: '' })
     const empty = await service.createBase({ name: 'inherited', config: { embeddingProvider: 'none' } })
     await service.probeEmbeddingDimensions({ baseId: empty.id, provider: 'openai' })
     await expect(service.probeEmbeddingDimensions({ baseUrl: '' })).rejects.toThrow(/base URL/)
     await expect(service.setConfig({ embeddingBaseUrl: ' ' })).rejects.toThrow(/base URL/)
-    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit', 'Bearer fixture-base', undefined, undefined, undefined, 'Bearer fixture-saved'])
+    expect(requests).toEqual(['Bearer fixture-saved', undefined, 'Bearer fixture-explicit', 'Bearer fixture-base', undefined, undefined, 'Bearer fixture-saved', undefined, undefined, 'Bearer fixture-saved'])
   })
 
   it('attributes research to the signed-in submitter and restricts the ledger to settings administrators', async () => {

@@ -63,7 +63,7 @@ export function chunkText(
     }
     return pieces.flatMap(piece => windowOrKeep(piece, safeSize, safeOverlap, undefined))
   }
-  return splitBlocks(source, { mergeSize: safeSize })
+  return splitBlocks(source, { mergeSize: safeSize, separator: normalizeSeparator(options?.separator ?? '\n\n') })
     .flatMap(block => windowOrKeep(block.text, safeSize, safeOverlap, block.heading))
 }
 
@@ -92,13 +92,25 @@ function delimiterConsumedText(text: string, separator: string): boolean {
 
 /**
  * Semantic-chunking mode: split into paragraph-level candidate segments
- * (heading-aware, never windowed) so the caller can embed each segment and
+ * (heading-aware, windowed before inference) so the caller can embed each segment and
  * merge adjacent similar ones via {@link mergeSemanticSegments}. Exported for
  * the service layer.
  */
-export function splitSemanticSegments(text: string, options?: { separator?: string }): ChunkPiece[] {
-  return splitBlocks(normalizeLineBreaks(text), {
+export function splitSemanticSegments(text: string, options?: { separator?: string; size?: number; overlap?: number }): ChunkPiece[] {
+  const segments = splitBlocks(normalizeLineBreaks(text), {
     separator: options?.separator ? normalizeSeparator(options.separator) : undefined,
+  })
+  if (!options?.size) return segments
+  const budget = Math.max(64, Math.trunc(options.size))
+  return segments.flatMap(segment => {
+    const tokens = estimateTokens(segment.text)
+    if (tokens <= budget) return [segment]
+    const ratio = segment.text.length / tokens
+    const size = Math.max(64, Math.floor(budget * ratio))
+    const overlap = Math.min(size - 1, Math.max(0, Math.round((options.overlap ?? 0) * ratio)))
+    // Never merge overlapping windows back into duplicated prose.
+    return windowOrKeep(segment.text, size, overlap, segment.heading)
+      .map(piece => ({ ...piece, breakBefore: true as const }))
   })
 }
 
@@ -140,7 +152,8 @@ export function mergeSemanticSegments(
     const similar = vec !== undefined && vector !== undefined
       ? cosineSimilarity(vec, vector) >= threshold
       : true
-    if (!segment.breakBefore && heading === segment.heading && nextLength <= safeSize && similar) {
+    if (!segment.breakBefore && heading === segment.heading && nextLength <= safeSize && similar
+      && estimateTokens(text + '\n' + segment.text) <= tokenBudget) {
       text += `\n${segment.text}`
       if (vec !== undefined && vector !== undefined) {
         const newWeight = weight + segment.text.length

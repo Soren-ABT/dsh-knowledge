@@ -2,6 +2,15 @@ import { describe, expect, it } from 'vitest'
 import { chunkText, mergeSemanticSegments, normalizeText, refineChunksByTokenLimit, splitSemanticSegments } from '../src/knowledge/chunk.js'
 
 describe('chunkText', () => {
+  it('honors hard custom separators under smart chunking and windows long semantic candidates', () => {
+    const pieces = ['a'.repeat(70), 'b'.repeat(70)]
+    expect(chunkText(pieces.join('||'), 800, 0, { smartChunk: true, separator: '||' }).map(p => p.text)).toEqual(pieces)
+    const body = 'x'.repeat(1000)
+    const segments = splitSemanticSegments('# Title\n' + body, { size: 64, overlap: 0 })
+    expect(segments.map(s => s.text).join('')).toBe(body)
+    expect(segments.every(s => s.heading === 'Title' && s.text.length <= 256)).toBe(true)
+  })
+
   it('preserves Unicode at hard cuts, overlap starts and a delimiter-only fallback', () => {
     const source = 'a'.repeat(255) + '😀' + 'x'.repeat(255)
     const atCut = chunkText(source, 64, 0)

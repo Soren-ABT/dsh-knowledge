@@ -1,6 +1,6 @@
 import { namedSourceGrant, type SourceEvidence, type SourceGrant } from './source-grant.js'
 import { passageText, type PassageText } from './passage-text.js'
-import { withSourceRequestGuard } from './net.js'
+import { providerEndpoint, withSourceRequestGuard } from './net.js'
 /**
  * The host knowledge service (`ctx.knowledge`): durable bases/documents/chunks
  * over `ctx.storageDomain`, heading-aware chunking with context injection,
@@ -8401,6 +8401,7 @@ export class KnowledgeService extends Service {
     baseUrl?: string
     model?: string
     apiKey?: string
+    inheritApiKey?: boolean
     redirect?: 'follow' | 'manual'
   } = {}): Promise<number> {
     const config = options.baseId ? this.getConfigFor(options.baseId) : this.getConfig()
@@ -8420,10 +8421,16 @@ export class KnowledgeService extends Service {
     // Only the exact configured provider and endpoint own this credential.
     // A public probe target may be controlled by a models-only account.
     const global = this.getConfig()
+    const matches = (saved: KnowledgeConfig) => {
+      if (provider !== saved.embeddingProvider) return false
+      if (endpoint === saved.embeddingBaseUrl) return true
+      if (provider !== 'openai' || !saved.embeddingBaseUrl.trim()) return false
+      return providerEndpoint(endpoint, 'embeddings') === providerEndpoint(saved.embeddingBaseUrl, 'embeddings')
+    }
+    const globalKey = matches(global) ? global.embeddingApiKey : ''
     const inherited = options.baseId && !this.requireStore().getBase(options.baseId)?.config?.embeddingApiKey
-      && provider === global.embeddingProvider && endpoint === global.embeddingBaseUrl
-    const credential = options.apiKey ?? (provider === config.embeddingProvider && endpoint === config.embeddingBaseUrl
-      ? config.embeddingApiKey : inherited ? global.embeddingApiKey : '')
+    const credential = options.apiKey ?? (options.baseId && options.inheritApiKey ? globalKey
+      : matches(config) ? config.embeddingApiKey : inherited ? globalKey : '')
     const requested = { ...config, embeddingProvider: provider, embeddingModel: model, embeddingBaseUrl: endpoint }
     const runtime = provider === 'local' ? await this.prepareEncoder(requested, false, this.processingGate.signal) : undefined
     if (provider === 'local' && !runtime) throw new Error('The requested local embedding model is not installed')
@@ -10931,7 +10938,7 @@ export class KnowledgeService extends Service {
       // embeds the final context and body directly under the reuse hash.
       // Segment embedding is best-effort: any failure falls back to the
       // regular chunker and the normal embedding flow below still runs.
-      const segments = splitSemanticSegments(text, { separator: config.chunkSeparator })
+      const segments = splitSemanticSegments(text, { separator: config.chunkSeparator, size: config.chunkSize, overlap: config.chunkOverlap })
       // A regular fallback may ignore the semantic separator and resurrect
       // candidates that were deliberately filtered before embedding.
       if (segments.length === 0) return { chunks: [] }
