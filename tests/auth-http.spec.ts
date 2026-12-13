@@ -425,7 +425,11 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     const stale = await fetch(`${root}/documents/${pubId}/raw?publication=${revision}`, { headers: { cookie, accept: 'text/html' } })
     expect(stale.status).toBe(409)
     expect(await stale.text()).toContain('Reload the citation')
-    await service.renameDocument(pubId, 'new name')
+    const operationId = 'rename-document-receipt'
+    const renamed = await call(root, 'PATCH', '/documents/' + pubId, { cookie: await login(root, 'bob', 'bob-pw'), body: { operationId, title: 'new name' } })
+    expect(renamed.status).toBe(200)
+    const receipt = await call(root, 'GET', '/operations/' + operationId, { cookie: await login(root, 'bob', 'bob-pw') })
+    expect(receipt.body.value).toEqual({ state: 'completed', result: { id: pubId, title: 'new name', chunkCount: prior.chunkCount } })
     for (const part of ['', '/chunks', '/raw']) expect((await fetchPart(part)).status, part).toBe(409)
   })
 

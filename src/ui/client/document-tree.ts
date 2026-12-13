@@ -10,6 +10,12 @@ export function displayParents(documents: readonly { id: string; parentDirectory
   return parents
 }
 
+// Readers may not receive the refresh policy. Keep URL records current
+// in that case, while letting known unscheduled libraries stay idle.
+export function hasScheduledUpdates(documents: readonly { sourceType: string; syncIntervalMinutes?: number }[], urlHours?: number) {
+  return documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0 || (doc.sourceType === 'url' && urlHours !== 0))
+}
+
 /** Expand the whole selection in one pass. A flat library of N files needs
  * N parent lookups even when every sibling has been selected. */
 export function collectSubtreeIds(

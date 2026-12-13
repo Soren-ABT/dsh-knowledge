@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { collectSubtreeIds, displayParents } from '../src/ui/client/document-tree.js'
+import { collectSubtreeIds, displayParents, hasScheduledUpdates } from '../src/ui/client/document-tree.js'
 
 it('shows authorized notes and folders at the root when a parent is unavailable', () => {
   const rows = [
@@ -11,6 +11,15 @@ it('shows authorized notes and folders at the root when a parent is unavailable'
   expect([...parents]).toEqual([['note', null], ['folder', null], ['child', 'folder']])
   expect(rows[0]!.parentDirectoryId).toBe('hidden')
   expect(displayParents([...rows, { id: 'hidden', sourceType: 'directory' }]).get('note')).toBe('hidden')
+})
+
+it('watches scheduled URL updates and directory sources while idle', () => {
+  const url = [{ sourceType: 'url' }]
+  expect(hasScheduledUpdates(url, 1)).toBe(true)
+  expect(hasScheduledUpdates(url)).toBe(true)
+  expect(hasScheduledUpdates(url, 0)).toBe(false)
+  expect(hasScheduledUpdates([{ sourceType: 'text' }], 1)).toBe(false)
+  expect(hasScheduledUpdates([{ sourceType: 'directory', syncIntervalMinutes: 15 }], 0)).toBe(true)
 })
 
 it('reads each parent once for a 60,000-file folder with overlapping selections', () => {

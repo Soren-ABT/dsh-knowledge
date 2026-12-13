@@ -632,10 +632,10 @@ export class KnowledgeApi {
   }
 
   /** A lost response is ambiguous. Read the original result without resubmitting work. */
-  private async tracked<T>(path: string, body: Record<string, unknown>, scope: 'maintenance' | 'operations' = 'operations'): Promise<T> {
+  private async tracked<T>(path: string, body: Record<string, unknown>, scope: 'maintenance' | 'operations' = 'operations', method: 'POST' | 'PATCH' = 'POST'): Promise<T> {
     const operationId = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
     try {
-      return await this.call<T>('POST', path, { ...body, operationId }, DOCUMENT_INDEX_TIMEOUT_MS)
+      return await this.call<T>(method, path, { ...body, operationId }, DOCUMENT_INDEX_TIMEOUT_MS)
     } catch (error) {
       if (error instanceof KnowledgeApiError && ((error.code && error.code !== 'timeout') || permanentRequestFailure(error))) throw error
     }
@@ -1103,7 +1103,7 @@ export class KnowledgeApi {
   }
 
   renameDocument(documentId: string, title: string): Promise<{ id: string; title: string }> {
-    return this.call('PATCH', `/documents/${encodeURIComponent(documentId)}`, { title })
+    return this.tracked(`/documents/${encodeURIComponent(documentId)}`, { title }, 'operations', 'PATCH')
   }
 
   reindexDocument(documentId: string, mode?: 'reparse' | 'rechunk'): Promise<{ id: string; chunkCount: number; embeddingError?: string; sync?: DirectorySyncResult }> {

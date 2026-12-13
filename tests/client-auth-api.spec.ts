@@ -19,6 +19,7 @@ describe('lost move responses', () => {
   afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 
   it.each([
+    ['rename', (api: KnowledgeApi) => api.renameDocument('doc', 'New name')],
     ['restore', (api: KnowledgeApi) => api.restoreBase('base', 'restored')],
     ['bulk', (api: KnowledgeApi) => api.reindexDocuments(['doc'])],
     ['path', (api: KnowledgeApi) => api.importFromPath('b', '/test')],
@@ -28,7 +29,7 @@ describe('lost move responses', () => {
     ['url', (api: KnowledgeApi) => api.addUrlDocument('b', 'https://example.org')],
     ['batch', (api: KnowledgeApi) => api.addFiles('b', [], 'replace')],
     ['default', (api: KnowledgeApi) => api.importFiles([], 'replace')],
-  ] as const)('recovers %s after a timeout without a second POST', async (_, start) => {
+  ] as const)('recovers %s after a timeout without a second mutation', async (operation, start) => {
     vi.useFakeTimers()
     const fetch = vi.fn()
       .mockRejectedValueOnce(new DOMException('timeout', 'TimeoutError'))
@@ -40,7 +41,7 @@ describe('lost move responses', () => {
     expect(await pending).toEqual({ id: 'saved' })
     const id = JSON.parse(fetch.mock.calls[0]![1].body).operationId
     expect(id).toMatch(/^[a-f0-9]{32}$/)
-    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual(['POST', 'GET', 'GET'])
+    expect(fetch.mock.calls.map(([, init]) => init.method)).toEqual([operation === 'rename' ? 'PATCH' : 'POST', 'GET', 'GET'])
     expect(fetch.mock.calls[1]![0]).toBe('/knowledge/operations/' + id)
   })
 

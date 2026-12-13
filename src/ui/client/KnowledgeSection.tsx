@@ -48,7 +48,7 @@ import {
   isChunkExpanded,
   toggleChunkExpansion,
 } from './chunk-expansion.js'
-import { collectSubtreeIds, displayParents } from './document-tree.js'
+import { collectSubtreeIds, displayParents, hasScheduledUpdates } from './document-tree.js'
 import {
   IconBook,
   IconCheck,
@@ -1487,7 +1487,8 @@ function KnowledgeWorkspace(props: {
   const canImportPath = !processingPaused && selectedBase?.canImportPath === true
   const canBindPath = canManage && !selectedBase?.config?.sharepoint && (auth.mode !== 'ad' || canSync)
   const canRescan = !processingPaused && canSync && (selectedBase?.canImportPath ?? canManage)
-  const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
+  const urlHours = selectedBase?.config?.urlRefreshHours ?? (globalConfig && 'urlRefreshHours' in globalConfig ? globalConfig.urlRefreshHours : undefined)
+  const hasScheduledSources = hasScheduledUpdates(documents, urlHours)
   useEffect(() => {
     if (!hasScheduledSources || selectedBaseId === null) return
     let inFlight = false
