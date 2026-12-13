@@ -480,6 +480,18 @@ type IndexingStatus = {
   | { status: 'failed'; error: { code: string; message: string } }
 )
 
+interface IndexingTask {
+  baseId: string
+  title: string
+  phase: IndexingPhase
+  total: number
+  progress: number
+  controller?: AbortController
+  queued?: () => Promise<void>
+  cancelling?: Promise<void>
+  cpu?: { model: string; cache: string; identity: string }
+}
+
 interface IndexingFailure {
   readonly baseId: string
   readonly title: string
@@ -625,7 +637,7 @@ export class KnowledgeService extends Service {
   private newJobsDuringRecovery: Set<string> | undefined = new Set()
   private readonly rebuildingBases = new Set<KnowledgeBase>()
   private readonly replacing = new Map<string, string>()
-  private readonly indexing = new Map<string, { baseId: string; title: string; phase: IndexingPhase; total: number; progress: number; controller?: AbortController; queued?: () => Promise<void>; cancelling?: Promise<void> }>()
+  private readonly indexing = new Map<string, IndexingTask>()
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
    * list keeps showing the final percentage until the poll observes the
@@ -994,6 +1006,7 @@ export class KnowledgeService extends Service {
       if (this.processingPhase !== 'released') await this.releaseProcessing()
       this.processingPhase = 'resuming'
       try {
+        await this.restoreCpuBindings()
         await this.mineruDeployment.resume()
         this.shutdown.signal.throwIfAborted()
         await this.configureLocalEmbedding()
@@ -1194,6 +1207,24 @@ export class KnowledgeService extends Service {
       throw error
     }
     return true
+  }
+
+  /** Pin only active batches. Idle models and completed probes can be
+   * removed without blocking unrelated work. Reopen without downloading. */
+  private async restoreCpuBindings(): Promise<void> {
+    const checked = new Set<string>()
+    for (const task of this.indexing.values()) {
+      const pin = task.cpu
+      if (!pin || task.controller?.signal.aborted) continue
+      const key = JSON.stringify([pin.cache, pin.model, pin.identity])
+      if (checked.has(key)) continue
+      const runtime = await this.prepareCpu({ ...this.getConfig(), embeddingProvider: 'local',
+        localModelCacheDir: pin.cache, embeddingModel: pin.model }, false, this.shutdown.signal)
+      if (runtime?.identity !== pin.identity) {
+        throw new ConflictError('The paused embedding encoder is missing or changed. Restore the original CPU model and tokenizer before resuming.')
+      }
+      checked.add(key)
+    }
   }
 
   private async configureLocalEmbedding(): Promise<void> {
@@ -11261,7 +11292,16 @@ export class KnowledgeService extends Service {
     let preparingError: unknown
     if (config.embeddingProvider === 'local') {
       try {
-        const runtime = await this.processingGate.parse(baseId, signal, attempt => this.prepareEncoder(config, true, attempt))
+        const runtime = await this.processingGate.parse(baseId, signal, async attempt => {
+          const encoder = await this.prepareEncoder(config, true, attempt)
+          // Record the pin before the gate can suspend the completed open.
+          const task = this.indexing.get(docId)
+          if (task && encoder && !this.acceleratorFor(config)) {
+            const { cache, model } = cpuModelLocation(config)
+            task.cpu = { cache, model, identity: encoder.identity }
+          }
+          return encoder
+        })
         if (!runtime) throw new Error('The local embedding model is incomplete. Prepare it in Local Models and retry.')
       } catch (error) { signal?.throwIfAborted(); preparingError = error }
     }
@@ -11346,9 +11386,11 @@ export class KnowledgeService extends Service {
     let embeddingError: string | undefined
     let embeddingErrorCode: 'dimension_mismatch' | 'embedding_provider' | undefined
     if (config.embeddingProvider !== 'none' && chunks.length > 0) {
-      const taskController = this.indexing.get(docId)?.controller
+      const active = this.indexing.get(docId)
       this.progressLinger.delete(docId)
-      this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
+      const task: IndexingTask = { baseId, title, phase: 'embedding', total: chunks.length, progress: 0,
+        controller: active?.controller, cpu: active?.cpu }
+      this.indexing.set(docId, task)
       let claimed = false
       try {
         if (preparingError) throw preparingError
@@ -11459,7 +11501,8 @@ export class KnowledgeService extends Service {
             }
           }
           completed += batch.length
-          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: need.length, progress: Math.round(completed / need.length * 100), controller: taskController })
+          task.total = need.length
+          task.progress = Math.round(completed / need.length * 100)
         }, (error, count) => {
           if (isMetadataWriteFailure(error)) throw error
           return this.reduceEmbeddingBatchSize(error, count, signal)

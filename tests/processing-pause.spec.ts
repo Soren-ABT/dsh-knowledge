@@ -1190,6 +1190,43 @@ describe('processing pause (service)', () => {
     expect(service.processingStatus().paused).toBe(false)
   })
 
+  it('checks a paused CPU batch and accepts only a byte-identical restoration', async () => {
+    const model = 'test/pinned', cache = await cpuCache(model)
+    const service = await mountService({ embeddingProvider: 'local', localEmbeddingDevice: 'cpu',
+      embeddingModel: model, localModelCacheDir: cache })
+    const base = await service.createBase({ name: 'CPU' })
+    const started = latch()
+    const target = service as unknown as { embedTextsOnce(config: unknown, texts: string[], signal: AbortSignal): Promise<number[][]> }
+    const embed = vi.spyOn(target, 'embedTextsOnce').mockImplementation(async (_, texts) => texts.map(() => [1, 0]))
+    embed.mockImplementationOnce(async (_, _texts, signal) => {
+      started.resolve()
+      return new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    })
+    const pending = service.addTextDocument({ baseId: base.id, title: 'pinned', content: 'Stand-alone CPU batch' })
+    void pending.catch(() => {})
+    await started.promise
+    await service.pauseAllProcessing()
+    const tokenizer = join(cache, model, 'tokenizer.json')
+    try {
+      await rm(tokenizer)
+      await expect(service.resumeAllProcessing()).rejects.toThrow(/paused embedding encoder/)
+      await writeFile(tokenizer, '{"changed":true}')
+      await expect(service.resumeAllProcessing()).rejects.toThrow(/paused embedding encoder/)
+      expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'released' })
+      expect(embed).toHaveBeenCalledTimes(1)
+    } finally {
+      await writeFile(tokenizer, '{}')
+      await service.resumeAllProcessing()
+      await pending.catch(() => {})
+    }
+    expect((await pending).chunkCount).toBe(1)
+    expect(embed).toHaveBeenCalledTimes(2)
+    // A completed batch must not pin an idle model indefinitely.
+    await service.pauseAllProcessing()
+    await rm(tokenizer)
+    await service.resumeAllProcessing()
+  })
+
   it('keeps a multi-batch generation paused until its original accelerator is restored', async () => {
     const home = await mkdtemp(join(tmpdir(), 'kb-pinned-'))
     vi.stubEnv('DSH_HOME', home)
