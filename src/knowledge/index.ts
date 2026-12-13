@@ -11556,8 +11556,8 @@ export class KnowledgeService extends Service {
         // A local model that cannot embed must not keep reporting `ready` in the
         // settings poller: previously only the download path marked an error, so
         // every embed could fail while /local-model-status stayed green.
-        if (config.embeddingProvider === 'local' && config.embeddingModel.trim() !== '') {
-          markLocalModelError(config.embeddingModel, embeddingError)
+        if (config.embeddingProvider === 'local') {
+          markLocalModelError(effectiveEmbeddingModel(config), embeddingError)
         }
       } finally {
         // Checkpoints now carry the width. Never pin a retired model's

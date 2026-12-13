@@ -395,6 +395,18 @@ describe('processing pause (service)', () => {
     expect(state.indexStatus(doc, false)).toBe('failed')
   })
 
+  it.each(['', '  test/my-encoder  '])('reports local embedding failures under the effective ID for %j', async embeddingModel => {
+    const id = embeddingModel.trim() || 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+    const service = await mountService({ embeddingProvider: 'local', localEmbeddingDevice: 'cpu', embeddingModel, localModelCacheDir: await cpuCache(id) })
+    const base = await service.createBase({ name: 'Local status' })
+    const internal = service as unknown as { embedWithRetry(): Promise<number[][]> }
+    const failed = vi.spyOn(internal, 'embedWithRetry').mockRejectedValue(new Error('CPU encoder stopped'))
+    await service.addTextDocument({ baseId: base.id, title: 'failure', content: 'A unique test passage' })
+    await service.waitForIdle()
+    expect(failed).toHaveBeenCalled()
+    expect(await service.getLocalModelStatus(id)).toMatchObject({ model: id, status: 'error' })
+  })
+
   it('keeps document counts and lexical search when a loaded local encoder changes or is removed', async () => {
     const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX', cache = await cpuCache(model)
     const service = await mountService({ embeddingProvider: 'local', embeddingModel: model, localModelCacheDir: cache })
