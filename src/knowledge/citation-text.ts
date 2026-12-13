@@ -8,8 +8,12 @@ import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
 /** Absolute UTF-16 offsets in the stored source, never offsets into HTML. */
 export interface TextRange { start: number; end: number }
+export type CitationOriginal = { kind: 'html-file' } |
+  { kind: 'web'; webUrl?: string; format?: 'html' | 'markdown'; text?: string }
 export interface CitationTextWindow extends TextRange {
   publication?: string
+  isWeb?: boolean
+  webUrl?: string
   /** First mapped character on a requested page, without claiming a passage match. */
   pageOffset?: number
   /** Offsets are relative to a legacy passage view when the original is missing. */
@@ -32,6 +36,7 @@ export interface CitationTextWindow extends TextRange {
 export function citationFormat(title: string, provider = 'builtin', mimeType?: string): 'text' | 'markdown' {
   if (provider === 'mineru' || provider === 'mineru-local') return 'markdown'
   const mime = mimeType?.split(';')[0]?.trim().toLowerCase()
+  if (mime === 'text/markdown' || mime === 'text/x-markdown' || mime === 'text/html') return 'markdown'
   if (mime === 'application/pdf' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'text'
   return /\.(?:md|markdown|mdx|html?|epub|ppt|xls)$/i.test(title) ? 'markdown' : 'text'
 }

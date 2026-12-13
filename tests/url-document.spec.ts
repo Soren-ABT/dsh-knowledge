@@ -35,6 +35,14 @@ describe('URL document formats and body limits', () => {
     expect((await fetchUrlDocument('https://example.com' + path, signal)).text).toBe(source)
   })
 
+  it('keeps HTML table captions, header spans and numeric values in Markdown', async () => {
+    const html = '<h2>Summary</h2><table><caption>By site</caption><tr><th>Site</th><th>Count</th></tr><tr><td rowspan="2">A|B</td><td>3</td></tr><tr><td>4</td></tr></table>'
+    const md = await parseDocumentBuffer(Buffer.from(html), 'report.html', 'text/html')
+    expect(md).toContain('## Summary')
+    expect(md).toContain('By site')
+    expect(md).toContain('| Site | Count |\n| --- | --- |\n| A\\|B | 3 |\n| A\\|B | 4 |')
+  })
+
   it('uses the final URL for file type and releases redirect bodies', async () => {
     const cancel = vi.fn()
     const fetch = vi.fn()

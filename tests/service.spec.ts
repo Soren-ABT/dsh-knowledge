@@ -2147,6 +2147,30 @@ describe('KnowledgeService', () => {
     }
   })
 
+  it('reads a live webpage only on request and keeps the indexed version intact', async () => {
+    const fetchMock = vi.fn(async () => new Response('<h1>Notice</h1><p>Initial date</p>', { headers: { 'content-type': 'text/html' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const service = await mountService()
+      const base = await service.createBase({ name: 'test pages' })
+      const url = 'https://example.com/notice?edition=3'
+      const doc = await service.addUrlDocument({ baseId: base.id, url })
+      const indexed = await service.getCitationText(doc.id, {})
+      expect(indexed.text).toContain('Initial date')
+      expect(indexed.webUrl).toBeUndefined()
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      fetchMock.mockResolvedValueOnce(new Response('<h1>Changed</h1><form><input value="data"></form><script>extra()</script><table><tr><td>Total</td><td>45</td></tr></table>', { headers: { 'content-type': 'text/html' } }))
+      const view = (await service.getCitationOriginal(doc.id))!
+      expect(view.original).toMatchObject({ kind: 'web', format: 'html', webUrl: undefined })
+      if (view.original?.kind !== 'web') throw new Error('no page')
+      expect(view.original.text).toContain('<h1>Changed</h1>')
+      expect(view.original.text).toContain('<td>45</td>')
+      expect(view.original.text).not.toMatch(/extra|form|input|script/)
+      expect((await service.getCitationText(doc.id, { revision: view.revision })).text).toBe(indexed.text)
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+    } finally { vi.unstubAllGlobals() }
+  })
+
   it('snapshots a URL and refreshes it when the page changes (public host via mocked fetch)', async () => {
     let page = '<html><head><title>Live Page</title></head><body><p>first version text</p></body></html>'
     const fetchMock = vi.fn(async () => new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } }))
@@ -2157,6 +2181,7 @@ describe('KnowledgeService', () => {
       const url = 'https://example.com/page'
       const doc = await service.addUrlDocument({ baseId: base.id, url })
       expect(doc.title).toBe('Live Page')
+      expect((await service.getCitationText(doc.id, {})).webUrl).toBe(url)
       expect(doc.rawText).toContain('first version text')
 
       // Even with automatic refresh disabled, remember the successful check.

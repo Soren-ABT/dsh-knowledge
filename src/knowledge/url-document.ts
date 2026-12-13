@@ -84,6 +84,16 @@ function documentFormat(url: URL, type: string): 'html' | 'markdown' {
  * budget covers every redirect, retry and body read. */
 export async function fetchUrlDocument(url: string, external: AbortSignal): Promise<{ title: string; text: string }> {
   const signal = AbortSignal.any([external, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
+  const source = await fetchUrlSource(url, signal)
+  const extracted = source.format === 'markdown' ? { title: '', text: source.text } : await extractHtmlDocument(source.text)
+  signal.throwIfAborted()
+  if (!extracted.text.trim()) throw new Error('URL returned no extractable text')
+  return extracted
+}
+
+/** Read the live document without refreshing or replacing the indexed copy. */
+export async function fetchUrlSource(url: string, external: AbortSignal): Promise<{ format: 'html' | 'markdown'; text: string }> {
+  const signal = AbortSignal.any([external, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
   let current: URL
   try { current = new URL(url) } catch { throw new Error('invalid URL') }
   for (let hop = 0; hop <= 5; hop++) {
@@ -128,10 +138,8 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
         catch { throw new Error('Markdown URL must contain UTF-8 text') }
       }
       if (format === 'markdown' && text.includes('\0')) throw new Error('Markdown URL contains binary data')
-      const extracted = format === 'markdown' ? { title: '', text } : await extractHtmlDocument(text)
       signal.throwIfAborted()
-      if (!extracted.text.trim()) throw new Error('URL returned no extractable text')
-      return extracted
+      return { format, text }
     } finally {
       // Redirects and rejected MIME/status responses may still own a connection.
       if (response && !response.bodyUsed) await response.body?.cancel().catch(() => {})

@@ -14,6 +14,26 @@ describe('source markdown rendering', () => {
     expect([...html.matchAll(/<td[^>]*>(.*?)<\/td>/g)].map(match => match[1])).toEqual(['A|B', '50'])
   })
 
+  it('renders a complete data chart without interpreting labels as HTML', () => {
+    const chart = ['```chart', '{"title":"Visits","labels":["<A>","B"],"values":[4,8]}', '```'].join('\n')
+    const [block] = renderMarkdown(chart)
+    expect(block).toMatchObject({ start: 1, end: 3 })
+    expect(block!.html).toContain('<caption>Visits</caption>')
+    expect(block!.html).toContain('&lt;A&gt;')
+    expect(block!.html).toContain('width:50%')
+    expect(renderMarkdown(chart.replace('[4,8]', '[4]'))[0]!.html).toContain('<pre')
+    expect(renderMarkdown(chart.slice(0, -3))[0]!.html).toContain('<pre')
+    const pie = renderMarkdown('~~~mermaid\npie title Share\n"A" : 1\n"B" : 2\n~~~')
+    expect(pie[0]!.html).toContain('<caption>Share</caption>')
+    expect(pie[0]!.html).toContain('width:50%')
+  })
+
+  it('renders underline headings and aligned data columns', () => {
+    const [heading, table] = renderMarkdown('Revenue\n===\n\nRegion | USD\n--- | ---:\nNorth | 25')
+    expect(heading).toMatchObject({ start: 1, end: 2, html: '<h1>Revenue</h1>' })
+    expect(table!.html).toContain('text-align:right')
+  })
+
   it('formats Windows headings without changing source line numbers', () => {
     const blocks = renderMarkdown('# Title\r\nBody\r\n\r\n## Next\r\n')
     expect(blocks.map(({ start, end }) => [start, end])).toEqual([[1, 1], [2, 2], [4, 4]])

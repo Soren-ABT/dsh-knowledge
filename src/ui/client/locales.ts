@@ -21,6 +21,10 @@ export type KnowledgeKey =
   | 'viewerApproximate'
   | 'viewerReturn'
   | 'viewerLoadingText'
+  | 'viewerOpenWeb'
+  | 'viewerLiveWeb'
+  | 'viewerWebFailed'
+  | 'viewerSnapshot'
   | 'viewerOpenOriginal'
   | 'viewerReload'
   | 'viewerEmpty'
@@ -613,6 +617,10 @@ export const zh: Record<KnowledgeKey, string> = {
   viewerApproximate: '已保存的段落 · 无法定位原文位置',
   viewerReturn: '返回引用位置',
   viewerLoadingText: '正在加载文本…',
+  viewerOpenWeb: '打开网页',
+  viewerLiveWeb: '当前网页，内容可能与索引副本不同。',
+  viewerWebFailed: '网页无法加载。下方显示索引副本。',
+  viewerSnapshot: '下载索引副本',
   viewerOpenOriginal: '打开原文',
   viewerReload: '重新加载引用',
   viewerEmpty: '此文档没有可预览的已保存文本。',
@@ -1328,6 +1336,10 @@ export const en: Record<KnowledgeKey, string> = {
   viewerApproximate: 'Saved passages · original text positions unavailable',
   viewerReturn: 'Return to citation',
   viewerLoadingText: 'Loading text…',
+  viewerOpenWeb: 'Open webpage',
+  viewerLiveWeb: 'Live webpage. Content may differ from the indexed copy.',
+  viewerWebFailed: 'The webpage could not be loaded. Showing the indexed copy.',
+  viewerSnapshot: 'Download indexed copy',
   viewerOpenOriginal: 'Open original',
   viewerReload: 'Reload citation',
   viewerEmpty: 'This document has no stored text to preview.',

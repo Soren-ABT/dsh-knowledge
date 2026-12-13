@@ -604,7 +604,16 @@ The structured citation form is a blockquote followed by the base and chunk iden
 - the `↗ original` link is the same raw-file URL with `chunk` removed.
 
 Click the **filename** to read the highlighted internal copy in the **Source** tab.
-The viewer renders Markdown when available and preserves the extracted text for plain transcripts.
+The viewer formats headings, lists, quotes, code, and tables. It also formats complete HTML tables inside Markdown. When formatting would make the exact quotation ambiguous, the viewer shows that passage as plain text. Plain transcripts and worksheet rows retain their original spacing.
+
+For a webpage, **↗ original** asks the indexer for a fresh reading copy. It may differ from the saved quotation. **Extracted text** returns to the indexed passage. **Open webpage** opens the actual website in a new tab when the address can be shared without credentials or query parameters. If the website is unavailable, you can still read the indexed copy. Viewing a page does not reindex it. For an uploaded HTML file, **↗ original** displays the stored file in a separate frame. Interactive widgets and external page resources may be unavailable.
+
+The viewer shows simple nonnegative bar charts in a `chart` fence and can compare values from a Mermaid pie chart as labeled bars. Other diagrams remain readable as code.
+
+```chart
+{"title":"Visits by site","labels":["Cedar","Birch"],"values":[24,36]}
+```
+
 Click **↗ original** to see the same passage highlighted on the original PDF in the **Original** tab.
 Scroll up or down to read adjacent pages in the same
 pane. The boxes stay attached to the words, including after a resize. The

@@ -132,6 +132,79 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it('renders complete embedded HTML tables while leaving fenced samples literal', async () => {
+    const html = '<table><tr><td colspan="2">Total</td><td><strong>81</strong></td></tr></table>'
+    const text = '# Ledger\n\n' + html + '\n\n```html\n<p>Sample</p>\n```'
+    const { window, doc, close } = browser(() => ({
+      start: 0, end: text.length, text, total: text.length, line: 1, revision: 'r', title: 'Sheet.md',
+      focus: { start: text.indexOf('81'), end: text.indexOf('81') + 2 },
+    }))
+    try {
+      window.show(false)
+      await vi.waitFor(() => expect(doc.querySelector('.kb-html-block td strong mark')?.textContent).toBe('81'))
+      expect(doc.querySelector('td').colSpan).toBe(2)
+      expect(doc.querySelector('pre code').textContent).toBe('<p>Sample</p>')
+    } finally { close() }
+  })
+
+  it('opens the current web document and switches back to the indexed quotation', async () => {
+    const text = '| Site | Date |\n| --- | --- |\n| Cedar | **May 16** |'
+    const start = text.indexOf('May 16')
+    const webUrl = 'https://example.com/notice'
+    const requests = []
+    const { window, doc, close } = browser(url => {
+      requests.push(url)
+      if (url.pathname.endsWith('/citation-view')) return {
+        kind: 'original', revision: 'r', publication: 'pub', page: 0, pageCount: 0,
+        original: { kind: 'web', format: 'html', webUrl, text: '<h1>Current notice</h1>' },
+      }
+      return { start: 0, end: text.length, text, total: text.length, line: 1, revision: 'r', publication: 'pub',
+        isWeb: true, webUrl, format: 'markdown', title: 'Notice', focus: { start, end: start + 6 } }
+    })
+    try {
+      window.show(true)
+      await vi.waitFor(() => expect(doc.querySelector('iframe')?.srcdoc).toContain('<h1>Current notice</h1>'))
+      expect(requests[0].searchParams.get('original')).toBe('1')
+      expect(doc.querySelector('iframe').getAttribute('sandbox')).toBe('')
+      expect(doc.querySelector('header a').href).toBe(webUrl)
+      doc.querySelector('header button').click()
+      await vi.waitFor(() => expect(doc.querySelector('td strong mark.kb-cited')?.textContent).toBe('May 16'))
+      expect(doc.querySelector('th').textContent).toBe('Site')
+      expect(doc.querySelector('iframe')).toBeNull()
+      expect(doc.querySelector('header a').href).toBe(webUrl)
+      expect(doc.body.textContent).toContain('Download indexed copy')
+      expect(requests[1].searchParams.get('revision')).toBe('r')
+      expect(requests[1].searchParams.get('chunkId')).toBe('c1')
+    } finally { close() }
+  })
+
+  it('loads the exact HTML upload through its publication-bound original link', async () => {
+    const { window, doc, close } = browser(() => ({
+      kind: 'original', revision: 'r', publication: 'source123', page: 0, pageCount: 0, original: { kind: 'html-file' },
+    }))
+    try {
+      window.show(true)
+      await vi.waitFor(() => expect(doc.querySelector('iframe')).toBeTruthy())
+      const src = new URL(doc.querySelector('iframe').src)
+      expect(src.pathname).toBe('/knowledge/documents/doc/raw')
+      expect(src.searchParams.get('publication')).toBe('source123')
+      expect(src.searchParams.get('inline')).toBe('1')
+      expect(doc.querySelector('iframe').getAttribute('sandbox')).toBe('')
+    } finally { close() }
+  })
+
+  it('shows the indexed copy with a retry when the live webpage cannot load', async () => {
+    const { window, doc, close } = browser(url => url.pathname.endsWith('/citation-view')
+      ? { kind: 'original', revision: 'r', publication: 'version', page: 0, pageCount: 0, original: { kind: 'web' } }
+      : { start: 0, end: 6, total: 6, text: 'Stored', title: 'News', line: 1, revision: 'r' })
+    try {
+      window.show(true)
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Stored'))
+      expect(doc.querySelector('[role=status]').textContent).toContain('Showing the indexed copy')
+      expect(doc.querySelector('iframe')).toBeNull()
+    } finally { close() }
+  })
+
   it('forwards a Recall page identity to both the preview and the transcript', async () => {
     const requests = []
     const { window, doc, close } = browser(url => {

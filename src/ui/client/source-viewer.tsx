@@ -10,11 +10,12 @@ import { citationFragmentIndex, citationReasons, parseOriginalSourceUrl } from '
 import { checkSession, sessionChanged, watchSession } from './session-events.js'
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
+import { markRenderedPassage, renderHtmlBlock } from './source-highlight.js'
 import { renderMarkdown } from './source-markdown.js'
 import { sourceLists } from './source-list.js'
 import { quoteBefore, savedQuote } from './citation-quote.js'
 import { STRIP_EXTENT, stripOrigin, citationTop, pageAtOffset, pageStripLayout, pageWindow, restorePageMarker, visiblePages } from './source-window.js'
-import { citationFormat, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
+import { citationFormat, type CitationOriginal, type CitationTextWindow, type TextRange } from '../../knowledge/citation-text.js'
 import { lineBreaks } from '../../knowledge/line-breaks.mjs'
 
 const TAB_ID = 'dsh-knowledge-source'
@@ -23,6 +24,21 @@ const ORIGINAL_TAB_ID = 'dsh-knowledge-original'
 export const SOURCE_CSS = `@keyframes kb-cite-pulse{0%,45%{background:#f5cb5588}100%{background:#f5cb5528}}
 .kb-cited{animation:kb-cite-pulse 1.8s ease-out;background:#f5cb5528;border-left:3px solid #ce9b13}
 mark.kb-cited{color:inherit;color:light-dark(MarkText,#fff)}
+.kb-md-block :is(h1,h2,h3,h4,h5,h6){font-weight:650;letter-spacing:-.015em;line-height:1.3;margin:1em 0 .4em}
+.kb-md-block h1{font-size:1.7em}.kb-md-block h2{font-size:1.4em}
+.kb-html-block{overflow:auto;margin:.75em 0}
+.kb-html-block table{border-collapse:collapse;width:100%}
+.kb-html-block :is(td,th){padding:.4em .7em;border:1px solid #8884;text-align:start}
+.kb-md-block table{font-variant-numeric:tabular-nums}
+.kb-md-block thead,.kb-md-block tbody tr:nth-child(even){background:#8881}
+.kb-md-block ul{list-style:disc}.kb-md-block ol{list-style:decimal}
+.kb-md-block a{color:var(--dsw-alias-brand-primary,#3976ce);text-decoration:underline;text-underline-offset:2px}
+.kb-source-chart{width:100%;border-spacing:0 6px;border-collapse:separate;margin:1rem 0;font-size:13px}
+.kb-source-chart caption{text-align:start;font-weight:650;font-size:15px;margin-bottom:6px}
+.kb-source-chart th{text-align:start;font-weight:500;max-width:14em;padding-inline-end:1em}
+.kb-source-chart td:nth-child(2){width:52%;background:#8882;border-radius:4px}
+.kb-source-chart td:last-child{text-align:end;padding-inline-start:1em}
+.kb-source-chart span{display:block;background:#3976ce;height:12px;border-radius:4px}
 .kb-source-line{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 ui-monospace,monospace;padding:1px 8px}
 .kb-source-line-number{display:inline-block;min-width:3.5em;opacity:.55;user-select:none}
 @media (prefers-reduced-motion:reduce){.kb-cited{animation:none;background:#f5cb5544}}
@@ -96,6 +112,15 @@ interface TabInfo { tab: { navigation: { params?: { href?: string; title?: strin
 interface SourceProps { useTabInfo: () => TabInfo }
 
 interface CitationTarget { docId: string; processingRevision?: string; chunkId?: string; page?: number; invalidPage?: boolean; quote?: string; quoteHint?: string; excerpt?: string; href: string }
+
+function webLink(value?: string): string | undefined {
+  if (!value) return undefined
+  try {
+    const url = new URL(value)
+    if (/^https?:$/.test(url.protocol) && !url.username && !url.password) return url.href
+  } catch { /* Keep the indexed copy available. */ }
+  return undefined
+}
 
 function publishedOriginal(target: CitationTarget, publication: string, page?: number): string {
   const url = new URL(target.href)
@@ -183,11 +208,16 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
     if (format === 'text') {
       return [{ start: 1, end: offsets.length, html: undefined, left: part.start, right: part.end }]
     }
-    return renderMarkdown(part.text, part.inFence, part).map(block => ({
+    return renderMarkdown(part.text, part.inFence, part, renderHtmlBlock).map(block => ({
       ...block, left: part.start + offsets[block.start - 1]!,
       right: part.start + (offsets[block.end] ?? part.text.length),
-    }))
-  }, [part, offsets])
+    })).map(block => {
+      if (!focus || focus.start < block.left || focus.end > block.right) return block
+      const source = part.text.slice(block.left - part.start, block.right - part.start)
+      const marked = markRenderedPassage(block.html, source, focus.start - block.left, focus.end - block.left)
+      return marked ? { ...block, html: marked, marked: true } : block
+    })
+  }, [part, offsets, focus])
   // A 64 KiB Markdown window can render as a single short heading. Give
   // multi-window sources a scroll range even when every window is sparse.
   const segmented = part.start > 0 || part.end < part.total
@@ -216,12 +246,14 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
   }
   return (
     <div data-text-start={part.start} style={{ display: 'flow-root', overflowWrap: 'anywhere', minHeight: segmented ? '65%' : undefined }}>
-      {blocks.map(({ start, end, html, left, right }) => {
+      {blocks.map(block => {
+        const { start, end, html, left, right } = block
+        const marked = 'marked' in block && block.marked
         const cited = focus && left < focus.end && right > focus.start
         const line = part.line + start - 1
         // A single unbroken paragraph can fill the entire window. Center the
         // real passage inside it instead of scrolling to the block's middle.
-        const precise = cited && (left < focus.start || right > focus.end)
+        const precise = cited && !marked && (left < focus.start || right > focus.end)
         // Rendered Markdown can collapse or reorder source characters.
         // Report the block range rather than guessing a single source row.
         const range = html !== undefined && !precise && end > start
@@ -231,7 +263,7 @@ const TextSegment = React.memo(function TextSegment({ part, focus }: {
           setHover(old => old?.block === line && Math.abs(old.top - top) < 10 ? old : { block: line, line, top })
         }
         return (
-          <div key={start} className={`kb-md-block${cited && !precise ? ' kb-cited' : ''}`}
+          <div key={start} className={`kb-md-block${cited && !precise && !marked ? ' kb-cited' : ''}`}
             data-line-start={line} data-line-end={part.line + end - 1}
             onMouseEnter={follow}
             onMouseMove={follow}
@@ -328,6 +360,7 @@ function TextDocument({ target, title, revision, reload }: {
   const first = parts[0]
   const last = parts.at(-1)
   const focus = initial.current?.focus
+  const website = webLink(first?.webUrl)
 
   useEffect(() => {
     const request = new AbortController()
@@ -463,7 +496,8 @@ function TextDocument({ target, title, revision, reload }: {
         {first?.approximate && <span>{t('viewerApproximate')}</span>}
         {(focus || initial.current?.pageOffset !== undefined) && <button type="button" onClick={back}>{t('viewerReturn')}</button>}
         {loading && <span role="status">{t('viewerLoadingText')}</span>}
-        {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>{t('viewerOpenOriginal')}</a>}
+        {website && <a href={website} target="_blank" rel="noreferrer" data-knowledge-source-external>{t('viewerOpenWeb')}</a>}
+        {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>{t(first.isWeb ? 'viewerSnapshot' : 'viewerOpenOriginal')}</a>}
       </header>
       {error && <p role="alert" className="kb-original-note">{error instanceof SupersededCitation ? t('viewerSuperseded') : error.message} {!(error instanceof SupersededCitation) && <button type="button" onClick={reload}>{t('viewerReload')}</button>}</p>}
       {first && first.total === 0 && <p>{t('viewerEmpty')}</p>}
@@ -481,7 +515,8 @@ function TextDocument({ target, title, revision, reload }: {
 }
 
 interface CitationViewResponse {
-  kind: 'pdf' | 'scan' | 'no-match' | 'unsupported'
+  original?: CitationOriginal
+  kind: 'pdf' | 'scan' | 'no-match' | 'unsupported' | 'original'
   page: number
   pageCount: number
   width: number
@@ -587,6 +622,17 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
   return <CitationDocument key={JSON.stringify([session, params.href, params.page, params.chunkId])} params={params} />
 }
 
+// Live pages are an inert reading copy from the indexer. No third-party
+// scripts, tracking images or page styles run in the Harness.
+function webFrame(body: string): string {
+  return `<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+    <meta name="color-scheme" content="light dark"><style>
+    body{font:16px/1.65 system-ui,sans-serif;max-width:72ch;margin:auto;padding:1.5rem;overflow-wrap:anywhere}
+    h1,h2,h3{line-height:1.25}table{border-collapse:collapse}th,td{border:1px solid #8886;padding:.35rem .65rem;text-align:start}
+    blockquote{margin-inline:0;padding-inline-start:1em;border-inline-start:3px solid #8888}pre{overflow:auto}
+    </style><body>${body}</body>`
+}
+
 function CitationDocument({ params }: { params: OriginalParams }): React.ReactElement {
   const t = React.useContext(ViewerLocale)
   const target = params.href === undefined ? undefined : parseTarget(params.href)
@@ -629,6 +675,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     const request = new AbortController()
     const query = new URLSearchParams()
     if (target?.processingRevision !== undefined) query.set('processingRevision', target.processingRevision)
+    query.set('original', '1')
     // A page-sized search result is a navigation target, not a quotation.
     if (chunkId !== undefined) query.set('quoteOnly', '1')
     if (requestedPage !== undefined) query.set(chunkId || target?.quote || target?.quoteHint ? 'hint' : 'page', String(requestedPage))
@@ -775,17 +822,42 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   if (view === undefined) {
     return <section style={{ padding: 14, font: '13px/1.6 system-ui,sans-serif', opacity: .7 }}>{t('viewerLoadingOriginal')}</section>
   }
+  const web = view.original?.kind === 'web' ? view.original : undefined
+  const website = webLink(web?.webUrl)
+  if (!showText && target && view.publication && (view.original?.kind === 'html-file' || web?.text?.trim())) {
+    const url = new URL(publishedOriginal(target, view.publication))
+    url.searchParams.set('inline', '1')
+    const destination = web ? website : url.href
+    return (
+      <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        <header className="kb-original-bar">
+          <strong>{params.title ?? t('viewerOriginal')}</strong>
+          <button type="button" onClick={() => setShowText(true)}>{t('viewerText')}</button>
+          {destination && <a href={destination} target="_blank" rel="noreferrer" data-knowledge-source-external>{t(web ? 'viewerOpenWeb' : 'viewerOpenFile')}</a>}
+        </header>
+        {web && <div className="kb-original-bar">{t('viewerLiveWeb')}</div>}
+        {web?.format === 'markdown'
+          ? <pre style={{ overflow: 'auto', whiteSpace: 'pre-wrap', padding: 18 }}>{web.text}</pre>
+          : <iframe title={t('viewerOriginal')} sandbox="" referrerPolicy="no-referrer"
+              style={{ border: 0, flex: 1, width: '100%', background: '#fff' }}
+              src={web ? undefined : url.href} srcDoc={web ? webFrame(web.text!) : undefined} />}
+      </section>
+    )
+  }
   if (view.kind === 'unsupported' || view.imageUrl === undefined || !view.revision || showText) {
     const url = new URL(params.href!, window.location.origin)
-    if (showText && view.kind !== 'unsupported' && displayPage !== view.page) {
+    if (showText && view.kind !== 'unsupported' && view.kind !== 'original' && displayPage !== view.page) {
       // A chunk or quote takes precedence over the page in the transcript.
       for (const key of ['chunk', 'quote', 'quoteHint', 'excerpt']) url.searchParams.delete(key)
     } else if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
-    if (view.kind !== 'unsupported' && (showText || target?.page !== undefined)) {
+    if (view.kind !== 'unsupported' && view.kind !== 'original' && (showText || target?.page !== undefined)) {
       url.hash = 'page=' + ((showText ? displayPage : view.page) + 1)
     }
     return (
       <section style={{ height: '100%', display: 'flex', flexDirection: 'column', minHeight: 0 }}>
+        {web && !showText && <div className="kb-original-bar" role="status">
+          {t('viewerWebFailed')} <button type="button" onClick={retry}>{t('viewerRetryOriginal')}</button>
+        </div>}
         {view.kind === 'unsupported' && view.reason && <div className="kb-original-bar" role={view.retryable ? 'alert' : 'status'}>
           <span>{viewerReason(view.reason, t)}</span>
           {view.retryable && <button type="button" onClick={retry}>{t('viewerRetryOriginal')}</button>}

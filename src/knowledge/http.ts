@@ -1597,6 +1597,10 @@ async function dispatchRoute(
         }
         const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX)
         const quote = exactCitationQuery(query)
+        if (query.get('original') === '1') {
+          const view = await service.getCitationOriginal(documentId, disconnect)
+          if (view) return view
+        }
         return service.getCitationView(documentId, chunkId, page, quote, disconnect, citationHint(query.get('hint')), query.get('quoteHint')?.slice(0, 1_000), query.get('excerpt') ?? undefined, query.get('quoteOnly') === '1')
       }
       if (segments[2] === 'page-image' && method === 'GET') {

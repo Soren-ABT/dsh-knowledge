@@ -1,12 +1,12 @@
+import { escapeHtml } from '../../knowledge/reading-html.js'
+import { sourceChart } from './source-chart.js'
 import { lineBreaks } from '../../knowledge/line-breaks.mjs'
 import { nextFence, type MarkdownFence } from '../../knowledge/markdown-fence.js'
 
 /** Markdown rendering for the source viewer. Pure, no DOM or React imports. */
 export interface MarkdownBlock { html: string; start: number; end: number }
 
-export function escapeHtml(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-}
+export { escapeHtml } from '../../knowledge/reading-html.js'
 
 function emphasis(text: string): string {
   // Require paired, inward-facing delimiters. Keep intraword asterisks
@@ -70,7 +70,8 @@ function cells(row: string): string[] {
 }
 
 export function renderMarkdown(text: string, inFence = false,
-  edges: { partialFirst?: boolean; partialLast?: boolean; fence?: MarkdownFence } = {}): MarkdownBlock[] {
+  edges: { partialFirst?: boolean; partialLast?: boolean; fence?: MarkdownFence } = {},
+  htmlBlock?: (markup: string) => string): MarkdownBlock[] {
   let fence = edges.fence ?? (inFence ? { marker: '`' as const, width: 3 } : undefined)
   const lines = text.split(lineBreaks)
   // A split physical line is literal source. Formatting an arbitrary suffix
@@ -83,7 +84,7 @@ export function renderMarkdown(text: string, inFence = false,
     const end = lines.length - (edges.partialLast ? 1 : 0)
     const result = offset ? [fragment(lines[0]!, 1)] : []
     if (end > offset) {
-      for (const block of renderMarkdown(lines.slice(offset, end).join('\n'), inFence, { fence })) {
+      for (const block of renderMarkdown(lines.slice(offset, end).join('\n'), inFence, { fence }, htmlBlock)) {
         result.push({ ...block, start: block.start + offset, end: block.end + offset })
       }
     }
@@ -94,7 +95,7 @@ export function renderMarkdown(text: string, inFence = false,
   const push = (html: string, start: number, end: number): void => { blocks.push({ html, start, end }) }
   let index = 0
   const isBlockStart = (line: string): boolean =>
-    /^#{1,6}\s/.test(line) || nextFence(line, 0) !== undefined || /^>\s?/.test(line) || /^(?:[-*+]|\d+\.)\s/.test(line) || /^---+$/.test(line.trim()) || line.includes('|')
+    /^#{1,6}\s/.test(line) || nextFence(line, 0) !== undefined || /^>\s?/.test(line) || /^(?:[-*+]|\d+\.)\s/.test(line) || /^---+$/.test(line.trim()) || /^\s*<(?:table|figure|blockquote|details|h[1-6]|p|ul|ol|pre)\b/i.test(line) || line.includes('|')
   while (index < lines.length) {
     const line = lines[index]!
     if (!fence && line.trim() === '') { index += 1; continue }
@@ -102,11 +103,35 @@ export function renderMarkdown(text: string, inFence = false,
     const opening = fence ?? nextFence(line, 0)
     if (opening) {
       const body: string[] = []
+      const language = !fence ? /^ {0,3}(?:`{3,}|~{3,})\s*(chart|mermaid)\s*$/i.exec(line)?.[1]?.toLowerCase() : undefined
       if (!fence) index += 1
       fence = undefined
       while (index < lines.length && nextFence(lines[index]!, 0, opening)) { body.push(lines[index]!); index += 1 }
+      const chart = language && index < lines.length ? sourceChart(language, body.join('\n'), escapeHtml) : undefined
       if (index < lines.length) index += 1
-      push(`<pre style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.6"><code>${escapeHtml(body.join('\n'))}</code></pre>`, start, Math.min(index, lines.length))
+      push(chart ?? `<pre style="background:#0f172a;color:#e2e8f0;padding:12px 14px;border-radius:8px;overflow:auto;font-size:12.5px;line-height:1.6"><code>${escapeHtml(body.join('\n'))}</code></pre>`, start, Math.min(index, lines.length))
+      continue
+    }
+    // Only format complete HTML blocks. Leave split tags and fenced
+    // examples literal so a partial window never hides evidence.
+    const tag = htmlBlock && /^\s*<(table|figure|blockquote|details|h[1-6]|p|ul|ol|pre)\b/i.exec(line)?.[1]?.toLowerCase()
+    if (tag && htmlBlock) {
+      const last = new RegExp('</' + tag + '>\\s*$', 'i')
+      let close = index
+      while (close < lines.length && close - index < 512 && !last.test(lines[close]!) && !nextFence(lines[close]!, 0)) close++
+      if (close < lines.length && last.test(lines[close]!)) {
+        const html = htmlBlock(lines.slice(index, close + 1).join('\n'))
+        if (html.trim()) {
+          index = close + 1
+          push(`<div class="kb-html-block">${html}</div>`, start, index)
+          continue
+        }
+      }
+    }
+    if (index + 1 < lines.length && /^(?:=+|-+)\s*$/.test(lines[index + 1]!) && !isBlockStart(line)) {
+      const level = lines[index + 1]!.startsWith('=') ? 1 : 2
+      push(`<h${level}>${inlineMarkdown(line)}</h${level}>`, start, start + 1)
+      index += 2
       continue
     }
     const heading = /^(#{1,6})\s+(.*)$/.exec(line)
@@ -129,7 +154,8 @@ export function renderMarkdown(text: string, inFence = false,
       index += 2
       const rows: string[][] = []
       while (index < lines.length && !nextFence(lines[index]!, 0) && lines[index]!.includes('|') && lines[index]!.trim() !== '') { rows.push(cells(lines[index]!)); index += 1 }
-      push(`<div style="overflow:auto;margin:12px 0"><table style="border-collapse:collapse;width:100%;font-size:13px"><thead><tr>${header.map(cell => `<th style="text-align:left;padding:6px 10px;border-bottom:2px solid #8883">${inlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${row.map(cell => `<td style="padding:6px 10px;border-bottom:1px solid #8882;vertical-align:top">${inlineMarkdown(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`, start, index)
+      const alignment = divider.map(cell => cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : 'left')
+      push(`<div style="overflow:auto;margin:12px 0"><table style="border-collapse:collapse;width:100%;font-size:13px"><thead><tr>${header.map((cell, i) => `<th style="text-align:${alignment[i]};padding:6px 10px;border-bottom:2px solid #8883">${inlineMarkdown(cell)}</th>`).join('')}</tr></thead><tbody>${rows.map(row => `<tr>${row.map((cell, i) => `<td style="text-align:${alignment[i] ?? 'left'};padding:6px 10px;border-bottom:1px solid #8882;vertical-align:top">${inlineMarkdown(cell)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`, start, index)
       continue
     }
     if (/^(?:[-*+]|\d+\.)\s/.test(line)) {

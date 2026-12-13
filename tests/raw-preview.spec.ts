@@ -284,6 +284,30 @@ describe('raw file MIME (issue #85)', () => {
     expect(store.listBases().map(row => row.id)).toEqual([base.id])
   })
 
+  it('offers HTML originals with the publication of the indexed copy', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'HTML archive' })
+    const data = Buffer.from('<h1>Index</h1><p>Notice</p>')
+    const { id } = await service.addFileDocument({ baseId: base.id, fileName: 'notice.html', contentBase64: data.toString('base64') })
+    await service.waitForIdle()
+    const text = await service.getCitationText(id, {})
+    const route = knowledgeRoute(service)
+    if (route.kind !== 'prefix') throw new Error('expected a prefix route')
+    const server = createServer((req, res) => { void route.handler(req, res) })
+    servers.push(server)
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const address = server.address()
+    if (address === null || typeof address === 'string') throw new Error('missing address')
+    const root = `http://127.0.0.1:${address.port}/knowledge/documents/${id}`
+    const response = await fetch(root + '/citation-view?original=1')
+    expect(await response.json()).toMatchObject({ ok: true, value: { kind: 'original', original: { kind: 'html-file' }, publication: text.publication } })
+    expect(text.text).toContain('# Index')
+    const original = await fetch(root + '/raw?inline=1&publication=' + text.publication)
+    expect(original.headers.get('content-type')).toContain('text/html')
+    expect(original.headers.get('content-security-policy')).toContain('sandbox')
+    expect(Buffer.from(await original.arrayBuffer())).toEqual(data)
+  })
+
   it('never serves extracted markup or a different text encoding as an original', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'original bytes' })

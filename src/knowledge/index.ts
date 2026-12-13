@@ -76,7 +76,8 @@ import { disposeLocalRerankProcess, loadLocalReranker, setLocalRerankIdleTimeout
 import { disposeOcrWorker, type OcrModelStatus } from './ocr.js'
 import { Ocr3Installer, type OcrInstallStatus, type OcrRemovalTarget } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
-import { fetchUrlDocument } from './url-document.js'
+import { webReadingCopy } from './html-dom.js'
+import { fetchUrlDocument, fetchUrlSource } from './url-document.js'
 import { knowledgeRoute } from './http.js'
 import { ConflictError, DirectorySourceError, DocumentChangedError, ExportCancelledError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { exportSnapshot } from './base-export.js'
@@ -94,7 +95,7 @@ import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-work
 import { pruneBoundedCache } from './bounded-cache.js'
 import { readReferences, type ReadReference } from './read-references.js'
 import { locateTextTarget } from './citation-position.js'
-import { CitationLineIndex, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, locateCitationText, type CitationTextWindow } from './citation-text.js'
+import { CitationLineIndex, citationQuote, citationSliceEnd, citationFormat, citationTextWindow, locateCitationText, type CitationOriginal, type CitationTextWindow } from './citation-text.js'
 import type { CitationEvidence } from './citation-occurrence.js'
 import { CitationOcrRuntime, matchOcrCitation, OcrCapacityError, ocrPageWords, resetTesseractCaches, selectedTesseractLanguages, type OcrPage } from './citation-ocr.js'
 import {
@@ -564,6 +565,18 @@ function validateLaneSelection(config: KnowledgeConfig): void {
     enabled = true
   }
   if (!enabled && config.localEmbeddingDevice === 'auto') throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
+}
+
+// The raw URL (including its query) stays on the indexer. Do not
+// manufacture a different live destination by dropping required parameters.
+function publicWebLink(doc: DocumentHeader): string | undefined {
+  if (doc.sourceType !== 'url' || !doc.url) return undefined
+  try {
+    const url = new URL(doc.url)
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined
+    if (url.username || url.password || url.search) return undefined
+    return url.origin + url.pathname
+  } catch { return undefined }
 }
 
 function downloadMetadata(doc: DocumentHeader) {
@@ -9494,6 +9507,7 @@ export class KnowledgeService extends Service {
       ...citationTextWindow(source, revision, title, { before, after: after ?? pageOffset, focus }, index),
       ...(pageOffset !== undefined && { pageOffset }),
       publication: documentRevision(doc),
+      ...(doc.sourceType === 'url' && { isWeb: true, webUrl: publicWebLink(doc) }),
       format: doc.sourceType === 'url' ? 'markdown' : citationFormat(title, doc.processing?.provider, doc.mimeType),
       ...(approximate && { approximate }),
     }
@@ -9536,6 +9550,27 @@ export class KnowledgeService extends Service {
       }))
     this.assertCitationRevision(documentId, revision)
     return image
+  }
+
+  /** Opt-in HTML and URL views. A normal citation lookup never refreshes a URL. */
+  async getCitationOriginal(documentId: string, signal?: AbortSignal) {
+    const document = this.getDocumentHeader(documentId)
+    if (document.sourceType !== 'url' && !/\.html?$/i.test(document.fileName ?? '')) return undefined
+    const revision = this.citationHeaderRevision(document)
+    const base = { kind: 'original' as const, page: 0, pageCount: 0, width: 0, height: 0, boxes: [],
+      revision, publication: documentRevision(document) }
+    if (document.sourceType !== 'url') return { ...base, original: { kind: 'html-file' } satisfies CitationOriginal }
+    const webUrl = publicWebLink(document)
+    const active = signal ? AbortSignal.any([this.shutdown.signal, signal]) : this.shutdown.signal
+    const release = await this.downloadSlots.acquire(1, active)
+    try {
+      const source = document.url ? await fetchUrlSource(document.url, active)
+        .then(page => page.format === 'html' ? { ...page, text: webReadingCopy(page.text) } : page)
+        .catch(() => undefined) : undefined
+      active.throwIfAborted()
+      this.assertCitationRevision(documentId, revision)
+      return { ...base, original: { kind: 'web', webUrl, ...source } satisfies CitationOriginal }
+    } finally { release() }
   }
 
   /**

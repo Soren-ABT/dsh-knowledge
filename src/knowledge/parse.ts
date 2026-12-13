@@ -140,13 +140,31 @@ export async function extractHtmlDocument(html: string): Promise<{ title: string
   const { title, body } = htmlBody(html)
   try {
     const mod = await import('turndown')
-    const Turndown = (mod.default ?? mod) as unknown as new (options: Record<string, unknown>) => { turndown(node: Element): string }
+    const Turndown = (mod.default ?? mod) as unknown as new (options: Record<string, unknown>) => { turndown(node: Element): string
+      addRule(name: string, rule: { filter: string; replacement(content: string, table: Element): string }): void }
     const converter = new Turndown({
       headingStyle: 'atx',
       codeBlockStyle: 'fenced',
       bulletListMarker: '-',
       emDelimiter: '*',
     })
+    // Turndown flattens table cells by default. Reuse the structured
+    // document projection so captions, column spans and values stay aligned.
+    if (body.querySelector('table')) {
+      const { tableText } = await import('./parsed-document.js')
+      converter.addRule('knowledgeTable', {
+        filter: 'table',
+        replacement(content: string, table: Element) {
+          if (table.querySelector('table')) return content
+          const caption = table.querySelector('caption')?.textContent?.trim()
+          try {
+            const grid = tableText(table.outerHTML)
+            if (!grid.startsWith('| ')) return content
+            return '\n\n' + (caption ? caption + '\n\n' : '') + grid + '\n\n'
+          } catch { return content }
+        },
+      })
+    }
     const text = converter.turndown(body).replace(/\n{3,}/g, '\n\n').trim()
     if (text) return { title, text }
   } catch { /* Preserve readable body text if Markdown conversion fails. */ }

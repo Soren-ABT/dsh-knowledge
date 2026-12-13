@@ -149,7 +149,7 @@ function inertHtmlText(html: string): string {
     .replace(/<br\s*\/?\s*>/gi, '\n').replace(/<\/p\s*>/gi, '\n').replace(/<[^>]*>/g, '')).trim()
 }
 
-function tableText(html: string): string {
+export function tableText(html: string): string {
   const rows: string[][] = []
   const pending = new Map<number, { text: string; remaining: number }>()
   const rowPattern = /<tr\b[^>]*>([^]*?)<\/tr\s*>/gi
