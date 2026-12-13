@@ -1,5 +1,12 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Energy used was 5 kilowatt-hours.', 'Energy used was 5 kilowatt'],
+  ['Energy used was 5 megawatt hours.', 'Energy used was 5 megawatt'],
+  ['Energy used was 5 gigawatt-hours.', 'Energy used was 5'],
+  ['Energy used was 5 watt-hours.', 'Energy used was 5 watt'],
+  ['Bandwidth is 5 Mbps.', 'Bandwidth is 5'],
+  ['Bandwidth is 5 Gbps.', 'Bandwidth is 5'],
+  ['Bandwidth is 5 megabits per second.', 'Bandwidth is 5'],
   ['Storage temperature is 32 degrees Fahrenheit.', 'Storage temperature is 32 degrees'],
   ['The water reached 5 degrees Celsius.', 'The water reached 5 degrees'],
   ['Floor area is 5 square metres.', 'Floor area is 5'],

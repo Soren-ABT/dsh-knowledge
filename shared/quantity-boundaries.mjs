@@ -72,8 +72,13 @@ const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + cu
 const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi)(?![\p{L}\p{M}])/u
 const duration = /(?:business|working|calendar|banking|trading|school|fiscal)(?:\s+|\s*-\s*)(?:hours?|days?|weeks?|months?|quarters?|years?)(?![\p{L}\p{M}])/iu.source
 const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?|basis(?:\s+|\s*-\s*)points?|bps?)(?![\p{L}\p{M}])/iu.source
-const measurePhrase = /(?:degrees?(?:\s+|\s*-\s*)(?:fahrenheit|celsius|centigrade|kelvin|[CFK])|(?:square|cubic)(?:\s+|\s*-\s*)(?:(?:kilo|deci|centi|milli|micro|nano)?met(?:er|re)s?|inch(?:es)?|foot|feet|yards?|miles?|[kcdm]?m|in|ft|yd|mi))(?![\p{L}\p{M}])/iu.source
-const namedUnit = new RegExp('^(?:' + measurePhrase + '|' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
+// The hour changes a power reading into energy. Prefer the full unit over
+// the generic word matcher, including a hyphen split across OCR tokens.
+const powerUnit = /(?:pico|nano|micro|milli|centi|deci|kilo|mega|giga|tera|peta|exa)?watts?(?:(?:\s*-\s*|\s+)hours?)?(?![\p{L}\p{M}])/iu.source
+const dataUnit = /(?:(?:[kmgtpezy]i?bps)|(?:kilo|mega|giga|tera|peta|exa|kibi|mebi|gibi|tebi|pebi|exbi)(?:bits?|bytes?))(?![\p{L}\p{M}])/iu.source
+const geometricOrTemperatureUnit = /(?:degrees?(?:\s+|\s*-\s*)(?:fahrenheit|celsius|centigrade|kelvin|[CFK])|(?:square|cubic)(?:\s+|\s*-\s*)(?:(?:kilo|deci|centi|milli|micro|nano)?met(?:er|re)s?|inch(?:es)?|foot|feet|yards?|miles?|[kcdm]?m|in|ft|yd|mi))(?![\p{L}\p{M}])/iu.source
+const measurePhrase = '(?:' + powerUnit + '|' + dataUnit + '|' + geometricOrTemperatureUnit + ')'
+const namedUnit = new RegExp('^(?:' + measurePhrase + '|' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 // Magnitudes also qualify physical measures, not just currency. Only
 // consume a recognized unit so "5 million people" can still end at million.
