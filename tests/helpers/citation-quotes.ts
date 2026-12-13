@@ -1,5 +1,13 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Net change − US $500 million.', '$500 million'],
+  ['Net change − US $500 million.', 'US $500 million'],
+  ['Temperature 5 °C.', 'Temperature 5'],
+  ['Temperature 5 °F.', 'Temperature 5'],
+  ['Temperature 5 ℃.', 'Temperature 5'],
+  ['Temperature 5 ℉.', 'Temperature 5'],
+  ['Temperature 5 ° C.', 'Temperature 5 °'],
+  ['Temperature 5 ° C to 10 ° C.', 'Temperature 5 ° C'],
   ['Net change −US$500 million.', 'US$500 million'],
   ['Net change −US$500 million.', '$500 million'],
   ['Net change −US$500 million.', 'S$500 million'],

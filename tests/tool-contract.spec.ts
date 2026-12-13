@@ -623,6 +623,20 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.answer).toBeUndefined()
   })
 
+  it('rejects a finding stitched across an omitted Markdown divider', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'sections', config: { smartChunk: true } })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const doc = await knowledge.addTextDocument({ baseId: base.id, title: 'Notes.md', content: '# First\nalpha\n\n---\n\nbeta' })
+    await knowledge.waitForIdle()
+    expect(knowledge.listChunks(doc.id)[0]!.text).toMatch(/alpha\s+beta/)
+    const result = await runResearch(knowledge, { question: 'alpha', baseIds: [base.id], signal, maxSteps: 3 }, async turn =>
+      !turn.plan.length ? { name: 'search_library', args: { query: 'alpha', plan: ['Find alpha'] } }
+        : { name: 'finish_research', args: { findings: [{ source: 'S1', claim: 'Joined', quote: 'alpha beta' }], gaps: [] } })
+    expect(result.findings).toEqual([])
+    expect(result.status).not.toBe('complete')
+  })
+
   it('keeps product identifiers in prose distinct from references', async () => {
     const { knowledge, primaryBase } = harness
     const answer = 'Use Amazon S3-compatible storage [S1].'

@@ -51,7 +51,10 @@ const recognizedUnit = new RegExp('^' + unitName, 'u')
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
 const scaleWord = /(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|mn|bn/iu.source
-const currencyWord = /(?:[a-z]{1,3}\p{Sc}|USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|CHF|HKD|SGD|NZD|KRW|BRL|ZAR|SEK|NOK|DKK|MXN|TWD|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source
+// OCR can separate a currency prefix and symbol. Limit spaced forms
+// to known prefixes, since ordinary words like "is" can precede a price.
+const currencyPrefix = /(?:US|CA|AU|NZ|HK|SG|NT|MX|BR|CN|JP|IN|TW|USD|CAD|AUD|HKD|NZD|SGD|[ARS])\s+\p{Sc}/iu.source
+const currencyWord = '(?:' + currencyPrefix + '|' + /(?:[a-z]{1,3}\p{Sc}|USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|CHF|HKD|SGD|NZD|KRW|BRL|ZAR|SEK|NOK|DKK|MXN|TWD|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source + ')'
 const currencyEnd = new RegExp(currencyWord + '$', 'iu')
 const rangeOperator = new RegExp(/(?:±|\+ ?[/⁄∕] ?-|- ?[/⁄∕] ?\+|[~∼至到-]|\.{2,3}|to) ?[+±-]? ?/u.source
   + '(?:' + currencyWord + '|\\p{Sc})?' + / ?[+±-]? ?(?=[.,]? ?\p{N})/u.source, 'giu')
@@ -61,9 +64,9 @@ const magnitude = new RegExp('^(?:' + scaleWord + '|' + scaledCurrency + ')(?![\
 // the digits. Treat the entire prefix as one unit, even across PDF runs.
 const currencyAmount = new RegExp('^' + currencyWord + /\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.source, 'iu')
 const signedCurrencyEnd = new RegExp(/[+±(<>=~∼-≿⩦-⪯-]\s*/u.source + currencyWord + '$', 'iu')
-const spacedUnit = /^(?:°|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
+const spacedUnit = /^(?:°(?:\s*[CFK])?|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
-const unitFactor = '(?:' + scaledCurrency + '|' + unitName + '|' + wordUnit + ')' + unitPower
+const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
@@ -133,9 +136,11 @@ export function splitsNumber(source, at) {
   const after = boundaryText(suffix)
   // A cut anywhere inside US$, USD or another currency prefix can
   // change the denomination as well as drop the leading sign.
-  if (left === right && /[a-z]$/iu.test(before) && /^[a-z\p{Sc}]/iu.test(after)) {
-    const prefix = boundaryText(source.slice(Math.max(0, left - 12), left)).match(/[a-z]+$/iu)?.[0]
-    if (prefix && currencyAmount.test(prefix + after)) return true
+  if (/[a-z]$/iu.test(before) && /^[a-z\p{Sc}]/iu.test(after)) {
+    const context = boundaryText(source.slice(Math.max(0, left - 32), left))
+    const prefix = context.match(/[a-z]+$/iu)?.[0]
+    if (prefix && currencyAmount.test(prefix + (left === right ? '' : ' ') + after)) return true
+    if (/[+±-]\s*[a-z]{1,3}$/iu.test(context) && /^\p{Sc}\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.test(after)) return true
   }
   if (/[+±(<>=~∼-≿⩦-⪯-]$/u.test(before) && currencyAmount.test(after)) return true
   if (/^(?:[.,]\s*)?\p{N}/u.test(after) && signedCurrencyEnd.test(boundaryText(source.slice(Math.max(0, left - 96), left)))) return true

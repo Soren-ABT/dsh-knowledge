@@ -221,16 +221,14 @@ export async function runResearch(service: KnowledgeService, input: {
       for (const value of args.findings) {
         const row = finding(value, sources, service)
         if (!row) continue
-        // The chunk boundary itself can split a decimal, currency or exponent.
-        // Use the same publication and source coordinates as the text viewer.
-        if (/\p{N}/u.test(row.quote)) {
-          const window = await untilAbort(service.getCitationText(row.documentId, {
-            chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
-          }), signal).catch(() => undefined)
-          check()
-          if (signal.aborted) return stopped('Research time limit reached.')
-          if (!window?.focus || window.approximate) continue
-        }
+        // A stored passage may omit dividers or split an amount. Verify
+        // every proposed quotation against the source used by the viewer.
+        const window = await untilAbort(service.getCitationText(row.documentId, {
+          chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
+        }), signal).catch(() => undefined)
+        check()
+        if (signal.aborted) return stopped('Research time limit reached.')
+        if (!window?.focus || window.approximate) continue
         findings.push(row)
       }
       if (findings.length !== args.findings.length) {
