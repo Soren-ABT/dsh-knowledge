@@ -11,18 +11,16 @@ function quoteAfterLabel(text: string): string | undefined {
   return first?.index === 0 ? words(first[0]) : undefined
 }
 
-function quoteBeforeLabel(text: string, adjacent = false): string | undefined {
-  const last = [...text.matchAll(quotation)].at(-1)
-  if (!last || adjacent && !/^[\s.,;:()—–-]*$/u.test(text.slice(last.index! + last[0].length))) return
-  return words(last[0])
-}
-
 // With adjacent citations the next quote normally belongs to the next
 // label. A colon or dash explicitly introduces evidence after this label.
 export function quoteAtLabel(before: string, after: string, adjacentOnly = false): string | undefined {
   const following = quoteAfterLabel(after)
   if (following && /^\s*(?:\*\*|__)?\s*[—–:：-]/u.test(after)) return following
-  return quoteBeforeLabel(before, true) ?? following ?? (adjacentOnly ? undefined : quoteBeforeLabel(before))
+  const last = [...before.matchAll(quotation)].at(-1)
+  // Even a quote too short to highlight owns its citation. Do not borrow
+  // the next quote, including when the sentence uses CJK punctuation.
+  if (last && /^[\s\p{P}]*$/u.test(before.slice(last.index! + last[0].length))) return words(last[0])
+  return following ?? (adjacentOnly ? undefined : words(last?.[0]))
 }
 
 // Defer only the unfinished quoted line. A blank line or code fence starts

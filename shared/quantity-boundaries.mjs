@@ -197,7 +197,9 @@ export function splitsNumber(source, at) {
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
   // Some ledgers put the debit sign after the amount. A multiplication
   // by a power of ten is also part of the value, even in separate runs.
-  if (/[\p{N}%‰‱٪\p{Sc}]$/u.test(before) && /^[+±-](?=$|[\s.,;:)\]])/u.test(after)) return true
+  if (/^[+±-](?=$|[\s.,;:)\]])/u.test(after) && quantityEnd.test(
+    boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
+  )) return true
   const scale = /^10\s*(?:(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]|(?:\^|\*\*)\s*[({]?\s*[+±-]?\s*\p{N})/u
   // Check both boundaries, including a quote that starts at the sign.
   if (splitsQuantity(source, left, right)) return true

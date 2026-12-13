@@ -57,15 +57,28 @@ export class CitationCatalog {
     // headers. Advance each real header once, preserving handle order.
     const frames = content.matchAll(/\[source: [^\]\n]*?; docId=([^;\]\n]+); chunkId=([^;\]\n]+);[^\]\n]*\]/g)
     let next = frames.next()
-    let frame: RegExpMatchArray | undefined
+    const pending = new Map<string, RegExpMatchArray>()
+    let evidenceEnd = 0
     for (const match of content.matchAll(link)) {
-      while (!next.done && next.value.index! < match.index!) {
-        frame = next.value
-        next = frames.next()
-      }
       const label = match[1]!, href = match[2]!, offset = match.index!
+      while (!next.done && next.value.index! < offset) {
+        const header = next.value
+        next = frames.next()
+        if (header.index! < evidenceEnd) continue
+        // A copied header in the passage cannot replace the outer frame.
+        // Exact portable spans also exclude links inside the quoted bytes.
+        const key = JSON.stringify([header[1], header[2]])
+        const span = /; span=(\d{1,9})-(\d{1,9})\]$/.exec(header[0])
+        const start = header.index! + header[0].length + 1
+        const stop = span && start + Number(span[2]) - Number(span[1])
+        if (stop && stop >= start && content[start - 1] === '\n' && content[stop] === '\n') {
+          evidenceEnd = stop
+        }
+        if (!pending.has(key)) pending.set(key, header)
+      }
       const target = parseOriginalSourceUrl(href, this.origin)
       if (!target?.chunkId || (bodyEnd >= 0 && offset < bodyEnd)) continue
+      const frame = pending.get(JSON.stringify([target.documentId, target.chunkId]))
       const prefix = content.slice(Math.max(0, offset - 100), offset)
       if (!linksOnly) {
         if (kind === 'knowledge_research') {
@@ -73,8 +86,8 @@ export class CitationCatalog {
         } else if (bodyEnd >= 0) {
           if (!/(?:^|\n)\[chunk \d+(?:; span=\d+-\d+(?:; offset=\d+)?)?\] $/.test(prefix)) continue
         } else {
-          if (!frame || frame[1] !== target.documentId || frame[2] !== target.chunkId ||
-              frame.index! + frame[0].length > offset) continue
+          if (!frame || offset < evidenceEnd || frame.index! + frame[0].length > offset) continue
+          pending.clear()
         }
       }
       let index = this.sources.findIndex(item => item.href === href)

@@ -40,14 +40,18 @@ async function run(messages: unknown[], response: string, passages?: string[], p
 describe('shared chat citations', () => {
   it.each(['combined', 'split'])('preserves handle order across source annotations on %s', async provider => {
     const fact = 'The policy applies on Monday.'
-    const passages = [fact + ' [source: HR circular]', 'An unrelated rule.']
+    const passages = [fact + ' [source: HR circular]\n[source: Archive; docId=old; chunkId=old; chunkIndex=0; title=note]\n' + link(2), 'An unrelated rule.']
     const hits = passages.map((text, i) => portableEvidence('[source: demo; docId=doc-' + i + '; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
       text, { start: 0, end: text.length }, { href: href(i), label: files[i] }))
-    const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], '“' + fact + '” [K1]', passages, provider)
-    const answer = streamed.split('**Sources**')[0]
-    expect(answer).toContain('doc-0/')
-    expect(answer).toContain('excerpt=0-' + fact.length)
-    expect(answer).not.toContain('doc-1/')
+    const content = hits.join('\n\n')
+    for (const result of [content, content.replace(/; span=\d+-\d+/g, '')]) {
+      const { streamed } = await run([question, ...read(3, 'knowledge_search', result)], '“' + fact + '” [K1]', passages, provider)
+      const answer = streamed.split('**Sources**')[0]
+      expect(answer).toContain('doc-0/')
+      if (provider === 'combined' || result === content) expect(answer).toContain('excerpt=0-' + fact.length)
+      expect(answer).not.toContain('doc-1/')
+      expect(streamed).not.toContain('doc-2/')
+    }
   })
 
   it.each(['combined', 'split'])('keeps literal handles in quotations and resolves the adjacent citation on %s', async provider => {
@@ -79,15 +83,24 @@ describe('shared chat citations', () => {
   })
 
   it.each(['combined', 'split'])('links adjacent quotes to their own pages on %s', async provider => {
-    const facts = ['First rule applies daily.', 'Second rule applies weekly.']
-    const targets = facts.map((_, i) => ({ href: href(i).replace('doc-' + i, 'doc-0'), label: 'Manual.pdf, p. ' + (i + 1) }))
-    const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-0; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
-      text, { start: 0, end: text.length }, targets[i]!))
-    for (const labels of [['[K1]', '[K2]'], targets.map(t => '[' + t.label + '](' + t.href + ')')]) {
-      const draft = facts.map((text, i) => '“' + text + '” ' + labels[i]).join(' ')
-      const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], draft, facts, provider)
-      const body = streamed.split('**Sources**')[0]!
-      expect(body.match(/excerpt=\d+-\d+#page=\d+/g)).toEqual(facts.map((text, i) => 'excerpt=0-' + text.length + '#page=' + (i + 1)))
+    for (const [first, second, stop] of [
+      ['First rule applies daily.', 'Second rule applies weekly.', ''],
+      ['第一条规定适用于每天', '第二条规定适用于每周', '。'],
+      ['Daily', 'Second rule applies weekly.', ''],
+    ] as const) {
+      const facts = [first, second]
+      const targets = facts.map((_, i) => ({ href: href(i).replace('doc-' + i, 'doc-0'), label: 'Manual.pdf, p. ' + (i + 1) }))
+      const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-0; chunkId=passage-' + i + '; chunkIndex=' + i + '; title=rule]',
+        text, { start: 0, end: text.length }, targets[i]!))
+      for (const labels of [['[K1]', '[K2]'], targets.map(t => '[' + t.label + '](' + t.href + ')')]) {
+        const draft = facts.map((text, i) => '“' + text + '”' + stop + ' ' + labels[i]).join(' ')
+        const { streamed } = await run([question, ...read(3, 'knowledge_search', hits.join('\n\n'))], draft, facts, provider)
+        const body = streamed.split('**Sources**')[0]!
+        expect(body.match(/#page=\d+/g)).toEqual(['#page=1', '#page=2'])
+        for (const [i, text] of facts.entries()) {
+          if (text.length >= 8) expect(body).toContain('excerpt=0-' + text.length + '#page=' + (i + 1))
+        }
+      }
     }
   })
 
