@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLocalEmbeddingReadiness, setLocalModelCacheDir } from '../src/knowledge/embed.js'
-import { assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel, cancelLocalModelDownload, listLocalModels, hasActiveLocalRerankDownload } from '../src/knowledge/localModels.js'
+import { registerCustomLocalReranker, resetRerankCacheStatus, assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel, cancelLocalModelDownload, listLocalModels, hasActiveLocalRerankDownload } from '../src/knowledge/localModels.js'
 import { rerankArtifactKey } from '../src/knowledge/model-fingerprint.js'
 import { applyModelHost, LOCAL_MODEL_RUNTIME } from '../src/knowledge/local-model-runtime.js'
 
@@ -68,6 +68,24 @@ describe('local model runtime upgrade readiness', () => {
     expect(await rerankArtifactKey(join(root, 'other'), modelId)).toBeUndefined()
     await writeFile(weights, 'replacement')
     expect(await rerankArtifactKey(root, modelId)).not.toBe(key)
+  })
+
+  it('cannot register a built-in embedding model as a custom reranker', async () => {
+    await expect(registerCustomLocalReranker(' Xenova/gte-small ')).rejects.toThrow(/embedding model/)
+    expect(hasActiveLocalRerankDownload()).toBe(false)
+  })
+
+  it('invalidates a previous successful check after a failed self-test and status reset', async () => {
+    const { modelId } = await fixture('reranking', LOCAL_MODEL_RUNTIME)
+    const runtime = await import('../src/knowledge/local-rerank.js')
+    const test = vi.spyOn(runtime, 'selfTestLocalReranker').mockRejectedValue(new Error('validation failed'))
+    try {
+      await assertLocalRerankerReady(modelId)
+      expect((await selfTestLocalModel(modelId)).status).toBe('unhealthy')
+      resetRerankCacheStatus()
+      await expect(assertLocalRerankerReady(modelId)).rejects.toMatchObject({ code: 'model_unhealthy' })
+      expect((await listLocalModels(new Set([modelId])))[0].health).toBe('unchecked')
+    } finally { test.mockRestore() }
   })
 
   it('cancels only the transfer in its original root even when the active cache changes', async () => {

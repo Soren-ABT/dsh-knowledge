@@ -332,3 +332,11 @@ describe('local model registry', () => {
   })
 
 })
+
+it('normalizes the configured reranker before routing and execution', () => {
+  const model = 'local:Xenova/bge-reranker-base'
+  const spaced = { rerankModel: ' ' + model + '\t' }
+  expect(resolveConfig({ ...base, ...spaced }, {}).rerankModel).toBe(model)
+  expect(resolveConfig(base, spaced).rerankModel).toBe(model)
+  expect(resolveConfigFor(base, {}, spaced).rerankModel).toBe(model)
+})

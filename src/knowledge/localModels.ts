@@ -270,16 +270,23 @@ function clearOnPause(id: string, signal?: AbortSignal): () => void {
 
 async function validateReranker(descriptor: LocalModelDescriptor, signal?: AbortSignal): Promise<LocalModelSummary> {
   const ownerState = nativeState(LocalModelInventory)
+  const root = localModelCacheDir()
   const detach = clearOnPause(descriptor.id, signal)
   ownerState.liveRerankStatus.set(descriptor.id, { status: 'validating', health: 'checking', progress: 100, message: '', statusChangedAt: Date.now() })
   try {
-    const report = await selfTestLocalReranker(descriptor.id, localModelCacheDir(), getHfEndpoint())
+    const report = await selfTestLocalReranker(descriptor.id, root, getHfEndpoint())
     signal?.throwIfAborted()
+    if (localModelCacheDir() !== root) throw new Error('Model cache changed during validation.')
     const record = await writeReadiness(descriptor, report.latencyMs)
     signal?.throwIfAborted()
     ownerState.liveRerankStatus.set(descriptor.id, { status: 'ready', health: 'healthy', progress: 100, message: '', lastCheckedAt: record.validatedAt, latencyMs: record.latencyMs, statusChangedAt: Date.now() })
   } catch (error) {
     signal?.throwIfAborted()
+    // A failed retest supersedes an older success even if the files
+    // did not change. Pausing above leaves the previous result intact.
+    await rm(join(root, descriptor.id, READY_FILE), { force: true })
+    signal?.throwIfAborted()
+    if (localModelCacheDir() !== root) throw error
     ownerState.liveRerankStatus.set(descriptor.id, { status: 'unhealthy', health: 'unhealthy', progress: 100, message: error instanceof Error ? error.message : String(error), statusChangedAt: Date.now() })
   } finally { detach() }
   return summarize(descriptor)
@@ -338,6 +345,10 @@ export async function downloadLocalModel(id: string, signal?: AbortSignal): Prom
 
 export async function registerCustomLocalReranker(id: string, signal?: AbortSignal): Promise<LocalModelSummary> {
   const normalized = validateHuggingFaceRepoId(id)
+  signal?.throwIfAborted()
+  const builtIn = LOCAL_MODELS.find(model => model.id.toLowerCase() === normalized.toLowerCase())
+  if (builtIn?.kind === 'embedding') throw new Error('An embedding model cannot be registered as a reranker.')
+  if (builtIn) return downloadLocalModel(builtIn.id, signal)
   await writeRegistry(registry => {
     if (!registry.rerankers.some(entry => entry.id === normalized)) registry.rerankers.push({ id: normalized, addedAt: Date.now() })
   })
