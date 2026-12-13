@@ -175,6 +175,29 @@ it('limits Graph creation to settings users and closes stale Graph forms', async
 })
 
 describe('model settings permissions', () => {
+  it('locks the model setting being saved, including presets and cache actions', async () => {
+    page.window.HTMLDialogElement.prototype.close = vi.fn()
+    const config = { hfEndpoint: '', localModelCacheDir: '/cache', localWorkerIdleTimeoutMs: 60000 }
+    let release
+    page.window.showModels({
+      authStatus: async () => ({ mode: 'ad', signedIn: true, canConfigure: true, user: { permissions: ['read', 'settings'] } }),
+      getConfig: async () => config,
+      setConfig: () => new Promise(resolve => { release = () => resolve(config) }),
+      getOcrInstallStatus: async () => ({ state: 'idle', progress: 0 }),
+      mineruDeploymentStatus: async () => ({ active: false, phase: 'absent', service: 'stopped' }),
+    })
+    const saves = () => [...doc.querySelectorAll('button')].filter(b => b.textContent === 'hfMirrorSave')
+    await vi.waitFor(() => expect(saves()).toHaveLength(3))
+    for (const save of saves()) {
+      const section = save.parentElement.parentElement
+      save.click()
+      await vi.waitFor(() => expect(section.querySelector('input').disabled).toBe(true))
+      expect([...section.querySelectorAll('button')].filter(b => !b.textContent.includes('cacheDirOpen')).every(b => b.disabled)).toBe(true)
+      release()
+      await vi.waitFor(() => expect(section.querySelector('input').disabled).toBe(false))
+    }
+  })
+
   it.each(['idle', 'error'])('offers retry and confirmed cleanup for a partial OCR installation (%s)', async state => {
     page.window.HTMLDialogElement.prototype.close = vi.fn()
     const target = { root: '/tmp/managed-ocr', revision: 'd'.repeat(64) }
@@ -1049,6 +1072,80 @@ describe('desktop knowledge panel (#83)', () => {
     finish()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('recallEmptyTitle'))
     expect(doc.body.textContent).not.toContain('embedding_unavailable')
+  })
+
+  async function twoLibraries(api) {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const libraries = ['North', 'South'].map(name => ({id: name, name, documentCount: 0, charCount: 0, canUploadFiles: true}))
+    Object.assign(page.window.panelApi, {
+      listBases: async () => libraries.map(base => ({ ...base })),
+      listDocuments: async id => [{ id: id + '-file', title: id + ' entry', baseId: id, sourceType: 'file', status: 'completed' }],
+      stats: async () => ({}), getIndexingStatus: async () => [], ...api,
+    })
+    const button = key => [...doc.querySelectorAll('button')].find(b => b.textContent.trim() === key)
+    const click = async find => { await vi.waitFor(() => expect(find()).toBeTruthy()); find().click() }
+    const select = async name => {
+      await click(() => [...doc.querySelectorAll('.kb-card')].find(row => row.textContent.includes(name)))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(name + ' entry'))
+    }
+    doc.querySelector('.kb-sidebar-action').click()
+    await select('North')
+    return { libraries, select, button, click }
+  }
+
+  it('queues overlapping file conflicts with their own destination', async () => {
+    let release
+    const addFiles = vi.fn(async (base, files, mode) => {
+      if (mode !== 'detect') return { status: 'added', accepted: files }
+      if (base === 'North') await new Promise(resolve => { release = resolve })
+      return { status: 'conflicts', conflicts: [files[0].fileName] }
+    })
+    const { select, button, click } = await twoLibraries({ addFiles })
+    const drop = name => {
+      const event = new page.window.Event('drop', { bubbles: true, cancelable: true })
+      Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [new page.window.File(['hi'], name)] } })
+      button('addSource').dispatchEvent(event)
+    }
+    drop('one.txt')
+    await vi.waitFor(() => expect(release).toBeTruthy())
+    await select('South')
+    drop('two.txt')
+    const dialog = () => doc.querySelector('[aria-label="conflictDialogTitle"]')?.textContent
+    await vi.waitFor(() => expect(dialog()).toMatch(/South.*two.txt/))
+    release()
+    await click(() => button('conflictReplaceAll'))
+    await vi.waitFor(() => expect(dialog()).toMatch(/North.*one.txt/))
+    await click(() => button('cancel'))
+    await vi.waitFor(() => expect(dialog()).toBeUndefined())
+    expect(addFiles.mock.calls.map(([id,,mode]) => [id,mode])).toEqual([['North','detect'], ['South','detect'], ['South','replace']])
+  })
+
+  it.each(['newBase', 'tabUrl'])('preserves navigation and the next dialog after pending %s', async action => {
+    let release
+    const wait = () => new Promise(resolve => { release = () => resolve({ id: 'Created' }) })
+    const { libraries, select, button, click } = await twoLibraries({ addUrlDocument: wait, createBase: wait })
+    const field = () => doc.querySelector('[role="dialog"] [role="dialog"] input')
+    const fill = async value => {
+      await vi.waitFor(() => expect(field()).toBeTruthy())
+      Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(field(), value)
+      field().dispatchEvent(new page.window.Event('input', {bubbles:true}))
+    }
+    if (action === 'tabUrl') await click(() => button('addSource'))
+    await click(() => button(action))
+    await fill(action === 'tabUrl' ? 'https://example.org/' : 'Created')
+    await click(() => doc.querySelector('[role="dialog"] [role="dialog"] button.kb-primary:enabled'))
+    await vi.waitFor(() => expect(release).toBeTruthy())
+    if (action === 'newBase') escape()
+    await select('South')
+    await click(() => doc.querySelectorAll('.kb-card .kb-iconbtn')[1])
+    await click(() => button('rename'))
+    await fill('New draft')
+    libraries[0].documentCount = 9
+    release()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card').textContent).toContain('9docCount'))
+    expect(field()?.value).toBe('New draft')
+    expect(doc.body.textContent).toContain('South entry')
   })
 
   it.each(['creation', 'upload'])('preserves the newer selection while first-drop %s is pending', async stage => {

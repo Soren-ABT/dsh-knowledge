@@ -75,6 +75,9 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
   const [busyId, setBusyId] = useState<string | null>(null)
   const [customRerankerId, setCustomRerankerId] = useState('')
   const [customRerankerAccepted, setCustomRerankerAccepted] = useState(false)
+  const [savingMirror, setSavingMirror] = useState(false)
+  const [savingCache, setSavingCache] = useState(false)
+  const [savingTimeout, setSavingTimeout] = useState(false)
   const [mirror, setMirror] = useState('')
   const [mirrorLoaded, setMirrorLoaded] = useState(false)
   const [cacheDir, setCacheDir] = useState('')
@@ -158,17 +161,21 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
 
   const saveMirror = useCallback(async (): Promise<void> => {
     setError(null)
+    setSavingMirror(true)
     try {
       await api.setConfig({ hfEndpoint: mirror.trim() })
       setMirror(mirror.trim())
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingMirror(false)
     }
   }, [api, mirror])
 
   const saveCacheDir = useCallback(async (): Promise<void> => {
     setError(null)
     setNotice(null)
+    setSavingCache(true)
     try {
       await api.setConfig({ localModelCacheDir: cacheDir.trim() })
       setCacheDir(cacheDir.trim())
@@ -178,16 +185,21 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
       setNotice(t('cacheDirSaved'))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingCache(false)
     }
   }, [api, cacheDir, t])
 
   const saveWorkerIdleTimeout = useCallback(async (): Promise<void> => {
     setError(null)
+    setSavingTimeout(true)
     try {
       const config = await api.setConfig({ localWorkerIdleTimeoutMs: workerIdleTimeoutMs })
       setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingTimeout(false)
     }
   }, [api, workerIdleTimeoutMs])
 
@@ -198,11 +210,14 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
       setNotice(t('cacheDirPickUnavailable'))
       return
     }
+    setSavingCache(true)
     try {
       const picked = await directoryActions.pickDirectory()
       if (picked !== null) setCacheDir(picked)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingCache(false)
     }
   }, [directoryActions, t])
 
@@ -436,10 +451,10 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
             <input
               style={style.input}
               placeholder="https://hf-mirror.com"
-              value={mirror}
+              value={mirror} disabled={savingMirror}
               onChange={(e) => setMirror(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} onClick={() => void saveMirror()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={savingMirror} onClick={() => void saveMirror()}>{t('hfMirrorSave')}</button>
           </div>
           <p style={{ marginTop: 8, fontSize: 12, color: C.muted, lineHeight: 1.55 }}>{t('hfMirrorHint')}</p>
         </div>
@@ -452,14 +467,14 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
             <input
               style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
               placeholder="C:\\Users\\you\\.dsh\\cache\\dsh-knowledge\\local-models"
-              value={cacheDir} disabled={migrating}
+              value={cacheDir} disabled={migrating || savingCache}
               onChange={(e) => setCacheDir(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void browseCacheDir()}><IconFolderSearch size={13} /> {t('cacheDirBrowse')}</button>
+            <button className="kb-btn" style={style.button} disabled={migrating || savingCache} onClick={() => void browseCacheDir()}><IconFolderSearch size={13} /> {t('cacheDirBrowse')}</button>
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void saveCacheDir()}>{t('hfMirrorSave')}</button>
-            <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void migrateCacheDir()}>
+            <button className="kb-btn" style={style.button} disabled={migrating || savingCache} onClick={() => void saveCacheDir()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={migrating || savingCache} onClick={() => void migrateCacheDir()}>
               <IconFolderInput size={13} /> {migrating ? t('cacheDirMigrating') : t('cacheDirMigrate')}
             </button>
             <button className="kb-btn" style={style.button} onClick={() => void openCacheDir()}><IconFolderOpen size={13} /> {t('cacheDirOpen')}</button>
@@ -478,17 +493,17 @@ export function LocalModelsControls(props: LocalModelsSectionProps & { canModels
               min={0}
               max={86_400_000}
               step={60_000}
-              value={workerIdleTimeoutMs}
+              value={workerIdleTimeoutMs} disabled={savingTimeout}
               onChange={(e) => {
                 const next = Number(e.target.value)
                 if (Number.isFinite(next)) setWorkerIdleTimeoutMs(next)
               }}
             />
-            <button className="kb-btn" style={style.button} onClick={() => void saveWorkerIdleTimeout()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={savingTimeout} onClick={() => void saveWorkerIdleTimeout()}>{t('hfMirrorSave')}</button>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
             {([{ value: 60_000, label: 'modelIdleEconomy' }, { value: 900_000, label: 'modelIdleWarm' }, { value: 0, label: 'modelIdleResident' }] as const).map(preset => (
-              <button key={preset.value} type="button" style={style.button} onClick={() => setWorkerIdleTimeoutMs(preset.value)}>
+              <button key={preset.value} type="button" style={style.button} disabled={savingTimeout} onClick={() => setWorkerIdleTimeoutMs(preset.value)}>
                 {t(preset.label)}
               </button>
             ))}

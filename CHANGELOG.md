@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Check scaled rates and percentages against the whole quote in text, PDF and OCR.
+- Show the destination for each import conflict and keep overlapping selections queued. Refresh library totals after background imports without interrupting newer dialogs or changing the active library.
+- Protect model download, cache and idle timeout settings during saves.
+
 - Discard stale deletion previews and canceled rebuild probes. Keep Recall Test independent of processing and preserve the current library when an earlier rebuild finishes.
 - Keep verified research available if the usage log fails. Retry with the same run ID and show a warning when recording cannot be confirmed.
 - Lock the scope during settings saves, allow OCR setup status retries and explain how to restore scheduled folder sync after a rebuild.

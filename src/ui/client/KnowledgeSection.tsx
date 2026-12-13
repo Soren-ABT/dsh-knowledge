@@ -714,6 +714,8 @@ function KnowledgeWorkspace(props: {
     sharepoint?: CreateSharePointBaseOptions,
   ): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
+      const navigation = navSeq.current
       // Persist only the Graph fields the operator changed (the secret field
       // is blank unless replaced), then resolve the target and create the base.
       if (sharepoint?.settings !== undefined && Object.keys(sharepoint.settings).length > 0) {
@@ -728,16 +730,19 @@ function KnowledgeWorkspace(props: {
         sharepoint !== undefined ? { target: sharepoint.target } : undefined,
       )
       notify('success', `${t('newBase')}: ${name}`)
-      setDialog(null)
+      const owned = request === dialogGeneration.current
+      if (owned) setDialog(null)
+      const closed = dialogGeneration.current
       await refreshBases()
-      await selectBase(created.id)
+      if (owned && closed === dialogGeneration.current && navigation === navSeq.current) await selectBase(created.id)
     })
   }, [api, run, refreshBases, selectBase, notify, t, commitGraphSettings])
 
   const saveSharePointSettings = useCallback(async (patch: Partial<KnowledgeConfig>): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       await commitGraphSettings(patch)
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       notify('success', t('sharePointSettingsSaved'))
     })
   }, [commitGraphSettings, run, notify, t])
@@ -769,9 +774,10 @@ function KnowledgeWorkspace(props: {
 
   const renameBase = useCallback(async (base: BaseSummary, name: string): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       await api.updateBase(base.id, { name, description: base.description })
       notify('success', t('save'))
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       await refreshBases()
     })
   }, [api, run, refreshBases, notify, t])
@@ -788,29 +794,32 @@ function KnowledgeWorkspace(props: {
 
   const createGroup = useCallback(async (name: string, forBaseId?: string): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       const next = await api.createGroup(name)
       setGroups(next)
       if (forBaseId !== undefined) await api.updateBase(forBaseId, { group: name })
       notify('success', `${t('newGroup')}: ${name}`)
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       await refreshBases()
     })
   }, [api, run, refreshBases, notify, t])
 
   const renameGroup = useCallback(async (from: string, to: string): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       setGroups(await api.renameGroup(from, to))
       notify('success', t('save'))
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       await refreshBases()
     })
   }, [api, run, refreshBases, notify, t])
 
   const deleteGroup = useCallback(async (name: string): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       await api.deleteGroup(name)
       notify('success', `${t('delete')}: ${name}`)
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       await refreshBases()
     })
   }, [api, run, refreshBases, notify, t])
@@ -827,13 +836,14 @@ function KnowledgeWorkspace(props: {
 
   const removeBase = useCallback(async (base: BaseSummary): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       await api.deleteBase(base.id)
       // Drop the old default and its selection in one render. A delayed
       // or failed list refresh must never make it an upload target again.
       setBases(current => current.filter(row => row.id !== base.id))
       if (selectedBaseRef.current === base.id) resetSelection(null)
       notify('success', `${t('delete')}: ${base.name}`)
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       await refreshBases()
     })
   }, [api, run, refreshBases, notify, resetSelection, t])
@@ -846,8 +856,18 @@ function KnowledgeWorkspace(props: {
 
   // ── document actions ─────────────────────────────────────────────────────
 
-  const importEntry = useCallback((label: string, submit: () => Promise<unknown>): void => {
+  const refreshAfterUpload = useCallback(async (baseId: string): Promise<void> => {
+    if (!panelRef.current) return
+    try {
+      if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)
+      // Navigation can also happen during the document request itself.
+      if (panelRef.current && selectedBaseRef.current !== baseId) await refreshBases()
+    } catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
+  }, [refreshBases, reloadDocuments, notify, t])
+
+  const importEntry = useCallback((baseId: string, label: string, submit: () => Promise<unknown>, closeOnSuccess = false): void => {
     void run(async () => {
+      const request = dialogGeneration.current
       try {
         await submit()
         notify('success', `${label} ${t('uploaded')}`)
@@ -856,10 +876,10 @@ function KnowledgeWorkspace(props: {
         notify('warning', t('operationUnconfirmed'))
       }
       // Publication may have completed even when the response was lost.
-      setDialog(null)
-      await reloadDocuments()
+      if (closeOnSuccess && request === dialogGeneration.current) setDialog(null)
+      await refreshAfterUpload(baseId)
     })
-  }, [notify, run, reloadDocuments, t])
+  }, [notify, run, refreshAfterUpload, t])
 
   const promptForUrl = useCallback((): void => {
     if (selectedBaseId === null) return
@@ -870,7 +890,7 @@ function KnowledgeWorkspace(props: {
     if (selectedBaseId === null) return
     const trimmed = url.trim()
     if (trimmed === '') return
-    importEntry(trimmed, () => api.addUrlDocument(selectedBaseId, trimmed, currentDirectoryId ?? undefined))
+    importEntry(selectedBaseId, trimmed, () => api.addUrlDocument(selectedBaseId, trimmed, currentDirectoryId ?? undefined))
   }, [api, importEntry, selectedBaseId, currentDirectoryId])
 
   const promptForPath = useCallback((): void => {
@@ -1001,8 +1021,8 @@ function KnowledgeWorkspace(props: {
 
   const addText = useCallback((title: string, content: string): void => {
     if (selectedBaseId === null) return
-    importEntry(`${t('tabText')}: ${title}`, () =>
-      api.addTextDocument(selectedBaseId, title, content, currentDirectoryId ?? undefined))
+    importEntry(selectedBaseId, `${t('tabText')}: ${title}`, () =>
+      api.addTextDocument(selectedBaseId, title, content, currentDirectoryId ?? undefined), true)
   }, [api, importEntry, selectedBaseId, currentDirectoryId, t])
 
   // Cherry Studio parity: every picked file becomes a row immediately (parsing
@@ -1012,7 +1032,11 @@ function KnowledgeWorkspace(props: {
   // A batch with same-name files opens the conflict dialog (Cherry's
   // KnowledgeAddConflictDialog) before anything is submitted; the chosen
   // resolution then applies to the whole batch.
-  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts: string[]; baseId: string; directoryId: string | null } | null>(null)
+  // Detection can finish out of order, even after switching libraries.
+  // Keep each selection and its original destination until a decision is made.
+  type FileConflict = { files: File[]; conflicts: string[]; baseId: string; directoryId: string | null; destination: string }
+  const [conflicts, setConflicts] = useState<FileConflict[]>([])
+  const pendingConflict = conflicts[0] ?? null
   /** Conflict resolution in flight — buttons show loading and the dialog cannot be closed mid-resolution. */
   const [pendingResolution, setPendingResolution] = useState<'rename' | 'replace' | null>(null)
 
@@ -1023,14 +1047,6 @@ function KnowledgeWorkspace(props: {
   const reportImportFailure = useCallback((err: unknown): void => {
     notify('error', err instanceof Error ? err.message : String(err))
   }, [notify])
-
-  const refreshAfterUpload = useCallback(async (baseId: string): Promise<void> => {
-    if (!panelRef.current) return
-    try {
-      if (selectedBaseRef.current === baseId) await reloadDocuments(true, baseId)
-      else await refreshBases()
-    } catch (error) { notify('error', `${t('folderRefreshFailed')} ${error instanceof Error ? error.message : String(error)}`) }
-  }, [refreshBases, reloadDocuments, notify, t])
 
   const runFileImport = useCallback(async (
     files: File[],
@@ -1051,6 +1067,7 @@ function KnowledgeWorkspace(props: {
     }
     const nameOf = (file: File): string => file.webkitRelativePath || file.name
     let baseId = targetBaseId ?? selectedBaseId
+    let destinationName = bases.find(base => base.id === baseId)?.name
     if (baseId === null || baseId === undefined) {
       // A first drop creates a private base through the normal create route.
       // The default-base ensure path creates a shared deployment default, which
@@ -1058,6 +1075,7 @@ function KnowledgeWorkspace(props: {
       const navigation = navSeq.current
       const created = await api.createBase(nameOf(accepted[0]!), '', '', undefined, undefined, true)
       baseId = created.id
+      destinationName = created.name
       directoryId = null
       await refreshBases()
       if (navigation === navSeq.current && selectedBaseRef.current === null) await selectBase(baseId)
@@ -1070,7 +1088,15 @@ function KnowledgeWorkspace(props: {
         baseId, accepted.map(file => ({ fileName: nameOf(file) })), 'detect', directoryId ?? undefined,
       )
       if (detect.status === 'conflicts') {
-        setPendingConflict({ files: accepted, conflicts: detect.conflicts, baseId, directoryId })
+        const path: string[] = []
+        const seen = new Set<string>()
+        for (let id = directoryId; id && !seen.has(id); id = parentOf.get(id) ?? null) {
+          seen.add(id)
+          path.unshift(documents.find(doc => doc.id === id)?.title || id)
+        }
+        const destination = [destinationName || baseId, ...path].join(' / ')
+        const selection = { files: accepted, conflicts: detect.conflicts, baseId, directoryId, destination }
+        setConflicts(queue => [...queue, selection])
         return
       }
       if (detect.status !== 'clean') return
@@ -1115,17 +1141,19 @@ function KnowledgeWorkspace(props: {
       if (failed > 0) notify('warning', `${failed} ${t('uploadUnconfirmed')} ${firstError}`)
     }
     await refreshAfterUpload(baseId)
-  }, [api, notify, refreshAfterUpload, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase])
+  }, [api, notify, refreshAfterUpload, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase, parentOf, documents, bases])
 
   const resolveConflict = useCallback((resolution: 'rename' | 'replace' | 'cancel'): void => {
     if (pendingConflict === null || pendingResolution !== null) return
     const { files, baseId, directoryId } = pendingConflict
-    setPendingConflict(null)
-    if (resolution !== 'cancel') {
-      setPendingResolution(resolution)
-      void runFileImport(files, resolution, baseId, directoryId).finally(() => setPendingResolution(null)).catch(reportImportFailure)
-    }
-  }, [pendingConflict, pendingResolution, runFileImport])
+    const dismiss = () => setConflicts(queue => queue.filter(item => item !== pendingConflict))
+    if (resolution === 'cancel') return dismiss()
+    setPendingResolution(resolution)
+    void runFileImport(files, resolution, baseId, directoryId).catch(reportImportFailure).finally(() => {
+      dismiss()
+      setPendingResolution(null)
+    })
+  }, [pendingConflict, pendingResolution, runFileImport, reportImportFailure])
 
   const conflictRef = useRef<HTMLDivElement>(null)
   useEffect(() => listenForEscape(conflictRef.current, () => resolveConflict('cancel')), [resolveConflict])
@@ -1213,9 +1241,10 @@ function KnowledgeWorkspace(props: {
 
   const renameDocument = useCallback(async (doc: DocumentSummary, title: string): Promise<void> => {
     await run(async () => {
+      const request = dialogGeneration.current
       await api.renameDocument(doc.id, title)
       notify('success', t('save'))
-      setDialog(null)
+      if (request === dialogGeneration.current) setDialog(null)
       await reloadDocuments()
     })
   }, [api, run, reloadDocuments, notify, t])
@@ -2568,6 +2597,7 @@ function KnowledgeWorkspace(props: {
               <strong style={{ fontSize: 14 }}>{t('conflictDialogTitle')}</strong>
             </div>
             <p style={{ fontSize: 13, margin: '0 0 12px', lineHeight: 1.6 }}>
+              <strong style={{ display: 'block', overflowWrap: 'anywhere' }}>{pendingConflict.destination}</strong>
               {t('conflictDialogMessage').replace('{count}', String(pendingConflict.conflicts.length))}
             </p>
             {pendingConflict.conflicts.length > 0 && (
