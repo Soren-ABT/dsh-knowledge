@@ -154,6 +154,11 @@ describe('original-source citation paths', () => {
       },
     })
     expect(citationPageIndex(windowed, 'rev-1')).toBe(5)
+    const neighbor = windowed.contextWindow!.anchor
+    for (const page of [0, undefined]) {
+      const anchor = { ...neighbor, sourceSpans: [{ ...span(page), blockType: 'caption' as const }] }
+      expect(citationPageIndex({ ...windowed, contextWindow: { ...windowed.contextWindow!, anchor, before: [neighbor] } }, 'rev-1')).toBe(page)
+    }
   })
 
   it('builds a citation only for an existing file document with raw bytes', () => {

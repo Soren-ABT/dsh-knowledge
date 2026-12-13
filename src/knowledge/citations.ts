@@ -244,12 +244,15 @@ export function parseOriginalSourceUrl(href: string, expectedOrigin?: string): P
 
 type CitationHit = Pick<SearchHit, 'docId' | 'chunkId' | 'sourceSpans' | 'processingRevision' | 'contextWindow'>
 
-/** Every source span the model can see for a hit, in reading order. */
+/** Prefer the matched passage. A neighboring page is not evidence for an unmapped caption. */
 function visibleSpans(hit: CitationHit): DocumentSourceSpan[] {
   const spans: DocumentSourceSpan[] = [...(hit.sourceSpans ?? [])]
   const window = hit.contextWindow
   if (window !== undefined) {
-    for (const part of [...window.before, window.anchor, ...window.after]) spans.push(...(part.sourceSpans ?? []))
+    spans.push(...(window.anchor.sourceSpans ?? []))
+    if (!spans.some(span => span.blockType === 'caption')) {
+      for (const part of [...window.before, ...window.after]) spans.push(...(part.sourceSpans ?? []))
+    }
   }
   return spans
 }

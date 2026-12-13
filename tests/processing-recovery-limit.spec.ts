@@ -1,3 +1,4 @@
+import { chunkParsedDocument } from '../src/knowledge/structured-chunk.js'
 import JSZip from 'jszip'
 import { latch } from './helpers/latch.js'
 import { ProcessingGate } from '../src/knowledge/processing-gate.js'
@@ -248,6 +249,13 @@ describe('bounded automatic startup recovery (#37)', () => {
       const saved = await input.artifacts.load(input.baseId, input.documentId, result.processing)
       expect(saved.text).toContain('complete local text')
       expect(saved.text.includes('Useful diagram')).toBe(mode === 'partial')
+      if (mode === 'partial') {
+        const caption = saved.blocks.at(-1)!
+        expect(caption).toMatchObject({ type: 'caption', pageIndex: 0 })
+        expect(saved.text.slice(caption.textStart, caption.textEnd)).toBe(caption.text)
+        const chunks = chunkParsedDocument(saved, result.processing.revision, 512, 0)
+        expect(chunks.at(-1)?.sourceSpans).toMatchObject([{ blockType: 'caption', pageIndex: 0 }])
+      }
       expect(saved.warnings.filter(warning => warning.code === 'caption_failed')).toHaveLength(1)
       expect(JSON.stringify(saved.warnings)).not.toContain('private details')
       if (mode !== 'extraction') expect(String(request.mock.calls[0]?.[0])).toBe('http://127.0.0.1/v1/chat/completions?tenant=example')

@@ -29,7 +29,7 @@ export function processorFingerprint(config: KnowledgeConfig): string {
   // Credentials are neither persisted nor used as an artifact identity.
   return hash(JSON.stringify({
     ...extractionOptions(config),
-    caption: { provider: config.imageCaptionProvider, model: config.imageCaptionModel, host: captionHost },
+    caption: { pageMapped: config.imageCaptionProvider === 'off' ? undefined : true, provider: config.imageCaptionProvider, model: config.imageCaptionModel, host: captionHost },
   }))
 }
 
@@ -264,7 +264,7 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
       try {
         const { captionPdfImages } = await import('./caption.js')
         input.signal?.throwIfAborted()
-        const { text: caption, failures, attempted } = await captionPdfImages(bytes, {
+        const { descriptions, failures, attempted } = await captionPdfImages(bytes, {
           provider: config.imageCaptionProvider, model: config.imageCaptionModel,
           baseUrl: config.imageCaptionBaseUrl, apiKey: config.imageCaptionApiKey,
           embeddingBaseUrl: config.embeddingBaseUrl,
@@ -274,11 +274,16 @@ async function processWithWriter(input: ProcessFileInput): Promise<ProcessedFile
           output = { ...output, document: { ...output.document, warnings: [...output.document.warnings,
             { code: 'caption_failed', message: `Image descriptions unavailable for ${failures} of ${attempted} figures.` }] } }
         }
-        if (caption.trim()) {
-          const start = output.document.text.length + 2
-          output = { ...output, document: { ...output.document,
-            text: `${output.document.text}\n\n${caption}`,
-            blocks: [...output.document.blocks, { id: 'generated-caption', index: output.document.blocks.length, type: 'caption', text: caption, textStart: start, textEnd: start + caption.length }],
+        if (descriptions.length) {
+          const blocks = [...output.document.blocks]
+          let text = output.document.text
+          for (const caption of descriptions) {
+            const textStart = text.length + 2
+            text += '\n\n' + caption.text
+            blocks.push({ id: 'generated-caption:' + blocks.length, index: blocks.length, type: 'caption',
+              ...caption, textStart, textEnd: text.length })
+          }
+          output = { ...output, document: { ...output.document, text, blocks,
             warnings: [...output.document.warnings, { code: 'generated_caption', message: 'Image descriptions are model-generated, not verbatim source text.' }],
           } }
         }
