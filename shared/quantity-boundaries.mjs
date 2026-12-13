@@ -4,7 +4,7 @@
 // rows or columns is not a single grouped amount. Keep offsets in PDF/OCR runs stable.
 /** @param {string} text */
 export function joinCitationRows(text) {
-  return text.replace(/(?<!\p{N})[\n\t]|[\n\t](?!\p{N})/gu, ' ')
+  return text.replace(/(?<!\p{N})\n|\n(?!\p{N})/gu, ' ')
 }
 
 /** @param {string} text */
@@ -133,6 +133,18 @@ export function splitsNumber(source, at) {
   let left = at, right = at
   while (left && /\s/u.test(source[left - 1])) left--
   while (right < source.length && /\s/u.test(source[right])) right++
+  // Office extraction uses tabs between cells. A sign, unit or currency
+  // in a neighboring column cannot qualify the value in this cell.
+  if (source.slice(left, right).includes('\t')) return false
+  const start = Math.max(0, left - 96)
+  const columnStart = source.slice(start, left).lastIndexOf('\t')
+  const columnEnd = source.slice(right, right + 96).indexOf('\t')
+  if (columnStart >= 0 || columnEnd >= 0) {
+    const offset = columnStart < 0 ? 0 : start + columnStart + 1
+    source = source.slice(offset, columnEnd < 0 ? undefined : right + columnEnd)
+    left -= offset
+    right -= offset
+  }
   const before = boundaryText(source.slice(Math.max(0, left - 4), left))
   const suffix = source.slice(right, right + 96)
   // Inspect raised and lowered signs before NFKC makes them ordinary signs.

@@ -626,7 +626,7 @@ describe('model-facing knowledge tool contracts', () => {
   it.each([['# First\nalpha\n\n---\n\nbeta', 'alpha', 'alpha beta'], ['Notice requires 5 days.', 'Notice', 'Notice requires 5'],
     ['Growth was 12 percent.', 'Growth', 'Growth was 12'], ['Change of 12 basis points.', 'Change', 'Change of 12 basis'],
     ['Notice requires 5 business days.', 'Notice', 'Notice requires 5'], ['Notice requires 5 DAYS.', 'Notice', 'Notice requires 5'],
-    ['Invoices 42\t123', 'Invoices', '42 123']])(
+    ['Invoices 42\t123', 'Invoices', '42 123'], ['Invoices 42\t-123', 'Invoices', '42 -123']])(
     'rejects an incomplete or stitched finding in %s', async (content, query, quote) => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'sections', config: { smartChunk: true } })

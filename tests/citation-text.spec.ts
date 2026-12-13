@@ -185,6 +185,15 @@ describe('citation text offsets', () => {
     expect(locateCitationText(text, '42 123', () => [], '42 123')).toBeUndefined()
   })
 
+  it.each(['-123', '+123', '−123', '$123'])('treats the signed or priced cell %s as independent', cell => {
+    const text = '42\t' + cell
+    const locate = (quote: string) => locateCitationText(text, text, () => [], quote)
+    expect(locate('42 ' + cell)).toBeUndefined()
+    expect(locate('42')).toEqual({ start: 0, end: 2 })
+    expect(locate(cell)).toEqual({ start: 3, end: text.length })
+    expect(locate('123')).toBeUndefined()
+  })
+
   it('does not highlight a whole chunk or guess within it when an explicit quote cannot be located uniquely', () => {
     const chunk = 'Repeat this. Repeat this.'
     expect(locateCitationText(chunk, chunk, () => [], 'Absent')).toBeUndefined()
