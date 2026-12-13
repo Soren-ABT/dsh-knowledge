@@ -47,19 +47,22 @@ const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里
 const recognizedUnit = new RegExp('^(?:' + unitName + '|[十百千万萬亿億兆])', 'u')
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
+const scaleWord = /(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|mn|bn/iu.source
+const currencyWord = /(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB|dollars?|euros?|pounds?|rupees?|yuan|yen)/iu.source
+const scaledCurrency = '(?:(?:' + scaleWord + ')\\s+' + currencyWord + '|' + currencyWord + '\\s+(?:' + scaleWord + '))(?![\\p{L}\\p{M}])'
 const magnitude = /^(?:(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|(?:USD|EUR|GBP|CAD|AUD|JPY|CNY|INR|RMB)\s+(?:thousand|million|billion|trillion)|mn|bn)(?![\p{L}\p{M}])/iu
 const spacedUnit = /^(?:°|(?:[qryzafpnμumcdhkMGTPEZYRQ]|da)?(?:g|m|s|A|K|mol|cd|Hz|N|Pa|J|W|C|V|F|Ω|S|Wb|T|H|lm|lx|Bq|Gy|Sv|kat|L|l|Wh|eV|B|bit)|min|hr|h|ft|lb[s]?|oz|yd|mi|mph|rpm|ppm|kph|bar|psi|(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|hours?|minutes?|inches|feet|miles?)(?![\p{L}\p{M}])/u
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
-const unitFactor = '(?:' + unitName + '|' + wordUnit + ')' + unitPower
+const unitFactor = '(?:' + scaledCurrency + '|' + unitName + '|' + wordUnit + ')' + unitPower
 const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
 const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])` + unitPower
 const compoundUnit = unitChain('(?:' + unitFactor + '|' + groupedUnit + ')')
-const unitExpression = new RegExp(/\p{N}\s*/u.source + compoundUnit, 'gu')
+const unitExpression = new RegExp(/\p{N}\s*/u.source + compoundUnit, 'giu')
 // At a range or tolerance sign, the entire preceding measure belongs to
 // the same quantity, including grouped denominators and symbolic suffixes.
-const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:${compoundUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'u')
+const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:${compoundUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'iu')
 
 // Look for a numeric operator first. A compound unit can occupy many OCR
 // boxes, so a quote may stop well before the sign (5 mg/kg/day ± 1 mg/kg/day).

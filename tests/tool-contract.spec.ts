@@ -562,7 +562,7 @@ describe('model-facing knowledge tool contracts', () => {
     expect(links).toEqual([expect.stringContaining('excerpt=0-' + quote.length)])
   })
 
-  it.each([['合同金额为500', '万美元'], ['参与者5', '万人'], ['Revenue was $5', ' million'], ['销售额5', ' 亿元'], ['Weight 5', ' kg'], ['销售额5', '亿元'], ['净重为500克', '±10克'], ['返利为10%', '至20%']])('requires the entire qualified amount after %s', async (quote, rest) => {
+  it.each([['Budget 5 million USD', ' to 8 million USD'], ['合同金额为500', '万美元'], ['参与者5', '万人'], ['Revenue was $5', ' million'], ['销售额5', ' 亿元'], ['Weight 5', ' kg'], ['销售额5', '亿元'], ['净重为500克', '±10克'], ['返利为10%', '至20%']])('requires the entire qualified amount after %s', async (quote, rest) => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'terms' })
     onTestFinished(() => knowledge.deleteBase(base.id))

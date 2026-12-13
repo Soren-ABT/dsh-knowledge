@@ -1,5 +1,8 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Budget 5 million USD to 8 million USD.', '8 million USD'],
+  ['Budget 5 million USD to 8 million USD.', 'Budget 5 million USD'],
+  ['Budget 5 million USD.', 'Budget 5 million'], ['Budget 5 USD million.', 'Budget 5 USD'],
   ['Revenue was $5 million.', 'Revenue was $5'], ['Budget 20 billion USD', 'Budget 20'],
   ['合同金额为500万美元。', '合同金额为500'], ['参与者5万人', '参与者5'],
   ['销售额5 亿元', '销售额5'], ['Weight 5 kg', 'Weight 5'], ['Load 5 kW', 'Load 5'],
