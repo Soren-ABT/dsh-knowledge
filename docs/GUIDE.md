@@ -710,6 +710,13 @@ the AD tool limitations described in §8.6 and the review.
 
 ### 5.2 Tool catalogue (17 tools)
 
+The split-server bridge exposes five tools. Use `knowledge_list_bases` and
+`knowledge_list_documents` to browse, `knowledge_search` for up to eight
+passages, `knowledge_read_document` with a `documentId` and zero-based
+chunk `index` to read one passage, and `knowledge_research` for an investigation.
+The bridge omits storage paths. The full table below describes the combined
+installation, which also supports administration and additional search filters.
+
 | Tool | Category | Purpose |
 |---|---|---|
 | `knowledge_research` | Research | [Plan and investigate a multi-source question](search-guide.md#asking-for-a-deeper-search) with the configured planner on the indexer or in Harness. The selected chat model writes the answer. |
@@ -820,7 +827,7 @@ passages before drawing conclusions.
 
 - Requires `baseId` (must be enabled/visible).
 - Returns `id`, `title`, `chunkCount`, `charCount` and `sourceType`.
-  Outside AD mode, a row with a saved source path can include `sourcePath`.
+  In a combined deployment outside AD mode, a row with a saved source path can include `sourcePath`.
   In AD mode this field is omitted even for explicitly shared bases.
 - Directory rows represent containers. Their children are listed separately.
 

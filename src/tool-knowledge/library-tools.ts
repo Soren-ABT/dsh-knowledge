@@ -1,3 +1,4 @@
+import { documentPage, libraryPage, pageParameters } from './catalog.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { KnowledgeService } from '../knowledge/index.js'
@@ -15,29 +16,7 @@ function aggregateStats(rows: ReadonlyArray<ReturnType<KnowledgeService['stats']
   }), { documentCount: 0, storedDocCount: 0, chunkCount: 0, charCount: 0, tokenCount: 0, embedded: false })
 }
 
-const pageParameters = {
-  offset: { type: 'number' as const, description: 'Zero-based position. Use nextOffset to continue.' },
-  limit: { type: 'number' as const, description: 'Maximum entries, 1–100. Defaults to 40.' },
-}
 const pageOutput = { totalItems: { type: 'number' as const }, nextOffset: { type: 'number' as const } }
-function paging(args: { offset?: number; limit?: number }) {
-  const offset = args.offset ?? 0, limit = args.limit ?? 40
-  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid offset or limit (1–100)')
-  return { offset, limit }
-}
-function label(value: string) { return value.length > 280 ? value.slice(0, 278).replace(/[\uD800-\uDBFF]$/, '') + '…' : value }
-function inventoryPage<T>(rows: T[], totalItems: number, offset: number) {
-  let used = 0
-  const page: T[] = []
-  for (const row of rows) {
-    const size = JSON.stringify(row).length
-    if (page.length && used + size > 12_000) break
-    page.push(row)
-    used += size
-  }
-  const next = offset + page.length
-  return { page, totalItems, ...(page.length && next < totalItems ? { nextOffset: next } : {}) }
-}
 function more(value: { nextOffset?: number }) { return value.nextOffset === undefined ? '' : `\nContinue with offset ${value.nextOffset}.` }
 
 export function registerLibraryTools(ctx: Context): void {
@@ -99,19 +78,7 @@ export function registerLibraryTools(ctx: Context): void {
       },
     },
     async execute(args) {
-      const { offset, limit } = paging(args)
-      if (args.baseId !== undefined) {
-        requireBaseEnabled(knowledge, args.baseId)
-        const { rows, totalItems } = knowledge.modelInventory(args.baseId, offset, limit, true)
-        const { page: nodes, ...meta } = inventoryPage(rows.map(r => ({ depth: r.depth, docId: r.id, title: label(r.title), type: r.sourceType, status: r.status })), totalItems, offset)
-        return { baseId: args.baseId, nodes, ...meta }
-      }
-      const visible = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.baseVisibleToService(base.id))
-      const summaries = knowledge.listBases(visible.slice(offset, offset + limit).map(base => base.id), true)
-      const { page: bases, ...meta } = inventoryPage(summaries.map(base => ({
-        id: base.id, name: label(base.name), description: label(base.description), documentCount: base.documentCount, chunkCount: base.chunkCount,
-      })), visible.length, offset)
-      return { bases, ...meta }
+      return libraryPage(knowledge, args)
     },
   }))
 
@@ -223,13 +190,7 @@ export function registerLibraryTools(ctx: Context): void {
       },
     },
     async execute(args) {
-      requireBaseEnabled(knowledge, args.baseId)
-      const { offset, limit } = paging(args)
-      const { rows, totalItems } = knowledge.modelInventory(args.baseId, offset, limit, false)
-      const { page: documents, ...meta } = inventoryPage(rows.map(({ id, title, chunkCount, charCount, sourceType, sourcePath }) => ({
-        id, title: label(title), chunkCount, charCount, sourceType, ...(sourcePath && { sourcePath: label(sourcePath) }),
-      })), totalItems, offset)
-      return { documents, ...meta }
+      return documentPage(knowledge, args, true)
     },
   }))
 

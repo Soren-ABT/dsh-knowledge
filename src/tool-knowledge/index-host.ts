@@ -1,3 +1,4 @@
+import { documentPage, libraryPage } from './catalog.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { SEARCH_TIMEOUT_MS } from '../knowledge/search-timeout.js'
 import { z } from 'zod'
@@ -11,6 +12,7 @@ import { requireDocumentEnabled, knowledgeUsage } from './tool-access.js'
 import { retrieveForTurn } from './auto-retrieve.js'
 
 const id = z.string().min(1).max(160)
+const page = { offset: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(), limit: z.number().int().min(1).max(100).optional() }
 const scope = z.array(id).max(128).optional()
 const session = z.object({ session: id })
 const turn = session.extend({ run: z.string().regex(/^[a-f0-9]{64}$/) })
@@ -18,7 +20,8 @@ const request = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('usage'), origin: z.string().max(512) }),
   session.extend({ kind: z.literal('watch'), origin: z.string().max(512), message: id, rpc: id.optional() }),
   turn.extend({ kind: z.literal('context'), lifetime: z.string().uuid().optional(), text: z.string().max(16000) }),
-  turn.extend({ kind: z.literal('bases') }),
+  turn.extend({ kind: z.literal('bases'), baseId: id.optional(), ...page }),
+  turn.extend({ kind: z.literal('documents'), baseId: id, ...page }),
   turn.extend({ kind: z.literal('search'), query: z.string().trim().min(1).max(2000), baseIds: scope,
     topK: z.number().int().min(1).max(8).optional() }),
   turn.extend({ kind: z.literal('read'), documentId: id, index: z.number().int().nonnegative().max(10000000) }),
@@ -136,7 +139,11 @@ export function indexHandler(ctx: Context) {
       if (!watchers.has(req.session) || presence.currentRun(req.session) !== req.run) throw new Error('Expired research turn.')
     }
     check()
-    if (req.kind === 'bases') return send(scopeOf(service).map(({ id, name }) => ({ id, name })))
+    if (req.kind === 'bases' || req.kind === 'documents') {
+      if (!service.isEnabled()) throw new Error('Knowledge is disabled.')
+      if (req.baseId !== undefined && !scopeOf(service).some(base => base.id === req.baseId)) throw new Error('No visible library.')
+      return send(req.kind === 'bases' ? libraryPage(service, req) : documentPage(service, req, false))
+    }
     if (req.kind === 'search' || req.kind === 'read') {
       const text = await excerpts(service, req, signal)
       check()

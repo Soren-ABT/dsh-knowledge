@@ -2210,6 +2210,13 @@ selected bases. `knowledge_list_bases` returns the current visible catalogue.
 
 ### 8.2 Tool table
 
+The split-server bridge exposes five tools. Use `knowledge_list_bases` and
+`knowledge_list_documents` to browse, `knowledge_search` for up to eight
+passages, `knowledge_read_document` with a `documentId` and zero-based
+chunk `index` to read one passage, and `knowledge_research` for an investigation.
+The bridge omits storage paths. The full table below describes the combined
+installation, which also supports administration and additional search filters.
+
 | Tool | Parameters | Returns | Constraints |
 |---|---|---|---|
 | `knowledge_research` | `question`, `baseId?`, `baseIds[]?`, `maxSteps?` | `status`, `plan`, `steps`, `findings`, `gaps`, optional `answer` | The configured planner investigates on the indexer or in Harness. The active chat model answers. |

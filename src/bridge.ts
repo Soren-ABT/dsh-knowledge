@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { SEARCH_RESPONSE_MS } from './knowledge/search-timeout.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { pageParameters } from './tool-knowledge/catalog.js'
 import { exchange } from './tool-knowledge/index-channel.js'
 import { registerActivity } from './tool-knowledge/research-activity.js'
 import { registerResearchTool, type ResearchBridge } from './tool-knowledge/research-tool.js'
@@ -220,9 +221,17 @@ export function apply(ctx: Context) {
     },
   }))
   ctx.tools.register(defineTool({
-    name: 'knowledge_list_bases', description: 'List the enabled libraries available to this chat.', parameters: {}, output,
-    async execute(_, exec) {
-      return { text: JSON.stringify(await client.request(exec.agent?.id ?? '', exec.signal, { kind: 'bases' })) }
+    name: 'knowledge_list_bases', description: 'List enabled libraries or give a baseId to outline its folders and documents.',
+    parameters: { ...pageParameters, baseId: { type: 'string' } }, output,
+    async execute(args, exec) {
+      return { text: JSON.stringify(await client.request(exec.agent?.id ?? '', exec.signal, { ...args, kind: 'bases' })) }
+    },
+  }))
+  ctx.tools.register(defineTool({
+    name: 'knowledge_list_documents', description: 'Browse documents and their IDs in one visible library.',
+    parameters: { ...pageParameters, baseId: { type: 'string', required: true } }, output,
+    async execute(args, exec) {
+      return { text: JSON.stringify(await client.request(exec.agent?.id ?? '', exec.signal, { ...args, kind: 'documents' })) }
     },
   }))
 }

@@ -41,6 +41,9 @@ leaves the page unhighlighted if neither identifies the cited occurrence.
 Model calls to `knowledge_list_documents` and `knowledge_list_bases` accept
 `offset` and `limit`. Each response can contain fewer rows than requested to
 keep it small. Pass its `nextOffset` to continue until that field is absent.
+Both deployments support this paging. The split bridge returns catalog pages
+as JSON text and omits storage paths. Supply `baseId` to `knowledge_list_bases`
+for a folder outline. [Compare the available tools](GUIDE.md#52-tool-catalogue-17-tools).
 
 When a tracked subfolder disappears, the rescan retains manually added
 files, folders and notes under the nearest surviving parent. This lets you
