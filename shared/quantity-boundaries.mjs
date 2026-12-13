@@ -212,9 +212,9 @@ export function splitsNumber(source, at) {
   if (/\p{N}$/u.test(before) && /^\p{N}{3}(?!\p{N})/u.test(after)
     && !/[\t\r\n\u2028\u2029]/u.test(source.slice(left, right))) return true
   // Numeric separators may be isolated in a PDF run. Apostrophes and
-  // Arabic separators and fraction slashes belong to the same amount.
-  if (/\p{N}$/u.test(before) && /^['’ʼ٬٫/⁄∕]\s*\p{N}/u.test(after)) return true
-  if (/^['’ʼ٬٫/⁄∕]$/u.test(before.slice(-1)) && /^\p{N}/u.test(after)
+  // Arabic separators, fractions, times and ratios join adjacent digits.
+  if (/\p{N}$/u.test(before) && /^['’ʼ٬٫/⁄∕:∶]\s*\p{N}/u.test(after)) return true
+  if (/^['’ʼ٬٫/⁄∕:∶]$/u.test(before.slice(-1)) && /^\p{N}/u.test(after)
     && /\p{N}$/u.test(source.slice(0, left - 1).trimEnd())) return true
   // Some ledgers put the debit sign after the amount. A multiplication
   // by a power of ten is also part of the value, even in separate runs.

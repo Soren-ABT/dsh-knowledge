@@ -1,5 +1,8 @@
 /** All three viewers must reject partial measurements, even across text runs. */
 export const partialUnitQuotes: [string, string][] = [
+  ['Opening time 09:30', 'Opening time 09'], ['09:30 am', '30 am'],
+  ['Ratio 3 : 2', 'Ratio 3'], ['3 ∶ 2 parts', '2 parts'],
+  ['At 18：45', 'At 18'], ['At 18：45', '45'],
   ['Energy used was 5 kilowatt-hours.', 'Energy used was 5 kilowatt'],
   ['Energy used was 5 megawatt hours.', 'Energy used was 5 megawatt'],
   ['Energy used was 5 gigawatt-hours.', 'Energy used was 5'],

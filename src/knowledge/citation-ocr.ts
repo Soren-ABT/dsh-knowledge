@@ -260,7 +260,7 @@ function normalizeExact(text: string): string {
 function* exactSpans(normalized: string, characters: boolean) {
   // Keep comparisons, accounting parentheses and per-unit suffixes on
   // the amount. Otherwise the opposite condition can look like an exact run.
-  const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±∓\p{Pd}][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±∓\p{Pd}][ \t]*|[+±∓\p{Pd}][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*(?:[⁺⁻₊₋][ \t]*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+)?(?:[ \t]*(?:[Ee]|\^|\*\*)[ \t]*(?:[({][ \t]*)?(?:[+±∓\p{Pd}][ \t]*)?\p{N}+(?:[ \t]*[)}])?)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±∓\p{Pd}][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[\p{Sm}\p{Pd}°!~*^·/⁄∕(){}\[\]]/gu
+  const pattern = /(?:[!<>≤≥≠≈=~](?:[ \t]*[=<>]){0,2}[ \t]*)?(?:\([ \t]*)?(?:(?:[+±∓\p{Pd}][ \t]*)?\p{Sc}[ \t]*|\p{Sc}[ \t]*[+±∓\p{Pd}][ \t]*|[+±∓\p{Pd}][ \t]*)?(?:\p{N}+(?:[ \t]+\p{N}{3}(?!\p{N}))*(?:[ \t]+\p{N}+(?=[ \t]*[/⁄∕][ \t]*\p{N}))?(?:[ \t]*[.,'’ʼ٬٫/⁄∕:∶][ \t]*\p{N}+)*|[.,][ \t]*\p{N}+)(?:[ \t]*(?:[⁺⁻₊₋][ \t]*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]+)?(?:[ \t]*(?:[Ee]|\^|\*\*)[ \t]*(?:[({][ \t]*)?(?:[+±∓\p{Pd}][ \t]*)?\p{N}+(?:[ \t]*[)}])?)?(?:[ \t]*(?:[%‰‱٪]|\p{Sc}(?![ \t]*(?:[+±∓\p{Pd}][ \t]*)?(?:[.,][ \t]*)?\p{N})))?(?:[ \t]*\))?|\p{L}+|[\p{Sm}\p{Pd}°!~*^·/⁄∕(){}\[\]]/gu
   const joined = joinCitationRows(normalized)
   for (const match of joined.matchAll(pattern)) {
     // Preserve mixed fractions as distinct from an improper fraction
