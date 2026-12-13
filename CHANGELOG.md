@@ -1,5 +1,9 @@
 ## Unreleased
 
+- Research checks every quotation against the source, including text near omitted dividers. Currency prefixes and temperature units survive OCR spacing.
+- Rename requests follow the indexing time budget and recover lost replies from operation receipts. Open libraries refresh scheduled URL changes.
+- The usage guide distinguishes bridge tools from the combined installation and explains how directory users see library names.
+
 - Chinese currency ranges stay intact when matching text, PDF and OCR quotes. A manual folder reindex reports each failed document.
 - Readable notes remain reachable when a parent folder is hidden. Background imports refresh the table. Empty indexes have an explicit message.
 - Switching to OpenAI-compatible embeddings or captions requires a model name for that provider.

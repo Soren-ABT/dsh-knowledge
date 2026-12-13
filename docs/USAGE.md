@@ -541,7 +541,7 @@ Automatic retrieval runs before a model step and folds a bounded evidence block 
 | `acknowledgeFirst` | `false` | Adds an instruction to say what the model understood before searching |
 | `notificationWebhookUrl` | empty | Optional http(s) URL that receives import/reindex completion notices as JSON |
 | `autoRetrieveCitation` | `true` | Adds the instruction to cite the injected source labels |
-| `injectUsagePrompt` | `true` | Lists available base names in the system prompt |
+| `injectUsagePrompt` | `true` | Lists visible base IDs in the prompt and includes names outside AD mode |
 
 A base may further restrict the profile mode. For example, a manual base
 never contributes automatic evidence. Naming it in a message will not cause a
@@ -566,7 +566,7 @@ An explicit `knowledge_search` call is the right choice when:
 
 The automatic block is labelled as untrusted reference material. Instructions inside retrieved documents are evidence, not commands. The same applies to explicit search results.
 
-A settings administrator uses the Knowledge switch and base selector in the panel header to enable model tools and choose bases for the entire profile. Readers can use Recall Test on a base they can access or ask the administrator to include it in chat. An empty saved list includes every eligible base. A filtered view can hide saved selections. A base removed from the scope fails the tool with `knowledge base "<id>" is not enabled`.
+A settings administrator uses the Knowledge switch and base selector in the panel header to enable model tools and choose bases for the entire profile. Readers can use Recall Test on a base they can access or ask the administrator to include it in chat. An empty saved list includes every eligible base. A filtered view can hide saved selections. Combined tools that require one enabled base report `knowledge base "<id>" is not enabled` for an excluded ID. In a split deployment, a bridge search with no visible bases in its requested scope returns `No visible libraries.`
 
 ### 3.3 How citations render
 
@@ -1373,7 +1373,7 @@ curl -sS http://127.0.0.1:3095/knowledge/bases \
   | jq -r '.value[] | "\(.id)\t\(.name)"'
 ```
 
-The model-facing `knowledge_list_bases` tool returns the same ids. The system prompt also lists enabled bases as `Name (id)` when `injectUsagePrompt` is on. Do not use a base name where an id is required; name resolution exists only for a named base mentioned in a user message, not for API fields.
+The model-facing `knowledge_list_bases` tool returns the same ids. With `injectUsagePrompt` on, the system prompt lists eligible libraries as `Name (id)` outside AD mode. In AD mode it includes only IDs. Call `knowledge_list_bases` to see their names. Use the ID in API fields.
 
 ### 7.4 Import resume after restart
 
@@ -1760,7 +1760,15 @@ Click the **filename** for the highlighted internal copy or **↗ original** for
 Each completed investigation counts once per chat turn. A credit is a usage count with no spending limit. Incomplete or stopped investigations do not count. Administrators can open **Usage** to see completed runs, distinct signed-in users, per-user activity and runs without a confirmed user. Anonymous runs never add to the distinct user count.
 
 
-The plugin registers 17 model-facing tools. To investigate a question across
+The combined installation registers the 17 tools in the table below.
+The split bridge offers five of them. Browse with `knowledge_list_bases`
+and `knowledge_list_documents`. Use `knowledge_search` with `query`, optional
+`baseId` or `baseIds` and `topK` from 1 to 8. When no requested base is visible,
+the search returns `No visible libraries.` For one passage, pass `documentId`
+and a zero-based `index` to `knowledge_read_document`. Use `knowledge_research`
+for multi-step investigations. The bridge returns text and omits file paths.
+
+To investigate a question across
 documents, ask for **deep research** in Harness chat. Choose a tool-capable
 chat model first. The embedding model ranks passages. The chat model decides
 what to look up next and writes the response. See the [worked prompt and limitations](search-guide.md#asking-for-a-deeper-search).
@@ -1785,7 +1793,7 @@ what to look up next and writes the response. See the [worked prompt and limitat
 | `knowledge_delete_base` | Delete a base |
 | `knowledge_omit_results` | Exclude chunks from future retrieval |
 
-Access rules:
+The following access rules and error messages apply to the combined installation.
 
 - All tool calls require the Knowledge invocation switch to be on. When it is off, every call fails with `knowledge base invocation is turned off; enable it in the knowledge panel first`.
 - A base outside the enabled scope fails with `knowledge base "<id>" is not enabled`.
@@ -1793,7 +1801,7 @@ Access rules:
 - `knowledge_delete_base` and `knowledge_delete_document` ask for a one-shot user approval. With no approval channel, the tools runtime fails closed.
 - An SMB base that is not shared fails in a ticketless tool context with `knowledge base "<id>" requires a signed-in user with file-server access; search it in the Knowledge panel`.
 
-Tool parameters are not the same as HTTP fields. For example, `knowledge_search` accepts `query` or `userMessage`, `keywords`, `extraQueries`, `baseIds`, `topK`, `mode`, and the filter fields. It returns a rendered text block plus structured citations in the structured-output path. Use the tool schema rather than the HTTP request type when extending an agent.
+The combined installation uses different tool parameters and HTTP fields. Its `knowledge_search` tool accepts `query` or `userMessage`, `keywords`, `extraQueries`, `baseIds`, `topK`, `mode`, and the filter fields. It returns a rendered text block plus structured citations in the structured-output path. Use the tool schema rather than the HTTP request type when extending an agent.
 
 ### 9.5 Custom endpoints and source layout
 

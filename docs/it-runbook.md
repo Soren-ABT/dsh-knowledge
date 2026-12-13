@@ -258,7 +258,7 @@ partial move, verify all child mounts before confirming again.
 
 ### Operation receipts
 
-To track an import, drive sync, bulk reindex or restore, include a new `operationId` in the JSON body
+To track a document rename, import, drive sync, bulk reindex or restore, include a new `operationId` in the JSON body
 of any of these requests.
 
 - `POST /knowledge/import`
@@ -267,6 +267,7 @@ of any of these requests.
 - `POST /knowledge/bases/{baseId}/documents`
 - `POST /knowledge/bases/{baseId}/directories`
 - `POST /knowledge/bases/{baseId}/sharepoint/sync`
+- `PATCH /knowledge/documents/{documentId}` with a `title`
 - `POST /knowledge/documents/reindex`
 - `POST /knowledge/bases/{baseId}/restore`
 

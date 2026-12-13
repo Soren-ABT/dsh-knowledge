@@ -1138,7 +1138,7 @@ the panel.
 | `autoRetrieveMode` | `every` | `every`/`first`/`manual`; a base may further restrict the profile mode. |
 | `acknowledgeFirst` | `false` | Ask for an acknowledgement before searching. Configurable per base. |
 | `autoRetrieveCitation` | `true` | Adds the "cite source labels" instruction; global only. |
-| `injectUsagePrompt` | `true` | Include base names/ids in the system prompt; per-base flag. |
+| `injectUsagePrompt` | `true` | Include this base in the system prompt. AD mode lists IDs only. |
 | `autoRetrieveWeight` | `3` | Per-base seat cap 0–5; 0 excludes. |
 | `resumeInterruptedOnStartup` | `true` | Resume unfinished documents and directory jobs under the effective base setting. |
 | `autoRepairMaxDocuments` | `2000` | Limit unfinished document recovery per base and across the profile. Zero removes the corresponding limit. |
