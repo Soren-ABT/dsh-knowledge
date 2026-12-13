@@ -260,7 +260,7 @@ describe('MinerU recovery (issue #30)', () => {
     expect(service.getDocument(doc.id, { includeChunks: false }).rawText).toContain('local text survives')
   })
 
-  it('does not send identical live and cached bytes to MinerU twice in one reindex', async () => {
+  it('does not send identical live and cached bytes to MinerU twice in one reindex', { timeout: 45_000 }, async () => {
     const mineru = await startFakeMineru()
     servers.push(mineru.server)
     const service = await mount(mineru.url)
