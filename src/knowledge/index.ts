@@ -1575,7 +1575,7 @@ export class KnowledgeService extends Service {
     const stale: string[] = []
     for (const doc of documentHeaders(store)) {
       const cutoff = cutoffs.get(doc.baseId)
-      if (doc.sourceType === 'url' && doc.url && cutoff !== undefined && (doc.urlCheckedAt ?? doc.updatedAt ?? 0) < cutoff) stale.push(doc.id)
+      if (doc.sourceType === 'url' && doc.url && cutoff !== undefined && (doc.urlCheckedAt ?? doc.createdAt) < cutoff) stale.push(doc.id)
     }
     for (const id of stale) {
       if (this.shutdown.signal.aborted) return
@@ -1586,7 +1586,7 @@ export class KnowledgeService extends Service {
         const current = documentHeaderById(store, id)
         if (current?.sourceType !== 'url' || !current.url || !store.getBase(current.baseId)) continue
         const hours = this.getConfigFor(current.baseId).urlRefreshHours
-        if (!(hours > 0) || (current.urlCheckedAt ?? current.updatedAt ?? 0) >= Date.now() - hours * 3600_000) continue
+        if (!(hours > 0) || (current.urlCheckedAt ?? current.createdAt) >= Date.now() - hours * 3600_000) continue
         const result = await this.refreshUrlDocument(id)
         if (result.changed) this.ctx.logger.info(`knowledge: URL auto-refreshed: ${result.title}`)
       } catch (error) {
@@ -2995,6 +2995,7 @@ export class KnowledgeService extends Service {
               ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
               ...(doc.url !== undefined ? { url: doc.url } : {}),
               ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
+              ...(doc.url ? { urlCheckedAt: doc.urlCheckedAt ?? doc.createdAt } : {}),
               ...(doc.parentDirectoryId !== undefined && directoryIds.has(doc.parentDirectoryId)
                 ? { parentDirectoryId: directoryIds.get(doc.parentDirectoryId)! }
                 : {}),
@@ -5841,7 +5842,7 @@ export class KnowledgeService extends Service {
       const document = await this.ingestDocument({
         documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url, sourceHash: sha256(extracted.text),
         title: request.title?.trim() || extracted.title || request.url,
-        urlTitleOverride: Boolean(request.title?.trim()),
+        urlTitleOverride: Boolean(request.title?.trim()), urlCheckedAt: Date.now(),
         parentDirectoryId: request.parentDirectoryId, text: extracted.text,
       }, active)
       return { document, changed: true }
@@ -10560,6 +10561,7 @@ export class KnowledgeService extends Service {
     mimeType?: string
     url?: string
     urlTitleOverride?: boolean
+    urlCheckedAt?: number
     parentDirectoryId?: string
     text: string
     authorize?: (signal?: AbortSignal) => Promise<void>
@@ -10641,6 +10643,7 @@ export class KnowledgeService extends Service {
         ...(input.mimeType !== undefined ? { mimeType: input.mimeType } : {}),
         ...(input.url !== undefined ? { url: input.url } : {}),
         ...(input.urlTitleOverride ? { urlTitleOverride: true } : {}),
+        ...(input.urlCheckedAt !== undefined ? { urlCheckedAt: input.urlCheckedAt } : {}),
         ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         ...(input.externalOriginal ? { externalOriginal: true } : {}),

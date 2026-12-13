@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Verify signed values on separate worksheet rows independently and retain hyphenated units such as “5-day” and “basis-point” in quotes.
+- Schedule web refreshes from the last successful fetch, including after renaming a document or copying its library.
+
 - Keep signed spreadsheet amounts in separate cells when verifying quotes. Preserve literal citation markers in quotations and link multiple quotes from the same file to their individual passages.
 
 - Allow ordinary chat to continue if knowledge storage cannot open. Explicit knowledge requests still report the storage failure.

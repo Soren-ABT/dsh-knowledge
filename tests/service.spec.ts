@@ -2149,6 +2149,32 @@ describe('KnowledgeService', () => {
     }
   })
 
+  it('schedules the first refresh from the URL fetch even after a later rename', async () => {
+    const ctx = new Context()
+    onTestFinished(() => ctx.fiber.dispose())
+    const service = await mountService(ctx)
+    const base = await service.createBase({ name: 'Daily', config: { urlRefreshHours: 24 } })
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
+    vi.stubGlobal('fetch', async () => new Response('# Daily update', { headers: { 'content-type': 'text/markdown' } }))
+    try {
+      const doc = await service.addUrlDocument({ baseId: base.id, url: 'https://example.com/news' })
+      clock.mockReturnValue(now + 23 * 3600_000)
+      const renamed = await service.renameDocument(doc.id, 'Latest news')
+      expect(renamed.urlCheckedAt).toBe(now)
+      const refresh = vi.spyOn(service, 'refreshUrlDocument').mockResolvedValue({ changed: false, title: 'Latest news', chunkCount: 1 })
+      const sweep = () => (service as unknown as { refreshStaleUrls(): Promise<void> }).refreshStaleUrls()
+      await sweep()
+      expect(refresh).not.toHaveBeenCalled()
+      clock.mockReturnValue(now + 25 * 3600_000)
+      await sweep()
+      expect(refresh).toHaveBeenCalledWith(doc.id)
+    } finally {
+      clock.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('defers a scheduled URL sweep while paused and rechecks policies before continuing', async () => {
     const ctx = new Context()
     ctx.provide('webServer', fakeWebServer())
