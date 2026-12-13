@@ -297,9 +297,17 @@ function exactBoxes(page: OcrPage, characters: boolean): TokenBox[] {
     while (end < starts.length && starts[end]! < span.end) end++
     const box = geometry(page.words[first]!)
     const extra = end === first + 1 ? undefined : page.words.slice(first + 1, end).map(geometry)
-    const joinsPrevious = splitsNumber(text, span.start)
-    const joinsNext = splitsNumber(text, span.end)
-    for (const token of span.tokens) result.push({ token, ...box, extra, joinsPrevious, joinsNext })
+    // A whole line of unsegmented text can share one OCR rectangle. Check
+    // the boundaries of the quoted characters inside it, not just the box.
+    let start = span.start
+    let joinsPrevious = splitsNumber(text, start)
+    for (const token of span.tokens) {
+      const stop = span.tokens.length === 1 ? span.end : start + token.length
+      const joinsNext = splitsNumber(text, stop)
+      result.push({ token, ...box, extra, joinsPrevious, joinsNext })
+      start = stop
+      joinsPrevious = joinsNext
+    }
   }
   return result
 }

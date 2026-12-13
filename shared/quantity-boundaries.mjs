@@ -43,8 +43,11 @@ const unitPower = /(?:\d+|\s*(?:[⁺⁻]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹]+|\s*(
 // ordinary text after an article number. Keep explicit multi-letter units
 // together without treating the following prose as more of the same unit.
 const unsegmented = /[\p{Script=Han}\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u.source
-const unitName = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|克|公吨|吨|噸|斤|磅|毫升|公升|升|小时|小時|分钟|分鐘|毫秒|秒|天|日|月|年|周|週|摄氏度|華氏度|攝氏度|华氏度|度|千瓦时|千瓦|瓦|毫安|安培|伏特|元|万元|亿元|美元|人民币|倍|件|人|ミリ|キロ/u.source
-const recognizedUnit = new RegExp('^(?:' + unitName + '|[十百千万萬亿億兆])', 'u')
+// A multiplier and its following unit belong to the same quantity.
+const hanScale = /[十百千万萬亿億兆]{1,4}/u.source
+const simpleUnit = /(?:平方|立方)?(?:千米|厘米|毫米|微米|纳米|公里|公尺|米)|公斤|千克|毫克|微克|克|公吨|吨|噸|斤|磅|毫升|公升|升|小时|小時|分钟|分鐘|毫秒|秒|天|日|月|年|周|週|摄氏度|華氏度|攝氏度|华氏度|度|千瓦时|千瓦|瓦|毫安|安培|伏特|美元|港元|澳元|欧元|歐元|加元|日元|人民币|人民幣|元|倍|件|人|ミリ|キロ/u.source
+const unitName = '(?:' + hanScale + '\\s*(?:' + simpleUnit + ')?|' + simpleUnit + ')'
+const recognizedUnit = new RegExp('^' + unitName, 'u')
 // Separated symbols must be complete tokens. Do not consume the first
 // letter of ordinary prose such as "Page", "secondsLater" or "Section".
 const scaleWord = /(?:hundred|thousand|million|billion|trillion|quadrillion|lakh|crore)s?|mn|bn/iu.source
