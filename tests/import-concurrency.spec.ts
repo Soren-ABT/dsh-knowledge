@@ -641,15 +641,22 @@ describe('file integrity sweeps', () => {
     expect(store.vectorProgress(baseId, [file.id]).vectors).toBeGreaterThan(0)
   })
 
-  it('defers interrupted repairs on scheduled folder sync until the bytes change or a user retries', async () => {
+  it.each(['tracked', 'standalone', 'upload'])('defers interrupted repairs on scheduled sync until a change or explicit retry (%s)', async origin => {
     const { service } = await mount(2)
     await waitForBootResumePass(service)
     const base = await service.createBase({ name: 'Scheduled repairs' })
     const dir = await makeScanDir('scheduled-repairs', {})
     await mkdir(join(dir, 'nested'))
     const path = join(dir, 'nested', 'note.txt')
-    await writeFile(path, 'Saved note')
+    if (origin === 'tracked') await writeFile(path, 'Saved note')
     const { sourceId } = await service.importDirectoryTree(base.id, dir)
+    if (origin !== 'tracked') await writeFile(path, 'Saved note')
+    if (origin === 'standalone') await service.importFileFromPath(base.id, path)
+    if (origin === 'upload') {
+      const nested = service.listDocuments(base.id).find(item => item.title === 'nested')!
+      await service.addFileDocument({ baseId: base.id, parentDirectoryId: nested.id, fileName: 'note.txt',
+        contentBase64: Buffer.from('Saved note').toString('base64') })
+    }
     await service.waitForIdle()
     await service.setDirectorySyncInterval(sourceId, 5)
     const file = service.listDocuments(base.id).find(item => item.fileName === 'note.txt')!

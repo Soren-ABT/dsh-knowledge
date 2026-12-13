@@ -7543,7 +7543,7 @@ export class KnowledgeService extends Service {
         let needsRechunk: boolean
         if (document === undefined) {
           reserveFileSlot()
-          const entry = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, importedBy, quota)
+          const entry = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, name, args.purpose, importedBy, quota)
           document = entry.document
           action = entry.action
           needsRechunk = entry.needsRechunk === true
@@ -7717,10 +7717,11 @@ export class KnowledgeService extends Service {
     parentDirectoryId: string,
     sourcePath: string,
     fileName: string,
+    purpose: DirectoryScanPurpose,
     importedBy?: string,
     quota?: ImportQuota,
   ): Promise<PathIngest> {
-    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, undefined, importedBy, quota)
+    return this.ingestPathFile(baseId, sourcePath, fileName, { id: parentDirectoryId, purpose }, undefined, importedBy, quota)
   }
 
   /** Persist source/placeholder before parsing, so path imports recover just
@@ -7729,11 +7730,12 @@ export class KnowledgeService extends Service {
     baseId: string,
     sourcePath: string,
     title: string,
-    parentDirectoryId?: string,
-    prefetched?: Awaited<ReturnType<typeof readPathSnapshot>>,
+    parent?: { id: string; purpose: DirectoryScanPurpose },
+    prefetched?: PathSnapshot,
     importedBy?: string,
     quota?: ImportQuota,
   ): Promise<PathIngest> {
+    const parentDirectoryId = parent?.id
     await this.processingGate.wait(baseId)
     const store = this.requireStore()
     // A resumed job may already have read the bytes to check the source hash;
@@ -7752,7 +7754,12 @@ export class KnowledgeService extends Service {
         if (parentDirectoryId && existing.parentDirectoryId && existing.parentDirectoryId !== parentDirectoryId) {
           throw new ConflictError('This source file is already tracked in another folder of the base')
         }
-        const action = await this.syncDirectoryFile(existing, sourcePath, { quota, prefetched: source, ownsAdmission: true })
+        const action = await this.syncDirectoryFile(existing, sourcePath, {
+          quota, prefetched: source, ownsAdmission: true, scheduled: parent?.purpose === 'scheduled',
+        })
+        if (action === 'unchanged' && parent?.purpose === 'scheduled' && existing.errorCode === 'interrupted') {
+          return { document: existing, action }
+        }
         let current = store.getDocument(existing.id)
         if (!current) throw new NotFoundError('document no longer exists')
         if (parentDirectoryId && !current.parentDirectoryId) {
@@ -7937,10 +7944,11 @@ export class KnowledgeService extends Service {
     verifyAdoption(info.sourceHash)
     const moved = document.sourcePath !== sourcePath
     if (moved) this.assertFileOwner(document.baseId, sourcePath, document.id)
-    const sameSource = !moved && matchesPublication && info.sourceHash === storedHash
+    const sameBytes = matchesPublication && info.sourceHash === storedHash
+    const sameSource = !moved && sameBytes
     // A timer cannot opt a cancelled file back into repair. A new revision
     // or an explicit sync still goes through normal publication checks.
-    if (sameSource && options.scheduled && document.errorCode === 'interrupted') return 'unchanged'
+    if (sameBytes && options.scheduled && document.errorCode === 'interrupted') return 'unchanged'
     const unchanged = sameSource && info.fileSize > 0
     // Identical bytes do not prove the index is finished. A crash can leave the
     // row incomplete (or with zero chunks) while the raw snapshot is intact,
