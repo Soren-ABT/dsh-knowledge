@@ -359,6 +359,30 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each(['', '&excerpt=0-60'])('pairs a narrowed citation with a supplied original %s', async suffix => {
+    const { window, doc, close } = browser(() => ({ ready: true }))
+    try {
+      const row = doc.createElement('p')
+      const base = '/knowledge/documents/doc/raw?inline=1&processingRevision=r1'
+      row.innerHTML = '<a href="' + base + '&chunk=c1&excerpt=5-18#page=2">chunk</a>'
+        + '<a href="' + base + suffix + '#page=2">original</a>'
+      doc.body.append(row)
+      const original = row.lastElementChild
+      window.setup()
+      await vi.waitFor(() => expect(new URL(original.href).searchParams.get('excerpt')).toBe('5-18'))
+      expect(row.children).toHaveLength(2)
+      original.click()
+      expect(window.openedChunk).toBe('c1')
+      expect(window.openedHref).toContain('excerpt=5-18')
+      row.firstElementChild.href = base + '&chunk=c1&excerpt=30-42#page=2'
+      await vi.waitFor(() => expect(new URL(original.href).searchParams.get('excerpt')).toBe('30-42'))
+      expect(row.children).toHaveLength(2)
+      row.firstElementChild.href = base + '&chunk=c1&excerpt=30-42#page=3'
+      await vi.waitFor(() => expect(row.children).toHaveLength(3))
+      expect(original.getAttribute('href')).toBe(base + suffix + '#page=2')
+    } finally { close() }
+  })
+
   it('retains exactly the supplied original when it streams in after a citation', async () => {
     const { window, doc, close } = browser(() => ({ ready: true }))
     try {

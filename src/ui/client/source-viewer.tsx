@@ -889,7 +889,8 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           const previous = anchor.previousElementSibling
           const chunkAnchor = previous instanceof HTMLAnchorElement ? previous.closest('a[href*="chunk="]') : null
           const adjacent = chunkAnchor === null ? undefined : parseTarget(chunkAnchor.getAttribute('href') ?? '')
-          const chunkTarget = adjacent?.docId === target.docId ? adjacent : undefined
+          const chunkTarget = adjacent?.docId === target.docId && adjacent.processingRevision === target.processingRevision
+            && adjacent.page === target.page && !adjacent.invalidPage && !target.invalidPage ? adjacent : undefined
           const href = new URL(target.href)
           if (chunkTarget && chunkAnchor instanceof HTMLAnchorElement) applyCitationHint(href, chunkAnchor, true)
           try {
@@ -949,7 +950,11 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           const url = new URL(target.href)
           url.searchParams.delete('chunk')
           url.searchParams.sort()
-          const plain = url.href
+          // Narrowing the inline citation may add or shorten its excerpt
+          // while the supplied original still points to the whole page.
+          const identity = new URL(url.href)
+          identity.searchParams.delete('excerpt')
+          const plain = identity.href
           applyCitationHint(url, anchor)
           url.searchParams.sort()
           const expected = url.href
@@ -963,12 +968,14 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
           const adjacent = next instanceof HTMLAnchorElement ? parseTarget(next.href) : undefined
           const candidate = adjacent && new URL(adjacent.href)
           candidate?.searchParams.sort()
-          const supplied = next instanceof HTMLAnchorElement && (candidate?.href === plain || candidate?.href === expected ||
+          const currentHref = candidate?.href
+          candidate?.searchParams.delete('excerpt')
+          const supplied = next instanceof HTMLAnchorElement && (candidate?.href === plain || currentHref === expected ||
             (next === owned?.link && owned.supplied !== undefined && owned.plain === plain))
           if (supplied) {
             if (owned && owned.link !== next) release(anchor)
             const original = owned?.link === next ? owned.supplied : next.getAttribute('href')!
-            if (candidate?.href !== expected) next.href = expected
+            if (currentHref !== expected) next.href = expected
             originals.set(anchor, { link: next, supplied: original, plain, href: next.href })
             continue
           }
