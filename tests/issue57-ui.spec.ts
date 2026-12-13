@@ -3,6 +3,7 @@ import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import * as endpoint from '../src/encoder-endpoint.js'
+import * as settingsDraft from '../src/ui/client/settings-draft.js'
 import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
 import { permanentRequestFailure } from '../src/ui/client/api.js'
@@ -38,6 +39,7 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
     react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     '../../encoder-endpoint.js': endpoint,
     '../../setting-limits.js': limits,
+    './settings-draft.js': settingsDraft,
     './api.js': { watchLocalModel: () => () => {}, permanentRequestFailure },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
