@@ -167,6 +167,27 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     }
   })
 
+  it('shares query embeddings across library policies and checks thresholds per library', async () => {
+    const service = await mountService()
+    const create = async (name: string, searchMode: 'auto' | 'vector', similarityThreshold: number) => {
+      const base = await service.createBase({ name, config: {
+        searchMode, similarityThreshold, embeddingProvider: 'openai', embeddingModel: 'shared', embeddingBaseUrl: 'https://same.invalid/v1',
+      } })
+      await service.addTextDocument({ baseId: base.id, title: 'same', content: 'quarterly report' })
+      return base.id
+    }
+    const a = await create('Automatic', 'auto', 0)
+    const b = await create('Vector', 'vector', 0)
+    const c = await create('Strict', 'vector', 1)
+    embedTextsMock.mockClear()
+    const result = await service.search({ query: 'quarterly', baseIds: [a, b, c] })
+    expect(new Set(result.hits.map(hit => hit.baseId))).toEqual(new Set([a, b]))
+    expect(embedTextsMock).toHaveBeenCalledTimes(1)
+    const all = await service.search({ query: 'quarterly', baseIds: [a, b, c], threshold: 0 })
+    expect(new Set(all.hits.map(hit => hit.baseId))).toEqual(new Set([a, b, c]))
+    expect(embedTextsMock).toHaveBeenCalledTimes(1)
+  })
+
   it('isolates equal-width remote encoders by endpoint for checkpoint reuse and multi-base queries', async () => {
     const service = await mountService()
     const create = (url: string) => service.createBase({ name: url, config: {

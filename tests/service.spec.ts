@@ -436,6 +436,28 @@ describe('KnowledgeService', () => {
     expect(full.rawTextTruncated).toBeUndefined()
   })
 
+  it('keeps the chosen retrieval mode for each library in a combined search', async () => {
+    const service = await mountService(new Context(), { searchMode: 'vector' })
+    const baseIds = []
+    for (const searchMode of ['lexical', 'lexical', 'vector'] as const) {
+      const base = await service.createBase({ name: 'test' + baseIds.length, config: { searchMode, embeddingProvider: 'none' } })
+      baseIds.push(base.id)
+      await service.addTextDocument({ baseId: base.id, title: 'Report', content: 'quarterly revenue' })
+    }
+    const query = 'revenue'
+    const both = await service.search({ baseIds: baseIds.slice(0, 2), query })
+    expect(both.retrieval?.requestedMode).toBe('lexical')
+    expect(both.hits).toHaveLength(2)
+    const mixed = await service.search({ baseIds, query, queries: ['quarterly'] })
+    expect(new Set(mixed.hits.map(hit => hit.baseId))).toEqual(new Set(baseIds.slice(0, 2)))
+    expect((await service.search({ baseIds, query, mode: 'lexical' })).hits).toHaveLength(3)
+    expect((await service.search({ baseIds, query, mode: 'vector' })).hits).toHaveLength(0)
+    await service.pauseAllProcessing()
+    try {
+      expect((await service.search({ baseIds, query, mode: 'vector' })).hits).toHaveLength(3)
+    } finally { await service.resumeAllProcessing() }
+  })
+
   it('applies per-base config overrides without touching the global config', async () => {
     const service = await mountService()
     const base = await service.createBase({ name: 'custom', config: { chunkSize: 200, topK: 8 } })

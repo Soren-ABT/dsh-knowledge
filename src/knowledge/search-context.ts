@@ -42,17 +42,17 @@ export function attachContextWindows(
   store: Store,
   hits: readonly SearchHit[],
   focus: string,
-  radius: number,
+  radius: number | ((hit: SearchHit) => number),
   maxTokens: number,
   reserveTokens?: (hit: SearchHit) => number,
   omitted?: ReadonlySet<string>,
 ): SearchHit[] {
   if (hits.length === 0) return []
-  const safeRadius = clampInt(radius, 0, 10, 0)
+  const radiusFor = (hit: SearchHit) => clampInt(typeof radius === 'number' ? radius : radius(hit), 0, 10, 0)
   const ranges = mergeChunkRanges(hits.map(hit => ({
     docId: hit.docId,
-    fromIdx: Math.max(0, hit.index - safeRadius),
-    toIdx: hit.index + safeRadius,
+    fromIdx: Math.max(0, hit.index - radiusFor(hit)),
+    toIdx: hit.index + radiusFor(hit),
   })))
   const loaded = store.listChunksByIndexRanges(ranges)
   const byDoc = new Map<string, KnowledgeChunk[]>()
@@ -63,6 +63,7 @@ export function attachContextWindows(
     byDoc.set(chunk.docId, list)
   }
   return hits.map(hit => {
+    const safeRadius = radiusFor(hit)
     const anchor: KnowledgeChunk = {
       id: hit.chunkId,
       docId: hit.docId,

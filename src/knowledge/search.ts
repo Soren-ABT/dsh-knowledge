@@ -66,17 +66,21 @@ export class KnowledgeSearch {
     const store = this.getStore()
     const scope = request.baseId ? [request.baseId] : [...new Set(request.baseIds ?? store.listBases().map(base => base.id))]
     const config = this.getConfigFor(scope.length === 1 ? scope[0] : request.baseId)
-    const requestedMode = request.mode ?? config.searchMode
+    const settings = new Map(scope.filter(id => store.getBase(id)).map(id =>
+      [id, scope.length === 1 ? config : this.getConfigFor(id)] as const))
+    const modes = new Set([...settings.values()].map(base => base.searchMode))
+    const requestedMode = request.mode ?? (modes.size > 1 ? 'auto' : modes.values().next().value ?? config.searchMode)
     const executionMode = execution.lexicalOnly ? 'lexical' : requestedMode
     let unavailableLocal = false
     let skippedEncoder = false
+    let skippedVectorBase = false
     const report = (result: SearchResult): SearchResult => {
       if (!result.retrieval) return result
       const { vector } = result.retrieval
       // A successful encoder cannot speak for other nonempty groups. Expose
       // partial coverage without discarding results from responsive providers.
-      const partial = skippedEncoder && vector.succeeded
-      if (executionMode === requestedMode && !unavailableLocal && !partial) return result
+      const partial = skippedEncoder && (vector.succeeded || skippedVectorBase && result.retrieval.lexical.succeeded)
+      if (result.retrieval.requestedMode === requestedMode && !unavailableLocal && !partial) return result
       return { ...result, retrieval: { ...result.retrieval, requestedMode, vector: unavailableLocal || partial
         ? { ...vector, attempted: true, errorCode: vector.errorCode ?? (unavailableLocal ? 'embedding_unavailable' : 'embedding_unconfigured') }
         : vector } }
@@ -99,14 +103,13 @@ export class KnowledgeSearch {
     // Even two same-width encoders can represent unrelated vector spaces.
     // Resolve the effective provider per base, embed once per encoder/query
     // and fuse rankings only after scoring within the appropriate space.
-    const groups = new Map<string | undefined, { ids: string[]; encoder: KnowledgeConfig }>()
+    const groups = new Map<string, { ids: string[]; encoder: KnowledgeConfig; mode: SearchMode; key?: string }>()
     const inspected = new Map<string, string | undefined>()
-    for (const id of scope) {
-      if (!store.getBase(id)) continue
-      if (executionMode !== 'lexical' && store.hasCandidates?.(id, documentFilter) === false) continue
-      const encoder = executionMode === 'lexical' ? config : this.getConfigFor(id)
+    for (const [id, encoder] of settings) {
+      const mode = execution.lexicalOnly ? 'lexical' : request.mode ?? encoder.searchMode
+      if (mode !== 'lexical' && store.hasCandidates?.(id, documentFilter) === false) continue
       let key: string | undefined
-      if (executionMode !== 'lexical' && encoder.embeddingProvider === 'local') {
+      if (mode !== 'lexical' && encoder.embeddingProvider === 'local') {
         const selected = JSON.stringify([runtimeSettings(encoder), encoder.localModelCacheDir])
         if (!inspected.has(selected)) {
           try {
@@ -122,22 +125,33 @@ export class KnowledgeSearch {
           }
           inspected.set(selected, key)
         } else key = inspected.get(selected)
-      } else if (executionMode !== 'lexical') key = this.queryKey(encoder)
-      if (!key && executionMode !== 'lexical') {
+      } else if (mode !== 'lexical') key = this.queryKey(encoder)
+      if (!key && mode !== 'lexical') {
         skippedEncoder = true
-        if (executionMode === 'vector') continue
+        if (mode === 'vector') { skippedVectorBase = true; continue }
       }
-      const group = groups.get(key) ?? { ids: [], encoder }
+      const policy = JSON.stringify([mode, key, request.threshold ?? encoder.similarityThreshold,
+        encoder.mmrDiversity, encoder.rrfVectorWeight, encoder.siblingChunks])
+      const group = groups.get(policy) ?? { ids: [], encoder, mode, key }
       group.ids.push(id)
-      groups.set(key, group)
+      groups.set(policy, group)
     }
     if (!groups.size) return report(emptySearchResult(query, executionMode, Date.now() - startedAt, !skippedEncoder))
     const single = variants.length === 1 && groups.size === 1
     const groupTopK = single ? topK : Math.min(50, Math.max(topK * 2, 12))
-    const tasks = [...groups].flatMap(([key, { ids, encoder }]) => variants.map(variant => () => this.searchSingle({
-      ...request, query: variant, queries: undefined, mode: executionMode, topK: groupTopK,
+    // Groups with different policies can still share an encoder. Share the
+    // pending query vector within this call, including across concurrent tasks.
+    const vectors = new Map<string, Promise<number[] | undefined>>()
+    const tasks = [...groups.values()].flatMap(({ key, ids, encoder, mode }) => variants.map(variant => () => this.searchSingle({
+      ...request, query: variant, queries: undefined, mode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
-    }, single && allowRerank, startedAt, config, encoder, key, documentFilter, execution.signal, execution.deadlineAt, accepts, observed, execution.omitted)))
+    }, single && allowRerank, startedAt, config, encoder, key, () => {
+      if (!key) return Promise.resolve(undefined)
+      const id = JSON.stringify([key, variant])
+      const vector = vectors.get(id) ?? this.embedQuery(encoder, key, variant, execution.signal)
+      vectors.set(id, vector)
+      return vector
+    }, documentFilter, execution.signal, execution.deadlineAt, accepts, observed, execution.omitted)))
     if (single) return report(await tasks[0]!())
     const results: SearchResult[] = []
     // Bound query/endpoint fan-out even with a large heterogeneous catalog.
@@ -145,7 +159,7 @@ export class KnowledgeSearch {
       results.push(...await Promise.all(tasks.slice(i, i + 4).map(run => run())))
       throwIfAborted(execution.signal)
     }
-    const merged = await this.finishMultiQuerySearch(config, query, executionMode, results, variants.length, topK, request.threshold,
+    const merged = await this.finishMultiQuerySearch(config, settings, query, executionMode, results, variants.length, topK, request.threshold,
       startedAt, allowRerank, execution.signal, accepts, observed, execution.omitted, execution.deadlineAt)
     let total = 0
     for (let i = 0; i < results.length; i += variants.length) {
@@ -163,6 +177,7 @@ export class KnowledgeSearch {
     config: KnowledgeConfig,
     encoder: KnowledgeConfig,
     key: string | undefined,
+    queryEmbedding: () => Promise<number[] | undefined>,
     documentFilter: RetrievalDocumentFilter | undefined,
     signal?: AbortSignal,
     deadlineAt?: number,
@@ -186,7 +201,7 @@ export class KnowledgeSearch {
       return emptySearchResult(query, requestedMode, 0)
     }
 
-    const threshold = request.threshold ?? config.similarityThreshold
+    const threshold = request.threshold ?? encoder.similarityThreshold
 
     const lane = store.retrievalLane
     if (lane !== undefined) {
@@ -208,7 +223,7 @@ export class KnowledgeSearch {
         : undefined
 
       const queryVector = (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && key !== undefined
-        ? await this.embedQuery(encoder, key, query, signal)
+        ? await queryEmbedding()
         : undefined
 
       const useVector = queryVector !== undefined && requestedMode !== 'lexical'
@@ -273,7 +288,7 @@ export class KnowledgeSearch {
         // lane carries the configured relative weight.
         const vectorOrder = vec.hits.map(hit => hit.id)
         const lexicalOrder = lex.hits.map(hit => hit.id)
-        const vectorWeight = config.rrfVectorWeight
+        const vectorWeight = encoder.rrfVectorWeight
         const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [vectorWeight, 1])
         const maxFused = (vectorWeight + 1) / (RRF_K + 1)
         const vectorScores = new Map(vec.hits.map(hit => [hit.id, hit.score]))
@@ -302,13 +317,13 @@ export class KnowledgeSearch {
       })
 
       ranked.sort((a, b) => b.score - a.score)
-      if (request.mmr ?? config.mmrDiversity > 0) {
-        if (config.mmrDiversity > 0 && queryVector !== undefined) {
-          ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, mmrTarget(topK), key)
+      if (request.mmr ?? encoder.mmrDiversity > 0) {
+        if (encoder.mmrDiversity > 0 && queryVector !== undefined) {
+          ranked = maximalMarginalRelevance(ranked, byId, queryVector, encoder.mmrDiversity, mmrTarget(topK), key)
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, config, query, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted, deadlineAt)
+      return this.finishSearch(store, config, encoder.siblingChunks, query, ranked, byId, topK, threshold, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted, deadlineAt)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -330,7 +345,7 @@ export class KnowledgeSearch {
     }))
 
     const queryVector = requestedMode !== 'lexical' && key !== undefined
-      ? await this.embedQuery(encoder, key, query, signal)
+      ? await queryEmbedding()
       : undefined
 
     // Retrieval produces a candidate pool; rerank (if configured) re-scores it
@@ -340,9 +355,9 @@ export class KnowledgeSearch {
       mode: requestedMode,
       topK,
       threshold: 0,
-      mmr: request.mmr ?? config.mmrDiversity > 0,
-      mmrLambda: config.mmrDiversity,
-      rrfVectorWeight: config.rrfVectorWeight,
+      mmr: request.mmr ?? encoder.mmrDiversity > 0,
+      mmrLambda: encoder.mmrDiversity,
+      rrfVectorWeight: encoder.rrfVectorWeight,
       queryVector,
     }, poolSize)
     throwIfAborted(signal)
@@ -356,12 +371,13 @@ export class KnowledgeSearch {
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
       },
     )
-    return this.finishSearch(store, config, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted, deadlineAt)
+    return this.finishSearch(store, config, encoder.siblingChunks, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted, deadlineAt)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
   private async finishMultiQuerySearch(
     config: KnowledgeConfig,
+    settings: ReadonlyMap<string, KnowledgeConfig>,
     query: string,
     requestedMode: SearchMode,
     results: readonly SearchResult[],
@@ -405,13 +421,13 @@ export class KnowledgeSearch {
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
     const mode = retrieval.effectiveMode
-    const threshold = requestedThreshold ?? config.similarityThreshold
+    const policy = (hit: SearchHit) => settings.get(hit.baseId) ?? config
     // Each variant already threshold-filtered its own lane scores inside
     // finishSearch (raw cosine for a vector query). After fusion the score is
     // an RRF rank value, so the vector threshold must not be re-applied here —
     // only rerank relevance scores share the threshold's 0–1 semantics.
-    if (applied.reranked) hits = hits.filter(hit => hit.score >= threshold)
-    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, config.siblingChunks, SEARCH_EVIDENCE_TOKENS, undefined, omitted)
+    if (applied.reranked) hits = hits.filter(hit => hit.score >= (requestedThreshold ?? policy(hit).similarityThreshold))
+    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, hit => policy(hit).siblingChunks, SEARCH_EVIDENCE_TOKENS, undefined, omitted)
     return {
       query,
       mode,
@@ -429,6 +445,7 @@ export class KnowledgeSearch {
   private async finishSearch(
     store: Store,
     config: KnowledgeConfig,
+    siblingChunks: number,
     query: string,
     initial: RankedHit[],
     byId: ReadonlyMap<string, KnowledgeChunk>,
@@ -476,7 +493,7 @@ export class KnowledgeSearch {
         .filter(hit => (relevanceScores ? hit.score >= threshold : true))
         .slice(0, topK),
       query,
-      config.siblingChunks,
+      siblingChunks,
       SEARCH_EVIDENCE_TOKENS, undefined, omitted,
     )
 
