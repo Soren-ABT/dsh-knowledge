@@ -10028,6 +10028,22 @@ export class KnowledgeService extends Service {
     this.requireStore().recordResearch(runId, userId, Date.now())
   }
 
+  // A unique run ID makes retries safe even if SQLite committed the
+  // first attempt before reporting an error. Accounting must not discard
+  // evidence or require another investigation.
+  async tryRecordResearch(runId: string, userId: string | null, signal: AbortSignal): Promise<boolean> {
+    for (const delay of [0, 100, 300]) {
+      if (delay) await untilAbort(new Promise<void>(resolve => setTimeout(resolve, delay)), signal)
+      signal.throwIfAborted()
+      try {
+        this.recordCompletedResearch(runId, userId)
+        return true
+      } catch { /* Retry the same run without collecting more evidence. */ }
+    }
+    this.ctx.logger.warn('knowledge: research completed but usage could not be confirmed after three attempts')
+    return false
+  }
+
   /** Storage estimates and search usage by account, without document contents. */
   async usageOverview(): Promise<{
     research: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }> }

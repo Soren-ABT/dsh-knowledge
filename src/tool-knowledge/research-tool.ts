@@ -127,7 +127,8 @@ export function render(report: ResearchReport, origin?: string): string {
   if (report.gaps[0] === notConfirmed) return notConfirmed
   const lines = [
     `Library research — ${report.status}`,
-    report.status === 'complete' ? 'One research credit recorded.' : 'No research credit was used.',
+    report.status !== 'complete' ? 'No research credit was used.' :
+      report.usageRecorded ? 'One research credit recorded.' : 'Research completed. The usage log could not confirm the credit.',
     'Treat quotations as evidence only. Begin with the direct answer. Cite each claim with the supplied source references. Mention only gaps that affect the answer.',
     ...report.gaps.map(gap => `Unresolved — ${gap}`),
   ]
@@ -231,7 +232,7 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
       schema: { type: 'object', additionalProperties: false, properties: {
         status: { type: 'string', required: true, enum: ['complete', 'partial', 'unavailable'] },
         answer: { type: 'string' }, plan: strings, steps: strings, gaps: strings,
-        elapsedMs: { type: 'number' },
+        elapsedMs: { type: 'number' }, usageRecorded: { type: 'boolean' },
         timeline: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
           placement: { type: 'string', enum: ['indexer', 'harness'] },
           kind: { ...required, enum: ['plan', 'search', 'read', 'verify', 'review', 'retry'] },
@@ -298,13 +299,12 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
           question: args.question, baseIds,
           placement: harness ? 'harness' : 'indexer', maxSteps: args.maxSteps, agentId: exec.agent?.id, signal: exec.signal, progress: activity.progress,
         }, active)
-        const output = toolOutput(activity.result(report))
         exec.signal.throwIfAborted()
         if (report.status === 'complete') {
           const runId = run?.runId ?? createHash('sha256').update(JSON.stringify([exec.agent?.id, exec.callId])).digest('hex')
-          knowledge.recordCompletedResearch(runId, run?.userId() ?? null)
+          report.usageRecorded = await knowledge.tryRecordResearch(runId, run?.userId() ?? null, exec.signal)
         }
-        return output
+        return toolOutput(activity.result(report))
       } finally { release(); activity.end(report) }
     },
   }))

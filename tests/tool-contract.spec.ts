@@ -316,6 +316,14 @@ describe('model-facing knowledge tool contracts', () => {
       client.end('failed')
       expect(routes).toEqual(['remote', 'remote'])
       expect((await knowledge.usageOverview()).research.completed).toBe(2)
+      const meter = vi.spyOn(knowledge, 'recordCompletedResearch').mockImplementation(() => { throw new Error('disk full') })
+      await client.watch('meter', 'message', undefined, vi.fn())
+      const preserved = await client.execute({ question: 'Invoice policy?' }, 'meter', signal, async () => true, async turn => plan(turn), vi.fn())
+      expect(preserved).toMatchObject({ status: 'complete', usageRecorded: false })
+      expect(preserved.findings[0]?.quote).toBe('needle invoice policy')
+      expect(meter).toHaveBeenCalledTimes(3)
+      expect(new Set(meter.mock.calls.map(([id]) => id)).size).toBe(1)
+      client.end('meter')
     } finally {
       vi.unstubAllEnvs()
       client.dispose()
@@ -376,7 +384,12 @@ describe('model-facing knowledge tool contracts', () => {
       expect((await harness.knowledge.usageOverview()).research).toEqual(beforeRuns)
     }
     ask.mockResolvedValueOnce({ answers: [{ id: 'knowledge.research.credit', selected: ['Confirm'] }] })
+    const meter = vi.spyOn(harness.knowledge, 'recordCompletedResearch').mockImplementationOnce(() => { throw new Error('busy') })
     const response = await research()
+    expect(meter).toHaveBeenCalledTimes(2)
+    expect(meter.mock.calls[0]).toEqual(meter.mock.calls[1])
+    meter.mockRestore()
+    expect(resultText(response)).toContain('One research credit recorded.')
     expect(ask).toHaveBeenCalledTimes(4)
     expect(ask.mock.calls[3]?.[0].questions).toMatchObject([{
       question: 'This will use one credit.', options: [{ label: 'Confirm' }, { label: 'Cancel' }],

@@ -199,7 +199,10 @@ export function indexHandler(ctx: Context) {
         return run.decide(deadline, active => decide(state, active))
       })
       check()
-      if (report.status === 'complete') service.recordCompletedResearch(run.runId, run.userId())
+      if (report.status === 'complete') {
+        report.usageRecorded = await service.tryRecordResearch(run.runId, run.userId(), signal)
+        check()
+      }
       send(report)
     } finally { release() }
   }

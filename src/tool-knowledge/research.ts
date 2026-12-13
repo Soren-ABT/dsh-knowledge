@@ -26,6 +26,7 @@ export type ResearchStep = {
 }
 
 export interface ResearchReport {
+  usageRecorded?: boolean
   timeline?: ResearchStep[]
   elapsedMs?: number
   status: 'complete' | 'partial' | 'unavailable'
