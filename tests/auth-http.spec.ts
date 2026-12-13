@@ -1440,6 +1440,25 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     expect(internal.store.getDocument(id)?.rawText).toBe(doc.rawText)
   })
 
+  it('rejects the entire malformed document selection before preview, reindex or removal', async () => {
+    const { service, root, pubId } = await adFixture()
+    const cookie = await login(root, 'bob', 'bob-pw')
+    const before = service.getDocumentHeader(pubId)
+    const reindex = vi.spyOn(service, 'reindexDocuments')
+    const remove = vi.spyOn(service, 'deleteDocuments')
+    const preview = vi.spyOn(service, 'getDeleteImpacts')
+    for (const ids of [[pubId, null], [pubId, 1], [pubId, '   '], [], undefined, pubId]) {
+      for (const [method, url] of [
+        ['POST', '/documents/delete-impact'], ['POST', '/documents/reindex'], ['DELETE', '/documents'],
+      ] as const) {
+        const reply = await call(root, method, url, { cookie, body: { ids } })
+        expect.soft(reply.status, url + ' ' + JSON.stringify(ids)).toBe(400)
+      }
+    }
+    for (const operation of [reindex, remove, preview]) expect(operation).not.toHaveBeenCalled()
+    expect(service.getDocumentHeader(pubId)).toEqual(before)
+  })
+
   it('binds recursive confirmation to the previewed roots and descendants', async () => {
     const { service, root, engineeringBaseId: baseId, noteId } = await adFixture()
     const cookie = await login(root, 'bob', 'bob-pw')

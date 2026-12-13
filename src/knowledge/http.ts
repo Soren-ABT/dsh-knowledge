@@ -1903,7 +1903,12 @@ function deleteOptions(body: Record<string, unknown>, queryRecursive = false) {
 }
 
 function readIds(body: Record<string, unknown>): string[] {
-  return Array.isArray(body.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : []
+  // Never shorten a selection silently, especially before a bulk delete.
+  const ids = optionalStringList(body.ids, 'ids')
+  if (!ids?.length || ids.some(id => !id.trim())) {
+    throw new InvalidRequestError('ids must be a nonempty array of nonblank document IDs')
+  }
+  return ids
 }
 
 function readIntQuery(query: URLSearchParams, key: string): number | undefined {
