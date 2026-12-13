@@ -79,6 +79,8 @@ import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
 import { ConflictError, DirectorySourceError, DocumentChangedError, EmbeddingDimensionError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { exportSnapshot } from './base-export.js'
+import { exportDirectory } from './tar-7z.js'
 import { summarizeBase, visibleDrive } from './base-summary.js'
 import { graphPublicationPending, inheritedSmbGuard, AccessController, SOURCE_GRANT_MS } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
@@ -916,6 +918,7 @@ export class KnowledgeService extends Service {
     const jobs = [...this.jobs.values()]
     return {
       ...this.processingState(),
+      ...(this.exporting && { exporting: { ...this.exporting.progress } }),
       ...(this.processingGate.pausedAt !== undefined ? { pausedAt: this.processingGate.pausedAt } : {}),
       waitingForSignIn: { jobs: this.waitingForSignIn.size, documents: this.deferredDocuments.size },
       active: {
@@ -965,44 +968,126 @@ export class KnowledgeService extends Service {
 
   /** A failed shutdown blocks admission, but must remain retryable. */
   pauseAllProcessing() {
-    return this.processingGate.change(async () => {
-      if (!this.processingGate.paused) {
-        this.pausedAcceleration = { identity: this.binding?.identity }
-        this.processingGate.pause()
-      }
-      const disposedEmbedder = this.processingPhase === 'released' ? false : await this.releaseProcessing()
-      this.ctx.logger.info('knowledge: processing paused and inference workers released')
-      return { paused: true, disposedEmbedder }
-    })
+    if (this.exporting) return Promise.reject(new ConflictError('Wait for the knowledge base export to finish.'))
+    return this.processingGate.change(() => this.pauseLocked())
+  }
+
+  private async pauseLocked() {
+    if (!this.processingGate.paused) {
+      this.pausedAcceleration = { identity: this.binding?.identity }
+      this.processingGate.pause()
+    }
+    const disposedEmbedder = this.processingPhase === 'released' ? false : await this.releaseProcessing()
+    this.ctx.logger.info('knowledge: processing paused and inference workers released')
+    return { paused: true, disposedEmbedder }
   }
 
   resumeAllProcessing() {
-    return this.processingGate.change(async () => {
-      if (this.processingGate.paused) {
+    if (this.exporting) return Promise.reject(new ConflictError('Wait for the knowledge base export to finish.'))
+    return this.processingGate.change(() => this.resumeLocked())
+  }
+
+  private async resumeLocked() {
+    if (this.processingGate.paused) {
+      this.shutdown.signal.throwIfAborted()
+      if (this.processingPhase !== 'released') await this.releaseProcessing()
+      this.processingPhase = 'resuming'
+      try {
+        await this.mineruDeployment.resume()
         this.shutdown.signal.throwIfAborted()
-        if (this.processingPhase !== 'released') await this.releaseProcessing()
-        this.processingPhase = 'resuming'
-        try {
-          await this.mineruDeployment.resume()
-          this.shutdown.signal.throwIfAborted()
-          await this.configureLocalEmbedding()
-          this.shutdown.signal.throwIfAborted()
-        } catch (error) {
-          await this.releaseProcessing()
-          throw error
-        }
-        const now = Date.now()
-        const since = this.processingGate.pausedAt ?? now
-        for (const job of this.jobs.values()) {
-          if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.attemptStartedAt ?? job.startedAt, since))
-        }
-        this.processingPhase = 'running'
-        this.pausedAcceleration = undefined
-        this.processingGate.resume()
-        this.ctx.logger.info('knowledge: processing resumed')
+        await this.configureLocalEmbedding()
+        this.shutdown.signal.throwIfAborted()
+      } catch (error) {
+        await this.releaseProcessing()
+        throw error
       }
-      return { paused: false, embedderRestored: this.localEmbedder !== undefined }
-    })
+      const now = Date.now()
+      const since = this.processingGate.pausedAt ?? now
+      for (const job of this.jobs.values()) {
+        if (!job.done) job.pausedMs = (job.pausedMs ?? 0) + Math.max(0, now - Math.max(job.attemptStartedAt ?? job.startedAt, since))
+      }
+      this.processingPhase = 'running'
+      this.pausedAcceleration = undefined
+      this.processingGate.resume()
+      this.ctx.logger.info('knowledge: processing resumed')
+    }
+    return { paused: false, embedderRestored: this.localEmbedder !== undefined }
+  }
+
+  private exporting?: { exportId: string; baseId: string; controller: AbortController; progress: { done: number; total: number } }
+
+  private async authorizeExport(baseId: string, actor: SessionUser | undefined, signal: AbortSignal, headers: readonly DocumentHeader[]) {
+    signal.throwIfAborted()
+    if ((this.authMode !== 'none' && (!actor || !actor.permissions.includes('settings') || !actor.permissions.includes('read')
+      || !this.authService.sessionActive(actor))) || !await this.canAccessBase(actor, baseId, signal, true)
+      || (await this.access.allowedRows(actor, headers, signal, true)).size !== headers.length) {
+      throw new AuthError(403, 'forbidden', 'Export requires administrator access and permission to read every document.')
+    }
+  }
+
+  async estimateBaseExport(baseId: string, actor: SessionUser, signal: AbortSignal) {
+    const store = this.requireStore()
+    const headers = documentHeaders(store, baseId)
+    await this.authorizeExport(baseId, actor, signal, headers)
+    const stats = store.chunkStats([baseId])
+    let bytes = 2048 + stats.count * (384 + 4 * (stats.dimensions ?? 0))
+    for (let i = 0; i < headers.length; i += 16) {
+      signal.throwIfAborted()
+      const batch = await Promise.all(headers.slice(i, i + 16).map(async row => {
+        const raw = row.rawFilePath ? row.fileSize ?? await store.raw?.size(row.rawFilePath) ?? 0 : 0
+        return raw + 2048 + row.charCount * (row.processing ? 4 : 2)
+      }))
+      for (const size of batch) bytes += size
+    }
+    return { bytes, external: headers.filter(row => row.externalOriginal).length }
+  }
+
+  cancelBaseExport(baseId: string, exportId: unknown) {
+    const job = this.exporting
+    if (!job || job.baseId !== baseId || exportId !== job.exportId) return { cancelled: false }
+    job.controller.abort()
+    return { cancelled: true }
+  }
+
+  async exportBase(baseId: string, destination: string, actor?: SessionUser, request?: AbortSignal, exportId: string = crypto.randomUUID()) {
+    const store = this.requireStore()
+    if (!store.getBase(baseId)) throw new NotFoundError('knowledge base not found')
+    const controller = new AbortController()
+    const signal = AbortSignal.any([controller.signal, this.shutdown.signal, ...(request ? [request] : [])])
+    const progress = { done: 0, total: 0 }
+    if (this.exporting) throw new ConflictError('Another knowledge base is already being exported.')
+    if (!/^[a-zA-Z0-9_-]{16,80}$/.test(exportId)) throw new InvalidRequestError('Invalid export ID')
+    this.exporting = { baseId, controller, progress, exportId }
+    try {
+      return await this.trackStorage(async () => {
+        await this.authorizeExport(baseId, actor, signal, documentHeaders(store, baseId))
+        const directory = await exportDirectory(destination)
+        return this.processingGate.change(async () => {
+          signal.throwIfAborted()
+          const resume = !this.processingGate.paused
+          let result: Awaited<ReturnType<typeof exportSnapshot>> | undefined
+          let resumeFailed = false
+          try {
+            await this.pauseLocked()
+            result = await this.withBaseWriteLock(baseId, async () => {
+              const base = store.getBase(baseId)
+              if (!base) throw new NotFoundError('knowledge base not found')
+              return exportSnapshot(store, this.artifacts, base, directory, signal,
+                headers => this.authorizeExport(baseId, actor, signal, headers), progress)
+            })
+          } finally {
+            if (resume && this.processingGate.paused && !this.shutdown.signal.aborted) {
+              try { await this.resumeLocked() } catch (error) {
+                this.ctx.logger.warn('knowledge: automatic resume after export failed')
+                if (!result) throw error
+                resumeFailed = true
+              }
+            }
+          }
+          return { ...result, resumeFailed }
+        })
+      })
+    } finally { this.exporting = undefined }
   }
 
   assertProcessingActive(): void {

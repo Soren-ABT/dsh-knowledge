@@ -1515,6 +1515,62 @@ chunks per minute and count incomplete or failed rows before extrapolating.
 
 ### 7.6 Backup and restore
 
+#### Export one base
+
+1. In **Knowledge**, open the **…** menu beside the base name. Select
+   **Export base**. You need **settings**, **read** and access to every item.
+2. Check the size estimate and the external-original count. Enter an absolute
+   path to an existing private folder on the indexing server, for example
+   `/srv/kb-exports`. Choose a folder outside your watched directories. The
+   indexer needs permission to create files and hard links there. Allow extra
+   space for OCR assets, metadata and files that compress poorly.
+3. Click **Export base**. The indexer pauses all bases and releases workers,
+   then writes the selected base. Leave the dialog open to see progress or
+   cancel. A canceled or failed write removes its temporary file. An export
+   started while paused leaves processing paused. If automatic resume fails,
+   check worker status and use **Resume**.
+4. Copy the resulting path from the dialog. The file is an **unencrypted**
+   `knowledge-<uuid>.tar.7z`. Protect it like the original documents. It can
+   include file paths, user identifiers and access lists. Open it with 7-Zip,
+   then open `knowledge.tar` to inspect the contents.
+
+The archive contains the saved document tree, original bytes retained by the
+indexer, extracted text, OCR blocks and boxes, assets, passages, vectors and
+redacted base settings. External-only originals stay as references. A missing
+or mismatched retained original stops the export. Unfinished items carry their
+saved status. Work queues, staged changes, credentials, models and other bases
+are excluded. Processing that had already reached an external service may
+finish remotely. The indexer holds publication while it takes the snapshot.
+The size display estimates uncompressed data. It cannot predict compression or
+the size of extra OCR assets.
+
+**API.** Use the normal authenticated management headers. With
+`/knowledge/bases/<baseId>/export` as the path, POST to `/estimate` underneath
+it with `{}`, then POST to the export path with a JSON body like the following.
+Choose fresh unique IDs of 16–80 letters, digits, underscores or hyphens.
+
+```json
+{"directory":"/srv/kb-exports","operationId":"example-operation-001","exportId":"example-export-001"}
+```
+
+Use `GET /knowledge/processing` for progress and
+`GET /knowledge/operations/<operationId>` for a recent receipt after a lost
+response. To cancel, POST `{"exportId":"example-export-001"}` to
+`/knowledge/bases/<baseId>/export/cancel`. The completion result includes
+`path`, `bytes`, `tarBytes`, `tarSha256`, counts and `resumeFailed`.
+Check the SHA-256 of the extracted tar against `tarSha256`.
+
+Format version 1 stores `base.json` and `manifest.json` at the root.
+Numbered document folders contain `document.json` with original names and
+parent IDs. Asset numbers follow `parsed.json` order. Each `chunks-N.json`
+holds up to 128 passages. Concatenate their vector coordinates in row order
+from `vectors-N.f32`, using the row's `dimensions` and little-endian float32.
+Rows without dimensions have no vector. A page without vectors has no binary
+file. The plugin currently has no archive import action. For disaster recovery
+and restartable jobs, use the full backup below.
+
+#### Back up the complete service
+
 Back up all of these together:
 
 | Path | Contents |

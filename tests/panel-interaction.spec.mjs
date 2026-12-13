@@ -1595,6 +1595,26 @@ describe('desktop knowledge panel (#83)', () => {
     expect(escape().defaultPrevented).toBe(false)
   })
 
+  it('exports from a base menu to the chosen indexing server folder and displays the receipt', async () => {
+    const save = vi.fn(async () => ({ path: '/archives/example.tar.7z', bytes: 500, documents: 2, external: 1 }))
+    Object.assign(page.window.panelApi, { exportBase: save, estimateBaseExport: async () => ({ bytes: 5678, external: 1 }) })
+    doc.querySelector('.kb-card .kb-iconbtn').click()
+    const menu = () => [...doc.querySelectorAll('.kb-menuitem')].find(node => node.textContent === 'exportBase')
+    await vi.waitFor(() => expect(menu()).toBeTruthy())
+    menu().click()
+    const dialog = () => doc.querySelector('[role="dialog"][aria-label*="exportBase"]')
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('exportSize'))
+    const input = dialog().querySelector('input')
+    Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input, '/archives')
+    input.dispatchEvent(new page.window.Event('input', { bubbles: true }))
+    const button = () => dialog().querySelector('.kb-primary')
+    await vi.waitFor(() => expect(button().disabled).toBe(false))
+    button().click()
+    await vi.waitFor(() => expect(dialog()?.textContent).toContain('/archives/example.tar.7z'))
+    expect(save).toHaveBeenCalledWith('b', '/archives', expect.stringMatching(/^[a-f0-9]{32}$/))
+    expect(dialog().textContent).toContain('exportExternal')
+  })
+
   it('dismisses a portaled menu and an edit dialog without closing the panel underneath', async () => {
     const panel = doc.querySelector('.kb-panel-in')
     panel.querySelector('.kb-card .kb-iconbtn').click()

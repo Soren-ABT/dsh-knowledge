@@ -4,7 +4,7 @@ import { pruneBoundedCache } from './bounded-cache.js'
 
 type Receipt = { state: 'running' } | { state: 'completed'; result: unknown } | { state: 'failed'; message: string; status?: number; code?: string }
 
-type Summary = 'document' | 'path' | 'drive' | 'bulk' | 'restore' | undefined
+type Summary = 'document' | 'path' | 'drive' | 'bulk' | 'restore' | 'export' | undefined
 
 function firstFailure(items: ReindexDocumentsResult['items']) {
   const failed = items.find(item => item.action === 'failed' && item.error)

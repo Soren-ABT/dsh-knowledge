@@ -664,6 +664,7 @@ async function route(
   const ingest = first === 'import' || (first === 'bases' && (third === 'files-batch' || third === 'documents' || third === 'directories' || third === 'import-path'
     || (third === 'sharepoint' && fourth === 'sync')))
   const rebuild = first === 'documents' && second === 'reindex' && segments.length === 2 ? 'bulk'
+    : first === 'bases' && third === 'export' && segments.length === 3 ? 'export'
     : first === 'bases' && third === 'restore' && segments.length === 3 ? 'restore' : undefined
   if (!move && !ingest && !rebuild && !rename) return execute()
   if (typeof id !== 'string' || !/^[a-zA-Z0-9_-]{16,80}$/.test(id)) throw new InvalidRequestError('Invalid operation ID')
@@ -1224,6 +1225,14 @@ async function dispatchRoute(
       if (method === 'DELETE') return service.deleteBase(baseId).then(() => ({ deleted: true }))
       return undefined
     }
+    if (segments.length === 4 && segments[2] === 'export' && method === 'POST') {
+      if (!user.permissions.includes('read') || !await canAccessBase(service, user, baseId, disconnect)) {
+        throw new NotFoundError('knowledge base not found')
+      }
+      if (segments[3] === 'cancel') return service.cancelBaseExport(baseId, body.exportId)
+      if (segments[3] === 'estimate') return service.estimateBaseExport(baseId, user, disconnect)
+      return undefined
+    }
     if (segments.length === 4 && segments[2] === 'sharepoint') {
       if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')
       if (segments[3] === 'status' && method === 'GET') {
@@ -1316,6 +1325,13 @@ async function dispatchRoute(
           return add(await service.beginStorageQuota(user.id))
         }
         return add()
+      }
+      if (segments[2] === 'export' && method === 'POST') {
+        if (!user.permissions.includes('read') || !await canAccessBase(service, user, baseId, disconnect)) {
+          throw new NotFoundError('knowledge base not found')
+        }
+        if (typeof body.directory !== 'string') throw new InvalidRequestError('Select an export directory')
+        return service.exportBase(baseId, body.directory, user, disconnect, typeof body.exportId === 'string' ? body.exportId : undefined)
       }
       if (segments[2] === 'restore' && method === 'POST') {
         // Restore re-embeds every document and copies its raw bytes into a new

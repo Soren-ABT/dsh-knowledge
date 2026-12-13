@@ -222,6 +222,25 @@ async function adFixture(approvedRoot = '/srv/kb'): Promise<{
   }
 }
 
+describe('base export HTTP', () => {
+  it('requires settings and read permission before writing an archive and keeps an operation receipt', async () => {
+    const { service, root } = await adFixture()
+    const base = await service.createBase({ name: 'Archive' })
+    const path = '/bases/' + base.id + '/export'
+    const directory = await mkdtemp(join(tmpdir(), 'kb-exports-'))
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const cookie = await login(root, 'alice', 'alice-pw')
+    expect((await call(root, 'POST', path, { cookie, body: { directory } })).status).toBe(403)
+    const admin = await login(root, 'bob', 'bob-pw')
+    expect((await call(root, 'POST', path + '/estimate', { cookie: admin, body: {} })).status).toBe(200)
+    const operationId = 'example-export-0001'
+    const response = await call(root, 'POST', path, { cookie: admin, body: { directory, operationId } })
+    expect(response.body).toMatchObject({ ok: true, value: { path: expect.stringMatching(/[.]tar[.]7z$/), documents: 0 } })
+    const receipt = await call(root, 'GET', '/operations/' + operationId, { cookie: admin })
+    expect(receipt.body).toMatchObject({ value: { state: 'completed', result: response.body.value } })
+  })
+})
+
 describe('HTTP authentication (local mode)', () => {
   it('bootstraps the admin password, signs in, enforces permissions and logs out', async () => {
     const service = await mountService({ authMode: 'local' })

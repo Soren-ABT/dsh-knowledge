@@ -76,6 +76,7 @@ import {
   MAX_FILES,
   PromptDialog,
   RestoreBaseDialog,
+  ExportBaseDialog,
   SUPPORTED_IMPORT_EXTENSIONS,
   SharePointSettingsDialog,
   TextDocumentDialog,
@@ -168,6 +169,7 @@ export function KnowledgePanel(props: {
 type DialogState =
   | { kind: 'createBase'; initialGroup?: string }
   | { kind: 'renameBase'; base: BaseSummary }
+  | { kind: 'exportBase'; base: BaseSummary }
   | { kind: 'restoreBase' }
   | { kind: 'confirmDeleteBase'; base: BaseSummary }
   | { kind: 'confirmDeleteDoc'; doc: DocumentSummary }
@@ -1578,6 +1580,7 @@ function KnowledgeWorkspace(props: {
         ...groups.map(group => ({ key: group, label: group, onSelect: () => void moveBase(base, group) })),
       ],
     },
+    { key: 'export', label: t('exportBase'), onSelect: () => setDialog({ kind: 'exportBase', base }) },
     { key: 'create-group', label: t('newGroup'), onSelect: () => setDialog({ kind: 'createGroup', forBaseId: base.id }) },
     { key: 'sep' },
     { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteBase', base }) },
@@ -2424,6 +2427,9 @@ function KnowledgeWorkspace(props: {
           busy={busy}
           onClose={() => setDialog(null)}
         />
+      )}
+      {dialog?.kind === 'exportBase' && canManage && (
+        <ExportBaseDialog key={dialog.base.id} base={dialog.base} api={api} t={t} onClose={() => setDialog(null)} />
       )}
       {dialog?.kind === 'restoreBase' && selectedBase !== null && (
         <RestoreBaseDialog

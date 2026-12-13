@@ -7,7 +7,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { KnowledgeConfig, SearchMode } from './api.js'
+import type { BaseSummary, KnowledgeApi, KnowledgeConfig, SearchMode } from './api.js'
 import { C, style } from './theme.js'
 import { IconCheck, IconX } from './icons.js'
 import type { Translate } from './locales.js'
@@ -93,6 +93,78 @@ export function ConfirmDialog(props: {
       <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
         <button style={style.button} onClick={props.onClose}>✕</button>
         <button className="kb-danger-primary" style={style.primaryDanger} onClick={props.onConfirm} disabled={props.busy === true}>{props.confirmLabel}</button>
+      </div>
+    </Modal>
+  )
+}
+
+export function ExportBaseDialog({ base, api, t, onClose }: {
+  base: BaseSummary; api: KnowledgeApi; t: Translate; onClose: () => void
+}): JSX.Element {
+  const [directory, setDirectory] = useState('')
+  const [estimate, setEstimate] = useState<{ bytes: number; external: number }>()
+  const [job, setJob] = useState<string>()
+  const [counts, setCounts] = useState<{ done: number; total: number }>()
+  const [result, setResult] = useState<Awaited<ReturnType<KnowledgeApi['exportBase']>>>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    api.estimateBaseExport(base.id).then(value => { if (live) setEstimate(value) })
+      .catch(reason => { if (live) setError(String(reason)) })
+    return () => { live = false }
+  }, [api, base.id])
+  useEffect(() => {
+    if (!job) return
+    let live = true
+    let pending = false
+    const timer = window.setInterval(async () => {
+      if (pending) return
+      pending = true
+      try {
+        const value = await api.getProcessingStatus()
+        if (live) setCounts(value.exporting)
+      } catch { /* The operation receipt is authoritative. */ }
+      finally { pending = false }
+    }, 1200)
+    return () => { live = false; window.clearInterval(timer) }
+  }, [job, api])
+  const submit = async () => {
+    if (job || result || !directory.trim()) return
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+    setJob(id)
+    setCounts(undefined)
+    setError('')
+    try { setResult(await api.exportBase(base.id, directory.trim(), id)) }
+    catch (reason) { setError(String(reason)) }
+    finally { setJob(undefined) }
+  }
+  const size = (bytes: number) => new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 3 }).format(bytes) + 'B'
+  return (
+    <Modal title={t('exportBase') + ' · ' + base.name} width={480} onClose={() => { if (!job) onClose() }}>
+      <div style={{ fontSize: 13, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+        {result ? <div role="status">
+          <strong>{result.path}</strong> · {size(result.bytes)}
+          {result.external > 0 && <div>{t('exportExternal')} · {result.external}</div>}
+          {result.incomplete > 0 && <div>{t('exportIncomplete')} · {result.incomplete}</div>}
+          {result.resumeFailed && <p style={{ color: C.danger }}>{t('exportResume')}</p>}
+        </div> : <>
+          <p>{t('exportHint')}</p>
+          <label style={style.label}>{t('exportFolder')}
+            <input autoFocus style={style.input} disabled={!!job} value={directory} onChange={event => setDirectory(event.target.value)} />
+          </label>
+          {estimate && <p>{t('exportSize')} · <strong>{size(estimate.bytes)}</strong>
+            {estimate.external > 0 && <><br />{t('exportExternal')} · {estimate.external}</>}</p>}
+          {job && <div role="status">{t('exportingBase')}… {counts?.total ? counts.done + ' / ' + counts.total : ''}
+            <progress style={{ width: '100%' }} value={counts?.total ? counts.done : undefined} max={counts?.total || 1} />
+          </div>}
+        </>}
+        {error && <p role="alert" style={{ color: C.danger }}>{error}</p>}
+      </div>
+      <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
+        {job ? <button style={style.button} onClick={() => void api.cancelBaseExport(base.id, job).catch(reason => setError(String(reason)))}>{t('cancel')}</button>
+          : <button style={style.button} onClick={onClose}>{t('close')}</button>}
+        {!result && !job && <button className="kb-primary" style={style.primary} disabled={!directory.trim() || !estimate}
+          onClick={() => void submit()}>{t('exportBase')}</button>}
       </div>
     </Modal>
   )

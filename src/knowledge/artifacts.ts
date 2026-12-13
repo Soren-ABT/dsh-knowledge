@@ -176,26 +176,31 @@ export class ArtifactRepository {
     return parsed
   }
 
+  async readRevision(baseId: string, documentId: string, info: DocumentProcessingInfo): Promise<ProcessingOutput> {
+    const document = await this.load(baseId, documentId, info)
+    const key = this.key(baseId, documentId, info.revision)
+    const cached = this.memory.get(key)?.output
+    const assets: Array<{ id: string; bytes: Uint8Array }> = []
+    for (const asset of document.assets) {
+      const id = component(asset.id)
+      const bytes = this.root === undefined ? cached?.assets.find(value => value.id === id)?.bytes
+        : await this.boundedRead(join(this.path(key), `${id}.blob`), MAX_ASSET_BYTES)
+      if (!bytes || bytes.length !== asset.byteLength || digest(bytes) !== asset.sha256) throw new Error('missing source artifact')
+      assets.push({ id, bytes })
+    }
+    const originalResult = this.root === undefined ? cached?.originalResult
+      : await this.boundedRead(join(this.path(key), 'upstream.zip'), MAX_RESULT_BYTES).catch(error => {
+        if (error?.code !== 'ENOENT') throw error
+        return undefined
+      })
+    return { document, assets, originalResult }
+  }
+
   /** Copy an immutable parsed revision under fresh destination identities.
    * The manifest and every referenced blob are checked again on save. */
   async copyRevision(baseId: string, documentId: string, info: DocumentProcessingInfo, targetBase: string, targetDoc: string) {
     return this.withWriter(targetBase, targetDoc, async () => {
-      const document = await this.load(baseId, documentId, info)
-      const key = this.key(baseId, documentId, info.revision)
-      const cached = this.memory.get(key)?.output
-      const assets: Array<{ id: string; bytes: Uint8Array }> = []
-      for (const asset of document.assets) {
-        const id = component(asset.id)
-        const bytes = this.root === undefined ? cached?.assets.find(value => value.id === id)?.bytes
-          : await this.boundedRead(join(this.path(key), `${id}.blob`), MAX_ASSET_BYTES)
-        if (!bytes) throw new Error('missing source artifact')
-        assets.push({ id, bytes })
-      }
-      const originalResult = this.root === undefined ? cached?.originalResult
-        : await this.boundedRead(join(this.path(key), 'upstream.zip'), MAX_RESULT_BYTES).catch(error => {
-          if (error?.code !== 'ENOENT') throw error
-          return undefined
-        })
+      const { document, assets, originalResult } = await this.readRevision(baseId, documentId, info)
       const processing = await this.save(targetBase, targetDoc, { document, assets, originalResult })
       return { parsed: document, processing, text: document.text }
     })

@@ -8,7 +8,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { inflateRawSync } from 'node:zlib'
+import { createHash } from 'node:crypto'
+import { readFile, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { hashEmbeddingText } from '../src/knowledge/chunkdb.js'
@@ -201,6 +203,74 @@ describe('headless indexing history', () => {
       ;(timer as () => void)()
       for (const map of [history.progressLinger, history.indexingFailures]) expect([...map.keys()]).toEqual(['current'])
     } finally { intervals.mockRestore() }
+  })
+})
+
+describe('single base export', () => {
+  it('archives originals, parsed evidence and vectors without other bases or provider credentials', async () => {
+    const { service } = await mount()
+    const dir = await makeScanDir('export', {})
+    const { id } = await service.createBase({ name: 'Only this base', config: { embeddingApiKey: 'exclude-this-setting' } })
+    const other = await service.createBase({ name: 'Other' })
+    await service.addTextDocument({ baseId: other.id, title: 'unrelated', content: 'other-base-marker' })
+    const text = markdownFor(0).repeat(35)
+    const file = await service.addFileDocument({ baseId: id, fileName: 'hello.md', contentBase64: Buffer.from(text).toString('base64') })
+    await service.waitForIdle()
+    const out = await service.exportBase(id, dir)
+    expect(service.processingStatus().paused).toBe(false)
+    expect(out).toMatchObject({ documents: 1, originals: 1, resumeFailed: false })
+    expect(out.vectors).toBeGreaterThan(128)
+    const bytes = await readFile(out.path)
+    expect(bytes.length).toBe(out.bytes)
+    expect(bytes.subarray(0, 6).toString('hex')).toBe('377abcaf271c')
+    const tar = inflateRawSync(bytes.subarray(32, 32 + Number(bytes.readBigUInt64LE(12))))
+    expect(createHash('sha256').update(tar).digest('hex')).toBe(out.tarSha256)
+    expect(tar.includes('exclude-this-setting')).toBe(false)
+    expect(tar.includes('other-base-marker')).toBe(false)
+    const members = new Map<string, Buffer>()
+    for (let at = 0; tar[at];) {
+      const name = tar.toString('utf8', at, tar.indexOf(0, at))
+      const size = parseInt(tar.toString('ascii', at + 124, at + 135), 8)
+      members.set(name, tar.subarray(at + 512, at + 512 + size))
+      at += 512 + Math.ceil(size / 512) * 512
+    }
+    expect(members.get('documents/0/original.bin')?.toString()).toBe(text)
+    expect(JSON.parse(members.get('documents/0/document.json')!.toString()).id).toBe(file.id)
+    expect(members.get('documents/0/parsed.json')).toBeDefined()
+    expect(members.get('documents/0/vectors-128.f32')?.length).toBeGreaterThan(0)
+    expect(JSON.parse(members.get('manifest.json')!.toString())).toMatchObject({ vectors: out.vectors, chunks: out.chunks })
+    expect(await readdir(dir)).toHaveLength(1)
+  })
+
+  it('preserves a prior pause, rejects conflicting actions and cleans up on cancellation or missing originals', async () => {
+    const { service } = await mount()
+    const dir = await makeScanDir('cancel-export', {})
+    const { id } = await service.createBase({ name: 'Export' })
+    const file = await service.addFileDocument({ baseId: id, fileName: 'x.txt', contentBase64: Buffer.from('sample').toString('base64') })
+    await service.waitForIdle()
+    await service.pauseAllProcessing()
+    const out = await service.exportBase(id, dir)
+    expect(service.processingStatus().paused).toBe(true)
+    await service.resumeAllProcessing()
+    const { store } = service as unknown as { store: import('../src/knowledge/store.js').Store }
+    const raw = store.raw!
+    const get = raw.size.bind(raw)
+    const exportId = 'export-job-12345678'
+    vi.spyOn(raw, 'size').mockImplementationOnce(async path => {
+      expect(service.processingStatus()).toMatchObject({ paused: true, phase: 'released' })
+      await expect(service.resumeAllProcessing()).rejects.toThrow(/export/)
+      await expect(service.exportBase(id, dir)).rejects.toThrow(/already/)
+      expect(service.cancelBaseExport(id, 'old')).toEqual({ cancelled: false })
+      expect(service.cancelBaseExport(id, exportId)).toEqual({ cancelled: true })
+      return get(path)
+    })
+    await expect(service.exportBase(id, dir, undefined, undefined, exportId)).rejects.toThrow(/abort/i)
+    expect(service.processingStatus().paused).toBe(false)
+    await raw.delete(store.getDocument(file.id)!.rawFilePath!)
+    await expect(service.exportBase(id, dir)).rejects.toThrow(/retained original/)
+    expect(service.processingStatus().paused).toBe(false)
+    expect(await readdir(dir)).toHaveLength(1)
+    expect((await readFile(out.path)).length).toBe(out.bytes)
   })
 })
 

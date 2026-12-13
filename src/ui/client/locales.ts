@@ -512,6 +512,7 @@ export type KnowledgeKey =
   | 'lexicalOnly' | 'noIndexedChunks' | 'chunksUnavailable'
   | 'lexicalOnlyHint'
   | 'embeddingNotConfigured'
+  | 'exportBase' | 'exportFolder' | 'exportHint' | 'exportSize' | 'exportExternal' | 'exportingBase' | 'exportResume' | 'exportIncomplete'
   | 'rebuildBase'
   | 'encoderChanged'
   | 'encoderUnverified'
@@ -1242,6 +1243,10 @@ export const zh: Record<KnowledgeKey, string> = {
   lexicalOnly: '仅关键词',
   lexicalOnlyHint: '未配置向量化模型，当前仅关键词检索。点右上角「设置」配置嵌入模型可启用语义检索',
   embeddingNotConfigured: '本知识库未配置向量化，目前仅关键词检索。点「去设置」选择嵌入模型（OpenAI / Ollama / 本地模型），保存后重新索引即可启用语义召回。',
+  exportBase: '导出知识库', exportFolder: '索引服务器上已有文件夹的绝对路径',
+  exportHint: '暂时暂停所有知识库的处理并生成未加密的 .tar.7z 文件。完成后恢复原有状态。请选择受保护的文件夹。',
+  exportSize: '压缩前估算大小（不含额外 OCR 资源）', exportExternal: '仅含引用的外部原件',
+  exportingBase: '正在导出', exportResume: '导出已保存。恢复处理失败，请检查工作进程并手动恢复。', exportIncomplete: '未完成的条目',
   rebuildBase: '重建知识库',
   encoderChanged: '本地模型文件已更改。仍可使用关键词搜索。',
   encoderUnverified: '尚未验证本地模型。仍可使用关键词搜索。',
@@ -1946,6 +1951,10 @@ export const en: Record<KnowledgeKey, string> = {
   lexicalOnly: 'Lexical only',
   lexicalOnlyHint: 'No embedding model configured — search is lexical only. Use the Settings button (top right) to configure an embedding model and enable semantic retrieval.',
   embeddingNotConfigured: 'This base has no embedding configured, so search is lexical only. Open Settings to pick an embedding model (OpenAI / Ollama / local), save, then reindex to enable semantic recall.',
+  exportBase: 'Export base', exportFolder: 'Absolute path to an existing folder on the indexing server',
+  exportHint: 'Processing pauses across all bases while the indexer writes an unencrypted .tar.7z file. Choose a private folder. Processing returns to its previous state afterward.',
+  exportSize: 'Estimated before compression, excluding extra OCR assets', exportExternal: 'External originals included as references only',
+  exportingBase: 'Exporting', exportResume: 'Export saved. Automatic resume failed. Check the workers and resume processing manually.', exportIncomplete: 'Unfinished items',
   rebuildBase: 'Rebuild base',
   encoderChanged: 'The local model files changed. Keyword search is available.',
   encoderUnverified: 'The local model has not been verified. Keyword search is available.',

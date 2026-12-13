@@ -642,7 +642,7 @@ export class KnowledgeApi {
     type Status = { state: 'running' | 'unknown' } | { state: 'failed'; message: string; status?: number; code?: string } | { state: 'completed'; result: T }
     // A directory walk can outlast the normal request budget, especially
     // across a pause. Keep following its live receipt while the host replies.
-    const followOperation = path.endsWith('/import-path') || path.endsWith('/restore') || path === '/documents/reindex'
+    const followOperation = path.endsWith('/import-path') || path.endsWith('/restore') || path.endsWith('/export') || path === '/documents/reindex'
     const deadline = Date.now() + DOCUMENT_INDEX_TIMEOUT_MS
     let failures = 0
     while (followOperation || Date.now() < deadline) {
@@ -968,6 +968,18 @@ export class KnowledgeApi {
 
   startReindexBase(baseId: string): Promise<{ jobId: string; total: number }> {
     return this.call('POST', `/bases/${encodeURIComponent(baseId)}/reindex`)
+  }
+
+  estimateBaseExport(baseId: string): Promise<{ bytes: number; external: number }> {
+    return this.call('POST', '/bases/' + encodeURIComponent(baseId) + '/export/estimate', {}, DOCUMENT_INDEX_TIMEOUT_MS)
+  }
+
+  exportBase(baseId: string, directory: string, exportId: string): Promise<{ path: string; bytes: number; documents: number; external: number; incomplete: number; resumeFailed: boolean }> {
+    return this.tracked(`/bases/${encodeURIComponent(baseId)}/export`, { directory, exportId })
+  }
+
+  cancelBaseExport(baseId: string, exportId: string): Promise<{ cancelled: boolean }> {
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/export/cancel`, { exportId })
   }
 
   restoreBase(baseId: string, name: string, config?: BaseConfig): Promise<{ id: string; name: string }> {

@@ -304,7 +304,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
             {canManage && (
               <button
                 type="button"
-                disabled={pausing || transition}
+                disabled={pausing || transition || !!processing?.exporting}
                 onClick={() => { void setProcessing(action) }}
                 style={{
                   padding: '2px 8px', fontSize: 11, fontWeight: 600, borderRadius: 6,
@@ -318,6 +318,9 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
           </div>
         )}
       </div>
+      {canManage && processing?.exporting && (
+        <div role="status">{t('exportingBase')}… {processing.exporting.done} / {processing.exporting.total}</div>
+      )}
       {canManage && global.failed && <div role="alert">
         {t('pipelineNoStatus')} <button onClick={global.retry}>{t('pipelineRetryStatus')}</button>
       </div>}

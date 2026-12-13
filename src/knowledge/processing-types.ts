@@ -124,6 +124,7 @@ export interface ProcessingState {
 
 /** Global processing and worker progress returned by GET /knowledge/processing. */
 export interface ProcessingStatus extends ProcessingState {
+  exporting?: { done: number; total: number }
   integrity?: ReturnType<import('./integrity-worker.js').IntegrityWorker['status']>
   pausedAt?: number
   waitingForSignIn: { jobs: number; documents: number }

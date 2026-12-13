@@ -1078,6 +1078,13 @@ delete never reports failure because reclamation failed.
 
 ### 3.9 Backup and restore
 
+**Export base** in a base's menu creates an unencrypted `.tar.7z` snapshot
+in a chosen indexer directory. The panel estimates the size, shows progress
+and offers cancellation. The export pauses processing across bases and
+preserves a previous pause. External originals remain references. See
+[archive contents and API](USAGE.md#export-one-base). Full service recovery
+still needs a coordinated backup.
+
 Stop the profile and copy the domain unit (bases, settings, admin hash and database identity), the SQLite database and its sidecars, the ownership receipt, originals, artifact directories, job records and any `knowledge-stores` directories as one set. Restore them together, preserving the database filename. Copying only the main database while WAL is active can lose recent writes. Startup checks the database identity and base inventory before recovery. Files from different dates can still share an identity. Always verify a restore in an isolated profile. Saved directory and reindex jobs only resume with both the same absolute `DSH_HOME` and the same absolute database path. For a relocated store, [check bindings and start new work](USAGE.md#76-backup-and-restore).
 
 ### 3.10 Multi-process caveats
