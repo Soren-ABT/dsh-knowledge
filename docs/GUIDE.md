@@ -897,8 +897,9 @@ custom title. Returns `changed=false` when the bytes/content are unchanged.
 **`knowledge_reindex_document`** — `baseId`, `documentId`, optional `mode`
 (`reparse` or `rechunk`). Omit `mode` on a path-bound directory to discover
 added, changed and deleted files. The `sync` report includes counts and
-per-item errors. An explicit mode walks only the saved children and returns
-no `sync` report. For files, `reparse` requires a successful parse of the live path or, for an
+per-item errors. An explicit mode walks only saved children without scanning the disk for
+new files. If a saved child of an unbound folder is busy or fails, the
+folder returns a partial `sync` report listing those failures. For files, `reparse` requires a successful parse of the live path or, for an
 upload, the retained original. If that fails, the prior evidence remains
 available. Use `reparse` after a parser upgrade or `rechunk` to rebuild
 from stored text.
@@ -923,14 +924,14 @@ the library. Authorized users make those changes in the signed-in panel.
 - `chunkIds[]`: chunk ids from a `knowledge_search` hit to omit.
 - `confirmNone: true`: keep everything, omitting nothing; costs the same extra
   round trip.
-- Omission is per agent id (`exec.agent?.id`), in memory, and lost on restart.
+- Omission is per agent id (`exec.agent?.id`). It ends when the agent is disposed or the service restarts.
   It filters future `knowledge_search`, `knowledge_research` and auto-retrieval results; it **cannot**
   remove text already rendered in the conversation. The description says this
   explicitly.
-- It does not validate that the chunk ids came from a prior search; the model
-  could omit arbitrary future chunks if it knows their ids.
-- The omitted set has no size cap. A long-running agent that omits many chunks
-  grows the set until the process restarts.
+- Only existing, visible chunks can be omitted. They need not come from a prior search.
+- Each request can list up to 4,096 IDs. Each agent can omit up to 4,096
+  distinct chunks. Exceeding either limit rejects the whole request and
+  preserves previous omissions.
 
 ### 5.9 Automatic retrieval
 
@@ -945,7 +946,7 @@ the library. Authorized users make those changes in the signed-in panel.
 See [Retrieval controls](retrieval-controls.md) for settings and examples.
 
 `autoRetrieve: false` disables the feature entirely. `autoRetrieveWeight`
-(0–5, default 3) limits how many passages each base may contribute. Set it to 0 to exclude a base from automatic retrieval. A base can restrict
+(0–5, default 3) limits the number of matching passages per base. Each match can bring neighboring passages for context. Set it to 0 to exclude a base from automatic retrieval. A base can restrict
 the profile mode. A manual base cannot supply automatic evidence. A first-only
 base becomes ineligible after the first committed injection for that agent.
 `acknowledgeFirst` has a profile default and a per-base override. Only visible

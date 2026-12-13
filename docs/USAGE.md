@@ -559,7 +559,7 @@ Automatic retrieval runs before a model step and folds a bounded evidence block 
 | --- | --- | --- |
 | `autoRetrieve` | `true` | Enables or disables automatic retrieval |
 | `autoRetrieveMode` | `every` | `every` searches each user message, `first` until the first committed injection, `manual` disables automatic injection |
-| `autoRetrieveWeight` | `3` per base | Maximum chunks this base may contribute to one injection; `0` excludes the base |
+| `autoRetrieveWeight` | `3` per base | Maximum matches from this base per injection. Neighboring passages can add context. `0` excludes the base. |
 | `acknowledgeFirst` | `false` | Adds an instruction to say what the model understood before searching |
 | `notificationWebhookUrl` | empty | Optional http(s) URL that receives import/reindex completion notices as JSON |
 | `autoRetrieveCitation` | `true` | Adds the instruction to cite the injected source labels |

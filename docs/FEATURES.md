@@ -2797,7 +2797,7 @@ parentheses when different. "Base" means the field exists in
 | `acknowledgeFirst` | boolean | `false` | Yes | Yes | Adds an acknowledgement instruction for listed bases. |
 | `notificationWebhookUrl` | string | empty | Yes | Yes | Optional http(s) endpoint that receives import/reindex completion notifications as `{id,userId,kind,title,body,at}`. Best-effort with a 10 s timeout. |
 | `autoRetrieveCitation` | boolean | `true` | No | Yes | Adds the cite-source instruction to injected background. |
-| `autoRetrieveWeight` | integer 0 to 5 | `3` | Yes | Yes | Per-base seat cap for injected chunks. |
+| `autoRetrieveWeight` | integer 0 to 5 | `3` | Yes | Yes | Maximum matches per base. Neighboring context is counted separately. |
 | `injectUsagePrompt` | boolean | `true` | Yes | Yes | Includes the base in the system prompt catalogue. |
 | `collapseWorking` | boolean | `false` | No | Yes | Browser-only working-details collapse. |
 
