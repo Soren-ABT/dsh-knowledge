@@ -74,15 +74,21 @@ const percentage = /(?:per(?:\s*-\s*|\s*)cent(?:age)?(?:(?:\s+|\s*-\s*)points?)?
 const namedUnit = new RegExp('^(?:' + percentage + '|' + duration + '|' + /(?:(?:kilo|milli|centi|micro)?(?:grams?|met(?:er|re)s?|lit(?:er|re)s?|seconds?|watts?)|pounds?|ounces?|(?:metric\s+)?tons?|tonnes?|hours?|minutes?|days?|weeks?|months?|quarters?|years?|inch(?:es)?|foot|feet|yards?|miles?|acres?|hectares?|degrees?|volts?|amperes?|joules?|pascals?|hertz|bytes?|bits?|gallons?)(?![\p{L}\p{M}])/iu.source + ')', 'iu')
 const wordUnit = '(?!' + unsegmented + ')' + /[°\p{L}]/u.source + '(?:(?!' + unsegmented + ')' + /[°\p{L}\p{M}]/u.source + ')*'
 const unitFactor = '(?:°\\s*[CFK]|' + scaledCurrency + '|' + duration + '|' + percentage + '|metric\\s+tons?\\b|' + unitName + '|' + wordUnit + ')' + unitPower
-const unitOperator = /\s*[/⁄∕·⋅×*]\s*/u.source
+const unitOperator = /(?:\s*[/⁄∕·⋅×*]\s*|\s+per\s+)/u.source
 /** @param {string} factor */
 const unitChain = (factor) => factor + '(?:' + unitOperator + factor + ')*'
 const groupedUnit = String.raw`(?:\(\s*${unitChain(unitFactor)}\s*\)|\[\s*${unitChain(unitFactor)}\s*\])` + unitPower
 const compoundUnit = unitChain('(?:' + unitFactor + '|' + groupedUnit + ')')
-const unitExpression = new RegExp(/\p{N}\s*(?:-\s*)?/u.source + compoundUnit, 'giu')
+// An amount can have a denominator without a named numerator ($50/month).
+// Keep a grouped measurement together without consuming a trailing [K1].
+const rate = /(?:[/⁄∕]\s*|per\s+)/u.source + compoundUnit
+const measuredUnit = '(?:' + rate + '|' + compoundUnit + ')'
+const startsRate = new RegExp('^' + rate, 'iu')
+const startsGroup = new RegExp(/^(?=[([][^\])]*?(?:[/⁄∕·⋅×*]|\sper\s))/u.source + groupedUnit, 'iu')
+const unitExpression = new RegExp(/\p{N}\s*(?:-\s*)?/u.source + measuredUnit, 'giu')
 // At a range or tolerance sign, the entire preceding measure belongs to
 // the same quantity, including grouped denominators and symbolic suffixes.
-const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:-\s*)?(?:${compoundUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'iu')
+const quantityEnd = new RegExp(String.raw`\p{N}(?:\s*(?:-\s*)?(?:${measuredUnit}|[%‰‱٪′″\p{Sc}]+))?$`, 'iu')
 
 // Look for a numeric operator first. A compound unit can occupy many OCR
 // boxes, so a quote may stop well before the sign (5 mg/kg/day ± 1 mg/kg/day).
@@ -113,7 +119,7 @@ function splitsUnit(source, left, right, before, suffix) {
   const next = boundarySigns(normalizeCitationGlyphs(suffix))
   // Match compatibility units such as ℃ and ㎎ in the same form as PDF and OCR.
   const unit = next.replace(/^-\s*/u, '')
-  if (/\p{N}$/u.test(before) && (recognizedUnit.test(unit) || spacedUnit.test(unit) || namedUnit.test(unit) || magnitude.test(unit)
+  if (/\p{N}$/u.test(before) && (startsRate.test(unit) || startsGroup.test(unit) || recognizedUnit.test(unit) || spacedUnit.test(unit) || namedUnit.test(unit) || magnitude.test(unit)
     || (left === right && /^[°\p{Script=Latin}\p{Script=Greek}]/u.test(next)))) return true
   if (!/^[\p{L}\p{M}\p{N}°/⁄∕·⋅×*^⁺⁻+(){}\[\]-]/u.test(next)) return false
   const prefix = boundarySigns(normalizeCitationGlyphs(source.slice(Math.max(0, left - 96), left)))
