@@ -1191,6 +1191,25 @@ describe('desktop knowledge panel (#83)', () => {
     expect(doc.body.textContent).toContain('South entry')
   })
 
+  it('dismisses the replacement dialog while the upload is still in flight', async () => {
+    let finish
+    const addFiles = vi.fn(async (_, files, mode) => {
+      if (mode === 'detect') return { status: 'conflicts', conflicts: ['scan.pdf'] }
+      await new Promise(resolve => { finish = resolve })
+      return { status: 'added', accepted: files }
+    })
+    const { button, click } = await twoLibraries({ addFiles })
+    const event = new page.window.Event('drop', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [new page.window.File(['scan'], 'scan.pdf')] } })
+    button('addSource').dispatchEvent(event)
+    await click(() => button('conflictReplaceAll'))
+    await vi.waitFor(() => expect(finish).toBeTruthy())
+    try {
+      expect(!!doc.querySelector('[aria-label="conflictDialogTitle"]')).toBe(false)
+      expect(addFiles).toHaveBeenCalledTimes(2)
+    } finally { finish() }
+  })
+
   it('queues overlapping file conflicts with their own destination', async () => {
     let release
     const addFiles = vi.fn(async (base, files, mode) => {

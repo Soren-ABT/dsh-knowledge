@@ -990,9 +990,10 @@ function KnowledgeWorkspace(props: {
   // Keep each selection and its original destination until a decision is made.
   type FileConflict = { files: File[]; conflicts: string[]; baseId: string; directoryId: string | null; destination: string }
   const [conflicts, setConflicts] = useState<FileConflict[]>([])
-  const pendingConflict = conflicts[0] ?? null
-  /** Conflict resolution in flight — buttons show loading and the dialog cannot be closed mid-resolution. */
-  const [pendingResolution, setPendingResolution] = useState<'rename' | 'replace' | null>(null)
+  // A replacement can wait through OCR, embedding and a global pause.
+  // Keep the panel accessible and show the next choice after it settles.
+  const [resolvingConflict, setResolvingConflict] = useState(false)
+  const pendingConflict = resolvingConflict ? null : conflicts[0] ?? null
 
   /** Somewhere to land a rejected file import. Both entry points invoke the
    *  runner with a bare `void`, and its detect/submit rounds sit outside the
@@ -1098,16 +1099,14 @@ function KnowledgeWorkspace(props: {
   }, [api, notify, refreshAfterMutation, selectedBaseId, currentDirectoryId, t, refreshBases, selectBase, parentOf, documents, bases])
 
   const resolveConflict = useCallback((resolution: 'rename' | 'replace' | 'cancel'): void => {
-    if (pendingConflict === null || pendingResolution !== null) return
+    if (pendingConflict === null) return
     const { files, baseId, directoryId } = pendingConflict
-    const dismiss = () => setConflicts(queue => queue.filter(item => item !== pendingConflict))
-    if (resolution === 'cancel') return dismiss()
-    setPendingResolution(resolution)
-    void runFileImport(files, resolution, baseId, directoryId).catch(reportImportFailure).finally(() => {
-      dismiss()
-      setPendingResolution(null)
-    })
-  }, [pendingConflict, pendingResolution, runFileImport, reportImportFailure])
+    setConflicts(queue => queue.filter(item => item !== pendingConflict))
+    if (resolution === 'cancel') return
+    setResolvingConflict(true)
+    void runFileImport(files, resolution, baseId, directoryId)
+      .catch(reportImportFailure).finally(() => setResolvingConflict(false))
+  }, [pendingConflict, runFileImport, reportImportFailure])
 
   const conflictRef = useRef<HTMLDivElement>(null)
   useEffect(() => listenForEscape(conflictRef.current, () => resolveConflict('cancel')), [resolveConflict])
@@ -2534,7 +2533,7 @@ function KnowledgeWorkspace(props: {
         />
       )}
       {pendingConflict !== null && (
-        <div style={style.modalBackdrop} onClick={() => pendingResolution === null && resolveConflict('cancel')}>
+        <div style={style.modalBackdrop} onClick={() => resolveConflict('cancel')}>
           <div ref={conflictRef} role="dialog" aria-modal="true" aria-label={t('conflictDialogTitle')}
             style={style.modal} onClick={(e) => e.stopPropagation()}>
             <div style={style.modalHeader}>
@@ -2563,13 +2562,13 @@ function KnowledgeWorkspace(props: {
               </ul>
             )}
             <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
-              <button className="kb-primary" style={style.primary} disabled={pendingResolution !== null} onClick={() => resolveConflict('rename')}>
-                {pendingResolution === 'rename' ? t('resolvingConflict') : t('conflictKeepAll')}
+              <button className="kb-primary" style={style.primary} onClick={() => resolveConflict('rename')}>
+                {t('conflictKeepAll')}
               </button>
-              <button className="kb-danger-primary" style={style.primaryDanger} disabled={pendingResolution !== null} onClick={() => resolveConflict('replace')}>
-                {pendingResolution === 'replace' ? t('resolvingConflict') : t('conflictReplaceAll')}
+              <button className="kb-danger-primary" style={style.primaryDanger} onClick={() => resolveConflict('replace')}>
+                {t('conflictReplaceAll')}
               </button>
-              <button style={style.button} disabled={pendingResolution !== null} onClick={() => resolveConflict('cancel')}>
+              <button style={style.button} onClick={() => resolveConflict('cancel')}>
                 {t('cancel')}
               </button>
             </div>
