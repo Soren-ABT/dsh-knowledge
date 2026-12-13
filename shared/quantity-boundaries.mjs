@@ -130,7 +130,7 @@ export function splitsNumber(source, at) {
   const after = boundaryText(suffix)
   // US$, CA$, HK$ and similar prefixed symbols span two glyph classes.
   // Do not let a quote begin at '$' and leave the signed prefix behind.
-  if (/^\p{Sc}\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.test(after)
+  if (left === right && /^\p{Sc}\s*[+±-]?\s*(?:[.,]\s*)?\p{N}/u.test(after)
     && /(?:^|[^a-z])[a-z]{1,3}$/iu.test(before)) return true
   if (/[+±(<>=~∼-≿⩦-⪯-]$/u.test(before) && currencyAmount.test(after)) return true
   if (/^(?:[.,]\s*)?\p{N}/u.test(after) && signedCurrencyEnd.test(boundaryText(source.slice(Math.max(0, left - 96), left)))) return true

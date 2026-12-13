@@ -31,6 +31,10 @@ describe('citation text offsets', () => {
     expect(renderMarkdown('# First\r# Second').map(block => block.start)).toEqual([1, 2])
   })
 
+  it.each(['The fee is $500.', 'The fee was $500.'])('accepts a full amount after short prose in %s', text => {
+    expect(locateCitationText(text, text, () => [], '$500')).toEqual({ start: text.indexOf('$'), end: text.length - 1 })
+  })
+
   it('tracks headings and numeric quotes across literal custom separators', () => {
     const text = '||# Budget||Allocation is 500 USD.||# Other||Allocation is 500 USD.'
     const quote = 'Allocation is 500 USD.'

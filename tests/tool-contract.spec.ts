@@ -595,6 +595,19 @@ describe('model-facing knowledge tool contracts', () => {
     }
   })
 
+  it.each(['[S1, S99]', '(S99, S1)', '[S1, S99', '[S1 / S99]', '[S1, S2]'])('validates all summary references in %s', async group => {
+    const { knowledge, primaryBase } = harness
+    const quote = 'needle invoice policy'
+    const report = await runResearch(knowledge, { question: 'needle', baseIds: [primaryBase.id], signal, maxSteps: 3 }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['Find policy'] } }
+      return { name: 'finish_research', args: { answer: 'Opened [S1]. Exception ' + group + '.',
+        findings: [{ source: 'S1', claim: 'Policy', quote }], gaps: [] } }
+    })
+    expect(report.findings).toHaveLength(1)
+    expect(report.status).toBe('partial')
+    expect(report.answer).toBeUndefined()
+  })
+
   it('accepts an exact Chinese claim following a numbered article', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'leave' })

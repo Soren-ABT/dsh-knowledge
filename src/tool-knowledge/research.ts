@@ -239,10 +239,18 @@ export async function runResearch(service: KnowledgeService, input: {
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
       }
       if (retrievalGap) gaps.push('A search or ranking method was unavailable. Results may be incomplete.')
-      // Accept the common parenthesized spelling, then validate every handle.
-      const answer = text(args.answer, 1200)?.replace(/\((S[0-9]+)\)/g, '[$1]')
-      const refs = Array.from(answer?.matchAll(/\[(S[0-9]+)\]/g) ?? [], match => match[1])
-      const supported = refs.length > 0 && refs.every(ref => findings.some(row => row.source === ref))
+      // Canonicalize complete groups first. Reject unparsed source handles
+      // even if the same answer also contains a well-formed citation.
+      const refs: string[] = []
+      const answer = text(args.answer, 1200)?.replace(/\[\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\]|\(\s*(S\d+(?:\s*[,;]\s*S\d+)*)\s*\)/g,
+        (_, square: string | undefined, round: string) => {
+          const handles = (square ?? round).split(/\s*[,;]\s*/)
+          refs.push(...handles)
+          return handles.map(handle => '[' + handle + ']').join(' ')
+        })
+      const remainder = answer?.replace(/\[S\d+\]/g, '') ?? ''
+      const supported = refs.length > 0 && !/\bS\s*\d/i.test(remainder)
+        && refs.every(ref => findings.some(row => row.source === ref))
       if (answer && !gaps.length && !supported) {
         feedback = 'Cite your answer using [S1] style references to sources in your verified findings.'
         if (step < limit - 1) continue
