@@ -1,3 +1,4 @@
+import { parseHtml } from './html-dom.js'
 import { isUtf8 } from 'node:buffer'
 
 function byteOrderMark(bytes: Uint8Array): string | undefined {
@@ -50,7 +51,14 @@ export function decodeMarkup(bytes: Buffer, html = false, mime?: string): string
   if (!encoding) {
     const prefix = bytes.toString('latin1', 0, 1024)
     encoding = /^<\?xml\s+[^?]*?\bencoding\s*=\s*['"]([a-z0-9._-]+)['"]/i.exec(prefix)?.[1]
-    if (!encoding && html) encoding = /<meta\s+[^>]*?\bcharset\s*=\s*["']?\s*([a-z0-9._-]+)/i.exec(prefix)?.[1]
+    if (!encoding && html) {
+      for (const meta of Array.from(parseHtml(prefix).querySelectorAll('meta'))) {
+        const charset = meta.getAttribute('charset')?.trim()
+        const legacy = meta.getAttribute('http-equiv')?.trim().toLowerCase() === 'content-type'
+        encoding = charset || (legacy ? declaredCharset(meta.getAttribute('content') ?? '') : undefined)
+        if (encoding) break
+      }
+    }
   }
   if (html && !encoding) return decodeText(bytes)
   return new TextDecoder(encoding ?? 'utf-8', { fatal: true }).decode(bytes)

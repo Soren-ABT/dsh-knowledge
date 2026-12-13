@@ -134,3 +134,9 @@ describe('document reading order', () => {
     expect(await parseDocumentBuffer(bytes, 'sheet.csv')).toBe('A\t北京\n2\tvalue')
   })
 })
+
+it('decodes Excel cell escapes once before escaping worksheet boundaries', () => {
+  const strings = sharedCellStrings('<sst><si><t>A_x000D_B</t></si><si><t>_x005F_x000D_</t></si></sst>')
+  const xml = '<sheet><row><c t="s"><v>0</v></c><c t="s"><v>1</v></c><c t="inlineStr"><is><t>C_x000A_D_x0009_E</t></is></c></row></sheet>'
+  expect(worksheetText(xml, strings, 100)).toBe('A\\rB\t_x000D_\tC\\nD\\tE')
+})

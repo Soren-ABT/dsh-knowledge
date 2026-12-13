@@ -1641,9 +1641,13 @@ describe('local-path import source tracking', () => {
     try {
       const base = await service.createBase({ name: 'URL snapshots' })
       const folder = await service.createDirectory(base.id, 'References')
-      const request = { baseId: base.id, parentDirectoryId: folder.id, title: 'My reference', url: 'https://example.com/wiki.md' }
+      const request = { baseId: base.id, parentDirectoryId: folder.id, title: 'Guide.pdf', url: 'https://example.com/wiki.md' }
       const imported = await service.addUrlDocument(request)
       expect(imported.rawText).toBe(markdown)
+      const metadata = { fileName: 'Guide.pdf.md', mimeType: 'text/markdown; charset=utf-8' }
+      expect(await service.getRawFile(imported.id)).toMatchObject(metadata)
+      const download = await service.openRawDownload(imported.id)
+      try { expect(download).toMatchObject(metadata) } finally { download?.release() }
       const originalChunks = service.listChunks(imported.id)
       const raw = store.raw!
       expect(await raw.listAll()).toEqual([imported.rawFilePath])
@@ -1664,7 +1668,7 @@ describe('local-path import source tracking', () => {
       fetchMock.mockClear()
       const [a, b] = await Promise.all([service.refreshUrlDocument(imported.id), service.refreshUrlDocument(imported.id)])
       expect(b).toEqual(a)
-      expect(a).toMatchObject({ changed: true, title: 'My reference' })
+      expect(a).toMatchObject({ changed: true, title: 'Guide.pdf' })
       expect(fetchMock).toHaveBeenCalledTimes(1)
       const current = store.getDocument(imported.id)!
       expect(current.parentDirectoryId).toBe(folder.id)

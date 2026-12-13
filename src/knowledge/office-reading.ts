@@ -1,3 +1,4 @@
+import { ensureWellFormed } from './text-safety.js'
 import { posix } from 'node:path'
 import { SaxesParser } from 'saxes'
 
@@ -138,13 +139,19 @@ export function presentationText(xml: string): string {
   return lines.join('\n')
 }
 
+// SpreadsheetML encodes UTF-16 code units. A single pass preserves
+// escaped underscores (e.g. _x005F_x000D_ means the literal _x000D_).
+function decodeCell(value: string): string {
+  return ensureWellFormed(value.replace(/_x([0-9a-f]{4})_/gi, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))))
+}
+
 export function sharedCellStrings(xml: string): string[] {
   const strings: string[] = []
   let value = '', capture = false, phonetic = false
   readXml(xml, {
     open(name) { if (name === 'si') value = ''; if (name === 'rPh') phonetic = true; if (name === 't') capture = !phonetic },
     text(part) { if (capture) value += part },
-    close(name) { if (name === 't') capture = false; if (name === 'rPh') phonetic = false; if (name === 'si') strings.push(value) },
+    close(name) { if (name === 't') capture = false; if (name === 'rPh') phonetic = false; if (name === 'si') strings.push(decodeCell(value)) },
   })
   return strings
 }
@@ -259,7 +266,7 @@ export function worksheetText(xml: string, strings: string[], limit: number): st
           throw new Error('Spreadsheet cell references an unavailable shared string')
         }
         const cell = value === '' && (formula || unresolved) ? (formula ? '=' + formula : unresolved)
-          : type === 's' ? strings[Number(value)]! : value
+          : type === 's' ? strings[Number(value)]! : type === 'inlineStr' || type === 'str' ? decodeCell(value) : value
         reserve(cell.length)
         // Keep tabs and newlines reserved for worksheet coordinates.
         // Escape backslashes too so literal "\n" stays distinguishable.

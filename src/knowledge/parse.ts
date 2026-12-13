@@ -11,7 +11,7 @@ import { keepNativeOwner, nativeState } from './native-scope.js'
 import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { createPageToken, pageMarker } from './page-markers.js'
 import { Worker } from 'node:worker_threads'
-import { createRequire } from 'node:module'
+import { parseHtml } from './html-dom.js'
 import { fileURLToPath } from 'node:url'
 import { ocrError } from './ocr-protocol.js'
 
@@ -100,12 +100,8 @@ export async function parseDocumentBuffer(
   return decodeText(buffer, mimeType)
 }
 
-// Use the same inert DOM implementation as Turndown. Matching start and
-// end tags with regexes can discard everything between unrelated SVGs.
-const loadHtml = createRequire(import.meta.url)
 function htmlBody(html: string) {
-  const { createDocument } = loadHtml('@mixmark-io/domino') as { createDocument(html: string): Document }
-  const doc = createDocument(html)
+  const doc = parseHtml(html)
   const title = doc.head?.querySelector('title')?.textContent?.trim() ?? ''
   const body = doc.body ?? doc.documentElement
   for (const node of Array.from(body.querySelectorAll('title,script,style,noscript,nav,footer,aside,form,iframe,svg,canvas,template'))) {

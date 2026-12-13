@@ -538,6 +538,15 @@ function validateLaneSelection(config: KnowledgeConfig): void {
   if (!enabled && config.localEmbeddingDevice === 'auto') throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
 }
 
+function downloadMetadata(doc: DocumentHeader) {
+  const fileName = doc.fileName ?? doc.title
+  if (doc.sourceType === 'url') return {
+    fileName: /\.md$/i.test(fileName) ? fileName : fileName + '.md',
+    mimeType: 'text/markdown; charset=utf-8',
+  }
+  return { fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
+}
+
 function sameEncoder(before: KnowledgeConfig, after: KnowledgeConfig): boolean {
   if (!hasEncoder(before) && !hasEncoder(after)) return true
   return before.embeddingProvider === after.embeddingProvider && effectiveEmbeddingModel(before) === effectiveEmbeddingModel(after)
@@ -9397,8 +9406,7 @@ export class KnowledgeService extends Service {
       releaseBytes = await budget.acquire(Math.max(1, cost), signal)
       signal?.throwIfAborted()
       if (!samePublication(doc, documentHeaderById(store, id))) return undefined
-      const fileName = doc.fileName ?? doc.title
-      const mimeType = mimeTypeForFileName(fileName, doc.mimeType)
+      const { fileName, mimeType } = downloadMetadata(doc)
       if (large) {
         const opened = await store.raw!.openDownload!(doc.rawFilePath!, size!, doc.sourceHash ?? doc.processing?.sourceHash, mimeType ?? 'application/octet-stream', signal)
         if (!opened) return undefined
@@ -9420,7 +9428,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
     if (!doc) return undefined
-    const fileName = doc.fileName ?? doc.title
+    const { fileName, mimeType } = downloadMetadata(doc)
     if (doc.externalOriginal) {
       // A queued rebuild retains the previous publication until the atomic swap.
       const unpublished = doc.incomplete && doc.reindexPrior !== 'indexed' && doc.reindexPrior !== 'empty'
@@ -9451,7 +9459,7 @@ export class KnowledgeService extends Service {
       active.throwIfAborted()
       if (bytes.byteLength !== doc.fileSize || sha256Bytes(bytes) !== doc.sourceHash ||
           !samePublication(doc, documentHeaderById(store, id))) throw new DocumentChangedError(true)
-      return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
+      return { bytes, fileName, mimeType }
     }
     if (!doc.rawFilePath) return undefined
     const bytes = expectedSize === null ? null : await store.raw?.read(doc.rawFilePath, signal, expectedSize)
@@ -9460,13 +9468,13 @@ export class KnowledgeService extends Service {
     if (bytes !== null && bytes !== undefined) {
       const digest = doc.sourceHash ?? doc.processing?.sourceHash
       if (digest && sha256Bytes(bytes) !== digest) return undefined
-      return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
+      return { bytes, fileName, mimeType }
     }
     if (typeof expectedSize === 'number') return undefined
     const live = store.getDocument(id)
     if (!live || !samePublication(doc, live)) return undefined
     const verified = this.verifiedOriginalText(live)
-    const mime = mimeTypeForFileName(fileName, doc.mimeType)
+    const mime = mimeType
     return verified ? { bytes: verified, fileName, mimeType: mime?.startsWith('text/') && !mime.includes(';') ? mime + '; charset=utf-8' : mime } : undefined
   }
 

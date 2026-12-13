@@ -38,6 +38,13 @@ function makePdf(text: string, scan: boolean | string = false, imageSize = 0, re
 }
 
 describe('extractFromHtml', () => {
+  it.each(['<!-- <meta charset="windows-1252"> -->', '<meta data-charset="windows-1252">',
+    '<meta name="description" content="charset=windows-1252">', '<script>"<meta charset=windows-1252>"</script>'])(
+    'ignores false charset declarations in %s', async prefix => {
+      const bytes = Buffer.from(prefix + '<meta charset="utf-8"><p>café</p>')
+      expect(await parseDocumentBuffer(bytes, 'guide.html', 'text/html')).toBe('café')
+    })
+
   it('ignores commented titles and keeps text between self-closing and paired graphics', async () => {
     const html = '<!-- <title>Old</title> --><head><title>Current &amp; valid</title></head>'
       + '<p>Intro</p><svg/><p>Important text</p><svg><title>Icon</title></svg><p>End</p>'
