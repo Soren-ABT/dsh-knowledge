@@ -26,7 +26,9 @@ export interface ComposeContextWindowOptions {
   readonly focus?: string
   /** By default context stops at a different Markdown heading path. */
   readonly crossHeading?: boolean
-  /** Total chunks in the document, when known, for an exact `hasMoreAfter`. */
+  /** Surviving index bounds can differ from the row count during recovery. */
+  readonly indexBounds?: { first: number; last: number }
+  /** Dense documents can also use the number of rows. */
   readonly documentChunkCount?: number
   /** Explicit availability hints override inference from loaded chunks. */
   readonly hasMoreBefore?: boolean
@@ -102,13 +104,15 @@ export function composeContextWindow(
   const last = window.after[window.after.length - 1] ?? window.anchor
   const finalHasMoreBefore = options.hasMoreBefore
     ?? (first.truncatedStart
-      || first.index > 0
+      || first.index > (options.indexBounds?.first ?? 0)
       || earlierLoaded.some(chunk => chunk.index < first.index))
   const finalHasMoreAfter = options.hasMoreAfter
     ?? (last.truncatedEnd
-      || (options.documentChunkCount !== undefined
-        ? last.index < Math.max(0, Math.trunc(options.documentChunkCount) - 1)
-        : laterLoaded.some(chunk => chunk.index > last.index)))
+      || (options.indexBounds !== undefined
+        ? last.index < options.indexBounds.last
+        : options.documentChunkCount !== undefined
+          ? last.index < Math.max(0, Math.trunc(options.documentChunkCount) - 1)
+          : laterLoaded.some(chunk => chunk.index > last.index)))
   return makeWindow(anchor, window.before, window.anchor, window.after, finalHasMoreBefore, finalHasMoreAfter)
 }
 

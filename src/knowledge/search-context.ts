@@ -62,6 +62,7 @@ export function attachContextWindows(
     list.push(chunk)
     byDoc.set(chunk.docId, list)
   }
+  const bounds = new Map([...byDoc.keys()].map(id => [id, store.chunkIndexBounds(id)]))
   return hits.map(hit => {
     const safeRadius = radiusFor(hit)
     const anchor: KnowledgeChunk = {
@@ -75,13 +76,12 @@ export function attachContextWindows(
       ...(hit.heading !== undefined ? { heading: hit.heading } : {}),
     }
     const neighbours = byDoc.get(hit.docId) ?? [anchor]
-    const document = documentHeaderById(store, hit.docId)
     const contextWindow = composeContextWindow(neighbours, anchor, {
       before: safeRadius,
       after: safeRadius,
       maxTokens: Math.max(1, maxTokens - (reserveTokens?.(hit) ?? 0)),
       focus,
-      documentChunkCount: document?.chunkCount,
+      indexBounds: bounds.get(hit.docId),
     })
     const legacy = safeRadius > 0
       ? neighbours

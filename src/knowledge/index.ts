@@ -9223,7 +9223,7 @@ export class KnowledgeService extends Service {
       maxTokens,
       focus: options.focus,
       crossHeading: options.crossHeading === true,
-      documentChunkCount: doc.chunkCount,
+      indexBounds: store.chunkIndexBounds(documentId),
     })
     return {
       id: doc.id,

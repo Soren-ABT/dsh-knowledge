@@ -30,7 +30,8 @@ export function readReferences(store: Store, doc: KnowledgeDocument, text: strin
   // so only use block boundaries here, never a row or text occurrence.
   // Reconciliation counts surviving rows without renumbering them. Only
   // use index ranges as row offsets when those coordinates still agree.
-  const sparse = store.lastChunkIndex(doc.id) !== doc.chunkCount - 1
+  const bounds = store.chunkIndexBounds(doc.id)
+  const sparse = bounds?.first !== 0 || bounds.last !== doc.chunkCount - 1
   const page = (offset: number, count: number) => sparse
     ? store.listChunksByDoc(doc.id, count, offset, false)
     : store.listChunksByIndexRange(doc.id, offset, offset + count - 1, false)

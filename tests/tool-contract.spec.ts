@@ -1351,6 +1351,16 @@ describe('model-facing knowledge tool contracts', () => {
       expect.soft(resultText(page)).toContain('alpha continuation evidence')
       expect(() => knowledge.getDocumentContext(doc.id, { anchorIndex: 1 })).toThrow(/outside/)
       expect(knowledge.getDocumentContext(doc.id, { anchorIndex: 2 }).contextWindow.anchorIndex).toBe(2)
+      await store.deleteChunks(doc.id)
+      await store.putChunks(all.slice(1))
+      await store.putDocument({ ...original, chunkCount: all.length - 1 })
+      const flags = { hasMoreBefore: false, hasMoreAfter: true }
+      expect.soft(knowledge.getDocumentContext(doc.id, { anchorIndex: 1, after: 1 }).contextWindow).toMatchObject(flags)
+      const { attachContextWindows } = await import('../src/knowledge/search-context.js')
+      const row = all[1]!
+      const hit = { chunkId: row.id, docId: doc.id, baseId: doc.baseId, index: 1, text: row.text,
+        processingRevision: row.processingRevision, score: 1, documentTitle: doc.title }
+      expect(attachContextWindows(store, [hit], 'needle', 1, 2000)[0]?.contextWindow).toMatchObject(flags)
     } finally {
       await store.putChunks(all)
       await store.putDocument(original)

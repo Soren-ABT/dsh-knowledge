@@ -872,9 +872,12 @@ export class ChunkDatabase implements RetrievalLane {
     return row === undefined ? undefined : rowToChunk(row)
   }
 
-  lastChunkIndex(docId: string): number | undefined {
-    const row = this.db.prepare('SELECT idx FROM chunk WHERE doc_id = ? ORDER BY idx DESC LIMIT 1').get(docId)
-    return row === undefined ? undefined : Number(row.idx)
+  chunkIndexBounds(docId: string): { first: number; last: number } | undefined {
+    // Two covering-index seeks keep large documents off the context hot path.
+    const row = this.db.prepare(`SELECT
+      (SELECT idx FROM chunk WHERE doc_id = ? ORDER BY idx LIMIT 1) AS first,
+      (SELECT idx FROM chunk WHERE doc_id = ? ORDER BY idx DESC LIMIT 1) AS last`).get(docId, docId)
+    return row?.first == null ? undefined : { first: Number(row.first), last: Number(row.last) }
   }
 
   *precedingChunkTexts(docId: string, index: number): Iterable<string> {

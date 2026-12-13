@@ -329,7 +329,7 @@ export interface Store {
   hasCandidates?(baseId: string, filter?: RetrievalDocumentFilter): boolean
   getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined
   precedingChunkTexts(docId: string, index: number): Iterable<string>
-  lastChunkIndex(docId: string): number | undefined
+  chunkIndexBounds(docId: string): { first: number; last: number } | undefined
   listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` (sibling context around a search hit). */
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[]
@@ -1072,8 +1072,8 @@ class DomainStore implements Store {
     return this.chunkDb.listChunksByDoc(docId, limit, offset, includeEmbeddings)
   }
 
-  lastChunkIndex(docId: string): number | undefined {
-    return this.chunkDb.lastChunkIndex(docId)
+  chunkIndexBounds(docId: string): { first: number; last: number } | undefined {
+    return this.chunkDb.chunkIndexBounds(docId)
   }
 
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
@@ -1683,12 +1683,14 @@ class MemoryStore implements Store {
     return this.listChunksByDoc(docId).filter(chunk => chunk.index < index).map(chunk => chunk.text)
   }
 
-  lastChunkIndex(docId: string): number | undefined {
-    let last: number | undefined
+  chunkIndexBounds(docId: string): { first: number; last: number } | undefined {
+    let first = Infinity, last = -Infinity
     for (const chunk of this.chunks.values()) {
-      if (chunk.docId === docId && (last === undefined || chunk.index > last)) last = chunk.index
+      if (chunk.docId !== docId) continue
+      first = Math.min(first, chunk.index)
+      last = Math.max(last, chunk.index)
     }
-    return last
+    return Number.isFinite(first) ? { first, last } : undefined
   }
 
   listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
