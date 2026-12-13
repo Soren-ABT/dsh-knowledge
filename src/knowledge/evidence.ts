@@ -31,6 +31,9 @@ export function composeDocumentEvidence(doc: KnowledgeDocument, parsed: ParsedDo
   for (let i = start; i < all.length; i++) {
     const block = all[i]!
     const from = snapSliceStart(block.text, i === start ? offset : 0)
+    // The end of a nonempty block is a valid cursor. Do not charge its
+    // metadata again or return the same cursor when the budget is small.
+    if (from > 0 && from === block.text.length) continue
     const available = budget - used
     const crop = (length: number): ParsedBlock => ({ ...block, text: block.text.slice(from, from + length), textStart: block.textStart + from, textEnd: block.textStart + from + length })
     let low = 0, high = block.text.length - from
@@ -46,7 +49,11 @@ export function composeDocumentEvidence(doc: KnowledgeDocument, parsed: ParsedDo
     }
     const excerpt = crop(low)
     const cost = estimateContextTokens(JSON.stringify(excerpt))
-    if (cost > available) { next = { blockId: block.id, blockOffset: from }; break }
+    if (cost > available) {
+      if (!blocks.length) throw new EvidenceRequestError('invalid_request', 'evidence metadata exceeds this budget; increase maxTokens')
+      next = { blockId: block.id, blockOffset: from }
+      break
+    }
     blocks.push(excerpt)
     used += cost
     if (from + low < block.text.length) { next = { blockId: block.id, blockOffset: from + low }; break }

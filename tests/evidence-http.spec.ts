@@ -17,6 +17,21 @@ afterEach(async () => {
 })
 
 describe('evidence HTTP boundary', () => {
+  it('advances past exhausted headings and never repeats an oversized metadata cursor', () => {
+    const text = 'a'.repeat(600)
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
+    const parsed = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
+    const heading = { ...parsed.blocks[0]!, heading: text }
+    const options = { blockId: heading.id, blockOffset: text.length, maxTokens: 128 }
+    const end = composeDocumentEvidence(doc, { ...parsed, blocks: [heading] }, options)
+    expect(end).toMatchObject({ blocks: [], truncated: false })
+    expect(end.next).toBeUndefined()
+    const next = { ...parsed.blocks[0]!, id: 'next', text: 'Next', textStart: 600, textEnd: 604 }
+    expect(composeDocumentEvidence(doc, { ...parsed, blocks: [heading, next] }, options).blocks).toEqual([next])
+    const empty = { ...heading, text: '', textEnd: 0 }
+    expect(() => composeDocumentEvidence(doc, { ...parsed, blocks: [empty] }, { maxTokens: 128 })).toThrow(/metadata/)
+  })
+
   it('snaps a continuation inside a surrogate pair and keeps later cursors canonical', () => {
     const text = `a📝${'b'.repeat(1200)}`
     const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
