@@ -261,7 +261,7 @@ partial move, verify all child mounts before confirming again.
 
 ### Operation receipts
 
-To track a document rename, import, drive sync, export, bulk reindex or restore, include a new `operationId` in the JSON body
+To track a document rename, deletion, import, drive sync, export, bulk reindex or restore, include a new `operationId` in the JSON body
 of any of these requests.
 
 - `POST /knowledge/import`
@@ -271,9 +271,17 @@ of any of these requests.
 - `POST /knowledge/bases/{baseId}/directories`
 - `POST /knowledge/bases/{baseId}/sharepoint/sync`
 - `PATCH /knowledge/documents/{documentId}` with a `title`
+- `DELETE /knowledge/bases/{baseId}`
+- `DELETE /knowledge/documents/{documentId}`
+- `DELETE /knowledge/documents` with the selected `ids`
 - `POST /knowledge/documents/reindex`
 - `POST /knowledge/bases/{baseId}/restore`
 - `POST /knowledge/bases/{baseId}/export` with `directory` and a fresh `exportId`
+
+For deletions, preserve the JSON request body through the reverse proxy. The
+receipt records the result, including the removed document and root counts for
+bulk deletion. Existing recursive confirmation and revision checks still apply.
+If confirmation is lost, check the receipt and current inventory before retrying.
 
 For an [export](USAGE.md#export-one-base), keep both IDs. The job can continue
 during a browser outage. Check the original receipt before starting another job.

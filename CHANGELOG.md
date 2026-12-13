@@ -1,5 +1,10 @@
 ## Unreleased
 
+- Check the original receipt after a lost deletion response. Warn and refresh the panel if the outcome cannot be confirmed.
+- Allow removal of failed built-in embedding caches and translate cache migration conflicts in the panel.
+- Advance past exhausted evidence blocks even when their heading exceeds the requested token budget.
+- Keep first-only retrieval tied to the chat lifetime. Avoid duplicate and cancelled work when folder scans encounter standalone files.
+
 - Rebuild a library with embeddings disabled and keyword search selected, even when the source uses vector-only search. Preserve links and context navigation for surviving passages after index repair.
 - Keep binary data units such as GiB and MiB/s together when checking citation highlights.
 

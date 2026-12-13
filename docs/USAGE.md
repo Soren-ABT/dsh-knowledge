@@ -713,9 +713,9 @@ Open Settings, Local Models to see embedding and reranking models. A model summa
 
 The model files live under `<DSH_HOME>/cache/dsh-knowledge/local-models/<model-id>/` unless `localModelCacheDir` is set. Cache migration requires `settings`. Enter the new path and choose **Migrate models here** before saving. **Save** switches directories without moving files. Use `~` for your home directory. Managed OCR uses its own installation directory. Use a dedicated directory, stop downloads and indexing, and leave room for a complete second copy. Leave the destination field blank to return to this profile's default cache under `DSH_HOME`. A move into an unrelated existing model directory is refused. A move interrupted by a process exit can be retried with the same source and destination. The plugin checks its private migration journal, the source files, and any models already copied before switching the profile. It preserves the timestamps used by the model self-tests and flushes the copied files. If the filesystem cannot flush its directory entries, the plugin keeps the originals and logs a warning. Unrelated files remain in the old directory.
 
-If the connection drops during a source edit or model move, keep the panel open.
-It checks the original request without starting a second move. If it cannot confirm
-the outcome, check the saved folder or cache location before trying again.
+If the connection drops during a deletion, source edit or model move, keep the panel open.
+It checks the original request without sending it again. If it cannot confirm
+the outcome, check the current base, document list or cache location before trying again.
 
 Opening an indexed PDF has its own memory allowance. You can still read and
 scroll it while a large import is paused. Folder rescans pause between
@@ -729,6 +729,10 @@ vectors. A dimensions check for a custom local model requires that model to
 be installed in the selected cache.
 
 For Ollama, choose the server before selecting an installed model. Switching servers clears any pending delete confirmation. A pull has its own operation ID and may keep running while you view a different server. If cancellation fails, the card stays visible so you can retry.
+
+If an embedding model repeatedly fails to load, wait for the download to
+stop. Choose **Remove** on its card to delete the cached model files, then
+download the model again. Your indexed documents stay in the library.
 
 Each model has its own validation record. A failed reranker self-test clears the previous success, even after a restart. Choose **Revalidate** to repeat the check. Allow up to five minutes for the worker. You can also remove an inactive custom reranker after a failed or canceled download.
 
