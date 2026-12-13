@@ -607,8 +607,11 @@ describe('directory import resume', () => {
     expect(internal.ingestQueues.get(base.id)?.pending).toHaveLength(0)
     expect(internal.store.getDocument(id)).toMatchObject({ incomplete: false, errorCode: 'interrupted' })
     await first.fiber.dispose()
-    const second = await mountService()
+    const second = await mountService({ integrityScanMinutes: 60 })
     await waitForBootResumePass()
+    const { integrity } = second.service as unknown as { integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker }
+    await integrity.run()
+    expect(integrity.status()).toMatchObject({ deferred: 1, repaired: 0 })
     expect(second.service.listChunks(id)).toHaveLength(0)
     expect((second.service as unknown as typeof internal).store.getDocument(id)?.errorCode).toBe('interrupted')
   })

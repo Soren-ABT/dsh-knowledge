@@ -60,7 +60,9 @@ describe('IgpuEmbedder child generations', () => {
     try {
       await expect(embedder.embed([text])).rejects.toThrow(/envelope|timed out/)
       expect(embedder.generation).toBeUndefined()
+      expect(embedder.failed).toBe(true)
       expect(await embedder.embed(['fast'])).toHaveLength(1)
+      expect(embedder.failed).toBe(false)
     } finally { await embedder.dispose() }
   })
 
@@ -106,6 +108,7 @@ describe('IgpuEmbedder child generations', () => {
       await new Promise(resolve => setTimeout(resolve, 150))
       embedder.interrupt('preempted by test')
       await expect(slow).rejects.toThrow('preempted by test')
+      expect(embedder.failed).toBe(false)
       const vectors = await embedder.embed(['fast'])
       expect(vectors).toHaveLength(1)
       expect(vectors[0]).toHaveLength(1024)

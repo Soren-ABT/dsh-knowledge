@@ -153,6 +153,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
   const transition = phase === 'draining' || phase === 'resuming'
   const counts = processing?.active
   const active = (counts && (counts.imports || counts.reindexes || counts.documents))
+    || processing?.integrity?.running
     || processing?.embedding?.lanes?.some(lane => lane.pending > 0)
     || (!base.failed && (snapshot.active.length || [snapshot.import, snapshot.reindex].some(job => job && !job.done && !job.suspended)))
   const label = { running: t(active ? 'pipelineRunning' : 'pipelineEnabled'), draining: t('pipelineStopping'), stop_failed: t('pipelineStopFailed'), released: t('pipelinePaused'), resuming: t('pipelineResuming') }[phase]

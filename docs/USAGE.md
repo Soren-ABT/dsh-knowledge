@@ -1043,7 +1043,10 @@ A changed local file goes through the normal import process. Healthy
 files skip parsing, OCR and embedding. A missing or unreadable source
 keeps its previous index and needs attention. A damaged upload with no
 trusted second copy requires restoring or replacing the original.
-Repeated failures can retry on the next pass. Repairs can use configured
+Canceled or interrupted uploads wait for an explicit reindex. The worker
+defers files under a folder while a move is unresolved. Repairs reuse
+completed remote OCR when the saved file, settings and artifact match.
+Other failures can retry on the next pass. Repairs can use configured
 external processing services and incur their usual costs.
 
 - With authentication enabled, the worker reads live local paths only
@@ -1868,7 +1871,7 @@ The combined installation uses different tool parameters and HTTP fields. Its `k
 
 ### 9.5 Custom endpoints and source layout
 
-The knowledge service is exported from `src/index.ts` and from the package subpath `dsh-knowledge/knowledge`. The package also exports `dsh-knowledge/tool-knowledge` and `dsh-knowledge/client`.
+The knowledge service is exported from `src/knowledge/index.ts` and from the package subpath `dsh-knowledge/knowledge`. The package also exports `dsh-knowledge/tool-knowledge` and `dsh-knowledge/client`.
 
 Extension points:
 

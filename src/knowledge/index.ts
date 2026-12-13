@@ -321,6 +321,7 @@ type PathIngest = { document: KnowledgeDocument; action: 'created' | 'updated' |
 type PathSnapshot = Awaited<ReturnType<typeof readPathSnapshot>>
 
 interface DocumentReindexOptions {
+  integritySignal?: AbortSignal
   mode?: 'reparse' | 'rechunk'
   retrySubmission?: boolean
   strictSource?: boolean
@@ -1564,6 +1565,22 @@ export class KnowledgeService extends Service {
   }
 
   private integrity?: IntegrityWorker
+  private integrityCheck?: { base: string; id: string; controller: AbortController }
+
+  /** One sweep owns at most one directory lock. Only a validated removal
+   * of this file or an ancestor may preempt its repair before taking it. */
+  private interruptIntegrityCheck(base: string, group: readonly DeleteImpact[]): void {
+    const check = this.integrityCheck
+    if (!check || check.base !== base) return
+    const roots = new Set(group.map(item => item.documentId))
+    const seen = new Set<string>()
+    let id: string | undefined = check.id
+    while (id && !seen.has(id)) {
+      if (roots.has(id)) return check.controller.abort()
+      seen.add(id)
+      id = documentHeaderById(this.requireStore(), id)?.parentDirectoryId
+    }
+  }
 
   integrityStatus() { return this.integrity?.status() }
 
@@ -1576,7 +1593,15 @@ export class KnowledgeService extends Service {
       ready: () => this.processingGate.wait(),
       bases: () => store.listBases().map(base => ({ id: base.id, drive: base.config?.sharepoint?.driveId })),
       files: base => documentHeaders(store, base).filter(row => row.sourceType === 'file').map(row => row.id),
-      check: (base, id) => this.withDirectorySyncLock(base, () => this.checkFileIntegrity(base, id)),
+      check: (base, id) => this.withDirectorySyncLock(base, async () => {
+        const controller = new AbortController()
+        this.integrityCheck = { base, id, controller }
+        try { return await this.checkFileIntegrity(base, id, controller.signal) }
+        catch (error) {
+          if (controller.signal.aborted) return 'deferred' as const
+          throw error
+        } finally { this.integrityCheck = undefined }
+      }),
       sync: async (base, drive, repair) => {
         if (!this.sharePointConfigured() || this.sharePointSyncChains.has(base)) return false
         const result = await this.syncSharePointBase(base, { drive, repair })
@@ -1590,7 +1615,7 @@ export class KnowledgeService extends Service {
   }
 
   private approvedIntegrityPath(doc: KnowledgeDocument): boolean {
-    if (this.authMode === 'none') return true
+    if (!doc.parentDirectoryId) return this.authMode === 'none'
     // An operator interval does not grant access to paths opened with a
     // user's identity. Only a current, approved root schedule permits this.
     let parent = doc.parentDirectoryId
@@ -1599,24 +1624,26 @@ export class KnowledgeService extends Service {
       seen.add(parent)
       const row = documentHeaderById(this.requireStore(), parent)
       if (row?.sourceType !== 'directory' || row.baseId !== doc.baseId) return false
-      if (!row.parentDirectoryId) return !!(row.syncApproved && row.syncIntervalMinutes && row.sourcePath
+      // A partial move can retain children pointing at the old volume.
+      if (row.relocatingSource) return false
+      if (!row.parentDirectoryId) return this.authMode === 'none' || !!(row.syncApproved && row.syncIntervalMinutes && row.sourcePath
         && withinLocalRoot(row.sourcePath, doc.sourcePath))
       parent = row.parentDirectoryId
     }
     return false
   }
 
-  private async checkFileIntegrity(base: string, id: string): Promise<FileCheck> {
+  private async checkFileIntegrity(base: string, id: string, integritySignal: AbortSignal): Promise<FileCheck> {
     await this.processingGate.nextItem(base)
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
     if (!doc || doc.baseId !== base || doc.sourceType !== 'file' || this.indexing.has(id)
-      || doc.processingAccountId || this.deletingBases.has(base)) return 'deferred'
+      || doc.processingAccountId || doc.errorCode === 'interrupted' || this.deletingBases.has(base)) return 'deferred'
     const counts = store.vectorProgress(base, [id])
     const missing = counts.chunks !== doc.chunkCount || !this.hasCurrentIndex(doc, counts.vectors !== counts.chunks)
     if (doc.sourcePath && !doc.sharePointItemId) {
       if (!this.approvedIntegrityPath(doc)) return 'deferred'
-      const result = await this.syncDirectoryFile(doc, doc.sourcePath, { missingVectors: missing })
+      const result = await this.syncDirectoryFile(doc, doc.sourcePath, { missingVectors: missing, integritySignal })
       return result === 'updated' ? 'repaired' : 'verified'
     }
     const expected = doc.sourceHash ?? doc.processing?.sourceHash
@@ -1636,7 +1663,7 @@ export class KnowledgeService extends Service {
     if (!missing) return 'verified'
     const payer = this.storagePayer(doc)
     const quota = payer ? await this.beginStorageQuota(payer) : undefined
-    const result = await this.continueReindex(id, { mode: 'reparse', strictSource: true, quota })
+    const result = await this.continueReindex(id, { mode: 'reparse', strictSource: true, quota, integritySignal })
     return result.embeddingError ? 'attention' : 'repaired'
   }
 
@@ -6357,7 +6384,9 @@ export class KnowledgeService extends Service {
     // file is gone or unreadable — a reindex must never wipe vectors for a
     // source that cannot be rebuilt.
     const controller = new AbortController()
-    const signal = this.delegatedLifetime(document.baseId, controller.signal, options.snapshot)
+    const owner = options.integritySignal ? AbortSignal.any([controller.signal, options.integritySignal]) : controller.signal
+    owner.throwIfAborted()
+    const signal = this.delegatedLifetime(document.baseId, owner, options.snapshot)
     // Reserve the slot before any await: two callers that pass the check above
     // before either sets `indexing` would otherwise reindex the same document
     // concurrently and race their generation commits.
@@ -6400,7 +6429,7 @@ export class KnowledgeService extends Service {
         if (recoverSubmission && admin) {
           this.ctx.logger.warn(`knowledge: explicit submission recovery ${JSON.stringify({ documentId: id, admin: admin.id, original: account })}`)
         }
-        rebuilt = await this.sourceTextOf(target, signal, strict, options.snapshot, options.retrySubmission)
+        rebuilt = await this.sourceTextOf(target, signal, strict, options.snapshot, options.retrySubmission, !!options.integritySignal)
         if (path !== undefined) rebuilt.replacementPath = path
       }
       return await this.commitRebuiltDocument(document, rebuilt, signal, options.quota, options.mode === 'rechunk')
@@ -6717,7 +6746,7 @@ export class KnowledgeService extends Service {
    *  (parsed through the base's configured processor: MinerU first when set),
    *  then persisted text, then reconstructed chunks are used. Returns the rebuilt
    *  text and, when the raw copy was refreshed, its new base-relative path. */
-  private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, snapshot?: PathSnapshot, retrySubmission = false): Promise<RebuiltSource> {
+  private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, snapshot?: PathSnapshot, retrySubmission = false, reuseCompleted = false): Promise<RebuiltSource> {
     const store = this.requireStore()
     if (this.sourceActor.getStore() && (!document.sourcePath || document.sourceType !== 'file')) {
       throw new AuthError(403, 'forbidden', 'A named file is required to reprocess this source')
@@ -6816,7 +6845,7 @@ export class KnowledgeService extends Service {
           if (expectedHash && expectedHash !== hash) throw new Error('stored raw source does not match its recorded digest')
           const processed = await this.extractDocumentText({
             baseId: document.baseId, documentId: document.id, fileName: document.fileName ?? document.title,
-            ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}), bytes: raw, signal, retrySubmission,
+            ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}), bytes: raw, signal, retrySubmission, reuseCompleted,
           })
           if (!processed.text.trim()) throw new Error('parsed document is empty')
           return { text: processed.text, processed }
@@ -7664,6 +7693,7 @@ export class KnowledgeService extends Service {
       prefetched?: PathSnapshot
       ownsAdmission?: boolean
       manualBinding?: boolean
+      integritySignal?: AbortSignal
     },
   ): Promise<'updated' | 'unchanged'> {
     const { quota, beforeRebuild, prefetched, ownsAdmission, manualBinding } = options
@@ -7723,7 +7753,7 @@ export class KnowledgeService extends Service {
     const snapshot = prefetched ?? await this.importSnapshot(document.baseId, sourcePath, undefined, document)
     try {
       verifyAdoption(snapshot.sourceHash)
-      const result = await this.continueReindex(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, replacementPath: moved ? sourcePath : undefined })
+      const result = await this.continueReindex(document.id, { mode: 'reparse', strictSource: true, snapshot, quota: account, integritySignal: options.integritySignal, replacementPath: moved ? sourcePath : undefined })
       if (result.embeddingError) throw new Error(result.embeddingError)
       return 'updated'
     } finally { if (!prefetched) snapshot.release() }
@@ -8144,6 +8174,7 @@ export class KnowledgeService extends Service {
     }
     let deleted = 0, roots = 0
     for (const [baseId, group] of groups) {
+      this.interruptIntegrityCheck(baseId, group)
       await this.withDirectoryDeleteLock(baseId, () => this.withBaseWriteLock(baseId, async () => {
         const plan = planDeletion(store, group.map(item => item.documentId))
         const revisions = options.revisions && Object.fromEntries(group.map(item => [item.documentId, item.revision]))
@@ -8475,7 +8506,8 @@ export class KnowledgeService extends Service {
     if (!accelerator.unchanged()) return { model, status: 'error', progress: 0, runtimeState: 'error',
       message: 'Accelerator files changed. Reopen the runtime.' }
     const { lanes, lastDevice } = this.embeddingStatus()
-    const failed = lanes?.length && lanes.every(lane => !lane.enabled && lane.lastError)
+    const failed = this.localEmbedder instanceof IgpuEmbedder ? this.localEmbedder.failed
+      : lanes?.length && lanes.every(lane => !lane.enabled && lane.lastError)
     if (failed) return { model, status: 'error', progress: 0, runtimeState: 'error', message: 'No embedding worker available. Check worker status.' }
     const loaded = lanes ? lanes.some(lane => lane.qualified) : !!lastDevice
     const runtimeState = loaded ? 'loaded' : lanes?.some(lane => lane.pending) ? 'loading' : 'unloaded'

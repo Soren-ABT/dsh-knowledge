@@ -244,6 +244,70 @@ describe('file integrity sweeps', () => {
     expect(service.integrityStatus()).toMatchObject({ verified: 2, repaired: 0, attention: 1 })
   })
 
+  it('never refreshes a stale path during an interrupted move', async () => {
+    const { service } = await mount(2, 60)
+    const { id } = await service.createBase({ name: 'Move' })
+    const first = await makeScanDir('before', { 'note.md': 'Original content' })
+    const second = await makeScanDir('after', { 'note.md': 'Moved content' })
+    const { sourceId } = await service.importDirectoryTree(id, first)
+    const { integrity, store } = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      store: import('../src/knowledge/store.js').Store
+    }
+    const fail = vi.spyOn(store, 'commitDocumentGeneration').mockRejectedValueOnce(new Error('interruption'))
+    await expect(service.setBaseSourcePath(id, sourceId, second)).rejects.toThrow(/unresolved/)
+    fail.mockRestore()
+    await writeFile(join(first, 'note.md'), 'Retired volume')
+    await integrity.run()
+    expect(integrity.status()).toMatchObject({ deferred: 1, repaired: 0 })
+    expect(store.listDocuments(id).find(row => row.fileName === 'note.md')?.rawText).toContain('Original content')
+    await service.setBaseSourcePath(id, sourceId, second)
+    await integrity.run()
+    expect(integrity.status()).toMatchObject({ verified: 1 })
+  })
+
+  it('interrupts a blocked repair when deleting its parent directory', async () => {
+    const { service } = await mount(2, 60)
+    const { id } = await service.createBase({ name: 'Delete' })
+    const dir = await makeScanDir('blocked', { 'note.txt': 'Original' })
+    const { sourceId } = await service.importDirectoryTree(id, dir)
+    const internal = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      extractDocumentText(input: { signal: AbortSignal }): Promise<never>
+    }
+    await writeFile(join(dir, 'note.txt'), 'Changed')
+    const blocked = vi.spyOn(internal, 'extractDocumentText').mockImplementationOnce(({ signal }) =>
+      new Promise<never>((_, reject) => {
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      }))
+    const run = internal.integrity.run()
+    await waitFor(() => blocked.mock.calls.length > 0)
+    await service.deleteDocument(sourceId, { recursive: true })
+    await run
+    expect(internal.integrity.status()).toMatchObject({ deferred: 1, attention: 0 })
+    expect(service.listDocuments(id)).toHaveLength(0)
+  })
+
+  it('requests completed extraction reuse only on automatic upload repair', async () => {
+    const { service } = await mount(2, 60)
+    const { id: baseId } = await service.createBase({ name: 'Recover' })
+    const file = await service.addFileDocument({ baseId, fileName: 'x.txt', contentBase64: Buffer.from('original').toString('base64') })
+    await service.waitForIdle()
+    const internal = service as unknown as {
+      integrity: import('../src/knowledge/integrity-worker.js').IntegrityWorker
+      store: import('../src/knowledge/store.js').Store
+      extractDocumentText(input: { reuseCompleted?: boolean }): Promise<unknown>
+    }
+    const { store, integrity } = internal
+    await store.putChunks(store.listChunksByDoc(file.id).map(({ embedding, ...chunk }) => chunk))
+    const extract = vi.spyOn(internal, 'extractDocumentText')
+    await integrity.run()
+    expect(integrity.status()).toMatchObject({ repaired: 1 })
+    await service.reindexDocument(file.id, { mode: 'reparse' })
+    expect(extract.mock.calls.map(([input]) => input.reuseCompleted)).toEqual([true, false])
+  })
+
   it('leaves uploaded bytes with a mismatched digest alone', async () => {
     const { service } = await mount(2, 60)
     const { id: baseId } = await service.createBase({ name: 'Uploaded' })

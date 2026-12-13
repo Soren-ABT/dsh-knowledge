@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Defer interrupted files and unresolved folder moves during integrity checks. Reuse matching completed remote OCR for upload repairs and let removal stop blocked repairs.
+- Show active integrity scans in the pipeline and failed single-device embedding workers in setup.
+
 - Add opt-in integrity scans on the indexing server. Check file hashes and index completeness, reconcile drive changes and report unresolved damage.
 - Preserve complete written measurements in research and citations. Match prose tabs consistently. Keep blank quotes unmarked and reject malformed page hints.
 - Remember manual URL checks, refresh idle lists after other clients upload files, and require an explicit zero to keep local workers resident.

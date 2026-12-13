@@ -2006,7 +2006,7 @@ The exact permission map is `requiredPermission` in `src/knowledge/http.ts`.
 
 | Path | Role |
 |---|---|
-| `src/index.ts` | plugin entry (re-exports) |
+| `src/index.ts` | Host loader entry for the browser panel |
 | `src/knowledge/index.ts` | `KnowledgeService`: lifecycle, bases, documents, ingest, search, stats, HTTP helper methods |
 | `src/knowledge/http.ts` | `/knowledge/*` routing, auth, body limits, raw downloads |
 | `src/knowledge/domain.ts` | storage-domain spec and zod schemas |

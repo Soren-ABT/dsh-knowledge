@@ -1,3 +1,4 @@
+import { IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
 import { nativeOwner, withNativeOwner } from '../src/knowledge/native-scope.js'
 import { embeddingKey, runtimeSettings } from '../src/knowledge/embedding-runtime.js'
 import JSZip from 'jszip'
@@ -2847,6 +2848,13 @@ describe('KnowledgeService', () => {
     expect(await service.ensureSetup()).toEqual({ started: [], ready: true })
     expect(list).not.toHaveBeenCalled()
     expect(download).not.toHaveBeenCalled()
+    const lane = new IgpuEmbedder({ python: process.execPath, modelDir: '.', device: 'NPU',
+      workerPath: resolve('tests/fixtures/fake-igpu-worker.mjs') })
+    Object.assign(service, { localEmbedder: lane })
+    await expect(lane.embed(['null'])).rejects.toThrow(/envelope/)
+    expect((await service.setupStatus()).steps[0]).toMatchObject({ id: 'embedding', state: 'error' })
+    await lane.embed(['fast'])
+    expect((await service.ensureSetup()).ready).toBe(true)
     unchanged.mockReturnValue(false)
     expect((await service.setupStatus()).steps[0]).toMatchObject({ id: 'embedding', state: 'error' })
   })

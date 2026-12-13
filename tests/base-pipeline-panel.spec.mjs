@@ -40,11 +40,11 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
-  it.each([[0, 'Enabled'], [1, 'Running']])('shows observed activity separately from permission to run (%i documents)', async (documents, label) => {
+  it.each([[0, false, 'Enabled'], [1, false, 'Running'], [0, true, 'Running']])('shows observed activity separately from permission to run (%i documents, integrity %s)', async (documents, running, label) => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page
     window.fetch = async () => ({ ok: true, json: async () => ({ ok: true, value: {
-      paused: false, phase: 'running', active: { documents, imports: 0, reindexes: 0 },
+      paused: false, phase: 'running', integrity: { running }, active: { documents, imports: 0, reindexes: 0 },
     } }) })
     window.eval(fixture)
     try {

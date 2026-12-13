@@ -70,6 +70,8 @@ export class IgpuEmbedder {
     return this.child && this.child.exitCode === null && this.child.signalCode === null ? this.incarnation : undefined
   }
   private disposed = false
+  private workerFailed = false
+  get failed(): boolean { return this.workerFailed }
 
   constructor(private readonly options: IgpuEmbedderOptions) {}
 
@@ -120,22 +122,28 @@ export class IgpuEmbedder {
     child.stdout.on('data', (chunk: string) => {
       if (this.child !== child) return
       try { reader.feed(chunk, line => this.onLine(line)) }
-      catch (error) { this.interrupt(error instanceof Error ? error.message : 'Invalid embedding response') }
+      catch (error) {
+        this.workerFailed = true
+        this.interrupt(error instanceof Error ? error.message : 'Invalid embedding response')
+      }
     })
     // A worker that exits immediately (unsupported device, missing model) can
     // make a late stdin write fail with EPIPE; surface it as a request error
     // instead of an unhandled stream event.
     child.stdin.on('error', error => {
       if (this.child !== child) return
+      this.workerFailed = true
       this.failAll(error)
     })
     child.on('exit', () => {
       if (this.child !== child) return
       this.child = undefined
+      this.workerFailed = true
       this.failAll(exitError())
     })
     child.on('error', error => {
       if (this.child !== child) return
+      this.workerFailed = true
       this.failAll(error)
     })
     this.retiring.observe(child)
@@ -155,8 +163,10 @@ export class IgpuEmbedder {
     const id = message.id!
     const pending = this.pending.get(id)
     if (!pending) return // cancelled or superseded
-    if (typeof message.error === 'string') pending.reject(new Error(message.error))
-    else if (message.needsFullLength === true) pending.reject(new NeedsFullLength())
+    if (typeof message.error === 'string') {
+      this.workerFailed = true
+      pending.reject(new Error(message.error))
+    } else if (message.needsFullLength === true) pending.reject(new NeedsFullLength())
     else {
       let vectors: number[][]
       if (typeof message.vectorsF32 === 'string') vectors = unpackVectors(message.vectorsF32, message.dims, pending.rows)
@@ -172,6 +182,7 @@ export class IgpuEmbedder {
         this.lastDevice = message.device
       }
       if (message.runtime && process.env.DSH_KNOWLEDGE_BENCHMARK_NONCE) this.runtime = message.runtime
+      this.workerFailed = false
       pending.resolve(vectors)
     }
     clearTimeout(pending.timer)
@@ -197,12 +208,19 @@ export class IgpuEmbedder {
       if (epoch !== this.interruptEpoch) throw new Error('Embedding interrupted during worker shutdown')
     }
     signal?.throwIfAborted()
-    const child = this.ensure()
+    let child: ChildProcess
+    try { child = this.ensure() } catch (error) {
+      if (!this.disposed) this.workerFailed = true
+      throw error
+    }
     const id = ++this.sequence
     const timeoutMs = this.options.timeoutMs ?? 300_000
     const response = new Promise<number[][]>((resolve, reject) => {
       const timer = setTimeout(() => {
-        if (this.child === child && this.pending.has(id)) this.interrupt(`iGPU embedding timed out after ${timeoutMs}ms`)
+        if (this.child === child && this.pending.has(id)) {
+          this.workerFailed = true
+          this.interrupt(`iGPU embedding timed out after ${timeoutMs}ms`)
+        }
       }, timeoutMs)
       timer.unref()
       this.pending.set(id, { rows: texts.length, resolve, reject, timer })
