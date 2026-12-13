@@ -207,6 +207,49 @@ describe('headless indexing history', () => {
   })
 })
 
+describe('staged replacement controls', () => {
+  it.each(['extract', 'embed', 'paused'] as const)('cancels or deletes by visible ID during %s', async stage => {
+    for (const action of ['cancel', 'delete']) {
+      const { service } = await mount()
+      const { id: baseId } = await service.createBase({ name: 'Replace' })
+      const file = (s: string) => ({ baseId, fileName: 'note.txt', contentBase64: Buffer.from(s).toString('base64') })
+      const original = await service.addFileDocument(file('keep original'))
+      await service.waitForIdle()
+      const internal = service as unknown as {
+        store: import('../src/knowledge/store.js').Store
+        extractDocumentText(input: { signal: AbortSignal }): Promise<unknown>
+      }
+      let active: AbortSignal | undefined
+      const block = (signal: AbortSignal) => new Promise<never>((_, reject) => {
+        active = signal
+        signal.throwIfAborted()
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+      })
+      if (stage === 'embed') {
+        vi.mocked(fetch).mockImplementationOnce((_url, init) => block(init!.signal!))
+      } else {
+        vi.spyOn(internal, 'extractDocumentText').mockImplementationOnce(input => block(input.signal))
+      }
+      const pending = service.addFileDocument({ ...file('new text'), conflict: 'replace' }).then(() => 'published', () => 'stopped')
+      await waitFor(() => !!active)
+      if (stage === 'paused') await service.pauseAllProcessing()
+      try {
+        expect(service.listDocuments(baseId)[0]).toMatchObject({ id: original.id, status: 'processing' })
+        expect(service.indexingStatus().filter(x => x.status === 'running').map(x => x.docId)).toEqual([original.id])
+        if (action === 'delete') await service.deleteDocument(original.id)
+        else expect(await service.cancelProcessing(original.id)).toEqual({ cancelled: true })
+        expect(active?.aborted).toBe(true)
+        expect(await pending).toBe('stopped')
+        expect(service.indexingStatus().some(row => row.status === 'running')).toBe(false)
+        const rows = internal.store.listDocuments(baseId)
+        expect(rows.map(doc => doc.rawText)).toEqual(action === 'delete' ? [] : ['keep original'])
+      } finally {
+        if (stage === 'paused') await service.resumeAllProcessing()
+      }
+    }
+  })
+})
+
 describe('single base export', () => {
   it('archives originals, parsed evidence and vectors without other bases or provider credentials', async () => {
     const { service } = await mount()

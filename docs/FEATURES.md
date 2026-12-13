@@ -705,7 +705,9 @@ an explicit reparse and may incur another charge.
   controller. For queued uploads it removes the pending task and saves the
   cancellation before responding, even during a pause. For active work the
   response acknowledges the abort request. The result reports whether a
-  controller existed.
+  controller existed. During a same-name replacement, the original ID
+  controls both writers. Cancelling the replacement keeps the earlier
+  publication. A replacement already committed has its own ID.
 - Deleting a document aborts its indexing and processing, removes it from the
   scheduler, then deletes raw bytes, chunks, artifacts, and the row.
 - URL refresh tasks share the indexing controller, so deleting the document

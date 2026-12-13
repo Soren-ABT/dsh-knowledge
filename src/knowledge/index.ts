@@ -1741,7 +1741,7 @@ export class KnowledgeService extends Service {
     await this.processingGate.nextItem(base)
     const store = this.requireStore()
     const doc = documentHeaderById(store, id)
-    if (!doc || doc.baseId !== base || doc.sourceType !== 'file' || this.indexing.has(id)
+    if (!doc || doc.baseId !== base || doc.sourceType !== 'file' || this.documentTask(id)
       || doc.processingAccountId || doc.incomplete || doc.errorCode === 'interrupted' || this.deletingBases.has(base)
       || this.deferredRepairs.get(id) === (doc.updatedAt ?? doc.createdAt) || !this.approvedIntegrityPath(doc)) return 'deferred'
     this.deferredRepairs.delete(id)
@@ -1757,7 +1757,7 @@ export class KnowledgeService extends Service {
     if (!store.raw && !doc.externalOriginal) return 'deferred'
     const valid = !!expected && (doc.externalOriginal || await this.savedSourceDigest(doc, integritySignal) === expected)
     const live = documentHeaderById(store, id)
-    if (!live || live.updatedAt !== doc.updatedAt || live.sourceHash !== doc.sourceHash || this.indexing.has(id)) return 'deferred'
+    if (!live || live.updatedAt !== doc.updatedAt || live.sourceHash !== doc.sourceHash || this.documentTask(id)) return 'deferred'
     if (graph) {
       if (!valid || missing) return 'driveRepair'
       return doc.externalOriginal ? 'driveTracked' : 'verified'
@@ -4376,6 +4376,23 @@ export class KnowledgeService extends Service {
     this.enqueueIngest(baseId, queued)
   }
 
+  /** Keep private work IDs out of the file list and cancellation API.
+   * The original writer and its replacement can be active at the same time. */
+  private documentTask(id: string) {
+    const staged = this.replacing.get(id)
+    return this.indexing.get(id) ?? (staged ? this.indexing.get(staged) : undefined)
+  }
+
+  private abortReplacement(id: string, reason?: unknown): boolean {
+    const staged = this.replacing.get(id)
+    if (!staged) return false
+    const task = this.indexing.get(staged)
+    const parser = this.processingControllers.get(staged)
+    parser?.abort(reason)
+    task?.controller?.abort(reason)
+    return !!parser || !!task?.controller
+  }
+
   /** Replacement IDs remain distinct. Neither a bad upload nor a rejected
    * charge can destroy the previously published document. */
   private async replaceUpload(previous: KnowledgeDocument, request: AddFileDocumentRequest, length: number,
@@ -4771,9 +4788,9 @@ export class KnowledgeService extends Service {
     const visibleIds = this.authMode === 'ad' ? [...byId.keys()] : undefined
     const { chunks, vectors } = store.vectorProgress(baseId, visibleIds)
     const dimensions = vectors ? store.firstEmbeddingDimension(baseId, visibleIds) : undefined
-    const repairable = totals === undefined ? docs.filter(doc => !this.indexing.has(doc.id) && isDamageCandidate(doc)).length
+    const repairable = totals === undefined ? docs.filter(doc => !this.documentTask(doc.id) && isDamageCandidate(doc)).length
       : (store.chunklessFileIds?.(baseId) ?? []).filter(id => {
-        if (this.indexing.has(id)) return false
+        if (this.documentTask(id)) return false
         const doc = store.getDocument(id)
         return doc !== undefined && isDamageCandidate(doc)
       }).length
@@ -6192,6 +6209,7 @@ export class KnowledgeService extends Service {
     // resurrect the row or write chunks under the deleted item, and its
     // paid embedding/MinerU requests must be aborted.
     const active = this.indexing.get(id)
+    this.abortReplacement(id)
     this.processingControllers.get(id)?.abort()
     this.processingProgress.delete(id)
     active?.controller?.abort()
@@ -8354,7 +8372,7 @@ export class KnowledgeService extends Service {
 
   private indexStatus(doc: KnowledgeDocument, available: boolean): 'pending' | 'processing' | 'completed' | 'failed' {
     // Retries retain the previous publication (and its errors) until commit.
-    if (this.indexing.has(doc.id)) return 'processing'
+    if (this.documentTask(doc.id)) return 'processing'
     if (doc.embeddingError !== undefined || doc.errorCode !== undefined) return 'failed'
     if (hasCompletedEmptyIndex(doc) || (available && hasCompleteIndex(doc))) return 'completed'
     return 'pending'
@@ -8378,7 +8396,7 @@ export class KnowledgeService extends Service {
     return allDocs.map(doc => {
       const directoryScan = this.activeDirectoryScan(doc)
       const embedded = withChunks.has(doc.id) && !missingEmbedding.has(doc.id)
-      const active = this.indexing.get(doc.id)
+      const active = this.documentTask(doc.id)
       const status = this.indexStatus(doc, lexicalOnly ? withChunks.has(doc.id) : embedded)
       return {
         id: doc.id,
@@ -8519,17 +8537,22 @@ export class KnowledgeService extends Service {
   indexingStatus(): IndexingStatus[] {
     this.expireIndexingHistory()
     const out: IndexingStatus[] = []
-    for (const [docId, entry] of this.indexing) {
-      out.push({ docId, status: 'running', baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress,
-        ...(this.processingProgress.has(docId) ? { processingProgress: this.processingProgress.get(docId)! } : {}),
+    const targets = new Map([...this.replacing].map(([target, staged]) => [staged, target]))
+    for (const [workId, entry] of this.indexing) {
+      const target = targets.get(workId)
+      const row = target ? documentHeaderById(this.requireStore(), target) : undefined
+      if (row && this.indexing.has(row.id)) continue
+      out.push({ docId: row?.id ?? workId, status: 'running', baseId: entry.baseId, title: row?.title ?? entry.title,
+        phase: entry.phase, progress: entry.progress,
+        ...(this.processingProgress.has(workId) ? { processingProgress: this.processingProgress.get(workId)! } : {}),
       })
     }
     for (const [docId, entry] of this.progressLinger) {
-      if (this.indexing.has(docId) || this.indexingFailures.has(docId)) continue
+      if (this.documentTask(docId) || this.indexingFailures.has(docId)) continue
       out.push({ docId, status: 'completed', baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress })
     }
     for (const [docId, failure] of this.indexingFailures) {
-      if (this.indexing.has(docId)) continue
+      if (this.documentTask(docId)) continue
       out.push({
         docId,
         baseId: failure.baseId,
@@ -8584,7 +8607,8 @@ export class KnowledgeService extends Service {
     if (!doc) throw new NotFoundError('document not found')
     const parsing = this.processingControllers.get(id)
     const task = this.indexing.get(id)
-    if (parsing || task) this.progressLinger.delete(id)
+    const replacement = this.abortReplacement(id, userCancellation)
+    if (parsing || task || replacement) this.progressLinger.delete(id)
     parsing?.abort(userCancellation)
     task?.controller?.abort(userCancellation)
     if (task?.queued) {
@@ -8601,7 +8625,7 @@ export class KnowledgeService extends Service {
       }
       await task.cancelling
     }
-    return { cancelled: parsing !== undefined || task?.controller !== undefined }
+    return { cancelled: replacement || parsing !== undefined || task?.controller !== undefined }
   }
 
   async readDocumentEvidence(id: string, options: { revision?: string; pageIndex?: number; blockId?: string; blockOffset?: number; maxTokens?: number } = {}): Promise<DocumentEvidence> {
