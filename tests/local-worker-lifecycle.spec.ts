@@ -444,7 +444,7 @@ describe('local embedding process lifecycle', () => {
     await vi.waitFor(() => expect(promotionDelay).toHaveBeenCalledOnce())
     expect(getLocalModelStatus('retry-cancel/model')).toMatchObject({ status: 'downloading', progress: 100 })
     expect(hasActiveLocalModelDownload()).toBe(true)
-    await expect(removeLocalModel('retry-cancel/model')).rejects.toThrow('模型正在下载')
+    await expect(removeLocalModel('retry-cancel/model')).rejects.toThrow('Wait for the model download to finish or cancel it first')
 
     await cancelLocalModel('retry-cancel/model')
     expect(await loading).toBeInstanceOf(Error)

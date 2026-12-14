@@ -3181,7 +3181,7 @@ export class KnowledgeService extends Service {
     const mergedConfig = mergeRestoreConfig(source.config, config)
     const restoredOwner = mergedConfig?.ownerId
     const base = await this.prepareBase({
-      name: name.trim() || `${source.name} (恢复)`,
+      name: name.trim() || `${source.name} (restored)`,
       description: source.description,
       group: source.group,
       config: withoutBaseOwnership(mergedConfig) === undefined && restoredOwner === undefined

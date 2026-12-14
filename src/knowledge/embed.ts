@@ -794,7 +794,7 @@ export async function cancelLocalModel(modelId: string): Promise<void> {
 export async function removeLocalModel(modelId: string): Promise<void> {
   const ownerState = nativeState(EmbeddingWorkers)
   if (ownerState.localModelStatus.get(modelId)?.status === 'downloading') {
-    throw new Error('模型正在下载，完成后才能删除')
+    throw new Error('Wait for the model download to finish or cancel it first')
   }
   const release = await ownerState.querySlots.acquire(1)
   try {

@@ -1402,6 +1402,14 @@ describe('KnowledgeService', () => {
     expect(result.total).toBe(0)
   })
 
+  it('uses a readable restore default for callers that omit the new name', async () => {
+    const service = await mountService()
+    const source = await service.createBase({ name: 'Records' })
+    const restored = await service.restoreBase(source.id, '  ')
+    expect(restored.name).toBe('Records (restored)')
+    expect((await service.restoreBase(source.id, '  档案副本  ')).name).toBe('档案副本')
+  })
+
   it.each(['base', 'global'])('uses keyword search on a copy rebuilt from %s vector settings', async origin => {
     const service = await mountService()
     if (origin === 'global') await service.setConfig({ searchMode: 'vector' })

@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, readdir, rm, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { inflateRawSync } from 'node:zlib'
+import { crc32, inflateRawSync } from 'node:zlib'
 import { createHash } from 'node:crypto'
 import { writeTar7z } from '../src/knowledge/tar-7z.js'
 import { MaintenanceReceipts } from '../src/knowledge/maintenance-receipts.js'
@@ -24,6 +24,11 @@ it('keeps the published archive receipt and recovery record when temporary unlin
     expect(receipts.get('user', 'export-00000000001')).toEqual({ state: 'completed', result: out })
     const archive = await readFile(out.path)
     expect(archive.length).toBe(out.bytes)
+    // The 7z start header covers offset, size and the next header's CRC.
+    expect(archive.readUInt32LE(8)).toBe(crc32(archive.subarray(12, 32)))
+    const next = 32 + Number(archive.readBigUInt64LE(12))
+    expect(archive.readBigUInt64LE(20)).toBe(BigInt(archive.length - next))
+    expect(archive.readUInt32LE(28)).toBe(crc32(archive.subarray(next)))
     const tar = inflateRawSync(archive.subarray(32, 32 + Number(archive.readBigUInt64LE(12))))
     expect(createHash('sha256').update(tar).digest('hex')).toBe(out.tarSha256)
     expect(await readdir(join(folder, 'knowledge-export-journal'))).toHaveLength(1)
