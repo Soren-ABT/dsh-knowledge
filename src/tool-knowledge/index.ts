@@ -193,7 +193,7 @@ export function renderKnowledgeReadResult(value: {
   matches?: Array<{ line: number; charStart?: number; charEnd?: number; snippet: string }>
 }): string {
   if (value.matches !== undefined) {
-    if (value.matches.length === 0) return ensureWellFormed(KNOWLEDGE_CITATION_REMINDER + '\n\n' + `no matches in "${value.title}" (total ${value.totalMatches ?? 0})`)
+    if (value.matches.length === 0) return ensureWellFormed(`no matches in "${value.title}" (total ${value.totalMatches ?? 0})`)
     const first = value.matches[0]
     const continuation = value.documentId !== undefined && first?.charStart !== undefined && first.charEnd !== undefined
       ? `\n\n[continue around the first match with knowledge_read_document(documentId=${JSON.stringify(value.documentId)}, charStart=${Math.max(0, first.charStart - 1000)}, charEnd=${first.charEnd + 1000})]`
@@ -227,7 +227,7 @@ export function renderKnowledgeSearchResult(
     : rerank?.status === 'skipped'
       ? `Rerank skipped (${rerank.error?.code ?? 'unknown'}): ${rerank.error?.message ?? 'ranking without a reranker'}\n`
       : ''
-  if (value.hits.length === 0) return ensureWellFormed(`${KNOWLEDGE_CITATION_REMINDER}\n\n${warning}no matches for "${value.query}"`)
+  if (value.hits.length === 0) return ensureWellFormed(`${warning}no matches for "${value.query}"`)
 
   const scoreKind = value.scoreKind === undefined ? '' : `, ${value.scoreKind}`
   const header = `${KNOWLEDGE_CITATION_REMINDER}\n\n${warning}${value.hits.length} result(s) for "${value.query}" (${value.mode}${scoreKind}):\n`
@@ -1356,7 +1356,7 @@ export function emptyRetrievalBackground(): AutoRetrieveBackground {
     message: {
       role: 'user', id: crypto.randomUUID(),
       source: { kind: 'dsh-knowledge', form: 'notice', summary: 'Automatic knowledge retrieval — 0 passages', passageCount: 0 },
-      content: [{ type: 'text', text: KNOWLEDGE_CITATION_REMINDER + '\n\nAutomatic knowledge retrieval supplied no new passages for this question. Use knowledge_search for a targeted search when knowledge is needed. Do not claim the knowledge base was searched exhaustively.' }],
+      content: [{ type: 'text', text: 'Automatic library search returned no new passages. Use knowledge_search for a targeted search when knowledge is needed. Do not claim the knowledge base was searched exhaustively.' }],
     },
     commit() {},
   }

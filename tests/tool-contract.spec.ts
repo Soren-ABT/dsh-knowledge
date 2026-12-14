@@ -144,11 +144,15 @@ describe('model-facing knowledge tool contracts', () => {
     await harness.knowledge.setConfig({ injectUsagePrompt: true })
   })
 
-  it('repeats inline citation guidance with every evidence tool, including reads, grep, and empty search', async () => {
+  it('reserves citation reminders for evidence and omits them on empty searches', async () => {
     const {ctx, primaryDoc, grepDoc} = harness
+    const empty = ToolKnowledge.renderKnowledgeSearchResult({
+      query: 'unmatched', mode: 'lexical', total: 0, reranked: false, elapsedMs: 1, hits: [],
+    })
+    expect(empty).toContain('no matches')
+    expect(empty).not.toMatch(/citation|hooks|\[\[cite:/i)
     for (const [name, args] of [
       ['knowledge_search', {query:'invoice'}],
-      ['knowledge_search', {query:'absent-xyz-no-match'}],
       ['knowledge_get_document', {documentId:primaryDoc.id}],
       ['knowledge_get_document', {documentId:primaryDoc.id, anchorIndex:1}],
       ['knowledge_read_document', {documentId:grepDoc.id}],
@@ -167,7 +171,7 @@ describe('model-facing knowledge tool contracts', () => {
     const usage = assembly.sections.find(section => section.name === 'knowledge:usage')
     expect(usage?.text).toBe('Available knowledge bases: primary, foreign.')
     expect(assembly.sections.filter(section => section.name === 'knowledge:citations')).toHaveLength(1)
-    expect(assembly.sections.find(section => section.name === 'knowledge:citations')?.text).toContain('[[cite:REFERENCE]]')
+    expect(assembly.sections.find(section => section.name === 'knowledge:citations')?.text).toContain('Never ask the user for markers')
     expect(usage?.text).not.toContain('extraQueries')
     expect(usage?.text).not.toContain('proactively')
   })

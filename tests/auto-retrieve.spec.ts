@@ -1130,6 +1130,7 @@ describe('autoRetrieveBackground', () => {
  it('records a completed empty search without changing retrieval throttle state', () => {
   const result = emptyRetrievalBackground()
   expect(result.message.source.passageCount).toBe(0)
+  expect(result.message.content[0].text).not.toMatch(/citation|hooks|\[\[cite:/i)
   expect(result.message.content[0].text).toContain('knowledge_search')
   result.commit(); result.commit()
 })
