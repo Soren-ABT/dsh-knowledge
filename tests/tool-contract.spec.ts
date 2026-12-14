@@ -733,6 +733,7 @@ describe('model-facing knowledge tool contracts', () => {
   })
 
   it.each([['# First\nalpha\n\n---\n\nbeta', 'alpha', 'alpha beta'], ['Notice requires 5 days.', 'Notice', 'Notice requires 5'],
+    ['Battery capacity is 5000 mAh.', 'Battery', 'Battery capacity is 5000'],
     ['Opening time 09:30', 'Opening', 'Opening time 09'], ['Ratio 3 : 2', 'Ratio', 'Ratio 3'],
     ['Growth was 12 percent.', 'Growth', 'Growth was 12'], ['Change of 12 basis points.', 'Change', 'Change of 12 basis'],
     ['Notice requires 5 business days.', 'Notice', 'Notice requires 5'], ['Notice requires 5 DAYS.', 'Notice', 'Notice requires 5'],

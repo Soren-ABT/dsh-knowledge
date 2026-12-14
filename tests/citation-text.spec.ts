@@ -156,6 +156,13 @@ describe('citation text offsets', () => {
     expect(locateCitationText(text, text, () => [], text)).toEqual({ start: 0, end: text.length })
   })
 
+  it('accepts a complete battery capacity and keeps unit-like words separate', () => {
+    for (const [text, quote] of [['Capacity 6 Ah. Rated at 12 V.', 'Capacity 6 Ah'],
+      ['Capacity 5000 mAh.', 'Capacity 5000 mAh'], ['Entry 5 Ahoy', 'Entry 5']] as const) {
+      expect(locateCitationText(text, text, () => [], quote)).toEqual({ start: 0, end: quote.length })
+    }
+  })
+
   it('does not attach the next amount’s currency to the preceding number', () => {
     const next = 'Balance 500 EUR 100'
     expect(locateCitationText(next, next, () => [], 'Balance 500')).toEqual({ start: 0, end: 11 })
