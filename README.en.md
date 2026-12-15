@@ -17,22 +17,19 @@
 
 [简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.0.md)
 
+Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. For semantic retrieval, choose an on-device model, Ollama or an OpenAI-compatible endpoint per library.
+
+<img width="1000" alt="Document management and preview in the DSH knowledge panel" src="https://github.com/user-attachments/assets/8fab3aed-709e-4a59-87fa-c1a52c29c11e" />
+
 </div>
 
-Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. For semantic retrieval, choose an on-device model, Ollama or an OpenAI-compatible endpoint per library.
+---
 
 > Compare the two editions of our purchasing manual. Which one changed the approval limit? Quote both clauses and their exceptions.
 
 - **Keep sources current.** Sync directories and refresh pages in place. If an update fails, the previous document stays searchable.
 - **Find the passage.** Combine keyword, identifier and vector search across Chinese and English text. Use local OCR for scans or [MinerU](./docs/mineru-self-hosted.md) for complex tables and equations.
 - **Choose the scope.** Select libraries for the conversation. Fifteen tools let agents search, read on, check sources and manage documents.
-
-<details>
-<summary>Preview the knowledge panel</summary>
-
-<img width="1000" alt="Document management and preview in the DSH knowledge panel" src="https://github.com/user-attachments/assets/8fab3aed-709e-4a59-87fa-c1a52c29c11e" />
-
-</details>
 
 ## Benchmarks
 
