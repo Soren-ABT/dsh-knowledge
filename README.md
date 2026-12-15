@@ -4,10 +4,16 @@
 
 **在 DeepSeek Harness 里搜索自己的文档，沿引用读回原文。**
 
-[![Release](https://img.shields.io/github/v/release/Soren-ABT/dsh-knowledge?color=176858&label=release)](https://github.com/Soren-ABT/dsh-knowledge/releases/latest)
+[![Release](https://img.shields.io/github/v/release/Soren-ABT/dsh-knowledge?color=176858&label=release&logo=github)](https://github.com/Soren-ABT/dsh-knowledge/releases/latest)
+[![npm version](https://img.shields.io/npm/v/dsh-knowledge?color=ba4a3a&logo=npm)](https://www.npmjs.com/package/dsh-knowledge)
+[![npm monthly downloads](https://img.shields.io/npm/dm/dsh-knowledge?color=ba4a3a&label=downloads&logo=npm)](https://www.npmjs.com/package/dsh-knowledge)
 [![CI](https://github.com/Soren-ABT/dsh-knowledge/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Soren-ABT/dsh-knowledge/actions/workflows/ci.yml)
-[![npm](https://img.shields.io/npm/v/dsh-knowledge?color=ba4a3a&logo=npm)](https://www.npmjs.com/package/dsh-knowledge)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-48576a)](./LICENSE)
+
+[![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/)
+[![DSH CLI · Node.js 24.9+](https://img.shields.io/badge/Node.js-24.9%2B-39734b?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
 **简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.0.md)
 
