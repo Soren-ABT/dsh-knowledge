@@ -11,16 +11,21 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
-import { serializeContextWindow } from '../../knowledge/context.js'
+import { RecallPanel, emptyRecallDraft } from './RecallPanel.js'
 import { KnowledgeApi } from './api.js'
-import { nextBaseScope } from './base-scope.js'
+import { BaseNavigator } from './BaseNavigator.js'
+import type { BaseDialog } from './BaseNavigator.js'
+import { KnowledgeToggle } from './KnowledgeToggle.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
-import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
+import { DocumentDetailPanel } from './DocumentDetailPanel.js'
+import { Checkbox, DocumentRow, isPending } from './DocumentRow.js'
+import { PageControls, PAGE_SIZE, lastPage } from './PageControls.js'
+import { sameSet, useDocumentSnapshot } from './use-document-snapshot.js'
+import { useLocalModelStatus } from './use-local-model-status.js'
+import { startVisiblePoll } from './visible-poll.js'
 import type {
   BaseSourceInfo,
-  BaseStats,
   BaseSummary,
-  ChunkView,
   DeleteImpact,
   DirectoryScanProgress,
   DirectoryScanSnapshot,
@@ -28,37 +33,21 @@ import type {
   DirectorySyncRun,
   DocumentSummary,
   KnowledgeConfig,
-  LocalModelStatus,
-  SearchHit,
-  RerankStatus,
 } from './api.js'
-import { C, PANEL_CSS, avatarColor, formatRelativeTime, formatSize, style } from './theme.js'
-import {
-  chunkPreviewBodyId,
-  collapseAllChunks,
-  collapsedChunkExpansion,
-  expandAllChunks,
-  isChunkExpanded,
-  toggleChunkExpansion,
-} from './chunk-expansion.js'
+import { C, PANEL_CSS, accentSoft, avatarColor, formatRelativeTime, formatSize, style } from './theme.js'
 import {
   IconBook,
-  IconCheck,
   IconDoc,
   IconEye,
   IconFlask,
   IconLink,
-  IconMore,
   IconPencil,
   IconPlus,
   IconRefresh,
-  IconSearch,
   IconSliders,
   IconTrash,
   IconFolder,
   IconFolderOpen,
-  docIconStyle,
-  fileVisual,
 } from './icons.js'
 import {
   ConfirmDialog,
@@ -93,12 +82,6 @@ if (typeof document !== 'undefined' && document.getElementById('kb-panel-styles'
   el.textContent = PANEL_CSS
   document.head.appendChild(el)
 }
-
-/** Cap the document-preview payload so huge files cannot wedge the panel. */
-const PREVIEW_RAW_TEXT_LIMIT = 200_000
-const PREVIEW_CHUNK_LIMIT = 500
-/** Cherry's in-panel PDF viewer caps at 100 MB; above that we suggest the download. */
-const PDF_PREVIEW_MAX_BYTES = 100 * 1024 * 1024
 
 // ── sidebar action ───────────────────────────────────────────────────────────
 
@@ -147,34 +130,24 @@ export function KnowledgePanel(props: {
 }
 
 type DialogState =
-  | { kind: 'createBase'; initialGroup?: string }
-  | { kind: 'renameBase'; base: BaseSummary }
+  | BaseDialog
   | { kind: 'restoreBase' }
-  | { kind: 'confirmDeleteBase'; base: BaseSummary }
   | { kind: 'confirmDeleteDoc'; doc: DocumentSummary }
   | { kind: 'confirmCascadeDelete'; doc: DocumentSummary; impact: DeleteImpact }
-  | { kind: 'confirmBulkDelete'; count: number }
-  | { kind: 'confirmCascadeBulkDelete'; count: number; impacts: DeleteImpact[] }
+  | { kind: 'confirmBulkDelete'; ids: string[] }
+  | { kind: 'confirmCascadeBulkDelete'; ids: string[]; impacts: DeleteImpact[] }
   | { kind: 'renameDoc'; doc: DocumentSummary }
-  | { kind: 'createGroup'; forBaseId?: string }
-  | { kind: 'renameGroup'; group: string }
-  | { kind: 'confirmDeleteGroup'; group: string }
   | { kind: 'addUrl' }
   | { kind: 'addPath' }
   | { kind: 'editSourcePath'; sourceId: string; initial: string }
   | { kind: 'addText' }
   | null
 
-interface RecallEntry {
-  id: number
-  query: string
-  time: number
-}
-
 function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void }): JSX.Element {
   const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
   const { api, t, onClose } = props
   const panelRef = useRef<HTMLDivElement>(null)
+  const tableRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const panel = panelRef.current!
     const doc = panel.ownerDocument
@@ -190,8 +163,6 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   useEffect(() => listenForEscape(panelRef.current, onClose), [onClose])
   const [bases, setBases] = useState<BaseSummary[]>([])
   const [groups, setGroups] = useState<string[]>([])
-  const [collapsedGroups, setCollapsedGroups] = useState<string[]>([])
-  const [filter, setFilter] = useState('')
   const [selectedBaseId, setSelectedBaseId] = useState<string | null>(null)
   const selectedBaseRef = useRef<string | null>(null)
   const [directoryScans, setDirectoryScans] = useState<DirectoryScanProgress[]>([])
@@ -201,10 +172,6 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   }, [])
   const [ragOpen, setRagOpen] = useState(false)
   const [recallOpen, setRecallOpen] = useState(false)
-  const [documents, setDocuments] = useState<DocumentSummary[]>([])
-  const [chunks, setChunks] = useState<ChunkView[]>([])
-  const [rawText, setRawText] = useState<string | null>(null)
-  const [rawTextTruncated, setRawTextTruncated] = useState(false)
   const [selectedDocId, setSelectedDocId] = useState<string | null>(null)
   const [currentDirectoryId, setCurrentDirectoryId] = useState<string | null>(null)
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks'>('preview')
@@ -215,31 +182,19 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const confirmedToggle = useRef<InvocationToggle | null>(null)
   const toggleWrites = useRef(Promise.resolve())
   const toggleRevision = useRef(0)
-  const [stats, setStats] = useState<BaseStats | null>(null)
-  const [searchQuery, setSearchQuery] = useState('')
-  const [hits, setHits] = useState<SearchHit[]>([])
-  const [searchMeta, setSearchMeta] = useState<{ reranked: boolean; elapsedMs: number; rerank?: RerankStatus } | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [recall, setRecall] = useState(emptyRecallDraft)
+  const [pendingActions, setPendingActions] = useState(0)
   const [toasts, setToasts] = useState<Toast[]>([])
   const [dialog, setDialog] = useState<DialogState>(null)
-  const [recallHistory, setRecallHistory] = useState<RecallEntry[]>([])
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; doc: DocumentSummary } | null>(null)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; doc: DocumentSummary; anchor?: HTMLButtonElement } | null>(null)
   // Optimistic processing marks: rows flip to 解析中 the moment a reindex is
   // requested, WITHOUT waiting for the poll — a fast reindex (small folder,
   // hash-reused embeddings) can finish before the first poll observes it,
   // while Cherry's asynchronous job keeps its preparing state visible. The
   // marks clear when the request settles.
   const [optimisticProcessing, setOptimisticProcessing] = useState<Set<string>>(new Set())
-  // Cherry's empty-state guidance: when the global embedding provider is the
-  // local model and it is not downloaded yet, the empty base explains what to
-  // do instead of silently importing vectors-less content.
-  const [localEmbeddingDownloaded, setLocalEmbeddingDownloaded] = useState<boolean | null>(null)
-  // Live status of the SELECTED base's local embedding model (Cherry's
-  // DataSourcePanel full-list state view): downloading progress, not-downloaded
-  // and error states get a progress ring / guidance + a "go to settings" button
-  // instead of a silent lexical-only list.
-  const [localModelStatus, setLocalModelStatus] = useState<LocalModelStatus | null>(null)
-  const [docLimit, setDocLimit] = useState(100)
+  const [requestedPage, setPage] = useState(0)
+  const [docFilter, setDocFilter] = useState('')
   const [navWidth, setNavWidth] = useState(272)
   // Sliding side panels (settings / recall test) are resizable too; the width
   // is shared between them so the user's preference sticks while the panel is
@@ -253,56 +208,100 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   // Relative timestamps (formatRelativeTime) recompute on render; with the
   // poll stopped while idle there is nothing forcing a re-render, so "3 分钟前"
   // would freeze. A minute tick keeps every relative time fresh.
-  const [, setNowTick] = useState(0)
+  const [nowTick, setNowTick] = useState(0)
+  useEffect(() => startVisiblePoll(async () => { setNowTick(t => t + 1); return 60_000 }, 60_000), [])
+
+  const toastTimers = useRef(new Map<number, number>())
+  const mounted = useRef(true)
   useEffect(() => {
-    const timer = window.setInterval(() => setNowTick(t => t + 1), 60_000)
-    return () => window.clearInterval(timer)
+    mounted.current = true
+    const timers = toastTimers.current
+    return () => {
+      mounted.current = false
+      selectedBaseRef.current = null
+      for (const timer of timers.values()) window.clearTimeout(timer)
+      timers.clear()
+    }
   }, [])
 
   const notify = useCallback((kind: Toast['kind'], text: string): void => {
+    if (!mounted.current) return
     const id = Date.now() + Math.random()
     setToasts(prev => [...prev, { id, kind, text }])
     // Errors/warnings carry codes the user may need to copy, so they stay
     // until dismissed manually; success/info auto-clear after a short delay.
     if (kind === 'error' || kind === 'warning') return
-    window.setTimeout(() => {
+    toastTimers.current.set(id, window.setTimeout(() => {
+      toastTimers.current.delete(id)
       setToasts(prev => prev.filter(toast => toast.id !== id))
-    }, 3200)
+    }, 3200))
   }, [])
 
   const dismissToast = useCallback((id: number): void => {
+    window.clearTimeout(toastTimers.current.get(id))
+    toastTimers.current.delete(id)
     setToasts(prev => prev.filter(toast => toast.id !== id))
   }, [])
 
   const run = useCallback(async (fn: () => Promise<void>): Promise<void> => {
-    setBusy(true)
+    setPendingActions(count => count + 1)
     try {
       await fn()
     } catch (err) {
       notify('error', err instanceof Error ? err.message : String(err))
     } finally {
-      setBusy(false)
+      setPendingActions(count => count - 1)
     }
   }, [notify])
 
+  const baseRequest = useRef<AbortController | null>(null)
+  const summaryRevision = useRef(0)
+  const refreshSummaries = useCallback(async (signal: AbortSignal): Promise<void> => {
+    const revision = ++summaryRevision.current
+    const summaries = await api.listBases(signal)
+    if (revision === summaryRevision.current && !signal.aborted) setBases(summaries)
+  }, [api])
+
+  const { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick } =
+    useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan)
+  const busy = pendingActions > 0 || (selectedBaseId !== null && stats === null && listError === null)
+
   const refreshBases = useCallback(async (): Promise<void> => {
+    if (!mounted.current) return
+    baseRequest.current?.abort()
+    const request = new AbortController()
+    baseRequest.current = request
+    const { signal } = request
+    const summaries = ++summaryRevision.current
     const revision = toggleRevision.current
-    const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
-      api.listBases(),
-      api.getConfig(),
-      api.listGroups(),
-      toggleWrites.current.then(() => api.getKnowledgeToggle()),
-    ])
-    setBases(nextBases)
-    setGlobalConfig(nextConfig)
-    setGroups(nextGroups)
-    if (revision === toggleRevision.current) {
-      confirmedToggle.current = nextToggle
-      setToggle(nextToggle)
+    try {
+      const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
+        api.listBases(signal),
+        api.getConfig(signal),
+        api.listGroups(signal),
+        toggleWrites.current.then(() => api.getKnowledgeToggle(signal)),
+      ])
+      if (signal.aborted) return
+      if (summaries === summaryRevision.current) setBases(nextBases)
+      setGlobalConfig(nextConfig)
+      setGroups(nextGroups)
+      if (revision === toggleRevision.current) {
+        confirmedToggle.current = nextToggle
+        setToggle(nextToggle)
+      }
+    } catch (error) {
+      if (signal.aborted) return
+      request.abort()
+      throw error
+    } finally {
+      if (baseRequest.current === request) baseRequest.current = null
     }
   }, [api])
 
-  useEffect(() => { void run(refreshBases) }, [run, refreshBases])
+  useEffect(() => {
+    void run(refreshBases)
+    return () => baseRequest.current?.abort()
+  }, [run, refreshBases])
 
   const updateToggle = useCallback((next: InvocationToggle): void => {
     const revision = ++toggleRevision.current
@@ -324,183 +323,71 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     })
   }, [api, notify, t])
 
-  const onNavResizeStart = useCallback((event: React.MouseEvent): void => {
+  const resizeEnd = useRef<(() => void) | null>(null)
+  useEffect(() => () => resizeEnd.current?.(), [])
+  const resize = (event: React.MouseEvent, onDrag: (delta: number) => void): void => {
     event.preventDefault()
+    resizeEnd.current?.()
     const startX = event.clientX
-    const startWidth = navWidth
-    const onMove = (ev: MouseEvent): void => {
-      setNavWidth(Math.min(360, Math.max(220, startWidth + (ev.clientX - startX))))
-    }
+    const onMove = (ev: MouseEvent): void => onDrag(ev.clientX - startX)
     const onUp = (): void => {
       document.removeEventListener('mousemove', onMove)
       document.removeEventListener('mouseup', onUp)
+      window.removeEventListener('blur', onUp)
+      resizeEnd.current = null
     }
+    resizeEnd.current = onUp
     document.addEventListener('mousemove', onMove)
     document.addEventListener('mouseup', onUp)
-  }, [navWidth])
+    window.addEventListener('blur', onUp)
+  }
+  const onNavResizeStart = (event: React.MouseEvent): void =>
+    resize(event, delta => setNavWidth(Math.min(360, Math.max(220, navWidth + delta))))
+  const onSideResizeStart = (event: React.MouseEvent): void =>
+    resize(event, delta => setSidePanelWidth(Math.min(680, Math.max(360, sidePanelWidth - delta))))
 
-  const onSideResizeStart = useCallback((event: React.MouseEvent): void => {
-    event.preventDefault()
-    const startX = event.clientX
-    const startWidth = sidePanelWidth
-    const onMove = (ev: MouseEvent): void => {
-      // Panel sits on the right edge; dragging left grows it, right shrinks.
-      setSidePanelWidth(Math.min(680, Math.max(360, startWidth - (ev.clientX - startX))))
-    }
-    const onUp = (): void => {
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
-    }
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
-  }, [sidePanelWidth])
-
-  // Local embedding readiness, for the empty-state guidance.
-  useEffect(() => {
-    let cancelled = false
-    void api.listLocalModels().then(list => {
-      if (!cancelled) setLocalEmbeddingDownloaded(list.some(m => m.kind === 'embedding' && m.status === 'ready'))
-    }).catch(() => { if (!cancelled) setLocalEmbeddingDownloaded(true) })
-    return () => { cancelled = true }
-  }, [api])
-
-  // Monotonic guard for base/document navigation: a slow response from a
-  // previous selection must never overwrite the current one (rapid A→B
-  // switching used to end up showing A's documents under B's selection).
-  const navSeq = useRef(0)
+  const importTargetSeq = useRef(0)
 
   const selectBase = useCallback(async (id: string): Promise<void> => {
-    const seq = ++navSeq.current
+    if (!mounted.current) return
+    ++importTargetSeq.current
     selectedBaseRef.current = id
     setDirectoryScans([])
+    setContextMenu(null)
     setSelectedBaseId(id)
     setSelectedDocId(null)
     setCurrentDirectoryId(null)
     setCheckedDocIds(new Set())
-    setChunks([])
-    setRawText(null)
-    setRawTextTruncated(false)
-    setHits([])
-    setSearchMeta(null)
+    setRecall(emptyRecallDraft)
     setRagOpen(false)
     setRecallOpen(false)
-    setDocLimit(100)
-    await run(async () => {
-      const [docs, stats] = await Promise.all([api.listDocuments(id), api.stats(id)])
-      if (seq !== navSeq.current) return
-      setDocuments(docs)
-      for (const doc of docs) if (doc.directoryScan) watchScan(doc.directoryScan)
-      setStats(stats)
-    })
-  }, [api, run, watchScan])
+    setPage(0)
+    setDocFilter('')
+    await loadBase(id)
+  }, [loadBase])
 
-  const openDocument = useCallback(async (id: string, mode: 'preview' | 'chunks'): Promise<void> => {
-    const seq = ++navSeq.current
+  const openDocument = useCallback((id: string, mode: 'preview' | 'chunks'): void => {
     setSelectedDocId(id)
     setDetailMode(mode)
-    setChunks([])
-    setRawText(null)
-    setRawTextTruncated(false)
-    // PDFs preview through an embedded viewer (raw?inline=1), so their parsed
-    // text does not need to be shipped to the panel (rawTextLimit 0 = skip).
-    const known = documents.find(doc => doc.id === id)
-    const pdfPreview = known?.sourceType === 'file' && (known.fileName ?? '').toLowerCase().endsWith('.pdf')
-    await run(async () => {
-      const [doc, chunkList] = await Promise.all([
-        api.getDocument(id, { rawTextLimit: pdfPreview ? 0 : PREVIEW_RAW_TEXT_LIMIT }),
-        api.listChunks(id, PREVIEW_CHUNK_LIMIT),
-      ])
-      if (seq !== navSeq.current) return
-      setChunks(chunkList)
-      setRawText(doc.rawText ?? null)
-      setRawTextTruncated(doc.rawTextTruncated === true)
-      if (doc.processing !== undefined) setDocuments(current => current.map(row => row.id === id ? { ...row, processing: doc.processing } : row))
-    })
-  }, [api, run, documents])
-
-  const loadMoreChunks = useCallback(async (): Promise<void> => {
-    if (selectedDocId === null) return
-    const seq = navSeq.current
-    await run(async () => {
-      const more = await api.listChunks(selectedDocId, chunks.length + PREVIEW_CHUNK_LIMIT)
-      if (seq !== navSeq.current) return
-      setChunks(more)
-    })
-  }, [api, run, selectedDocId, chunks.length])
+  }, [])
 
   const drillIntoDirectory = useCallback((directoryId: string): void => {
+    ++importTargetSeq.current
     setSelectedDocId(null)
     setCurrentDirectoryId(directoryId)
     setCheckedDocIds(new Set())
-    setDocLimit(100)
+    setPage(0)
+    setDocFilter('')
   }, [])
 
   const navigateUp = useCallback((): void => {
-    const current = currentDirectoryId !== null ? documents.find(doc => doc.id === currentDirectoryId) : undefined
+    ++importTargetSeq.current
+    const current = currentDirectoryId !== null ? documentIndex.byId.get(currentDirectoryId) : undefined
     setCurrentDirectoryId(current?.parentDirectoryId ?? null)
     setCheckedDocIds(new Set())
-    setDocLimit(100)
-  }, [currentDirectoryId, documents])
-
-  const reloadDocuments = useCallback(async (kickPoll = true): Promise<void> => {
-    if (selectedBaseId === null || selectedBaseRef.current !== selectedBaseId) return
-    const [next, nextStats] = await Promise.all([api.listDocuments(selectedBaseId), api.stats(selectedBaseId)])
-    if (selectedBaseRef.current !== selectedBaseId) return
-    setDocuments(next)
-    setStats(nextStats)
-    for (const doc of next) if (doc.directoryScan) watchScan(doc.directoryScan)
-    await refreshBases()
-    // Cherry's data-driven polling: rows carry live status + progress from
-    // listDocuments itself, so the poll only watches for state FLIPS (a
-    // placeholder appearing, or processing rows settling). Kick the poll when
-    // this refresh observed processing rows; it stops itself once idle.
-    if (kickPoll && selectedBaseRef.current === selectedBaseId && next.some(doc => doc.status === 'processing')) setPollKick(kick => kick + 1)
-  }, [api, refreshBases, watchScan, selectedBaseId])
-
-  // Cherry's conditional polling: 800ms while anything is importing/embedding
-  // (detects state flips and refreshes the list), STOPS when idle — a new
-  // import re-kicks it via reloadDocuments (every user action refreshes).
-  const [pollKick, setPollKick] = useState(0)
-  useEffect(() => {
-    if (selectedBaseId === null) return
-    let disposed = false
-    let timer: number | undefined
-    const activeIdsRef: { current: Set<string> } = { current: new Set() }
-    const poll = async (): Promise<void> => {
-      let anyActive = false
-      try {
-        const entries = await api.getIndexingStatus()
-        const activeIds = new Set<string>()
-        for (const entry of entries) {
-          if (entry.baseId === selectedBaseId) activeIds.add(entry.docId)
-        }
-        anyActive = activeIds.size > 0
-        const changed = !sameSet(activeIdsRef.current, activeIds)
-        activeIdsRef.current = activeIds
-        if (!disposed) {
-          const byId = new Map(entries.filter(entry => entry.baseId === selectedBaseId).map(entry => [entry.docId, entry]))
-          setDocuments(current => current.map(doc => {
-            const entry = byId.get(doc.id)
-            return entry === undefined ? doc : { ...doc, indexingPhase: entry.phase, indexingProgress: entry.progress, processingProgress: entry.processingProgress }
-          }))
-        }
-        if (!disposed && changed) await reloadDocuments(false)
-      } catch {
-        anyActive = activeIdsRef.current.size > 0
-      }
-      // Continue only while active; otherwise stop and wait for the next
-      // reloadDocuments kick (no more idle-timeout polling — the list is
-      // always fresh right after any user action anyway).
-      if (!disposed && anyActive) {
-        timer = window.setTimeout(() => { void poll() }, 800)
-      }
-    }
-    void poll()
-    return () => {
-      disposed = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [api, selectedBaseId, reloadDocuments, pollKick])
+    setPage(0)
+    setDocFilter('')
+  }, [currentDirectoryId, documentIndex])
 
   // ── base actions ────────────────────────────────────────────────────────
 
@@ -568,26 +455,23 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     await run(async () => {
       await api.deleteBase(base.id)
       notify('success', `${t('delete')}: ${base.name}`)
-      if (selectedBaseId === base.id) {
+      if (selectedBaseRef.current === base.id) {
+        ++importTargetSeq.current
         selectedBaseRef.current = null
         setDirectoryScans([])
         setSelectedBaseId(null)
-        setDocuments([])
-        setChunks([])
-        setRawText(null)
-        setHits([])
-        setStats(null)
+        resetSnapshot()
+        setRecall(emptyRecallDraft)
       }
       setDialog(null)
       await refreshBases()
     })
-  }, [api, run, refreshBases, notify, selectedBaseId, t])
+  }, [api, run, refreshBases, resetSnapshot, notify, t])
 
   const saveBaseConfig = useCallback(async (): Promise<void> => {
     notify('success', t('save'))
-    await reloadDocuments()
-    await refreshBases()
-  }, [notify, reloadDocuments, refreshBases, t])
+    await Promise.all([reloadDocuments(), api.getConfig().then(setGlobalConfig)])
+  }, [api, notify, reloadDocuments, t])
 
   // ── document actions ─────────────────────────────────────────────────────
 
@@ -696,13 +580,12 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         } else {
           notify('success', `${t('tabPath')}: ${result.imported}`)
         }
-        await refreshBases()
         await reloadDocuments()
       } catch (err) {
         notify('error', err instanceof Error ? err.message : String(err))
       }
     })
-  }, [api, run, refreshBases, reloadDocuments, notify, notifySync, selectedBaseId, t])
+  }, [api, run, reloadDocuments, notify, notifySync, selectedBaseId, t])
 
   const promptForSourcePath = useCallback((source: BaseSourceInfo): void => {
     if (selectedBaseId === null) return
@@ -718,12 +601,12 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         const result = await api.setBaseSourcePath(selectedBaseId, sourceId, trimmed)
         setDialog(null)
         notify('success', `${t('sourcePathEdit')}: ${result.set}`)
-        await refreshBases()
+        await reloadDocuments()
       } catch (err) {
         notify('error', err instanceof Error ? err.message : String(err))
       }
     })
-  }, [api, run, refreshBases, notify, selectedBaseId, t])
+  }, [api, run, reloadDocuments, notify, selectedBaseId, t])
 
   const addText = useCallback((title: string, content: string): void => {
     if (selectedBaseId === null) return
@@ -749,7 +632,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   // A batch with same-name files opens the conflict dialog (Cherry's
   // KnowledgeAddConflictDialog) before anything is submitted; the chosen
   // resolution then applies to the whole batch.
-  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts?: string[] } | null>(null)
+  const [pendingConflict, setPendingConflict] = useState<{ files: File[]; conflicts?: string[]; target: number } | null>(null)
   /** Conflict resolution in flight — buttons show loading and the dialog cannot be closed mid-resolution. */
   const [pendingResolution, setPendingResolution] = useState<'rename' | 'replace' | null>(null)
 
@@ -775,6 +658,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     // (existing documents AND batch-internal duplicates) without adding
     // anything, so the conflict dialog is authoritative and never stale.
     if (conflict === undefined) {
+      const target = importTargetSeq.current
       const detect = await api.addFiles(
         selectedBaseId,
         accepted.map(file => ({ fileName: nameOf(file) })),
@@ -782,12 +666,19 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         currentDirectoryId ?? undefined,
       )
       if (detect.status === 'conflicts') {
-        setPendingConflict({ files: accepted, conflicts: detect.conflicts })
+        // The follow-up request uses the active directory. Never offer to
+        // replace files there based on conflicts detected in a previous one.
+        if (target !== importTargetSeq.current) {
+          notify('warning', t('importTargetChanged'))
+          return
+        }
+        setPendingConflict({ files: accepted, conflicts: detect.conflicts, target })
         return
       }
-      if (detect.status === 'clean') {
-        // No collisions — submit the whole batch under the default rename
-        // strategy in one round.
+      // Base64 expansion applies to the combined payload. Keep the same
+      // headroom as a single upload and send larger batches one file at a time.
+      if (detect.status !== 'clean') return
+      if (accepted.reduce((sum, file) => sum + file.size, 0) <= MAX_UPLOAD_BYTES) {
         const result = await api.addFiles(
           selectedBaseId,
           await Promise.all(accepted.map(async file => ({
@@ -807,9 +698,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         }
         return
       }
-      return
     }
-    const effective = conflict
+    const effective = conflict ?? 'rename'
     notify('info', `${accepted.length} ${t('uploaded')}…`)
     // Resolved strategy: submit the batch under it. Per-file failure isolation:
     // one bad file must not abort the rest silently — failures are collected
@@ -847,10 +737,14 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     const { files } = pendingConflict
     setPendingConflict(null)
     if (resolution !== 'cancel') {
+      if (pendingConflict.target !== importTargetSeq.current) {
+        notify('warning', t('importTargetChanged'))
+        return
+      }
       setPendingResolution(resolution)
       void runFileImport(files, resolution).finally(() => setPendingResolution(null)).catch(reportImportFailure)
     }
-  }, [pendingConflict, pendingResolution, runFileImport])
+  }, [pendingConflict, pendingResolution, runFileImport, reportImportFailure, notify, t])
 
   const conflictRef = useRef<HTMLDivElement>(null)
   useEffect(() => listenForEscape(conflictRef.current, () => resolveConflict('cancel')), [resolveConflict])
@@ -941,7 +835,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       const sortedDirs = [...dirPaths].sort((a, b) => a.split('/').length - b.split('/').length)
       // 2. create the root directory container, then nested directories
       const dirId = new Map<string, string>()
-      const root = await api.createDirectory(selectedBaseId, rootName)
+      const root = await api.createDirectory(selectedBaseId, rootName, currentDirectoryId ?? undefined)
       dirId.set(rootName, root.id)
       for (const dirPath of sortedDirs) {
         const parts = dirPath.split('/')
@@ -985,7 +879,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     // the try, so a failed directory import showed the error AND "0 uploaded".
     if (submitted > 0) notify('success', `${submitted} ${t('uploaded')}`)
     if (skippedCount > 0) notify('info', t('skippedFiles').replace('{count}', String(skippedCount)))
-  }, [api, notify, reloadDocuments, selectedBaseId, t])
+  }, [api, notify, reloadDocuments, selectedBaseId, currentDirectoryId, t])
 
   const renameDocument = useCallback(async (doc: DocumentSummary, title: string): Promise<void> => {
     await run(async () => {
@@ -1009,43 +903,39 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       }
       await api.deleteDocument(doc.id, recursive)
       notify('success', `${t('delete')}: ${doc.title}`)
-      if (selectedDocId === doc.id) { setChunks([]); setRawText(null); setRawTextTruncated(false); setSelectedDocId(null) }
+      if (selectedDocId === doc.id) { setSelectedDocId(null) }
       setDialog(null)
       await reloadDocuments()
     })
   }, [api, run, reloadDocuments, notify, selectedDocId, t])
 
-  // All descendants of a directory row (every nesting level), for the
-  // optimistic processing marks — a reindex touches the whole subtree.
-  const collectSubtreeIds = useCallback((rootId: string): string[] => {
-    const ids: string[] = []
-    const walk = (parentId: string): void => {
-      for (const doc of documents) {
-        if (doc.parentDirectoryId === parentId) {
-          ids.push(doc.id)
-          walk(doc.id)
-        }
-      }
+  // Walk a batch in one pass. Set iteration visits appended descendants and
+  // terminates even for cyclic legacy metadata, without recursive stack growth.
+  const collectSubtreeIds = useCallback((roots: readonly string[]): Set<string> => {
+    const ids = new Set(roots)
+    for (const id of ids) {
+      for (const child of documentIndex.children.get(id) ?? []) ids.add(child.id)
     }
-    walk(rootId)
-    return [rootId, ...ids]
-  }, [documents])
+    return ids
+  }, [documentIndex])
 
   // The host folds a delete selection to its outermost roots before writing, so
   // the impact preview has to fold it the same way or a directory would be
   // counted twice — once as itself and once as its parent's descendant.
   const outermostSelectedIds = useCallback((ids: readonly string[]): string[] => {
     const selected = new Set(ids)
-    const byId = new Map(documents.map(doc => [doc.id, doc]))
+    const { byId } = documentIndex
     return ids.filter(id => {
       let parentId = byId.get(id)?.parentDirectoryId
-      while (parentId !== undefined) {
+      const visited = new Set<string>()
+      while (parentId !== undefined && !visited.has(parentId)) {
         if (selected.has(parentId)) return false
+        visited.add(parentId)
         parentId = byId.get(parentId)?.parentDirectoryId
       }
       return true
     })
-  }, [documents])
+  }, [documentIndex])
 
   // Impact lines for the cascading-delete confirmation, summed over the roots
   // the host reported so the dialog names the exact scope being destroyed.
@@ -1067,7 +957,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     // Optimistic: mark the folder and its WHOLE subtree (all nesting levels)
     // as processing immediately — a fast reindex would otherwise finish
     // before any poll observes it, leaving deep folders/files on 'ready'.
-    const optimisticIds = collectSubtreeIds(doc.id)
+    const optimisticIds = collectSubtreeIds([doc.id])
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     // Kick the poll BEFORE the request: the host reindexes synchronously and
     // rows flip parsing → embedding NN% server-side while the request is in
@@ -1095,7 +985,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       notify('success', result.changed
         ? `${t('urlRefreshed')}: ${doc.title}`
         : `${t('urlUnchanged')}: ${doc.title}`)
-      if (selectedDocId === doc.id) { setChunks([]); setRawText(null); setRawTextTruncated(false); setSelectedDocId(null) }
+      if (selectedDocId === doc.id) { setSelectedDocId(null) }
       await reloadDocuments()
     })
   }, [api, run, reloadDocuments, notify, selectedDocId, t])
@@ -1112,9 +1002,44 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
   // ── bulk selection ────────────────────────────────────────────────────────
 
-  const checkedDocs = documents.filter(doc => checkedDocIds.has(doc.id))
-  const allChecked = documents.length > 0 && checkedDocs.length === documents.length
+  const directory = documentIndex.children.get(currentDirectoryId)
+  const visibleDocuments = useMemo(() => {
+    const term = docFilter.trim().toLowerCase()
+    if (!term || !directory) return directory ?? []
+    return directory.filter(doc => doc.title.toLowerCase().includes(term)
+      || doc.fileName?.toLowerCase().includes(term) || doc.url?.toLowerCase().includes(term))
+  }, [directory, docFilter])
+  const page = Math.min(requestedPage, lastPage(visibleDocuments.length))
+  const renderedDocuments = useMemo(() =>
+    visibleDocuments.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), [page, visibleDocuments])
+  // A checkbox belongs only to the current, filtered page. A snapshot that
+  // removes a row must also drop its check, even if the ID later returns.
+  const checkedDocs = useMemo(() =>
+    renderedDocuments.filter(doc => checkedDocIds.has(doc.id)), [renderedDocuments, checkedDocIds])
+  const allChecked = renderedDocuments.length > 0 && checkedDocs.length === renderedDocuments.length
   const someChecked = checkedDocs.length > 0 && !allChecked
+  const currentSelection = useRef(new Set<string>())
+  useLayoutEffect(() => {
+    const selected = new Set(checkedDocs.map(doc => doc.id))
+    currentSelection.current = selected
+    if (selected.size !== checkedDocIds.size) setCheckedDocIds(selected)
+    return () => { currentSelection.current = new Set() }
+  }, [checkedDocs, checkedDocIds.size])
+  useLayoutEffect(() => {
+    if (page !== requestedPage) setPage(page)
+  }, [page, requestedPage])
+  const changePage = (next: number): void => {
+    setCheckedDocIds(new Set())
+    setContextMenu(null)
+    setPage(next)
+    tableRef.current?.scrollIntoView?.({ block: 'start' })
+  }
+  const changeFilter = (next: string): void => {
+    setCheckedDocIds(new Set())
+    setContextMenu(null)
+    setPage(0)
+    setDocFilter(next)
+  }
 
   const toggleDoc = useCallback((id: string, next: boolean): void => {
     setCheckedDocIds(prev => {
@@ -1126,8 +1051,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   }, [])
 
   const toggleAll = useCallback((): void => {
-    setCheckedDocIds(allChecked ? new Set() : new Set(documents.map(doc => doc.id)))
-  }, [allChecked, documents])
+    setCheckedDocIds(allChecked ? new Set() : new Set(renderedDocuments.map(doc => doc.id)))
+  }, [allChecked, renderedDocuments])
 
   const bulkReindex = useCallback(async (): Promise<void> => {
     // Skip rows still processing up front (Cherry's bulk gate: only
@@ -1143,7 +1068,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     const bound = roots.filter(doc => doc.sourceType === 'directory' && doc.sourcePath !== undefined)
     const queuedIds = new Set(bound.map(doc => doc.id))
     const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
-    const optimisticIds = ordinary.flatMap(doc => collectSubtreeIds(doc.id))
+    const optimisticIds = collectSubtreeIds(ordinary.map(doc => doc.id))
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
     setPollKick(kick => kick + 1)
     await run(async () => {
@@ -1177,17 +1102,42 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     })
   }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
 
-  const bulkDelete = useCallback(async (recursive = false): Promise<void> => {
+  const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
+    // Keep the exact IDs the user confirmed. Selection may change while the
+    // host computes impacts or before the second, recursive confirmation.
+    const confirmed = new Set(ids)
+    const stillSelected = (): boolean => {
+      if (ids.length > 0 && sameSet(confirmed, currentSelection.current)) return true
+      setDialog(current => current?.kind === 'confirmCascadeBulkDelete' ? null : current)
+      notify('warning', t('selectionChanged'))
+      return false
+    }
+    if (!stillSelected()) return
     await run(async () => {
-      const ids = checkedDocs.map(doc => doc.id)
       if (!recursive) {
         // Fold to the outermost roots first: the host deletes exactly that set,
         // so the preview must report the same scope instead of double-counting
         // a directory together with its own descendants.
-        const impacts = (await Promise.all(outermostSelectedIds(ids).map(async id => api.getDeleteImpact(id))))
-          .filter(impact => impact.requiresRecursive)
-        if (impacts.length > 0) {
-          setDialog({ kind: 'confirmCascadeBulkDelete', count: ids.length, impacts })
+        const roots = outermostSelectedIds(ids)
+        const impacts = new Array<DeleteImpact>(roots.length)
+        // Bound simultaneous impact requests and stop dequeuing on a context
+        // change. Preserve input order for confirmation even on slow storage.
+        let cursor = 0
+        const worker = async (): Promise<void> => {
+          while (cursor < roots.length && sameSet(confirmed, currentSelection.current)) {
+            const i = cursor++
+            try {
+              impacts[i] = await api.getDeleteImpact(roots[i]!)
+            } catch (error) {
+              cursor = roots.length
+              throw error
+            }
+          }
+        }
+        await Promise.all(Array.from({ length: Math.min(6, roots.length) }, worker))
+        if (!stillSelected()) return
+        if (impacts.some(impact => impact.requiresRecursive)) {
+          setDialog({ kind: 'confirmCascadeBulkDelete', ids, impacts })
           return
         }
       }
@@ -1197,7 +1147,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       setDialog(null)
       await reloadDocuments()
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, outermostSelectedIds])
+  }, [api, run, reloadDocuments, notify, t, outermostSelectedIds])
 
   const restoreBase = useCallback(async (name: string, config?: RestoreEmbeddingConfig): Promise<void> => {
     if (selectedBaseId === null) return
@@ -1233,76 +1183,17 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     })
   }, [api, run, refreshBases, selectBase, notify, selectedBaseId, t])
 
-  const docTypeLabel = useCallback((doc: DocumentSummary): string => {
-    if (doc.sourceType === 'url') return t('tabUrl')
-    if (doc.sourceType === 'text') return t('tabText')
-    if (doc.sourceType === 'directory') return t('tabDir')
-    const name = doc.fileName ?? ''
-    const dot = name.lastIndexOf('.')
-    if (dot < 0) return 'FILE'
-    return name.slice(dot + 1).toUpperCase()
-  }, [t])
-
-  // ── recall test ───────────────────────────────────────────────────────────
-
-  // Search results are guarded against out-of-order responses: typing a new
-  // query (or switching base) while the previous search is still in flight
-  // must not let the stale response overwrite the newer one.
-  const searchSeq = useRef(0)
-  const doSearch = useCallback(async (query: string): Promise<void> => {
-    const trimmed = query.trim()
-    if (trimmed === '') return
-    const seq = ++searchSeq.current
-    setSearchQuery(trimmed)
-    await run(async () => {
-      const result = await api.search({ query: trimmed, baseId: selectedBaseId ?? undefined })
-      if (seq !== searchSeq.current) return
-      setHits(result.hits)
-      setSearchMeta({ reranked: result.reranked, elapsedMs: result.elapsedMs, ...(result.rerank !== undefined ? { rerank: result.rerank } : {}) })
-      setRecallHistory(prev => [{ id: Date.now(), query: trimmed, time: Date.now() }, ...prev].slice(0, 20))
-    })
-  }, [api, run, selectedBaseId])
-
-  const removeRecallHistory = useCallback((id: number): void => {
-    setRecallHistory(prev => prev.filter(entry => entry.id !== id))
-  }, [])
-
-  const clearRecallHistory = useCallback((): void => {
-    setRecallHistory([])
-  }, [])
-
   const selectedBase = bases.find(b => b.id === selectedBaseId) ?? null
-  const hasScheduledSources = documents.some(doc => (doc.syncIntervalMinutes ?? 0) > 0)
-  useEffect(() => {
-    if (!hasScheduledSources || selectedBaseId === null) return
-    let inFlight = false
-    let disposed = false
-    const timer = window.setInterval(() => {
-      if (inFlight) return
-      inFlight = true
-      void Promise.all([api.listDocuments(selectedBaseId), api.stats(selectedBaseId), api.listBases()])
-        .then(([nextDocuments, nextStats, nextBases]) => {
-          if (disposed) return
-          setDocuments(nextDocuments)
-          for (const doc of nextDocuments) if (doc.directoryScan) watchScan(doc.directoryScan)
-          setStats(nextStats)
-          setBases(nextBases)
-          if (nextDocuments.some(doc => doc.indexingPhase !== undefined || doc.status === 'processing')) setPollKick(kick => kick + 1)
-        }).catch(() => {}).finally(() => { inFlight = false })
-    }, 15_000)
-    return () => { disposed = true; window.clearInterval(timer) }
-  }, [api, hasScheduledSources, selectedBaseId, watchScan])
-
-  const setSyncInterval = (sourceId: string, minutes: number): void => {
+  const setSyncInterval = useCallback((sourceId: string, minutes: number): void => {
     void run(async () => {
       await api.setDirectorySyncInterval(sourceId, minutes)
       await reloadDocuments()
       notify('success', t('save'))
     })
-  }
+  }, [api, run, reloadDocuments, notify, t])
 
   const scanSource = (sourceId: string): void => {
-    const doc = documents.find(item => item.id === sourceId)
+    const doc = documentIndex.byId.get(sourceId)
     if (doc !== undefined) void reindexDoc(doc)
   }
 
@@ -1315,90 +1206,10 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     return model === '' ? 'onnx-community/Qwen3-Embedding-0.6B-ONNX' : model
   }, [selectedBase, globalConfig])
 
-  // Poll the model's download/runtime status while the base uses it (Cherry
-  // polls the same 800ms cadence for its header status label + list overlay).
-  useEffect(() => {
-    if (selectedBaseLocalModel === null) { setLocalModelStatus(null); return }
-    let cancelled = false
-    const poll = async (): Promise<void> => {
-      try {
-        const status = await api.getLocalModelStatus(selectedBaseLocalModel)
-        if (!cancelled) setLocalModelStatus(status)
-      } catch {
-        // keep the last known status on transient failures
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => { void poll() }, 800)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [api, selectedBaseLocalModel])
-
-  const selectedDoc = documents.find(doc => doc.id === selectedDocId) ?? null
-  const visibleDocuments = documents.filter(doc => (doc.parentDirectoryId ?? null) === currentDirectoryId)
-  const renderedDocuments = visibleDocuments.slice(0, docLimit)
-  const hasMoreDocuments = visibleDocuments.length > docLimit
-  // Folders show "importing" while any descendant file is still parsing/embedding.
-  const parentOf = new Map<string, string | null>()
-  for (const doc of documents) parentOf.set(doc.id, doc.parentDirectoryId ?? null)
-  const processingDocIds = new Set<string>()
-  for (const doc of documents) if (doc.status === 'processing') processingDocIds.add(doc.id)
-  const importingFolderIds = new Set<string>()
-  for (const id of processingDocIds) {
-    let parent = parentOf.get(id) ?? null
-    while (parent !== null) {
-      importingFolderIds.add(parent)
-      parent = parentOf.get(parent) ?? null
-    }
-  }
-  const currentDirectoryTitle = currentDirectoryId !== null
-    ? documents.find(doc => doc.id === currentDirectoryId)?.title ?? ''
-    : ''
-  const filterText = filter.trim().toLowerCase()
-  const filteredBases = filterText === ''
-    ? bases
-    : bases.filter(base => base.name.toLowerCase().includes(filterText))
-
-  // Group sections: 未分组 first, then each group in stored order. Empty
-  // groups are shown only when not searching (Cherry Studio behaviour).
-  const hasGroups = groups.length > 0
-  const sectionOf = (base: BaseSummary): string => base.group ?? ''
-  const sectionKeys: string[] = []
-  if (hasGroups || filterText !== '') sectionKeys.push('')
-  for (const group of groups) sectionKeys.push(group)
-  const basesBySection = new Map<string, BaseSummary[]>()
-  for (const base of filteredBases) {
-    let key = hasGroups ? sectionOf(base) : ''
-    if (hasGroups && key !== '' && !groups.includes(key)) key = '' // stale group → ungrouped
-    const list = basesBySection.get(key)
-    if (list !== undefined) list.push(base)
-    else basesBySection.set(key, [base])
-  }
-  const toggleCollapse = (key: string): void => {
-    setCollapsedGroups(prev => prev.includes(key) ? prev.filter(k => k !== key) : [...prev, key])
-  }
-
-  const baseRowMenu = (base: BaseSummary): MenuEntry[] => [
-    { key: 'rename', label: t('rename'), onSelect: () => setDialog({ kind: 'renameBase', base }) },
-    {
-      key: 'move',
-      label: t('moveToGroup'),
-      children: [
-        { key: 'ungrouped', label: t('ungrouped'), onSelect: () => void moveBase(base) },
-        ...groups.map(group => ({ key: group, label: group, onSelect: () => void moveBase(base, group) })),
-      ],
-    },
-    { key: 'create-group', label: t('newGroup'), onSelect: () => setDialog({ kind: 'createGroup', forBaseId: base.id }) },
-    { key: 'sep' },
-    { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteBase', base }) },
-  ]
-
-  const groupRowMenu = (group: string): MenuEntry[] => [
-    { key: 'rename', label: t('rename'), onSelect: () => setDialog({ kind: 'renameGroup', group }) },
-    { key: 'create-base', label: t('newBase'), onSelect: () => setDialog({ kind: 'createBase', initialGroup: group }) },
-    { key: 'sep' },
-    { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteGroup', group }) },
-  ]
-
+  const localModelStatus = useLocalModelStatus(api, selectedBaseLocalModel)
+  const selectedDoc = selectedDocId === null ? null : documentIndex.byId.get(selectedDocId) ?? null
+  const lexicalOnly = (selectedBase?.config?.embeddingProvider ?? globalConfig?.embeddingProvider) === 'none'
+  const currentDirectoryTitle = currentDirectoryId !== null ? documentIndex.byId.get(currentDirectoryId)?.title ?? '' : ''
   const baseSourceGlyph = (kind: 'text' | 'file' | 'url' | 'directory'): JSX.Element => {
     switch (kind) {
       case 'directory': return <IconFolderOpen size={12} />
@@ -1408,32 +1219,6 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     }
   }
 
-  const renderBaseRow = (base: BaseSummary): JSX.Element => (
-    <div
-      key={base.id}
-      className="kb-row kb-card"
-      style={{ ...style.baseCard, ...(base.id === selectedBaseId ? style.baseCardActive : {}) }}
-      onClick={() => void selectBase(base.id)}
-    >
-      <span style={{ ...style.baseAvatar, background: avatarColor(base.name) }}>
-        {base.name.trim().charAt(0).toUpperCase() || '?'}
-      </span>
-      <span style={{ minWidth: 0, flex: 1 }}>
-        <span style={{ ...style.baseName, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-          {base.name}
-        </span>
-        <span style={style.baseMeta}>
-          {base.documentCount}{t('docCount')} · {formatSize(base.charCount)}
-        </span>
-      </span>
-      <PopoverMenu
-        align="end"
-        trigger={<span className="kb-iconbtn" style={style.iconOnlyButton}><IconMore /></span>}
-        entries={baseRowMenu(base)}
-      />
-    </div>
-  )
-
   const addSourceMenu: MenuEntry[] = [
     { key: 'file', label: t('tabFile'), onSelect: () => fileInputRef.current?.click() },
     { key: 'dir', label: t('tabDir'), onSelect: () => dirInputRef.current?.click() },
@@ -1442,7 +1227,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
   ]
 
-  const docRowMenu = (doc: DocumentSummary): MenuEntry[] => {
+  const docRowMenu = useCallback((doc: DocumentSummary): MenuEntry[] => {
     if (doc.sourceType === 'directory') {
       // Cherry's directory row menu: drill into it, reindex its subtree,
       // delete it (Cherry also shows view-chunks on a completed directory;
@@ -1463,7 +1248,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     return [
       { key: 'preview', label: t('viewSource'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'preview') },
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
-      ...(doc.status === 'processing' || doc.status === 'pending' || optimisticProcessing.has(doc.id)
+      ...(doc.status === 'processing' || isPending(doc, lexicalOnly) || optimisticProcessing.has(doc.id)
         ? [{ key: 'cancel-processing', label: t('cancel'), onSelect: () => void cancelProcessing(doc) }] : []),
       { key: 'reindex', label: t('reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
       { key: 'reparse', label: t('reparseDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'reparse') },
@@ -1474,7 +1259,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       { key: 'sep' },
       { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
     ]
-  }
+  }, [t, drillIntoDirectory, reindexDoc, promptForSourcePath, setSyncInterval, openDocument, lexicalOnly,
+    optimisticProcessing, cancelProcessing, refreshUrlDoc])
 
   return (
     <div ref={panelRef} role="dialog" aria-modal="true" aria-label={t('nav')} tabIndex={-1}
@@ -1497,7 +1283,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
               enabledBaseIds={toggle.enabledBaseIds}
               bases={bases}
               t={t}
-              onChange={(enabled, ids) => void updateToggle({ enabled, enabledBaseIds: ids })}
+              onChange={updateToggle}
             />
           )}
           <button style={style.closeButton} onClick={onClose} title={t('close')} aria-label={t('close')}>✕</button>
@@ -1507,63 +1293,19 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       <Toasts toasts={toasts} onDismiss={dismissToast} />
 
       <div style={style.body}>
-        <aside style={{ ...style.sidebar, width: navWidth }} className="kb-scroll">
-          <input
-            style={style.input}
-            placeholder={t('searchBases')}
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-          <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createBase' })} disabled={busy}>
-            <IconPlus />{t('newBase')}
-          </button>
-          <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
-            <IconPlus />{t('newGroup')}
-          </button>
-          {filteredBases.length === 0
-            ? <div style={style.empty}>{t('noBases')}</div>
-            : !hasGroups && filterText === ''
-              ? filteredBases.map(renderBaseRow)
-              : sectionKeys.map(key => {
-                  const items = basesBySection.get(key) ?? []
-                  if (filterText !== '' && items.length === 0) return null
-                  const collapsed = collapsedGroups.includes(key)
-                  const isGroup = key !== ''
-                  return (
-                    <div key={key} style={{ marginBottom: 2 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 2, padding: '2px 6px' }}>
-                        <button
-                          style={{
-                            display: 'flex', alignItems: 'center', gap: 6, flex: 1, minWidth: 0,
-                            border: 'none', background: 'transparent', padding: '4px 6px', cursor: 'pointer',
-                            fontSize: 11, fontWeight: 700, color: C.muted, textAlign: 'left',
-                            letterSpacing: 0.4, textTransform: 'uppercase',
-                          }}
-                          onClick={() => toggleCollapse(key)}
-                        >
-                          <span style={{ fontSize: 9 }}>{collapsed ? '▸' : '▾'}</span>
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
-                            {isGroup ? key : t('ungrouped')}
-                          </span>
-                          <span style={{ fontSize: 10, fontWeight: 600, opacity: 0.75 }}>{items.length}</span>
-                        </button>
-                        {isGroup && (
-                          <PopoverMenu
-                            align="end"
-                            trigger={<span className="kb-iconbtn" style={{ ...style.iconOnlyButton, width: 22, height: 22 }}><IconMore /></span>}
-                            entries={groupRowMenu(key)}
-                          />
-                        )}
-                      </div>
-                      {!collapsed && <div>{items.map(renderBaseRow)}</div>}
-                    </div>
-                  )
-                })}
-        </aside>
+        <BaseNavigator t={t} bases={bases} groups={groups} selectedBaseId={selectedBaseId} busy={busy}
+          navWidth={navWidth} setDialog={setDialog} selectBase={selectBase} moveBase={moveBase} />
 
         <div
           className="kb-sash"
-          onMouseDown={onNavResizeStart}
+          onMouseDown={onNavResizeStart} role="separator" aria-orientation="vertical" tabIndex={0}
+          aria-valuemin={220} aria-valuemax={360} aria-valuenow={navWidth}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+            event.preventDefault()
+            const delta = event.key === 'ArrowLeft' ? -10 : 10
+            setNavWidth(width => Math.min(360, Math.max(220, width + delta)))
+          }}
           style={{ width: 8, cursor: 'col-resize', flexShrink: 0, background: 'transparent', borderRight: `1px solid ${C.border}` }}
           title={t('dragResize')}
           aria-label={t('dragResize')}
@@ -1573,8 +1315,17 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           {selectedBaseId === null || selectedBase === null ? (
             <div style={{ ...style.card, ...style.empty }}>
               <div style={{ fontSize: 30, marginBottom: 8, color: C.muted }}><IconBook size={30} color={C.muted} /></div>
-              <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 4 }}>{t('selectBase')}</div>
-              <div style={{ fontSize: 12 }}>{t('noDocsHint')}</div>
+              {globalConfig !== null && bases.length === 0 ? (
+                <>
+                  <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 4 }}>{t('firstBaseTitle')}</div>
+                  <div style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 14 }}>{t('firstBaseHint')}</div>
+                  <button className="kb-primary" style={style.primary} onClick={() => setDialog({ kind: 'createBase' })} disabled={busy}>
+                    <IconPlus />{t('newBase')}
+                  </button>
+                </>
+              ) : (
+                <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{t(globalConfig === null && busy ? 'processing' : 'selectBase')}</div>
+              )}
             </div>
           ) : (
             <>
@@ -1606,14 +1357,14 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                     <>
                       <button
                         className="kb-row"
-                        style={{ ...style.ghostButton, ...(recallOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
+                        style={{ ...style.ghostButton, ...(recallOpen ? { color: C.accent, background: accentSoft } : {}) }}
                         onClick={() => setRecallOpen(v => !v)}
                       >
                         <IconFlask size={14} />{t('recallTest')}
                       </button>
                       <button
                         className="kb-iconbtn"
-                        style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
+                        style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoft } : {}) }}
                         title={t('settings')}
                         aria-label={t('settings')}
                         onClick={() => setRagOpen(v => !v)}
@@ -1667,18 +1418,14 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                   key={selectedDoc.id}
                   doc={selectedDoc}
                   api={api}
-                  rawText={rawText}
-                  rawTextTruncated={rawTextTruncated}
-                  chunks={chunks}
                   t={t}
                   initialMode={detailMode}
-                  onBack={() => { setSelectedDocId(null); setChunks([]); setRawText(null); setRawTextTruncated(false) }}
-                  onLoadMoreChunks={() => void loadMoreChunks()}
+                  onBack={() => setSelectedDocId(null)}
                 />
               ) : (
                 <>
                   {stats !== null && (
-                    <div style={style.statsRow}>
+                    <div className="kb-stats" style={style.statsRow}>
                       <StatChip value={stats.documentCount} label={t('statsSourceDocs')} title={t('statsSourceDocsTitle')} />
                       <StatChip value={stats.storedDocCount} label={t('statsStoredDocs')} title={t('statsStoredDocsTitle')} />
                       <StatChip value={stats.chunkCount} label={t('statsChunks')} />
@@ -1691,10 +1438,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                     </div>
                   )}
 
-                  {stats !== null && stats.documentCount > 0 && !stats.embedded
-                    && globalConfig !== null
-                    && (selectedBase.config?.embeddingProvider ?? globalConfig.embeddingProvider) === 'none' && (
-                      <div style={{ ...style.warningHint, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                  {stats !== null && stats.documentCount > 0 && !stats.embedded && lexicalOnly && (
+                      <div style={{ ...style.warningHint, color: C.muted, background: C.surface2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
                         <span>{t('embeddingNotConfigured')}</span>
                         <button style={{ ...style.button, flexShrink: 0 }} onClick={() => setRagOpen(true)}>
                           <IconSliders size={13} />{t('settings')}
@@ -1703,7 +1448,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                     )}
 
                   <div
-                    style={{ ...style.card, ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
+                    ref={tableRef}
+                    style={{ ...style.card, containerType: 'inline-size', ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
                     onDragEnter={handleDragEnter}
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
@@ -1726,6 +1472,19 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                         <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentDirectoryTitle}</span>
                       </div>
                     )}
+                    {(directory?.length || docFilter) ? (
+                      <div className="kb-doc-tools" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', flex: '1 1 200px', minWidth: 0, gap: 4 }}>
+                          <input type="search" style={{ ...style.input, minWidth: 0, flex: 1 }} value={docFilter}
+                            aria-label={t('searchDirectory')} placeholder={t('searchDirectory')}
+                            onChange={event => changeFilter(event.currentTarget.value)} />
+                          {docFilter && <button style={style.iconOnlyButton} type="button"
+                            aria-label={t('clearDirectoryFilter')} title={t('clearDirectoryFilter')}
+                            onClick={() => changeFilter('')}>×</button>}
+                        </div>
+                        <PageControls t={t} count={visibleDocuments.length} page={page} onPage={changePage} />
+                      </div>
+                    ) : null}
                     {someChecked || allChecked ? (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <span style={{ fontSize: 13, fontWeight: 600 }}>{t('selected')} {checkedDocs.length}</span>
@@ -1736,7 +1495,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                           <button
                             className="kb-danger-primary" style={style.primaryDanger}
                             disabled={busy}
-                            onClick={() => setDialog({ kind: 'confirmBulkDelete', count: checkedDocs.length })}
+                            onClick={() => setDialog({ kind: 'confirmBulkDelete', ids: checkedDocs.map(doc => doc.id) })}
                           >
                             <IconTrash size={13} />{t('bulkDelete')}
                           </button>
@@ -1782,14 +1541,23 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                     )}
                     {visibleDocuments.length === 0
                       ? (
-                          currentDirectoryId !== null ? (
+                          docFilter.trim() ? (
+                            <div role="status" style={style.empty}>{t('noMatchingDocuments')}</div>
+                          ) : currentDirectoryId !== null ? (
                             <div style={style.empty}>
                               <div style={{ display: 'flex', justifyContent: 'center', marginBottom: 6 }}>
                                 <IconFolder size={26} color={C.muted} />
                               </div>
                               <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{t('emptyFolder')}</div>
                             </div>
-                          ) : documents.length === 0 ? (
+                          ) : listError !== null ? (
+                            <div role="alert" style={{ ...style.empty, overflowWrap: 'anywhere' }}>
+                              <div style={{ marginBottom: 12, color: C.danger }}>{listError}</div>
+                              <button style={style.button} onClick={() => void selectBase(selectedBase.id)}>{t('evidenceRetry')}</button>
+                            </div>
+                          ) : stats === null && busy ? (
+                            <div role="status" style={style.empty}>{t('processing')}</div>
+                          ) : documentIndex.byId.size === 0 ? (
                             <div style={{ ...style.empty, padding: '28px 12px' }}>
                               <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 14 }}>{t('firstUploadTitle')}</div>
                               {/* Same add-source dropdown as the table header, so
@@ -1835,12 +1603,9 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                                   </button>
                                 </div>
                               )}
-                              {selectedBaseLocalModel === null
-                                && globalConfig !== null
-                                && globalConfig.embeddingProvider === 'local'
-                                && localEmbeddingDownloaded === false && (
-                                <div style={{ ...style.warningHint, marginTop: 14, maxWidth: 420, marginLeft: 'auto', marginRight: 'auto', textAlign: 'center' }}>
-                                  {t('embeddingModelMissingHint')}
+                              {lexicalOnly && (
+                                <div style={{ marginTop: 14, fontSize: 12, lineHeight: 1.6 }}>
+                                  {t('firstUploadHint')}
                                 </div>
                               )}
                             </div>
@@ -1854,155 +1619,22 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                         )
                       : (
                           <div style={{ marginTop: 8 }}>
-                            <div style={style.tableHeadRow}>
+                            <div className="kb-doc kb-doc-head">
                               <Checkbox checked={allChecked} indeterminate={someChecked} onChange={() => toggleAll()} ariaLabel={t('selectAll')} />
                               <span>{t('baseName')}</span>
-                              <span>{t('type')}</span>
+                              <span className="kb-doc-type">{t('type')}</span>
                               <span>{t('status')}</span>
-                              <span>{t('updatedAtColumn')}</span>
+                              <span className="kb-doc-time">{t('updatedAtColumn')}</span>
                               <span />
                             </div>
                             {renderedDocuments.map(doc => (
-                              <div
-                                key={doc.id}
-                                className="kb-row"
-                                style={style.tableRow}
-                                onClick={() => doc.sourceType === 'directory' ? drillIntoDirectory(doc.id) : void openDocument(doc.id, 'preview')}
-                                onContextMenu={(e) => { e.preventDefault(); setContextMenu({ x: e.clientX, y: e.clientY, doc }) }}
-                              >
-                                <Checkbox
-                                  checked={checkedDocIds.has(doc.id)}
-                                  onChange={(next) => toggleDoc(doc.id, next)}
-                                  ariaLabel={doc.title}
-                                />
-                                <span style={{ minWidth: 0 }}>
-                                  <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                                    {doc.sourceType === 'directory'
-                                      ? <span style={docIconStyle('#f5a623')}><IconFolder size={16} /></span>
-                                      : (() => {
-                                          const visual = doc.sourceType === 'url'
-                                            ? { color: '#10b981', icon: fileVisual('page').icon }
-                                            : fileVisual(doc.fileName ?? 'text.txt')
-                                          const DocIcon = visual.icon
-                                          return <span style={docIconStyle(visual.color)}><DocIcon size={15} color={visual.color} /></span>
-                                        })()}
-                                    <span style={{ minWidth: 0 }}>
-                                      <span style={{ ...style.docTitle, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                        {doc.title}
-                                      </span>
-                                      <span style={style.docMeta}>
-                                        {doc.sourceType === 'directory'
-                                          ? `${doc.childCount ?? 0} ${t('docCount')}`
-                                          : `${doc.chunkCount}${t('chunkCount')} · ${formatSize(doc.charCount)}`}
-                                      </span>
-                                    </span>
-                                  </span>
-                                </span>
-                                <span style={{ fontSize: 12, color: C.muted }}>{docTypeLabel(doc)}</span>
-                                {doc.sourceType === 'directory' ? (
-                                  importingFolderIds.has(doc.id) ? (
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: C.accent }}>
-                                      <span className="kb-spinner" style={{ ...style.spinner, width: 10, height: 10, borderWidth: 2 }} />
-                                      {t('statusImporting')}
-                                    </span>
-                                  ) : doc.indexingPhase !== undefined || optimisticProcessing.has(doc.id) ? (
-                                    // The container itself is being rescanned (reindex of a
-                                    // source-backed folder) — Cherry's directory preparing.
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: C.accent }}>
-                                      <span className="kb-spinner" style={{ ...style.spinner, width: 10, height: 10, borderWidth: 2 }} />
-                                      {doc.indexingPhase === 'parsing' || optimisticProcessing.has(doc.id) ? t('statusParsing') : t('statusProcessing')}
-                                    </span>
-                                  ) : (
-                                    // Cherry's directory completed → ready badge (dsh used a
-                                    // bare '—' here, which read as 'no model running').
-                                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: C.success }}>
-                                      <IconCheck size={12} />{t('ready')}
-                                    </span>
-                                  )
-                                ) : (() => {
-                                  const phase = doc.indexingPhase
-                                  const progress = doc.indexingProgress ?? 0
-                                  if (phase !== undefined) {
-                                    return (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: C.accent }}>
-                                        <span className="kb-spinner" style={{ ...style.spinner, width: 10, height: 10, borderWidth: 2 }} />
-                                        {doc.processingProgress ? processingStageLabel(doc.processingProgress, t) : phase === 'parsing' ? t('statusParsing') : `${t('statusProcessing')} ${progress}%`}
-                                      </span>
-                                    )
-                                  }
-                                  if (optimisticProcessing.has(doc.id)) {
-                                    // Reindex requested, request in flight — show live feedback
-                                    // even before the poll observes the server-side state.
-                                    return (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 11, color: C.accent }}>
-                                        <span className="kb-spinner" style={{ ...style.spinner, width: 10, height: 10, borderWidth: 2 }} />
-                                        {t('statusParsing')}
-                                      </span>
-                                    )
-                                  }
-                                  if (doc.status === 'completed') {
-                                    return (
-                                      <span title={doc.processing?.warnings.map(warning => warning.message).join('\n')} style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: doc.processing?.completeness === 'partial' ? C.warn : C.success }}>
-                                        <IconCheck size={12} />{doc.processing?.completeness === 'partial' ? t('processingPartial') : t('ready')}
-                                      </span>
-                                    )
-                                  }
-                                  if (doc.status === 'pending') {
-                                    // Cherry's idle/pending badge: the row exists but indexing has not started.
-                                    return (
-                                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: C.muted }}>
-                                        {t('statusPending')}
-                                      </span>
-                                    )
-                                  }
-                                  if (doc.status === 'failed') {
-                                    const progress = doc.embeddingProgress
-                                    const reason = progress
-                                      ? `${progress.completed}/${progress.total} ${t('chunks')} · ${failureReasonLabel(doc, t)}`
-                                      : failureReasonLabel(doc, t)
-                                    return (
-                                      <span
-                                        style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: C.danger }}
-                                        tabIndex={0}
-                                        role="img"
-                                        aria-label={`${t('embeddingFailed')}: ${reason}`}
-                                        title={reason}
-                                      >
-                                        ✕ {t('embeddingFailed')}
-                                      </span>
-                                    )
-                                  }
-                                  return (
-                                    <span
-                                      style={{ display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 11, color: C.muted }}
-                                      title={t('lexicalOnlyHint')}
-                                    >
-                                      {t('lexicalOnly')}
-                                    </span>
-                                  )
-                                })()}
-                                <span style={{ fontSize: 11, color: C.muted }}>
-                                  {doc.updatedAt !== undefined ? formatRelativeTime(doc.updatedAt, t) : ''}
-                                </span>
-                                <PopoverMenu
-                                  align="end"
-                                  trigger={<span className="kb-iconbtn" style={style.iconOnlyButton}><IconMore /></span>}
-                                  entries={docRowMenu(doc)}
-                                />
-                              </div>
+                              <DocumentRow key={doc.id} doc={doc} t={t} tick={nowTick}
+                                checked={checkedDocIds.has(doc.id)} lexicalOnly={lexicalOnly}
+                                importing={documentIndex.importing.has(doc.id)} progress={progress.get(doc.id)}
+                                optimistic={optimisticProcessing.has(doc.id)} toggleDoc={toggleDoc}
+                                openDocument={openDocument} drillIntoDirectory={drillIntoDirectory}
+                                setContextMenu={setContextMenu} menuOpen={contextMenu?.doc.id === doc.id} />
                             ))}
-                            {hasMoreDocuments && (
-                              <div style={{ display: 'flex', justifyContent: 'center', padding: '10px 0 4px' }}>
-                                <button className="kb-row" style={style.button} onClick={() => setDocLimit(v => v + 100)}>
-                                  {t('loadMore')} ({renderedDocuments.length}/{visibleDocuments.length})
-                                </button>
-                              </div>
-                            )}
-                            {!hasMoreDocuments && visibleDocuments.length > 100 && (
-                              <div style={{ display: 'flex', justifyContent: 'center', padding: '6px 0', fontSize: 12, color: C.muted }}>
-                                {t('listEndReached')}
-                              </div>
-                            )}
                           </div>
                         )}
                   </div>
@@ -2027,19 +1659,9 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
         {recallOpen && selectedBase !== null && (
           <SidePanel title={t('recallTest')} onClose={() => setRecallOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
-            <RecallPanel
-              t={t}
-              busy={busy}
-              searchQuery={searchQuery}
-              hits={hits}
-              searchMeta={searchMeta}
-              history={recallHistory}
-              onQueryChange={setSearchQuery}
-              onSearch={(query) => void doSearch(query)}
-              onReplay={(query) => void doSearch(query)}
-              onRemoveHistory={removeRecallHistory}
-              onClearHistory={clearRecallHistory}
-            />
+            <RecallPanel key={selectedBase.id} api={api} baseId={selectedBase.id} draft={recall} onChange={setRecall} t={t}
+              indexed={!lexicalOnly && globalConfig?.vectorIndex === 'int8'
+                && (selectedBase.config?.searchMode ?? globalConfig.searchMode) !== 'lexical'} />
           </SidePanel>
         )}
       </div>
@@ -2140,19 +1762,19 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           title={t('confirmCascadeBulkDeleteTitle')}
           message={t('confirmCascadeBulkDelete')}
           details={cascadeImpactDetails(dialog.impacts)}
-          confirmLabel={`${t('cascadeDeleteConfirm')} (${dialog.count})`}
+          confirmLabel={`${t('cascadeDeleteConfirm')} (${dialog.ids.length})`}
           busy={busy}
-          onConfirm={() => void bulkDelete(true)}
+          onConfirm={() => void bulkDelete(dialog.ids, true)}
           onClose={() => setDialog(null)}
         />
       )}
       {dialog?.kind === 'confirmBulkDelete' && (
         <ConfirmDialog
           title={t('delete')}
-          message={t('confirmBulkDelete').replace('{count}', String(dialog.count))}
+          message={t('confirmBulkDelete').replace('{count}', String(dialog.ids.length))}
           confirmLabel={t('bulkDelete')}
           busy={busy}
-          onConfirm={() => { setDialog(null); void bulkDelete() }}
+          onConfirm={() => { setDialog(null); void bulkDelete(dialog.ids) }}
           onClose={() => setDialog(null)}
         />
       )}
@@ -2284,185 +1906,13 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
       {contextMenu !== null && (
         <ContextMenu
+          anchor={contextMenu.anchor}
           x={contextMenu.x}
           y={contextMenu.y}
           entries={docRowMenu(contextMenu.doc)}
           onClose={() => setContextMenu(null)}
         />
       )}
-    </div>
-  )
-}
-
-function accentSoftText(): string {
-  return 'color-mix(in srgb, var(--dsw-alias-brand-primary, #3b6ef6) 10%, transparent)'
-}
-
-/** Localized failure reason for a failed row (Cherry's code → i18n, fallback free text). */
-function failureReasonLabel(doc: DocumentSummary, t: Translate): string {
-  switch (doc.errorCode) {
-    case 'interrupted':
-      return t('errorInterrupted')
-    case 'dimension_mismatch':
-      return `${t('errorDimensionMismatch')}: ${doc.embeddingError ?? ''}`
-    case 'parse_failed':
-      return `${t('errorParseFailed')}: ${doc.embeddingError ?? ''}`
-    case 'embedding_provider':
-      return `${t('errorEmbeddingProvider')}: ${doc.embeddingError ?? ''}`
-    default:
-      return doc.embeddingError ?? t('embeddingFailed')
-  }
-}
-
-function sameSet(a: Set<string>, b: Set<string>): boolean {
-  if (a.size !== b.size) return false
-  for (const value of a) if (!b.has(value)) return false
-  return true
-}
-
-function RecallPanel(props: {
-  t: Translate
-  busy: boolean
-  searchQuery: string
-  hits: SearchHit[]
-  searchMeta: { reranked: boolean; elapsedMs: number; rerank?: RerankStatus } | null
-  history: readonly RecallEntry[]
-  onQueryChange: (value: string) => void
-  onSearch: (query: string) => void
-  onReplay: (query: string) => void
-  onRemoveHistory: (id: number) => void
-  onClearHistory: () => void
-}): JSX.Element {
-  const { t } = props
-  const [historyOpen, setHistoryOpen] = useState(false)
-  const hasHistory = props.history.length > 0
-  const historyRef = useRef<HTMLDivElement>(null)
-  useEffect(() => listenForEscape(historyRef.current, () => setHistoryOpen(false)), [hasHistory, historyOpen])
-  const canSearch = props.searchQuery.trim().length > 0 && !props.busy
-  const topScore = props.hits.length > 0 ? Math.max(...props.hits.map(hit => hit.score)) : 0
-
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 12, minHeight: 0, flex: 1 }}>
-      {/* search bar */}
-      <div style={{ display: 'flex', gap: 8, alignItems: 'center', position: 'relative' }}>
-        <div style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 6, border: `1px solid ${C.border}`, borderRadius: 8, padding: '6px 10px', background: C.surface }}>
-          <IconSearch size={14} color={C.muted} />
-          <input
-            style={{ flex: 1, border: 'none', background: 'transparent', outline: 'none', fontSize: 13, color: C.text, minWidth: 0 }}
-            placeholder={t('searchPlaceholder')}
-            value={props.searchQuery}
-            onChange={(e) => props.onQueryChange(e.target.value)}
-            onFocus={() => setHistoryOpen(hasHistory)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && canSearch) props.onSearch(props.searchQuery) }}
-          />
-          {hasHistory && (
-            <button
-              style={{ ...style.iconOnlyButton, width: 22, height: 22 }}
-              onClick={() => setHistoryOpen(v => !v)}
-              aria-label={t('recallHistory')}
-            >🕘</button>
-          )}
-        </div>
-        <button className="kb-primary" style={style.primary} disabled={!canSearch} onClick={() => props.onSearch(props.searchQuery)}>⚡{t('searchButton')}</button>
-
-        {hasHistory && historyOpen && (
-          <div ref={historyRef} data-kb-popup="" style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 40, maxHeight: 220, overflowY: 'auto', background: C.overlay, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: '0 10px 32px rgba(0,0,0,0.18)', padding: 4 }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '2px 8px' }}>
-              <span style={{ fontSize: 11, color: C.muted }}>{t('recallHistory')}</span>
-              <button style={{ border: 'none', background: 'transparent', color: C.danger, cursor: 'pointer', fontSize: 11 }} onClick={props.onClearHistory}>{t('recallHistoryClear')}</button>
-            </div>
-            {props.history.map(entry => (
-              <div key={entry.id} className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderRadius: 7, cursor: 'pointer' }} onClick={() => { props.onReplay(entry.query); setHistoryOpen(false) }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>🕘 {entry.query}</span>
-                <button
-                  style={{ border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 12 }}
-                  aria-label={t('recallHistoryRemove')}
-                  onClick={(e) => { e.stopPropagation(); props.onRemoveHistory(entry.id) }}
-                >✕</button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* body */}
-      {props.busy ? (
-        <div style={{ ...style.empty, flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
-          <span className="kb-spinner" style={style.spinner} />
-          <span>{t('recallSearching')}</span>
-        </div>
-      ) : props.searchMeta === null ? (
-        <div style={{ ...style.empty, flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4 }}>
-          <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{t('recallEmptyTitle')}</div>
-          <div style={{ fontSize: 12 }}>{t('recallEmptyDesc')}</div>
-        </div>
-      ) : (
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }} className="kb-scroll">
-          {props.searchMeta.rerank?.status === 'degraded' && (
-            <div style={{ marginBottom: 10, padding: '8px 10px', borderRadius: 8, border: '1px solid #d9a441', background: 'color-mix(in srgb, #d9a441 12%, transparent)', color: C.text, fontSize: 12, lineHeight: 1.5 }}>
-              ⚠ {props.searchMeta.rerank.error?.message ?? 'Rerank unavailable; using the original retrieval order.'}
-            </div>
-          )}
-          <div style={{ display: 'flex', gap: 12, fontSize: 12, color: C.muted, paddingBottom: 8, borderBottom: `1px solid ${C.border}`, marginBottom: 8 }}>
-            <span>✨ {props.hits.length} {t('recallResultsSuffix')}</span>
-            <span>⏱ {props.searchMeta.elapsedMs}ms</span>
-            {props.searchMeta.rerank?.status === 'applied' && <span>{t('reranked')} · {props.searchMeta.rerank.elapsedMs ?? 0}ms</span>}
-            <span>{t('recallTopScore')}: {Math.round(topScore * 100)}%</span>
-          </div>
-          {props.hits.map((hit, index) => (
-            <RecallResultCard key={hit.chunkId} hit={hit} index={index} t={t} />
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }): JSX.Element {
-  const { hit, index, t } = props
-  const [expanded, setExpanded] = useState(false)
-  const [copied, setCopied] = useState(false)
-  // Keep the collapsed scan view and copied citation anchored to the
-  // canonical hit. Only the explicit detail view expands into the exact
-  // before → anchor → after evidence sequence used by the service.
-  const displayText = expanded && hit.contextWindow !== undefined
-    ? serializeContextWindow(hit.contextWindow)
-    : hit.text
-  const copy = async (): Promise<void> => {
-    try {
-      // Copy a full Markdown citation (quote + source) so the excerpt can be
-      // pasted into the conversation with its traceable source line.
-      await navigator.clipboard.writeText(citationMarkdown(hit, t))
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 2000)
-    } catch {
-      // clipboard unavailable — ignore
-    }
-  }
-  return (
-    <div style={{ border: `1px solid ${C.border}`, borderRadius: 8, background: C.surface, marginBottom: 8 }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px' }}>
-        <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 20, height: 20, borderRadius: 6, background: C.surface2, color: C.muted, fontSize: 12, flexShrink: 0 }}>{index + 1}</span>
-        <span style={{ display: 'flex', alignItems: 'center', gap: 4, flex: 1, minWidth: 0 }}>
-          <IconBook size={13} color={C.muted} />
-          <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hit.documentTitle}</span>
-          <span style={{ fontSize: 12, color: C.muted, flexShrink: 0 }}>#{hit.index + 1}</span>
-        </span>
-        <span style={{ fontSize: 12, color: C.muted, width: 96, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{t('recallRelevance')} {Math.round(hit.score * 100)}%</span>
-        <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t('recallCopy')} onClick={() => void copy()}>
-          {copied ? <IconCheck size={12} color={C.success} /> : '⧉'}
-        </button>
-        <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t(expanded ? 'recallCollapse' : 'recallExpand')} onClick={() => setExpanded(v => !v)}>
-          {expanded ? '▴' : '▾'}
-        </button>
-      </div>
-      <div style={{ padding: '0 10px 10px' }}>
-        <p style={{
-          margin: 0, fontSize: 13, color: C.muted, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-          ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
-        }}>{displayText}</p>
-        <SourceReferences documentId={hit.docId} spans={hit.sourceSpans} t={t} />
-      </div>
     </div>
   )
 }
@@ -2515,355 +1965,4 @@ function StatChip(props: { value: string | number; label: string; title?: string
       <span style={style.statLabel}>{props.label}</span>
     </span>
   )
-}
-
-/** Master on/off switch plus per-base scope, mirroring Cherry's composer KB toggle. */
-function KnowledgeToggle(props: {
-  enabled: boolean
-  enabledBaseIds: string[] | null
-  bases: BaseSummary[]
-  t: Translate
-  onChange: (enabled: boolean, ids: string[] | null) => void
-}): JSX.Element {
-  const [open, setOpen] = useState(false)
-  const ref = useRef<HTMLDivElement>(null)
-  const scopeRef = useRef<HTMLDivElement>(null)
-  const allRef = useRef<HTMLInputElement>(null)
-
-  const ids = props.enabledBaseIds
-  // `[]`/absent = every base; `null` = explicitly none; a non-empty array = allow-list.
-  const dynamicAll = ids !== null && ids.length === 0
-  const selectedCount = props.bases.filter(base => dynamicAll || ids?.includes(base.id)).length
-  const allChecked = dynamicAll || (selectedCount > 0 && selectedCount === props.bases.length)
-  const noneChecked = selectedCount === 0 && !dynamicAll
-  const someChecked = selectedCount > 0 && !allChecked
-
-  useEffect(() => listenForEscape(scopeRef.current, () => setOpen(false)), [open])
-  useEffect(() => {
-    if (allRef.current) allRef.current.indeterminate = someChecked
-  }, [someChecked, open])
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: MouseEvent): void => {
-      if (ref.current !== null && !ref.current.contains(e.target as Node)) setOpen(false)
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [open])
-
-  const toggleBase = (id: string): void => {
-    props.onChange(props.enabled, nextBaseScope(ids, props.bases.map(b => b.id), id))
-  }
-
-  // All -> none; none/some -> all.
-  const toggleAll = (): void => {
-    props.onChange(props.enabled, allChecked ? null : [])
-  }
-
-  const baseChecked = (id: string): boolean => allChecked || (ids !== null && ids.includes(id))
-
-  return (
-    <div ref={ref} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-      <button
-        className="kb-row"
-        onClick={() => props.onChange(!props.enabled, props.enabledBaseIds)}
-        title={props.enabled ? props.t('kbOff') : props.t('kbOn')}
-        style={{
-          display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 12, fontWeight: 600,
-          color: props.enabled ? C.success : C.muted,
-          border: `1px solid ${props.enabled ? C.success : C.border}`, borderRadius: 999,
-          padding: '3px 10px', background: props.enabled ? 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #30a46c) 12%, transparent)' : 'transparent',
-          cursor: 'pointer',
-        }}
-      >
-        <span style={{ width: 8, height: 8, borderRadius: 999, background: props.enabled ? C.success : C.muted }} />
-        {props.t('kbInvocation')} {props.enabled ? props.t('kbOn') : props.t('kbOff')}
-      </button>
-      {props.enabled && (
-        <button
-          className="kb-row"
-          onClick={() => setOpen(v => !v)}
-          style={{
-            fontSize: 11, color: C.muted, border: `1px solid ${C.border}`, borderRadius: 999,
-            padding: '3px 8px', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap',
-          }}
-        >
-          {dynamicAll ? props.t('kbAll') : noneChecked ? props.t('kbNone') : props.t('kbSelectedCount').replace('{count}', String(selectedCount))} ▾
-        </button>
-      )}
-      {open && (
-        <div ref={scopeRef} data-kb-popup="" style={{
-          position: 'absolute', top: 'calc(100% + 6px)', right: 0, zIndex: 300, minWidth: 220, maxHeight: 280,
-          overflowY: 'auto', background: C.overlay, border: `1px solid ${C.border}`, borderRadius: 10,
-          boxShadow: '0 10px 32px rgba(0,0,0,0.18)', padding: 6,
-        }}>
-          <div style={{ fontSize: 11, color: C.muted, padding: '4px 8px' }}>{props.t('kbScopeHint')}</div>
-          <label className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-            <input ref={allRef} type="checkbox" checked={allChecked} onChange={toggleAll} />
-            <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{props.t('kbAll')}</span>
-          </label>
-          {props.bases.map(base => (
-            <label key={base.id} className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-              <input type="checkbox" checked={baseChecked(base.id)} onChange={() => toggleBase(base.id)} />
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{base.name}</span>
-            </label>
-          ))}
-        </div>
-      )}
-    </div>
-  )
-}
-
-function Checkbox(props: {
-  checked: boolean
-  indeterminate?: boolean
-  onChange: (next: boolean) => void
-  ariaLabel?: string
-}): JSX.Element {
-  const active = props.checked || props.indeterminate === true
-  return (
-    <button
-      type="button"
-      role="checkbox"
-      aria-checked={props.indeterminate === true ? 'mixed' : props.checked}
-      aria-label={props.ariaLabel}
-      style={{ ...style.checkbox, ...(active ? style.checkboxOn : {}) }}
-      onClick={(e) => { e.stopPropagation(); props.onChange(!props.checked) }}
-    >
-      {props.indeterminate === true ? '–' : props.checked ? <IconCheck size={10} /> : null}
-    </button>
-  )
-}
-
-function DocumentDetailPanel(props: {
-  doc: DocumentSummary
-  api: KnowledgeApi
-  rawText: string | null
-  rawTextTruncated: boolean
-  chunks: ChunkView[]
-  t: Translate
-  initialMode: 'preview' | 'chunks'
-  onBack: () => void
-  onLoadMoreChunks: () => void
-}): JSX.Element {
-  const { doc, t } = props
-  const [mode, setMode] = useState<'preview' | 'chunks' | 'evidence'>(props.initialMode)
-  const [pageIndex, setPageIndex] = useState(0)
-  const showPage = (index: number): void => { setPageIndex(index); setMode('preview') }
-  const [chunkExpansion, setChunkExpansion] = useState(collapsedChunkExpansion)
-  const chunkIds = useMemo(() => props.chunks.map(chunk => chunk.id), [props.chunks])
-  const anyChunkExpanded = chunkExpansion.allExpanded || chunkExpansion.expandedChunkIds.size > 0
-  const visual = doc.sourceType === 'url'
-    ? { color: '#10b981', icon: fileVisual('page').icon }
-    : fileVisual(doc.fileName ?? 'text.txt')
-  const DocIcon = visual.icon
-  const chunksTruncated = props.chunks.length < doc.chunkCount
-  // PDF rows preview through an embedded viewer (Cherry's in-panel file
-  // preview): the raw bytes are fetched and served to the browser's native
-  // PDF viewer via a blob URL. Fetching the bytes (instead of pointing the
-  // iframe at the raw route) sidesteps Content-Disposition entirely — a
-  // stale host would otherwise make the iframe download instead of display.
-  const isPdfPreview = doc.sourceType === 'file' && (doc.fileName ?? '').toLowerCase().endsWith('.pdf')
-  const [pdfUrl, setPdfUrl] = useState<string | null>(null)
-  const [pdfPreviewError, setPdfPreviewError] = useState<string | null>(null)
-  useEffect(() => {
-    if (!isPdfPreview || mode !== 'preview') return
-    let disposed = false
-    let objectUrl: string | null = null
-    setPdfUrl(null)
-    setPdfPreviewError(null)
-    void fetch(`/knowledge/documents/${doc.id}/raw`, { signal: AbortSignal.timeout(30_000) })
-      .then(async (response) => {
-        if (!response.ok) throw new Error(`HTTP ${response.status}`)
-        let blob = await response.blob()
-        if (disposed) return
-        // Cherry caps the in-panel viewer at 100 MB and falls back to the
-        // system app; here the fallback is a download of the same bytes.
-        if (blob.size > PDF_PREVIEW_MAX_BYTES) {
-          setPdfPreviewError(t('pdfTooLarge'))
-          return
-        }
-        if (blob.type.split(';', 1)[0]?.trim().toLowerCase() !== 'application/pdf') {
-          // Older hosts can still serve a PDF as generic bytes. Give only a
-          // recognizable PDF to the embedded viewer under an explicit PDF type.
-          const header = await blob.slice(0, 1024).text()
-          if (!header.includes('%PDF-')) throw new Error(t('pdfFormatUnknown'))
-          blob = blob.slice(0, blob.size, 'application/pdf')
-        }
-        if (disposed) return
-        objectUrl = URL.createObjectURL(blob)
-        setPdfUrl(objectUrl)
-      })
-      .catch((error: unknown) => {
-        if (!disposed) setPdfPreviewError(error instanceof Error ? error.message : String(error))
-      })
-    return () => {
-      disposed = true
-      if (objectUrl !== null) URL.revokeObjectURL(objectUrl)
-    }
-  }, [doc.id, isPdfPreview, mode, t])
-  const tabStyle = (active: boolean): CSSProperties => ({
-    border: 'none',
-    background: active ? accentSoftText() : 'transparent',
-    color: active ? C.accent : C.muted,
-    cursor: 'pointer',
-    fontSize: 12,
-    fontWeight: 600,
-    padding: '4px 10px',
-    borderRadius: 6,
-  })
-  return (
-    <div style={style.card}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-        <button className="kb-row" style={style.button} onClick={props.onBack}>← {t('back')}</button>
-        <span style={docIconStyle(visual.color)}><DocIcon size={16} color={visual.color} /></span>
-        <span style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
-          <span style={{ ...style.docTitle, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {doc.title}
-          </span>
-          <span style={style.docMeta}>{doc.chunkCount}{t('chunkCount')} · {formatSize(doc.charCount)}</span>
-        </span>
-        <span style={{ display: 'flex', gap: 2, background: C.surface2, borderRadius: 8, padding: 2, flexShrink: 0 }}>
-          <button className="kb-row" style={tabStyle(mode === 'preview')} onClick={() => setMode('preview')}>{t('preview')}</button>
-          <button className="kb-row" style={tabStyle(mode === 'chunks')} onClick={() => setMode('chunks')}>{t('chunks')} ({doc.chunkCount})</button>
-          {doc.processing ? <button className="kb-row" style={tabStyle(mode === 'evidence')} onClick={() => setMode('evidence')}>{t('evidence')}</button> : null}
-        </span>
-      </div>
-
-      <ProcessingSummary processing={doc.processing} t={t} />
-      <div className="kb-scroll" style={{ maxHeight: 'calc(100vh - 250px)', overflowY: 'auto' }}>
-        {mode === 'evidence' ? <EvidenceInspector key={`${doc.id}-${doc.processing?.revision}`} api={props.api} documentId={doc.id} revision={doc.processing?.revision} t={t} onPage={showPage} /> : mode === 'preview' ? (
-          isPdfPreview ? (
-            pdfPreviewError !== null ? (
-              <div style={style.empty}>
-                <div style={{ fontSize: 13, fontWeight: 600, color: C.danger, marginBottom: 6 }}>{t('pdfPreviewFailed')}</div>
-                <div style={{ fontSize: 12, color: C.muted, wordBreak: 'break-all' }}>{pdfPreviewError}</div>
-              </div>
-            ) : pdfUrl === null ? (
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 320 }}>
-                <span className="kb-spinner" style={{ ...style.spinner, width: 22, height: 22, borderWidth: 3 }} />
-              </div>
-            ) : (
-              <iframe
-                src={`${pdfUrl}#page=${pageIndex + 1}`}
-                title={doc.title}
-                style={{
-                  width: '100%',
-                  height: 'calc(100vh - 320px)',
-                  minHeight: 420,
-                  border: `1px solid ${C.border}`,
-                  borderRadius: 8,
-                  background: '#fff',
-                }}
-              />
-            )
-          ) : (
-          <>
-            {props.rawTextTruncated && (
-              <div style={{ ...style.warningHint, marginBottom: 8 }}>
-                {t('previewTruncated').replace('{count}', String(PREVIEW_RAW_TEXT_LIMIT))}
-              </div>
-            )}
-            {props.rawText === null || props.rawText === '' ? (
-              <div style={style.empty}>{t('noDocsHint')}</div>
-            ) : (
-              <pre style={{ whiteSpace: 'pre-wrap', fontSize: 12, margin: 0, color: C.text, lineHeight: 1.6, wordBreak: 'break-word', fontFamily: 'inherit' }}>{props.rawText}</pre>
-            )}
-          </>
-          )
-        ) : (
-          <>
-            {chunksTruncated && (
-              <div style={{ ...style.warningHint, marginBottom: 8 }}>
-                {t('chunksTruncated').replace('{loaded}', String(props.chunks.length)).replace('{total}', String(doc.chunkCount))}
-              </div>
-            )}
-            {props.chunks.length > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6, marginBottom: 8 }}>
-                <button
-                  type="button"
-                  className="kb-row"
-                  style={{ ...style.button, padding: '4px 8px', fontSize: 11, ...(chunkExpansion.allExpanded ? { opacity: 0.5, cursor: 'default' } : {}) }}
-                  disabled={chunkExpansion.allExpanded}
-                  onClick={() => setChunkExpansion(expandAllChunks())}
-                >
-                  {t('chunksExpandAll')}
-                </button>
-                <button
-                  type="button"
-                  className="kb-row"
-                  style={{ ...style.button, padding: '4px 8px', fontSize: 11, ...(!anyChunkExpanded ? { opacity: 0.5, cursor: 'default' } : {}) }}
-                  disabled={!anyChunkExpanded}
-                  onClick={() => setChunkExpansion(collapseAllChunks())}
-                >
-                  {t('chunksCollapseAll')}
-                </button>
-              </div>
-            )}
-            {props.chunks.length === 0 ? (
-              <div style={style.empty}>{t('lexicalOnly')}</div>
-            ) : (
-              props.chunks.map(chunk => {
-                const expanded = isChunkExpanded(chunkExpansion, chunk.id)
-                const bodyId = chunkPreviewBodyId(doc.id, chunk.id)
-                const toggleLabel = t(expanded ? 'chunkCollapse' : 'chunkExpand')
-                return (
-                  <div key={chunk.id} style={{ border: `1px solid ${C.border}`, borderRadius: 8, marginBottom: 8, background: C.surface }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: `1px solid ${C.border}` }}>
-                      <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 20, height: 20, padding: '0 6px', borderRadius: 5, background: C.accent, color: 'var(--dsw-alias-label-primary-foreground, #fff)', fontSize: 11, fontWeight: 600 }}>{chunk.index + 1}</span>
-                      <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {chunk.heading !== undefined ? chunk.heading : ''}
-                      </span>
-                      <span style={{ fontSize: 11, color: C.muted, flexShrink: 0 }}>{estimateTokens(chunk.text)} tokens</span>
-                      <button
-                        type="button"
-                        className="kb-iconbtn"
-                        style={{ ...style.iconOnlyButton, width: 22, height: 22, flexShrink: 0 }}
-                        aria-label={toggleLabel}
-                        title={toggleLabel}
-                        aria-expanded={expanded}
-                        aria-controls={bodyId}
-                        onClick={() => setChunkExpansion(current => toggleChunkExpansion(current, chunkIds, chunk.id))}
-                      >
-                        {expanded ? '▴' : '▾'}
-                      </button>
-                    </div>
-                    <p id={bodyId} style={{
-                      margin: 0, padding: '8px 10px', fontSize: 13, color: C.muted, lineHeight: 1.6,
-                      whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                      ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
-                    }}>{chunk.text}</p>
-                    <div style={{ padding: '0 10px 8px' }}><SourceReferences documentId={doc.id} spans={chunk.sourceSpans} t={t} revision={doc.processing?.revision} onPage={isPdfPreview ? showPage : undefined} /></div>
-                  </div>
-                )
-              })
-            )}
-            {chunksTruncated && props.chunks.length > 0 && (
-              <div style={{ display: 'flex', justifyContent: 'center', padding: '4px 0 10px' }}>
-                <button className="kb-row" style={style.button} onClick={props.onLoadMoreChunks}>
-                  {t('loadMoreChunks')}
-                </button>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </div>
-  )
-}
-
-/** Markdown citation block for one search hit: quote + source line. */
-function citationMarkdown(hit: SearchHit, t: Translate): string {
-  const quote = hit.text.split('\n').map(line => `> ${line}`).join('\n')
-  const source = hit.heading !== undefined && hit.heading.length > 0
-    ? `${hit.documentTitle} / ${hit.heading}`
-    : hit.documentTitle
-  return `${quote}\n>\n> — ${source}${t('citationSource').replace('{id}', hit.baseId)}`
-}
-
-/** Rough token estimate matching the host's heuristic (CJK ≈ 1.5 chars, latin ≈ 4). */
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
-  const latin = text.length - cjk
-  return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
 }

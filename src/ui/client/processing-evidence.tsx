@@ -65,15 +65,15 @@ function EvidenceInspectorSession(props: { api: KnowledgeApi; documentId: string
   const [result, setResult] = useState<DocumentEvidence | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    let canceled = false
+    const controller = new AbortController()
     setResult(null)
     setError(null)
-    void api.readDocumentEvidence(documentId, { ...cursor, revision, maxTokens: 1600 }).then(value => {
-      if (!canceled) setResult(value)
+    void api.readDocumentEvidence(documentId, { ...cursor, revision, maxTokens: 1600 }, controller.signal).then(value => {
+      if (!controller.signal.aborted) setResult(value)
     }).catch((reason: unknown) => {
-      if (!canceled) setError(reason instanceof Error ? reason.message : String(reason))
+      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
     })
-    return () => { canceled = true }
+    return () => controller.abort()
   }, [api, documentId, revision, cursor?.blockId, cursor?.blockOffset, attempt])
   function back() { setResult(null); setError(null); setHistory(previous => previous.slice(0, -1)) }
   if (error !== null) return <div>

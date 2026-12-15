@@ -3,7 +3,8 @@
 import { spawnSync } from 'node:child_process'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { npmInvocation } from './npm-cli.mjs'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const REQUIRED_FILES = [
@@ -17,11 +18,16 @@ const REQUIRED_FILES = [
   'dsh.plugin.json',
   'package.json',
   'benchmarks/baseline.json',
+  'benchmarks/v0.6.0.md',
+  'benchmarks/v0.6.0.json',
   'benchmarks/questions.json',
   'benchmarks/corpus/manifest.json',
   'scripts/verify-build-policy.mjs',
   'scripts/smoke-mineru-local.mjs',
+  'scripts/smoke-linked-profile.mjs',
   'docs/mineru-self-hosted.md',
+  'docs/architecture.md',
+  'scripts/benchmark-fixture.mjs',
   'lib/index.js',
   'lib/knowledge/index.js',
   'lib/knowledge/mineru-deployment.mjs',
@@ -31,6 +37,7 @@ const REQUIRED_FILES = [
   'lib/knowledge/pdf-parse-worker.mjs',
   'lib/tool-knowledge/index.js',
   'lib/client.js',
+  'benchmarks/robustness.json',
 ]
 // `docs/issues/` and `docs/images/` are working notes and retired local assets:
 // the first is git-ignored, the second is unreferenced, and neither has any
@@ -38,20 +45,6 @@ const REQUIRED_FILES = [
 // `files` allowlist cannot publish them by accident.
 const FORBIDDEN_PREFIXES = ['src/', 'tests/', 'node_modules/', '.git/', '.github/', 'docs/superpowers/', 'docs/issues/', 'docs/images/']
 const FORBIDDEN_FILES = ['lib/knowledge/embed-worker.mjs', 'lib/knowledge/embed-worker.mjs.map', 'lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map']
-
-function executable(name) {
-  return process.platform === 'win32' ? `${name}.cmd` : name
-}
-
-/** `pack` is an npm surface: pnpm rejects `--ignore-scripts` and `--cache`, so a
- *  process started from a pnpm lifecycle script (`pnpm run verify:package`)
- *  cannot reuse its `npm_execpath`. Fall back to the real npm CLI there instead
- *  of failing the gate with "Unknown options" after the whole suite has run. */
-function npmInvocation(args) {
-  const execpath = process.env.npm_execpath
-  if (execpath !== undefined && !/^pnpm/i.test(basename(execpath))) return [process.execPath, [execpath, ...args]]
-  return [executable('npm'), args]
-}
 
 function exportedPaths(exportsValue) {
   if (typeof exportsValue === 'string') return [exportsValue]
@@ -72,9 +65,13 @@ async function main() {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
   const manifest = JSON.parse(await readFile('dsh.plugin.json', 'utf8'))
   const errors = []
-  // zod is externalized by build.mjs and resolved from the DSH host at runtime.
-  // A devDependency alone hides a missing peer contract in source checkouts.
-  if (!pkg.peerDependencies?.zod) errors.push('host-provided runtime import zod must be declared as a peer dependency')
+  // Linked roots only receive host resolution for declared peers (#104).
+  // Keep npm from installing private copies of Cordis and the host services.
+  for (const name of ['zod', '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-storage-domain']) {
+    if (!pkg.peerDependencies?.[name]) errors.push(`host-provided runtime import ${name} must be declared as a peer dependency`)
+    if (pkg.dependencies?.[name] || pkg.optionalDependencies?.[name]) errors.push(`bundled host dependency: ${name}`)
+    if (!pkg.peerDependenciesMeta?.[name]?.optional) errors.push(`auto-installing host peer: ${name}`)
+  }
   if (pkg.version !== manifest.version) errors.push(`manifest version ${manifest.version} differs from package version ${pkg.version}`)
   for (const path of new Set([pkg.main, pkg.types, ...exportedPaths(pkg.exports)])) {
     if (typeof path !== 'string') continue
@@ -91,7 +88,6 @@ async function main() {
     const packed = spawnSync(npmCommand, npmArgs, {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
-      shell: process.platform === 'win32' && npmCommand.endsWith('.cmd'),
     })
     if (packed.error !== undefined) throw packed.error
     if (packed.status !== 0) throw new Error(packed.stderr.trim() || `npm pack exited ${packed.status}`)
@@ -138,10 +134,19 @@ async function main() {
   const emitted = [...buildSource.matchAll(/\['src\/([^']+)',\s*'([^']+)'\]/g)].map(match => match[2])
   if (emitted.length < 7) errors.push(`build.mjs parse found ${emitted.length} host entries; expected at least 7`)
   for (const path of [...emitted.map(file => `${file}.map`), 'lib/client.js.map']) {
-    const content = (await readFile(path, 'utf8')).replaceAll('\\', '/')
-    // Both forms: the scrub in build.mjs only recognises Windows drive paths, so a
-    // Linux-built artifact would leak `/home/runner/...` past it, and CI builds on
-    // ubuntu. Check the POSIX shape here as well.
+    const map = await readFile(path, 'utf8')
+    const content = map.replaceAll('\\', '/')
+    const { sources, sourcesContent } = JSON.parse(map)
+    if (process.env.NODE_ENV !== 'development' && sourcesContent?.some(Boolean)) {
+      errors.push(`${path} embeds original sources in a production package`)
+    }
+    for (const file of sources) {
+      const source = file.replaceAll('\\', '/')
+      if (/^(?:file:|[A-Za-z]:|\/)/.test(source) ||
+          (/\/vendor\/(cosmokit|schemastery)\//.test(source) && !source.startsWith('dsh/vendor/'))) {
+        errors.push(`${path} contains a machine-specific source path`)
+      }
+    }
     if (content.includes(workspace)) errors.push(`${path} contains the build machine workspace path`)
     if (/\/home\/runner\/|\/Users\/runner\//.test(content)) {
       errors.push(`${path} contains a CI runner absolute path`)

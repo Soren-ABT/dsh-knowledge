@@ -19,6 +19,9 @@ import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
 const PACKAGE_ID = 'dsh-knowledge'
+// Keep production stack mappings without duplicating the entire source tree
+// in each entry. A development build retains embedded sources for debugging.
+const development = process.env.NODE_ENV === 'development'
 
 mkdirSync('lib', { recursive: true })
 
@@ -28,32 +31,25 @@ for (const file of ['lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mj
   await rm(new URL(file, import.meta.url), { force: true })
 }
 
-/**
- * esbuild stamps inlined module file markers with the source file's path. For
- * files inside this package the path stays relative, but code pulled in from a
- * sibling DSH checkout (schemastery → cosmokit) carries the build machine's
- * absolute path — both in the bundle comments and the sourcemap `sources`.
- * Scrub those to a neutral `dsh/` form so no machine path ships in the tarball
- * (line counts are unchanged, so the maps stay aligned).
- */
+// A sibling SDK, including one reached via a junction, can leave absolute
+// paths or checkout-specific ../ segments in esbuild's markers and maps.
+// Normalize only the bundled SDK modules. Keep application sources relative.
+function sdkSource(source) {
+  const path = source.replaceAll('\\', '/')
+  const match = path.match(/\/(vendor\/(?:cosmokit|schemastery)\/[^\r\n]+)$/)
+  return match ? 'dsh/' + match[1] : source
+}
+
 async function scrubMachinePaths(outfile) {
   const js = await readFile(outfile, 'utf8')
-  const scrubbedJs = js.replace(/^(\s*\/\/\s*)[A-Za-z]:[\\/][^\\/\r\n]*[\\/][^\\/\r\n]*[\\/]/gm, '$1dsh/')
-  if (scrubbedJs !== js) await writeFile(outfile, scrubbedJs)
-  try {
-    const map = JSON.parse(await readFile(`${outfile}.map`, 'utf8'))
-    if (Array.isArray(map.sources)) {
-      const next = map.sources.map(source =>
-        source.startsWith('file:///')
-          ? source.replace(/^file:\/\/\/[A-Za-z]:[\\/][^\\/]+[\\/][^\\/]+[\\/]/, 'dsh/')
-          : source)
-      if (next.some((source, index) => source !== map.sources[index])) {
-        map.sources = next
-        await writeFile(`${outfile}.map`, JSON.stringify(map))
-      }
-    }
-  } catch {
-    // no sourcemap — nothing to scrub
+  const scrubbed = js.replace(/^([ \t]*\/\/[ \t]+)([^\r\n]+)/gm, (_, prefix, source) =>
+    prefix + sdkSource(source))
+  if (scrubbed !== js) await writeFile(outfile, scrubbed)
+  const path = `${outfile}.map`
+  const map = JSON.parse(await readFile(path, 'utf8'))
+  const sources = map.sources.map(sdkSource)
+  if (sources.some((source, i) => source !== map.sources[i])) {
+    await writeFile(path, JSON.stringify({ ...map, sources }))
   }
 }
 
@@ -116,6 +112,8 @@ for (const [entry, outfile] of hostEntries) {
     format: 'esm',
     platform: 'node',
     target: ['node20'],
+    minifySyntax: !development,
+    sourcesContent: development,
     sourcemap: true,
     external: hostExternal,
     logLevel: 'info',
@@ -143,6 +141,8 @@ await build({
   bundle: true,
   format: 'cjs',
   platform: 'browser',
+  minify: !development,
+  sourcesContent: development,
   target: ['es2020'],
   sourcemap: true,
   jsx: 'automatic',
@@ -159,6 +159,8 @@ await build({
   },
   logLevel: 'info',
 })
+
+await scrubMachinePaths('lib/client.js')
 
 // Type declarations for the `exports.types` entries. esbuild strips types, so
 // `tsc` emits them separately from the same sources into `lib/types`.

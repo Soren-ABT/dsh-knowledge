@@ -12,6 +12,41 @@ function client(timeoutMs = 3000) {
 afterEach(async () => { await Promise.all(clients.splice(0).map(value => value.dispose())) })
 
 describe('isolated OCR inference (#37)', () => {
+  it('releases idle children and respects a disabled idle timer', async () => {
+    const value = client()
+    const first = await value.recognize(Buffer.from([1]), 'ready')
+    value.setIdleTimeoutMs(30)
+    value.setIdleTimeoutMs(0)
+    await new Promise(resolve => setTimeout(resolve, 75))
+    expect(await value.recognize(Buffer.from([1]), 'ready')).toEqual(first)
+    value.setIdleTimeoutMs(30)
+    await new Promise(resolve => setTimeout(resolve, 75))
+    expect(await value.recognize(Buffer.from([1]), 'ready')).not.toEqual(first)
+  })
+
+  it('reserves input bytes and cancels queued and active work independently', async () => {
+    const value = new OcrProcessClient(fixture, 5000, 0, 5)
+    clients.push(value)
+    const active = new AbortController()
+    const queued = new AbortController()
+    const first = expect(value.recognizePdf(Buffer.alloc(3), 'hang', Date.now() + 5000, active.signal)).rejects.toThrow('active')
+    const second = expect(value.recognize(Buffer.alloc(2), 'hang', queued.signal)).rejects.toThrow('queued')
+    await expect(value.recognize(Buffer.alloc(1), 'ready')).rejects.toMatchObject({ code: 'ocr_busy' })
+    queued.abort(new Error('queued'))
+    const survivor = value.recognize(Buffer.from([1, 2]), 'ready')
+    active.abort(new Error('active'))
+    await Promise.all([first, second])
+    await expect(survivor).resolves.toMatch(/:buffer:0102$/)
+    await expect(value.recognize(Buffer.alloc(5), 'ready')).resolves.toMatch(/:buffer:0000000000$/)
+  })
+
+  it('rejects expired PDFs without spawning or interrupting the live child', async () => {
+    const value = client()
+    const first = await value.recognize(Buffer.alloc(1), 'ready')
+    await expect(value.recognizePdf(Buffer.alloc(1), 'hang', Date.now() - 1)).rejects.toMatchObject({ code: 'ocr_timeout' })
+    expect(await value.recognize(Buffer.alloc(1), 'ready')).toEqual(first)
+  })
+
   it('round-trips binary PNG bytes without JSON Buffer corruption', async () => {
     const value = client()
     const replies = await Promise.all([

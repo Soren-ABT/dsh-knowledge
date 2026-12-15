@@ -8,7 +8,10 @@
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { ConflictError, DirectorySourceError, NotFoundError, StorageUnavailableError, type KnowledgeService } from './index.js'
+import { sendStoredList } from './http-list-response.js'
+import type { KnowledgeService } from './index.js'
+import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
@@ -39,6 +42,8 @@ export function knowledgeRoute(service: KnowledgeService): WebRoute {
 }
 
 async function handleRequest(service: KnowledgeService, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  let search: AbortController | undefined
+  const abortSearch = (): void => search?.abort()
   try {
     await service.whenReady()
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
@@ -59,7 +64,15 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     if (segments[0] === 'processors' && segments[1] === 'managed') requireLocalManagement(req, service.managementBindHost)
 
     const body = method === 'GET' ? undefined : await readJson(req)
-    const value = await route(service, method, segments, body ?? {}, url.searchParams)
+    // A completed POST body closes the request stream even on success.
+    // Watch the response instead. Never cancel a write on client disconnect.
+    if (method === 'POST' && segments[0] === 'search') {
+      if (res.destroyed) return
+      search = new AbortController()
+      res.once('close', abortSearch)
+    }
+    const value = await route(service, method, segments, body ?? {}, url.searchParams, search?.signal)
+    if (res.destroyed) return
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
       return
@@ -79,8 +92,21 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       res.end(Buffer.from(bytes))
       return
     }
+    // Do not negotiate compression on settings, echoed requests, errors,
+    // raw downloads or any other route which may combine secrets with input.
+    if (method === 'GET' && segments.length === 3 && Array.isArray(value) && (
+      (segments[0] === 'bases' && segments[2] === 'documents') ||
+      (segments[0] === 'documents' && segments[2] === 'chunks')
+    )) {
+      await sendStoredList(res, value, req.headers['accept-encoding'])
+      return
+    }
     writeJson(res, 200, { ok: true, value })
   } catch (error) {
+    if (res.destroyed || res.writableEnded) return
+    // Once a streamed success has started, a second JSON envelope would
+    // corrupt it. A closed socket tells the caller to discard the fragment.
+    if (res.headersSent) { res.destroy(); return }
     if (error instanceof DeploymentError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
@@ -125,6 +151,8 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     const message = error instanceof Error ? error.message : String(error)
     writeJson(res, 500, { ok: false, error: { code: 'error', message } })
+  } finally {
+    if (search) res.off('close', abortSearch)
   }
 }
 
@@ -148,6 +176,7 @@ async function route(
   segments: string[],
   body: Record<string, unknown>,
   query: URLSearchParams,
+  searchSignal?: AbortSignal,
 ): Promise<unknown | undefined> {
   // /config
   if (segments[0] === 'processors' && segments[1] === 'managed' && segments.length === 3) {
@@ -179,7 +208,12 @@ async function route(
   }
   if (segments[0] === 'config') {
     if (method === 'GET') return service.getConfig()
-    if (method === 'PUT') return service.setConfig(body as ConfigOverrides)
+    if (method === 'PUT') {
+      if (body.vectorIndex !== undefined && body.vectorIndex !== 'exact' && body.vectorIndex !== 'int8') {
+        throw new InvalidRequestError('vectorIndex must be exact or int8')
+      }
+      return service.setConfig(body as ConfigOverrides)
+    }
     return undefined
   }
 
@@ -501,9 +535,7 @@ async function route(
         // `includeEmbeddings=false` drops it from the payload; the default keeps
         // the historical shape for existing callers.
         const withEmbeddings = query.get('includeEmbeddings') !== 'false'
-        return service
-          .listChunks(documentId, readIntQuery(query, 'limit'), readIntQuery(query, 'offset'))
-          .map(chunk => withEmbeddings ? chunk : (({ embedding: _embedding, ...rest }) => rest)(chunk))
+        return service.listChunks(documentId, readIntQuery(query, 'limit'), readIntQuery(query, 'offset'), withEmbeddings)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
         if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') throw new InvalidRequestError('mode must be reparse or rechunk')
@@ -544,16 +576,35 @@ async function route(
     if (typeof body.query !== 'string' || body.query.trim() === '') {
       throw new InvalidRequestError('search requires a non-empty "query"')
     }
-    optionalStringList(body.baseIds, 'baseIds')
+    searchStringList(body.baseIds, 'baseIds')
+    searchStringList(body.queries, 'queries')
+    if (body.baseId !== undefined && body.baseIds !== undefined) throw new InvalidRequestError('specify either baseId or baseIds')
+    for (const name of ['mmr', 'groupByDocument', 'exactVector']) {
+      if (body[name] !== undefined && typeof body[name] !== 'boolean') throw new InvalidRequestError(`${name} must be a boolean`)
+    }
+    if (body.mode !== undefined && (typeof body.mode !== 'string' || !['auto', 'lexical', 'vector', 'hybrid'].includes(body.mode))) {
+      throw new InvalidRequestError('invalid search mode')
+    }
+    if (body.topK !== undefined && !Number.isInteger(body.topK)) throw new InvalidRequestError('topK must be an integer')
+    if (body.threshold !== undefined && !Number.isFinite(body.threshold)) throw new InvalidRequestError('threshold must be a number')
+    if (body.query.length > 2000 || (body.queries as string[] | undefined)?.some(q => q.length > 2000)) {
+      throw new InvalidRequestError('search queries must not exceed 2000 characters')
+    }
     if (body.baseId !== undefined && typeof body.baseId !== 'string') throw new InvalidRequestError('baseId must be a string')
     if (body.filter !== undefined) {
       if (typeof body.filter !== 'object' || body.filter === null || Array.isArray(body.filter)) {
         throw new InvalidRequestError('filter must be an object')
       }
       const filter = body.filter as Record<string, unknown>
-      for (const key of ['docIds', 'sourceTypes', 'excludeDocIds', 'titleExcludes']) optionalStringList(filter[key], `filter.${key}`)
+      if (filter.titleIncludes !== undefined && typeof filter.titleIncludes !== 'string') {
+        throw new InvalidRequestError('filter.titleIncludes must be a string')
+      }
+      for (const name of ['updatedAfter', 'updatedBefore']) {
+        if (filter[name] !== undefined && !Number.isFinite(filter[name])) throw new InvalidRequestError(`filter.${name} must be a number`)
+      }
+      for (const key of ['docIds', 'sourceTypes', 'excludeDocIds', 'titleExcludes']) searchStringList(filter[key], `filter.${key}`)
     }
-    return service.search(body as unknown as SearchRequest)
+    return service.search(body as unknown as SearchRequest, { signal: searchSignal })
   }
 
   return undefined
@@ -568,6 +619,10 @@ export class InvalidRequestError extends Error {
     super(message)
     this.name = 'InvalidRequestError'
   }
+}
+
+function searchStringList(value: unknown, name: string): void {
+  if (optionalStringList(value, name) === null) throw new InvalidRequestError(`${name} must be an array of strings`)
 }
 
 function optionalStringList(value: unknown, name: string): string[] | null | undefined {
@@ -604,8 +659,9 @@ async function readBody(req: IncomingMessage): Promise<string> {
 }
 
 function writeJson(res: ServerResponse, status: number, payload: unknown): void {
-  res.writeHead(status, { 'content-type': 'application/json' })
-  res.end(JSON.stringify(payload))
+  const json = JSON.stringify(payload)
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'private, no-store' })
+  res.end(json)
 }
 
 function readIds(body: Record<string, unknown>): string[] {

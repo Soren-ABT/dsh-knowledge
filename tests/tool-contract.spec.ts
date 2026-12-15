@@ -384,10 +384,14 @@ describe('model-facing knowledge tool contracts', () => {
       { titleExcludes: [' PRIMARY ', '', 'primary'] },
     ]) {
       const result = valueOf<{ hits: Array<{ docId: string; baseId: string }> }>(await execute(harness.ctx, 'knowledge_search', {
-        query: 'needle', topK: 10, ...exclusions,
+        query: 'needle invoice', topK: 10, ...exclusions,
       }))
       expect(result.hits.map(hit => hit.docId)).toEqual([harness.grepDoc.id])
       expect(result.hits.every(hit => hit.baseId === harness.primaryBase.id)).toBe(true)
+      const missing = valueOf<{ hits: unknown[] }>(await execute(harness.ctx, 'knowledge_search', {
+        query: 'needle', topK: 10, ...exclusions,
+      }))
+      expect(missing.hits).toEqual([])
     }
     const overlapping = valueOf<{ hits: unknown[] }>(await execute(harness.ctx, 'knowledge_search', {
       query: 'needle', docIds: [harness.primaryDoc.id], excludeDocIds: [harness.primaryDoc.id],

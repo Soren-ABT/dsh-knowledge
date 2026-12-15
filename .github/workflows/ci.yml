@@ -74,6 +74,12 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Check installed peer dependencies
         run: pnpm peers check
+      - name: Check source environment and runtime module boundaries
+        run: |
+          node scripts/doctor.mjs --self-test
+          node scripts/doctor.mjs
+          node scripts/verify-architecture.mjs --self-test
+          node scripts/verify-architecture.mjs
       - run: node scripts/verify-release.mjs --self-test && npm run verify:release
       - run: npm run audit:prod:self-test
       - run: npm run audit:prod
@@ -81,7 +87,14 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node scripts/benchmark-retrieval.mjs
+      - run: node scripts/benchmark-zh-evidence.mjs pilot --check
       - run: node scripts/benchmark-vector-memory.mjs
+      - run: node scripts/benchmark-vector-scale.mjs --rows 10000 --dimensions 64 --queries 6 --check
+      - name: Check catalog scans and mounted panel size
+        if: matrix.node == '24.x'
+        run: |
+          node --expose-gc scripts/benchmark-service.mjs --check
+          node --expose-gc scripts/benchmark-panel.mjs --bundle
       - run: npm run verify:package
       # Prove every emitted companion bundle loads, speaks its protocol and shuts
       # down cleanly. vitest runs src/, where three of the four exist only as .ts,
@@ -119,6 +132,8 @@ jobs:
       # native runtime holds open, process spawn differs, …), so run the bundle
       # protocol smoke on every native platform too.
       - run: node scripts/smoke-worker-protocol.mjs
+      - name: Exercise DSH linked bundle resolution
+        run: npm run smoke:linked
       - name: Install DSH ${{ env.DSH_CLI_VERSION }}
         if: runner.os != 'macOS'
         shell: bash

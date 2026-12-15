@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest'
+import { build } from 'esbuild'
+import { createRequire } from 'node:module'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { OcrProcessClient } from '../src/knowledge/ocr-process-client.js'
 import { deflateSync } from 'node:zlib'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -136,6 +140,47 @@ describe('rgbaToPng', () => {
 })
 
 describe('local OCR fallback', () => {
+  it.each([true, false])('recognizes a PDF in a real isolated process with MuPDF enabled=%s', { timeout: 20_000 }, async enabled => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-child-'))
+    const entry = join(dir, 'worker.mjs')
+    const client = new OcrProcessClient(entry, 10_000)
+    const require = createRequire(import.meta.url)
+    try {
+      await build({
+        entryPoints: [fileURLToPath(new URL('../src/knowledge/ocr-process.ts', import.meta.url))],
+        outfile: entry, bundle: true, platform: 'node', format: 'esm',
+        plugins: [{ name: 'offline-recognizer', setup(builder) {
+          builder.onResolve({ filter: /^(mupdf|pdfjs-dist\/legacy\/build\/pdf.mjs)$/ }, ({ path }) =>
+            !enabled && path === 'mupdf' ? { path, namespace: 'unavailable' }
+              : { path: pathToFileURL(require.resolve(path)).href, external: true })
+          builder.onResolve({ filter: /^(onnxruntime-node|tesseract\.js)$/ }, ({ path }) => ({ path, namespace: 'unavailable' }))
+          builder.onLoad({ filter: /.*/, namespace: 'unavailable' }, () => ({ contents: "throw new Error('disabled in test')" }))
+          builder.onResolve({ filter: /^ppu-paddle-ocr$/ }, ({ path }) => ({ path, namespace: 'fake' }))
+          builder.onLoad({ filter: /.*/, namespace: 'fake' }, () => ({ contents: `
+            export class PaddleOcrService {
+              async initialize() {}
+              async recognize(bytes) {
+                const png = Buffer.from(bytes)
+                if (png.toString('hex', 0, 4) !== '89504e47') throw new Error('expected PNG')
+                return { text: process.pid + ':' + png.readUInt32BE(16) }
+              }
+            }
+          ` }))
+        } }],
+      })
+      const bytes = makeScannedPdf(8, 60, 50)
+      const pages = await client.recognizePdf(bytes, dir, Date.now() + 15_000)
+      expect(pages).toHaveLength(1)
+      const [pid, width] = pages[0].split(':').map(Number)
+      expect(pid).not.toBe(process.pid)
+      expect(width).toBe(enabled ? 180 : 120)
+      expect(bytes.subarray(0, 4).toString()).toBe('%PDF')
+    } finally {
+      await client.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('returns empty when the OCR models are not downloaded (caller keeps its error)', async () => {
     // Point the cache at an EMPTY directory so this asserts the gate rather than
     // whatever happens to be installed on the machine running the suite: the same

@@ -42,6 +42,8 @@ export type KnowledgeKey =
   | 'queuedFiles'
   | 'processing'
   | 'searchBases'
+  | 'searchDirectory' | 'noMatchingDocuments' | 'clearDirectoryFilter' | 'pageNavigation'
+  | 'pageFirst' | 'pagePrevious' | 'pageNext' | 'pageLast' | 'pageJump' | 'chunkPageChanged' | 'rowActions'
   | 'noDocsHint'
   | 'baseSettings'
   | 'editBase'
@@ -63,7 +65,7 @@ export type KnowledgeKey =
   | 'bulkReindexSkipped'
   | 'bulkReindexNone'
   | 'dragToUpload'
-  | 'pdfTooLarge'
+  | 'pdfTooLarge' | 'pdfDownload'
   | 'pdfPreviewFailed'
   | 'ocrTitle'
   | 'ocrDesc'
@@ -103,6 +105,13 @@ export type KnowledgeKey =
   | 'searchPlaceholder'
   | 'searchButton'
   | 'searchMode'
+  | 'vectorIndex'
+  | 'vectorIndexHint'
+  | 'vectorExact'
+  | 'vectorInt8'
+  | 'vectorMixed'
+  | 'vectorRescored'
+  | 'vectorForceExact'
   | 'modeAuto'
   | 'modeHybrid'
   | 'modeVector'
@@ -164,6 +173,7 @@ export type KnowledgeKey =
   | 'embedded'
   | 'notEmbedded'
   | 'noBases'
+  | 'noMatchingBases' | 'firstBaseTitle' | 'firstBaseHint' | 'firstUploadHint' | 'importTargetChanged'
   | 'selectBase'
   | 'noDocuments'
   | 'docCount'
@@ -181,6 +191,7 @@ export type KnowledgeKey =
   | 'keepAll'
   | 'replace'
   | 'rerankModel'
+  | 'baseRerankEnabled' | 'baseRerankEnabledHint'
   | 'rerankBaseUrl'
   | 'rerankApiKey'
   | 'rerankHint'
@@ -258,7 +269,6 @@ export type KnowledgeKey =
   | 'ollamaUnreachable'
   | 'embeddingSwitchWarning'
   | 'staleModelSuffix'
-  | 'embeddingModelMissingHint'
   | 'localModelStatusLabel'
   | 'goToSettings'
   | 'localModelDownloadingTitle'
@@ -306,6 +316,9 @@ export type KnowledgeKey =
   | 'recallResultsSuffix'
   | 'recallTopScore'
   | 'recallRelevance'
+  | 'recallGroupByDocument' | 'recallGroupByDocumentHint' | 'recallSimilarity'
+  | 'recallNoMatches' | 'recallNoMatchesHint' | 'recallCopyFailed'
+  | 'recallUnavailable' | 'recallFallback' | 'recallRerankFailed'
   | 'recallCopy'
   | 'recallExpand'
   | 'recallCollapse'
@@ -324,6 +337,7 @@ export type KnowledgeKey =
   | 'type'
   | 'status'
   | 'selectAll'
+  | 'selectionChanged'
   | 'noResults'
   | 'embeddingFailed'
   | 'confirmBulkDelete'
@@ -452,6 +466,17 @@ export const zh: Record<KnowledgeKey, string> = {
   queuedFiles: '个文件待上传',
   processing: '处理中…',
   searchBases: '搜索知识库…',
+  searchDirectory: '筛选当前目录的标题、文件名或网址',
+  noMatchingDocuments: '当前目录中没有匹配的资料',
+  clearDirectoryFilter: '清除资料筛选',
+  pageNavigation: '分页浏览',
+  pageFirst: '第一页',
+  pagePrevious: '上一页',
+  pageNext: '下一页',
+  pageLast: '最后一页',
+  pageJump: '输入页码后按回车跳转',
+  chunkPageChanged: '分块已变化或服务不支持分页，请返回后重新打开文档。',
+  rowActions: '更多操作',
   noDocsHint: '粘贴文本、上传文件或导入网页，开始积累知识',
   baseSettings: '知识库设置',
   editBase: '编辑知识库',
@@ -468,7 +493,8 @@ export const zh: Record<KnowledgeKey, string> = {
   bulkReindexSkipped: '跳过处理中 {count}',
   bulkReindexNone: '所选文档都还在处理中，稍后再试',
   dragToUpload: '松开上传文件',
-  pdfTooLarge: '文件超过 100MB，无法内嵌预览，请右键下载查看',
+  pdfTooLarge: '文件超过 100 MB，无法内嵌预览。可下载原文件查看。',
+  pdfDownload: '下载原文件',
   pdfPreviewFailed: 'PDF 预览加载失败',
   ocrTitle: '本地 OCR（扫描件识别）',
   ocrDesc: '下载 PaddleOCR 模型（约 25MB，完整中文识别）后，扫描版 PDF（无文本层）自动识别出文字并进索引',
@@ -501,9 +527,16 @@ export const zh: Record<KnowledgeKey, string> = {
   rawText: '原文',
   close: '关闭',
   search: '检索测试',
-  searchPlaceholder: '输入测试 Query...',
+  searchPlaceholder: '输入问题或关键词',
   searchButton: '检索',
   searchMode: '检索方式',
+  vectorIndex: '向量索引',
+  vectorIndexHint: '全局生效。INT8 适合大库，首次向量检索会在后台为所有库建索引，额外占用磁盘。候选用原向量复算，无法排除并列或漏选时回退到精确扫描。指定文档范围或索引未就绪时也使用精确扫描。切回精确扫描会清理压缩索引，保留原向量。',
+  vectorExact: '精确扫描',
+  vectorInt8: 'INT8 筛选与原向量复算',
+  vectorMixed: '部分查询使用精确扫描',
+  vectorRescored: '复算 {count} 条向量',
+  vectorForceExact: '本次强制精确扫描',
   modeAuto: '自动',
   modeHybrid: '混合（BM25 + 向量）',
   modeVector: '向量',
@@ -566,6 +599,11 @@ export const zh: Record<KnowledgeKey, string> = {
   embedded: '已向量化',
   notEmbedded: '未向量化',
   noBases: '暂无知识库',
+  noMatchingBases: '没有名称匹配的知识库',
+  firstBaseTitle: '创建第一个知识库',
+  firstBaseHint: '新建知识库后，导入一份熟悉的资料。用「召回测试」查找原文，再试着在对话中提问。',
+  firstUploadHint: '导入完成后，即可用「召回测试」查找关键词，无需配置模型。',
+  importTargetChanged: '上传位置已切换。为避免替换其他资料，请回到原来的知识库和文件夹重新选择文件。',
   selectBase: '选择一个知识库',
   noDocuments: '暂无数据源',
   docCount: '个文档',
@@ -583,6 +621,8 @@ export const zh: Record<KnowledgeKey, string> = {
   keepAll: '全部保留',
   replace: '替换',
   rerankModel: '重排模型',
+  baseRerankEnabled: '允许本知识库使用重排',
+  baseRerankEnabledHint: '开启时，模型留空会沿用全局设置。关闭后，本库跳过重排并保留已保存的模型配置。',
   rerankBaseUrl: '重排接口地址',
   rerankApiKey: '重排 API Key（可选）',
   rerankHint: '对初步召回结果重新排序的模型，可提升最终片段相关性。',
@@ -660,7 +700,6 @@ export const zh: Record<KnowledgeKey, string> = {
   ollamaUnreachable: '无法连接 Ollama（检查地址或是否已启动）',
   embeddingSwitchWarning: '⚠ 切换嵌入模型会使本库已有向量全部失效，保存会被拒绝——请改用「重建知识库」以新模型重建（或先清空本库文档）',
   staleModelSuffix: '（未安装）',
-  embeddingModelMissingHint: '嵌入模型使用本地模型，但尚未下载——导入的内容将无法向量化检索。请先到「设置 → 本地模型」下载嵌入模型（约 585MB）。',
   localModelStatusLabel: '本地嵌入模型',
   goToSettings: '去设置',
   localModelDownloadingTitle: '本地嵌入模型下载中',
@@ -707,6 +746,15 @@ export const zh: Record<KnowledgeKey, string> = {
   recallResultsSuffix: '个结果',
   recallTopScore: '最高',
   recallRelevance: '相关度',
+  recallGroupByDocument: '按文档分组',
+  recallGroupByDocumentHint: '每篇文档只返回排名最高的片段',
+  recallSimilarity: '相似度',
+  recallNoMatches: '没有找到匹配的片段',
+  recallNoMatchesHint: '试试资料中出现的关键词，或检查文档是否已完成索引、检索阈值是否过高。',
+  recallCopyFailed: '无法写入剪贴板。请检查权限或展开片段手动复制。',
+  recallUnavailable: '检索不可用',
+  recallFallback: '已请求{requested}检索，本次使用{actual}检索。',
+  recallRerankFailed: '重排服务不可用，已保留原始排序。',
   recallCopy: '复制引用',
   recallExpand: '展开片段',
   recallCollapse: '收起片段',
@@ -724,7 +772,8 @@ export const zh: Record<KnowledgeKey, string> = {
   bulkDelete: '删除',
   type: '类型',
   status: '状态',
-  selectAll: '全选',
+  selectAll: '全选当前页显示的资料',
+  selectionChanged: '选择的资料已更改，未执行删除。请重新核对。',
   noResults: '无结果',
   embeddingFailed: '嵌入失败',
   confirmBulkDelete: '删除选中的 {count} 份文档及其全部分块？此操作不可撤销。',
@@ -748,7 +797,7 @@ export const zh: Record<KnowledgeKey, string> = {
   noLocalModels: '暂无本地模型',
   lexicalOnly: '仅关键词',
   lexicalOnlyHint: '未配置向量化模型，当前仅关键词检索。点右上角「设置」配置嵌入模型可启用语义检索',
-  embeddingNotConfigured: '本知识库未配置向量化，目前仅关键词检索。点「去设置」选择嵌入模型（OpenAI / Ollama / 本地模型），保存后重新索引即可启用语义召回。',
+  embeddingNotConfigured: '当前使用关键词检索。需要按语义查找时，可在「设置」里选择嵌入模型。',
   rebuildBase: '重建知识库',
   rebuildHint: '嵌入模型已更改，现有向量与新模型不匹配，请重建知识库以重新生成向量。',
   previewTruncated: '内容过大，仅显示前 {count} 字符。',
@@ -860,6 +909,17 @@ export const en: Record<KnowledgeKey, string> = {
   queuedFiles: 'files queued',
   processing: 'Processing…',
   searchBases: 'Search bases…',
+  searchDirectory: 'Filter this folder by title, file name or URL',
+  noMatchingDocuments: 'No matching items in this folder',
+  clearDirectoryFilter: 'Clear document filter',
+  pageNavigation: 'Page navigation',
+  pageFirst: 'First page',
+  pagePrevious: 'Previous page',
+  pageNext: 'Next page',
+  pageLast: 'Last page',
+  pageJump: 'Enter a page number and press Enter',
+  chunkPageChanged: 'Chunks changed or this server does not support paging. Go back and reopen the document.',
+  rowActions: 'More actions',
   noDocsHint: 'Paste text, upload files, or import a URL to get started',
   baseSettings: 'Base settings',
   editBase: 'Edit base',
@@ -876,7 +936,8 @@ export const en: Record<KnowledgeKey, string> = {
   bulkReindexSkipped: 'skipped {count} in progress',
   bulkReindexNone: 'All selected documents are still processing — try again later',
   dragToUpload: 'Drop to upload',
-  pdfTooLarge: 'File exceeds 100MB — cannot preview inline; download it to view',
+  pdfTooLarge: 'This PDF exceeds the 100 MB preview limit. Download it to view.',
+  pdfDownload: 'Download original',
   pdfPreviewFailed: 'Failed to load PDF preview',
   ocrTitle: 'Local OCR (scanned documents)',
   ocrDesc: 'Download the PaddleOCR models (~25MB, full Chinese recognition); scanned PDFs (no text layer) are then OCRed automatically and indexed',
@@ -909,9 +970,16 @@ export const en: Record<KnowledgeKey, string> = {
   rawText: 'Raw text',
   close: 'Close',
   search: 'Search test',
-  searchPlaceholder: 'Enter test query...',
+  searchPlaceholder: 'Enter a question or keywords',
   searchButton: 'Search',
   searchMode: 'Search mode',
+  vectorIndex: 'Vector index',
+  vectorIndexHint: 'Global setting. On the first vector search, INT8 builds an extra on-disk index for all libraries in the background. It rescores candidates with the original vectors. Unresolved ties, uncertain matches, document filters and unfinished indexes trigger exact scans. Switching back clears the derived index and keeps the original vectors.',
+  vectorExact: 'Exact scan',
+  vectorInt8: 'INT8 shortlist with full precision rescoring',
+  vectorMixed: 'Some queries used exact scans',
+  vectorRescored: '{count} vectors rescored',
+  vectorForceExact: 'Force an exact scan for this search',
   modeAuto: 'Auto',
   modeHybrid: 'Hybrid (BM25 + vector)',
   modeVector: 'Vector',
@@ -974,6 +1042,11 @@ export const en: Record<KnowledgeKey, string> = {
   embedded: 'embedded',
   notEmbedded: 'not embedded',
   noBases: 'No knowledge bases',
+  noMatchingBases: 'No matching base names',
+  firstBaseTitle: 'Create your first knowledge base',
+  firstBaseHint: 'Add a familiar document. Use Recall Test to find a passage, then ask a question in chat.',
+  firstUploadHint: 'Once indexed, try a keyword in Recall Test. No model setup is required.',
+  importTargetChanged: 'The upload destination changed. Return to the original base and folder to select the files again.',
   selectBase: 'Select a knowledge base',
   noDocuments: 'No data sources',
   docCount: ' docs',
@@ -991,6 +1064,8 @@ export const en: Record<KnowledgeKey, string> = {
   keepAll: 'Keep both',
   replace: 'Replace',
   rerankModel: 'Rerank model',
+  baseRerankEnabled: 'Allow reranking for this base',
+  baseRerankEnabledHint: 'Leave the model blank to inherit the global setting. Turn this off to skip reranking for this base and keep its saved model settings.',
   rerankBaseUrl: 'Rerank base URL',
   rerankApiKey: 'Rerank API key (optional)',
   rerankHint: 'Model used to rerank initial retrieval results and improve final chunk relevance.',
@@ -1068,7 +1143,6 @@ export const en: Record<KnowledgeKey, string> = {
   ollamaUnreachable: 'Cannot reach Ollama (check the address or whether it is running)',
   embeddingSwitchWarning: '⚠ Switching the embedding model invalidates this base\'s stored vectors, so the save will be refused — rebuild via \u201cRebuild base\u201d with the new model instead (or empty the base first)',
   staleModelSuffix: ' (not installed)',
-  embeddingModelMissingHint: 'The embedding provider is the local model, which is not downloaded yet — imported content cannot be vectorized for retrieval. Download the embedding model (~585MB) in Settings → Local Models first.',
   localModelStatusLabel: 'Local embedding model',
   goToSettings: 'Settings',
   localModelDownloadingTitle: 'Downloading the local embedding model',
@@ -1115,6 +1189,15 @@ export const en: Record<KnowledgeKey, string> = {
   recallResultsSuffix: 'results',
   recallTopScore: 'Top',
   recallRelevance: 'Relevance',
+  recallGroupByDocument: 'Group by document',
+  recallGroupByDocumentHint: 'Show only the top passage from each document',
+  recallSimilarity: 'Similarity',
+  recallNoMatches: 'No matching passages',
+  recallNoMatchesHint: 'Try a keyword from the source. Check that indexing is complete and the threshold is low enough.',
+  recallCopyFailed: 'Clipboard access failed. Check permissions or expand the passage to copy it manually.',
+  recallUnavailable: 'Search unavailable',
+  recallFallback: 'Requested {requested} search. This search used {actual}.',
+  recallRerankFailed: 'Reranking unavailable. Results keep their original order.',
   recallCopy: 'Copy citation',
   recallExpand: 'Expand',
   recallCollapse: 'Collapse',
@@ -1132,7 +1215,8 @@ export const en: Record<KnowledgeKey, string> = {
   bulkDelete: 'Delete',
   type: 'Type',
   status: 'Status',
-  selectAll: 'Select all',
+  selectAll: 'Select all items on this page',
+  selectionChanged: 'The selection changed. No items were deleted. Review the selection and try again.',
   noResults: 'No results',
   embeddingFailed: 'Embedding failed',
   confirmBulkDelete: 'Delete the selected {count} documents and all their chunks? This cannot be undone.',
@@ -1156,7 +1240,7 @@ export const en: Record<KnowledgeKey, string> = {
   noLocalModels: 'No local models yet',
   lexicalOnly: 'Lexical only',
   lexicalOnlyHint: 'No embedding model configured — search is lexical only. Use the Settings button (top right) to configure an embedding model and enable semantic retrieval.',
-  embeddingNotConfigured: 'This base has no embedding configured, so search is lexical only. Open Settings to pick an embedding model (OpenAI / Ollama / local), save, then reindex to enable semantic recall.',
+  embeddingNotConfigured: 'Keyword search is enabled. For semantic search, choose an embedding model in Settings.',
   rebuildBase: 'Rebuild base',
   rebuildHint: 'The embedding model has changed; existing vectors no longer match. Rebuild the base to regenerate vectors.',
   previewTruncated: 'Content too large; showing the first {count} characters.',

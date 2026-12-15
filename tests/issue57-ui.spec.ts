@@ -34,9 +34,11 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
   const modules: Record<string, unknown> = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
+    './use-local-model-status.js': { useLocalModelStatus: () => null },
+    './visible-poll.js': { startVisiblePoll: () => () => {} },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
   }
-  runInNewContext(compiled.get(name)!, { module, exports: module.exports, Date,
+  runInNewContext(compiled.get(name)!, { module, exports: module.exports, Date, AbortController,
     require: (id: string) => { if (!(id in modules)) throw new Error(`Unexpected UI dependency ${id}`); return modules[id] },
     window: { setInterval: () => 1, clearInterval: () => {} },
   })

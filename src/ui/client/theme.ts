@@ -50,6 +50,47 @@ body, .kb-panel-in {
 }
 .kb-row { transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease }
 .kb-row:hover { background: var(--kb-hover) }
+.kb-doc { display: grid; grid-template-columns: 32px minmax(0,1fr) 92px 120px 96px 32px; align-items: center; gap: 8px }
+.kb-row.kb-doc { padding: 7px 10px; border-radius: 8px; cursor: pointer; content-visibility: auto; contain-intrinsic-block-size: auto 32px }
+.kb-doc-head { padding: 0 10px 8px; border-bottom: 1px solid ${C.border}; font-size: 11px; color: ${C.muted}; font-weight: 600 }
+.kb-doc-check, .kb-doc-glyph, .kb-doc-more { display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0 }
+.kb-doc-check { width: 16px; height: 16px; border-radius: 4px; border: 1px solid ${C.borderStrong}; background: ${C.surface}; cursor: pointer; padding: 0; font-size: 11px; line-height: 1 }
+.kb-doc-check:not([aria-checked=false]) { background: ${C.accent}; border-color: ${C.accent}; color: var(--dsw-alias-label-primary-foreground, #fff) }
+.kb-doc-open { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 0; text-align: left; background: none; color: inherit; cursor: pointer; border: none; font-family: inherit }
+.kb-doc-open > span { min-width: 0 }
+.kb-doc-glyph { width: 32px; height: 32px; border-radius: 8px; background: color-mix(in srgb, currentColor 12%, transparent) }
+.kb-doc-title, .kb-doc-meta, .kb-doc-type { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.kb-doc-title { font-size: 13px; font-weight: 600 }
+.kb-doc-meta, .kb-doc-time { font-size: 11px; color: ${C.muted} }
+.kb-doc-meta { margin-top: 1px }
+.kb-row .kb-doc-type { font-size: 12px; color: ${C.muted} }
+.kb-doc-status { display: inline-flex; align-items: center; gap: 3px; font-size: 11px }
+.kb-doc-status .kb-spinner { width: 10px; height: 10px; border-radius: 50%; border: 2px solid currentColor; border-top-color: transparent }
+.kb-doc-more { width: 26px; height: 26px; border: none; border-radius: 7px; background: transparent; color: ${C.muted}; font-size: 18px; cursor: pointer }
+.kb-open-base { display: flex; align-items: center; flex: 1; min-width: 0; gap: 10px; background: transparent; font: inherit; color: inherit; border: none; padding: 0; text-align: left; cursor: pointer }
+.kb-open-base > span:last-child > span { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis }
+.kb-base-list + .kb-sash:focus-visible { outline: 2px solid ${C.accent}; outline-offset: -2px }
+@media (max-width: 850px) {
+  .kb-base-list { max-width: max(185px, 27vw) }
+  .kb-base-list + .kb-sash { display: none }
+  .kb-open-base > span:first-child { display: none !important }
+  .kb-stats { display: grid !important; grid-template-columns: repeat(3, minmax(0, 1fr)) }
+  .kb-stats > span { padding: 5px !important; text-align: center; overflow-wrap: anywhere }
+}
+.kb-doc:focus-within { background: var(--kb-hover) }
+.kb-doc > button:focus-visible { outline: 2px solid ${C.accent}; outline-offset: 2px }
+.kb-doc:has([role=checkbox][aria-checked=true]) { background: ${accentSoft} }
+.kb-panel-in nav button:disabled { opacity: .45; cursor: default !important }
+.kb-doc > span { min-width: 0; overflow-wrap: anywhere }
+.kb-doc-tools { position: sticky; top: -18px; z-index: 1; padding: 8px 0; background: ${C.surface} }
+@container (max-width: 610px) {
+  .kb-doc { grid-template-columns: 22px minmax(0,1fr) 106px 28px }
+  .kb-doc-type, .kb-doc-time { display: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  .kb-panel-in { animation: none }
+  .kb-panel-in .kb-row, .kb-panel-in .kb-card { transition: none }
+}
 /* Menu items fill on hover/active; the fill rides a CSS variable referenced from
    the inline background so the class can override the inline style. */
 .kb-menuitem { transition: background 0.15s ease }
@@ -356,24 +397,6 @@ export const style = {
   iconOnlyButton: {
     display: 'inline-flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26,
     border: 'none', borderRadius: 7, background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 14,
-  } as CSSProperties,
-  tableHeadRow: {
-    display: 'grid', gridTemplateColumns: '32px minmax(0,1fr) 92px 120px 96px 32px',
-    alignItems: 'center', gap: 8, padding: '0 10px 8px', borderBottom: `1px solid ${C.border}`,
-    fontSize: 11, color: C.muted, fontWeight: 600,
-  } as CSSProperties,
-  tableRow: {
-    display: 'grid', gridTemplateColumns: '32px minmax(0,1fr) 92px 120px 96px 32px',
-    alignItems: 'center', gap: 8, padding: '7px 10px', borderRadius: 8, cursor: 'pointer',
-  } as CSSProperties,
-  checkbox: {
-    width: 16, height: 16, borderRadius: 4, border: `1px solid ${C.borderStrong}`, background: C.surface,
-    cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-    color: '#fff', padding: 0, flexShrink: 0, fontSize: 11, lineHeight: 1,
-  } as CSSProperties,
-  checkboxOn: {
-    background: C.accent, borderColor: C.accent,
-    color: 'var(--dsw-alias-label-primary-foreground, #fff)',
   } as CSSProperties,
   sidePanelScrim: {
     // Less transparent scrim so the drawer clearly separates from the

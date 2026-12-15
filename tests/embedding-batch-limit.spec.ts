@@ -13,6 +13,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
+import { embedTexts } from '../src/knowledge/embed.js'
 import type { Config } from '../src/knowledge/config.js'
 import type { Store } from '../src/knowledge/store.js'
 
@@ -224,15 +225,42 @@ describe('remote embedding batch caps (issue #62)', () => {
   })
 
   it('shares one SQL vector scan between four queries on the public search path', async () => {
-    stubCappedEndpoint(32)
+    const calls = stubCappedEndpoint(32)
     const service = await mount()
     const base = await service.createBase({ name: 'multi-query' })
     await service.addTextDocument({ baseId: base.id, title: 'policy', content: paragraphs(12) })
     const scan = vi.spyOn(storeOf(service).retrievalLane!, 'vectorMany')
+    calls.length = 0
     const result = await service.search({ baseId: base.id, query: 'first', queries: ['second', 'third', 'fourth'], mode: 'vector', topK: 2 })
+    expect(calls).toEqual([{ inputs: ['first', 'second', 'third', 'fourth'], ok: true }])
     expect(result.hits).toHaveLength(2)
     expect(scan).toHaveBeenCalledTimes(1)
     expect(scan.mock.calls[0][0]).toHaveLength(4)
+  })
+
+  it('retries a rejected query batch without losing variants or repeating a database scan', async () => {
+    const service = await mount()
+    const base = await service.createBase({ name: 'small endpoint' })
+    const calls = stubCappedEndpoint(2)
+    const scan = vi.spyOn(storeOf(service).retrievalLane!, 'vectorMany')
+    await service.search({ baseId: base.id, query: 'first', queries: ['second', 'third', 'fourth'], mode: 'vector' })
+    expect(calls.map(call => call.inputs.length)).toEqual([4, 2, 2])
+    expect(scan).toHaveBeenCalledTimes(1)
+    expect(scan.mock.calls[0][0]).toHaveLength(4)
+  })
+
+  it('restores out-of-order provider responses and rejects duplicate, missing and malformed vectors', async () => {
+    const a = { index: 0, embedding: [2, 0] }
+    const b = { index: 1, embedding: [0, 3] }
+    const call = (data: unknown[]) => {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data })))
+      return embedTexts('openai', 'https://example.invalid', 'test', '', ['one','two'])
+    }
+    await expect(call([b, a])).resolves.toEqual([[1, 0], [0, 1]])
+    for (const bad of [a, { embedding: [3, 0] }, { ...b, index: 2 },
+      { ...b, embedding: [null, 3] }, { ...b, embedding: [1] }, null]) {
+      await expect(call([a, bad])).rejects.toThrow('embedding response')
+    }
   })
 
   it('preserves completed batches and vector order when the endpoint lowers its cap mid-import', async () => {

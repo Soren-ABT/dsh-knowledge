@@ -160,7 +160,7 @@ export function registerDocumentTools(ctx: Context): void {
       const limit = clampInt(args.chunkLimit, 1, 50, 20)
       // Real LIMIT/OFFSET on SQLite: page mode no longer materialises the
       // document's entire chunk collection before slicing it in JavaScript.
-      const chunks = knowledge.listChunks(args.documentId, limit, offset)
+      const chunks = knowledge.listChunks(args.documentId, limit, offset, false)
       const nextChunkOffset = offset + chunks.length
       return toolOutput({
         readMode: 'page' as const,
@@ -210,7 +210,7 @@ export function registerDocumentTools(ctx: Context): void {
           next: { type: 'object', additionalProperties: false, properties: { blockId: { type: 'string', required: true }, blockOffset: { type: 'number', required: true } } },
         },
       },
-      render: (_args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value) }],
+      render: (args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value, args.pageIndex) }],
     },
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
@@ -219,13 +219,18 @@ export function registerDocumentTools(ctx: Context): void {
       assertToolRange('maxTokens', args.maxTokens, 128, 4096)
       if (args.blockId !== undefined && args.blockId.trim().length === 0) throw new Error('blockId must not be empty')
       if (args.blockOffset !== undefined && args.blockId === undefined) throw new Error('blockOffset requires blockId')
-      return toolOutput(await knowledge.readDocumentEvidence(args.documentId, {
+      const evidence = await knowledge.readDocumentEvidence(args.documentId, {
         ...(args.revision !== undefined ? { revision: args.revision } : {}),
         ...(args.pageIndex !== undefined ? { pageIndex: args.pageIndex } : {}),
         ...(args.blockId !== undefined ? { blockId: args.blockId } : {}),
         ...(args.blockOffset !== undefined ? { blockOffset: args.blockOffset } : {}),
         ...(args.maxTokens !== undefined ? { maxTokens: args.maxTokens } : {}),
-      }))
+      })
+      const current = requireDocumentEnabled(knowledge, args.documentId)
+      if (!knowledge.isEnabled() || current.processing?.revision !== evidence.processing?.revision) {
+        throw new Error('knowledge invocation scope or document revision changed during read; search again')
+      }
+      return toolOutput(evidence)
     },
   }))
 

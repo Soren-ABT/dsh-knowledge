@@ -42,6 +42,7 @@ function renderer(exportName: string, props: Record<string, unknown>) {
     './api.js': { KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
+    './use-local-model-status.js': { useLocalModelStatus: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
   }
   runInNewContext(compiled.get('rag-config')!, {
@@ -52,7 +53,8 @@ function renderer(exportName: string, props: Record<string, unknown>) {
       if (!(id in modules)) throw new Error(`Unexpected UI dependency ${id}`)
       return modules[id]
     },
-    window: { setInterval: () => 1, clearInterval: () => {} },
+    AbortController,
+    window: { setTimeout: (run: () => void) => { run(); return 1 }, clearTimeout: () => {} },
   })
   return {
     render: (): Element => {
@@ -115,6 +117,13 @@ const sectionTitles = (tree: Element): string[] => elements(tree)
   .filter((title): title is string => typeof title === 'string')
 
 describe('issue #59 config scope UI', () => {
+  it('requests one model list for shared Ollama URLs', () => {
+    const api = makeApi()
+    const embedding = { embeddingBaseUrl: 'http://shared', embeddingProvider: 'ollama' }
+    renderer('RagConfigPanel', baseProps(embedding, api, { imageCaptionBaseUrl: 'http://shared', imageCaptionProvider: 'ollama' })).render()
+    expect(api.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://shared', expect.any(AbortSignal))
+  })
+
   it('keeps the similarity threshold visible for vector search with reranking off', () => {
     const vector = renderer('RagConfigPanel', baseProps({ searchMode: 'vector', rerankModel: '', similarityThreshold: 0.5 })).render()
     expect(sectionTitles(vector)).toContain('threshold')
@@ -167,7 +176,7 @@ describe('issue #59 config scope UI', () => {
       embeddingBaseUrl: 'http://ollama.embed:11434',
       imageCaptionProvider: 'off',
     }, embeddingApi)).render()
-    expect(embeddingApi.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://ollama.embed:11434')
+    expect(embeddingApi.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://ollama.embed:11434', expect.any(AbortSignal))
 
     const captionApi = makeApi()
     renderer('RagConfigPanel', baseProps({
@@ -175,7 +184,7 @@ describe('issue #59 config scope UI', () => {
       imageCaptionProvider: 'ollama',
       imageCaptionBaseUrl: 'http://ollama.caption:11434',
     }, captionApi)).render()
-    expect(captionApi.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://ollama.caption:11434')
+    expect(captionApi.listOllamaModels).toHaveBeenCalledExactlyOnceWith('http://ollama.caption:11434', expect.any(AbortSignal))
   })
 
   it('keeps the base scope save path intact and shows the effective values', async () => {

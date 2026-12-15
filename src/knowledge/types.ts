@@ -25,6 +25,10 @@ export interface RetrievalLaneStatus {
   readonly succeeded: boolean
   readonly returnedCount: number
   readonly errorCode?: string
+  /** Actual vector path when the optional index was requested. */
+  readonly vectorMode?: 'exact' | 'int8' | 'mixed'
+  /** Distinct float32 candidates rescored in a shared vector batch. */
+  readonly rescored?: number
 }
 
 /** Explicit retrieval execution diagnostics.  Added in 0.3.10 so callers no
@@ -38,6 +42,8 @@ export interface RetrievalStatus {
 
 /** Per-base configuration overrides (Cherry Studio: every base picks its own model). */
 export interface BaseConfig {
+  /** Explicit false disables even a globally configured reranker. */
+  readonly rerankEnabled?: boolean
   readonly embeddingProvider?: EmbeddingProvider
   readonly embeddingBaseUrl?: string
   readonly embeddingModel?: string
@@ -247,6 +253,11 @@ export interface KnowledgeDocument {
    *  (Cherry's pathStorage): reindexing the container rescans the path and
    *  picks up new/removed files. Absent on legacy/created containers. */
   readonly sourcePath?: string
+  /** A manual upload inside a tracked folder must never be adopted by filename. */
+  readonly sourceDetached?: boolean
+  /** Direct children awaiting a successful scan after their directory moved.
+   * Keys are document IDs and values are their previously owned source paths. */
+  readonly pendingSourceChildren?: Readonly<Record<string, string>>
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
   /** SHA-256 of the source text, for duplicate detection. */
@@ -328,6 +339,8 @@ export interface KnowledgeConfig {
   readonly chunkOverlap: number
   readonly topK: number
   readonly searchMode: SearchMode
+  /** Global, opt-in derived SQLite index. Defaults to exact scans. */
+  readonly vectorIndex?: 'exact' | 'int8'
   readonly similarityThreshold: number
   readonly mmrDiversity: number
   /** Relative weight of the vector lane in RRF hybrid fusion (0.1–5, 1 = balanced). */
@@ -675,6 +688,10 @@ export interface SearchRequest {
   readonly mode?: SearchMode
   readonly threshold?: number
   readonly mmr?: boolean
+  /** Keep the first ranked chunk per document before the final topK cut. */
+  readonly groupByDocument?: boolean
+  /** Bypass INT8 candidate selection for this request. */
+  readonly exactVector?: boolean
   /** Metadata filters narrowing the search to a subset of documents. */
   readonly filter?: SearchFilter
 }

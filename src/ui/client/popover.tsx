@@ -27,9 +27,10 @@ export interface MenuEntry {
 
 export function PopoverMenu(props: {
   trigger: ReactNode
-  entries: readonly MenuEntry[]
+  entries: readonly MenuEntry[] | (() => readonly MenuEntry[])
   align?: 'start' | 'end'
 }): JSX.Element {
+  const entries = (): readonly MenuEntry[] => typeof props.entries === 'function' ? props.entries() : props.entries
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
   // The menu renders in a body-level portal, OUTSIDE ref — track it too so
@@ -81,7 +82,7 @@ export function PopoverMenu(props: {
       const rect = ref.current.getBoundingClientRect()
       setPos(placePopover(
         rect,
-        { width: MENU_WIDTH, height: estimateMenuHeight(props.entries) },
+        { width: MENU_WIDTH, height: estimateMenuHeight(entries()) },
         { width: window.innerWidth, height: window.innerHeight },
         props.align,
       ))
@@ -114,7 +115,7 @@ export function PopoverMenu(props: {
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <MenuItems entries={props.entries} onCloseAll={() => setOpen(false)} />
+          <MenuItems entries={entries()} onCloseAll={() => setOpen(false)} />
         </div>,
         document.body,
       )}
@@ -216,25 +217,42 @@ function MenuItems(props: { entries: readonly MenuEntry[]; onCloseAll: () => voi
 export function ContextMenu(props: {
   x: number
   y: number
+  anchor?: HTMLButtonElement
   entries: readonly MenuEntry[]
   onClose: () => void
 }): JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
-  useEffect(() => listenForEscape(ref.current, props.onClose), [props.onClose])
+  const [position, setPosition] = useState<ViewportPosition>({ left: props.x, top: props.y })
+  useLayoutEffect(() => {
+    const popup = ref.current
+    if (!popup) return
+    const rect = props.anchor?.getBoundingClientRect() ?? { top: props.y, bottom: props.y, left: props.x, right: props.x }
+    setPosition(placePopover(rect, popup.getBoundingClientRect(),
+      { width: window.innerWidth, height: window.innerHeight }, props.anchor ? 'end' : 'start'))
+    popup.querySelector('button')?.focus({ preventScroll: true })
+  }, [props.x, props.y, props.anchor])
+  useEffect(() => listenForEscape(ref.current, () => {
+    props.onClose()
+    props.anchor?.focus({ preventScroll: true })
+  }), [props.onClose, props.anchor])
   useEffect(() => {
     const onDown = (event: MouseEvent): void => {
+      if (props.anchor?.contains(event.target as Node)) return
       if (ref.current !== null && !ref.current.contains(event.target as Node)) props.onClose()
     }
-    const onScroll = (): void => props.onClose()
+    const onScroll = (event: Event): void => {
+      if (event.target !== ref.current) props.onClose()
+    }
     document.addEventListener('mousedown', onDown)
     window.addEventListener('scroll', onScroll, true)
     return () => {
       document.removeEventListener('mousedown', onDown)
       window.removeEventListener('scroll', onScroll, true)
     }
-  }, [props.onClose])
+  }, [props.onClose, props.anchor])
   return (
-    <div ref={ref} data-kb-popup="" style={{ ...style.menu, position: 'fixed', left: props.x, top: props.y, zIndex: 300 }}>
+    <div ref={ref} data-kb-popup="" style={{ ...style.menu, position: 'fixed', ...position, zIndex: 300,
+      maxHeight: 'calc(100vh - 16px)', overflowY: 'auto', width: MENU_WIDTH, maxWidth: 'calc(100vw - 16px)' }}>
       <MenuItems entries={props.entries} onCloseAll={props.onClose} />
     </div>
   )

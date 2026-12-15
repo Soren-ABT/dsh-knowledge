@@ -1,4 +1,9 @@
+import { extractStrictIdentifiers } from '../knowledge/identifier.js'
+import { passageFocus } from '../knowledge/passage-focus.js'
+export { containsStrictIdentifier, type StrictIdentifier } from '../knowledge/identifier.js'
 import { snapSliceEnd, snapSliceStart } from '../knowledge/text-safety.js'
+import { isShortCode } from '../knowledge/lexical-query.js'
+import { quantityConstraint } from './quantity-evidence.js'
 
 /** How many prior user messages the short-follow-up query planner may consult. */
 export const AUTO_RETRIEVE_CONTEXT_TURNS = 2
@@ -8,14 +13,8 @@ interface AutoRetrieveQueryPlan {
   readonly enhanced?: string
 }
 
-export interface StrictIdentifier {
-  readonly value: string
-  readonly kind: 'numeric' | 'compound'
-}
-
 const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|然后|继续|呢)|第\s*[一二三四五六七八九十百千万\d]+\s*步|\b(?:that|this|it|those|these|above|previous|next|continue|then)\b/i
 const IDENTIFIER_TOKEN_CHAR = /[\p{L}\p{N}_.:/-]/u
-const IDENTIFIER_WORD_CHAR = /[\p{L}\p{N}_]/u
 
 /** Current-turn-first query planning. A second history-enhanced variant is
  * created only for short/deictic turns; KnowledgeService performs RRF over the
@@ -86,68 +85,6 @@ function containsBaseName(text: string, name: string): boolean {
   return false
 }
 
-/** Strict identifiers are the only non-language signal allowed to trigger an
- * automatic search. Pure numbers must be 6–32 digits; model/version/error-code
- * tokens must be 3–64 ASCII token characters and contain a digit. */
-function extractStrictIdentifiers(text: string): StrictIdentifier[] {
-  const found: StrictIdentifier[] = []
-  const numeric = /\d{6,32}/g
-  for (const match of text.matchAll(numeric)) {
-    const value = match[0]
-    const index = match.index
-    const before = index > 0 ? text[index - 1] : undefined
-    const after = index + value.length < text.length ? text[index + value.length] : undefined
-    if ((before === undefined || !IDENTIFIER_WORD_CHAR.test(before))
-      && (after === undefined || !IDENTIFIER_WORD_CHAR.test(after))) {
-      found.push({ value, kind: 'numeric' })
-    }
-  }
-  // Tokenize the whole compound first, then enforce the length. A bounded
-  // regex alone would incorrectly accept the first 64 characters of a longer
-  // attacker-controlled token.
-  for (const token of text.match(/[A-Za-z0-9][A-Za-z0-9._:/-]*[A-Za-z0-9]/g) ?? []) {
-    if (token.length < 3 || token.length > 64 || !/\d/.test(token) || /^\d+$/.test(token)) continue
-    if (/^(?:https?|ftp):\/\//i.test(token) || /^www\./i.test(token)) continue
-    found.push({ value: token, kind: 'compound' })
-  }
-  const seen = new Set<string>()
-  return found.filter(identifier => {
-    const key = `${identifier.kind}:${identifier.value.toLowerCase()}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
-}
-
-export function containsStrictIdentifier(text: string, identifier: StrictIdentifier): boolean {
-  const haystack = text.toLowerCase()
-  const needle = identifier.value.toLowerCase()
-  let index = haystack.indexOf(needle)
-  while (index >= 0) {
-    const before = index > 0 ? haystack[index - 1] : undefined
-    const afterIndex = index + needle.length
-    const after = afterIndex < haystack.length ? haystack[afterIndex] : undefined
-    if (identifierBoundary(haystack, index - 1, before, identifier.kind, 'before')
-      && identifierBoundary(haystack, afterIndex, after, identifier.kind, 'after')) return true
-    index = haystack.indexOf(needle, index + 1)
-  }
-  return false
-}
-
-function identifierBoundary(
-  text: string,
-  index: number,
-  char: string | undefined,
-  kind: StrictIdentifier['kind'],
-  side: 'before' | 'after',
-): boolean {
-  if (char === undefined) return true
-  if (IDENTIFIER_WORD_CHAR.test(char)) return false
-  if (kind === 'numeric' || !/[.:/-]/.test(char)) return true
-  const outward = side === 'before' ? text[index - 1] : text[index + 1]
-  return outward === undefined || !IDENTIFIER_WORD_CHAR.test(outward)
-}
-
 /** Common conversational filler that carries no retrieval signal (English words,
  *  Chinese interjections/fronters — whole-token matches only, no segmentation). */
 const RETRIEVE_STOPWORDS = new Set([
@@ -172,6 +109,11 @@ function retrieveKeywords(text: string): string[] {
       if (lower.length >= 2 && !RETRIEVE_STOPWORDS.has(lower)) out.push(lower)
       continue
     }
+    // Chinese prose frequently has no spaces around Latin model names
+    // and ticket codes. Keep them as evidence terms in that case too.
+    for (const word of segment.match(/[a-z0-9]{2,}/gi) ?? []) {
+      if (!RETRIEVE_STOPWORDS.has(word.toLowerCase())) out.push(word.toLowerCase())
+    }
     const runs = segment.match(/[\u4e00-\u9fff]+/g) ?? []
     for (const run of runs) {
       if (run.length === 1) continue
@@ -191,7 +133,7 @@ const RETRIEVE_GENERIC_BIGRAMS = new Set([
   '什么', '是什', '怎么', '么样', '如何', '为什', '哪个', '哪些', '哪里', '怎样',
   '这样', '那样', '这个', '那个', '一下', '请问', '帮我', '知道', '应该', '可以', '需要',
   '好的', '收到', '谢谢', '哈哈', '嗯嗯', '呵呵', '嘻嘻', '嘿嘿', '哦哦', '啊啊', '嗯呢',
-  '好吧', '是的', '没错', '对啊', '对呀', '是吗', '明白', '了解', '行吧', '算了', '没事',
+  '好吧', '是的', '没错', '对啊', '对呀', '是吗', '明白', '了解', '行吧', '算了', '没事', '一点',
   '再见', '拜拜', '早安', '晚安', '加油', '辛苦', '感谢', '客气', '不错', '挺好',
 ])
 
@@ -250,12 +192,74 @@ function boundQueryChars(text: string, maxChars: number): string {
   return `${normalized.slice(0, headEnd)} ${normalized.slice(tailStart)}`
 }
 
-/** True when at least one query keyword appears in the hit text. */
-export function sharesKeywords(query: string, hitText: string): boolean {
-  const keywords = retrieveKeywords(query)
+// These words are useful in explicit keyword searches. In a longer prompt
+// they do not, by themselves, establish the subject of an unsolicited excerpt.
+const GENERIC_ACTIONS = new Set('申请 办理 流程 规定 材料 要求 使用 时间 时候 多少 多久'.split(' '))
+
+/** A matching product name alone is poor support for a question about a
+ * specific feature. Apply only to unsolicited evidence for explicit, long
+ * questions. Do not require literal units or infer facts from the passage. */
+function requestedAttribute(query: string, measured: boolean): string[] {
+  if (query.length < 10) return []
+  const text = query.replace(/[？?。！!\s]+$/u, '')
+  const tail = text.match(/(?:什么|哪种|哪一种)(\p{Script=Han}{2,6}?)的\p{Script=Han}/u)?.[1]
+    ?? text.match(/(?:哪几种|哪些|是否支持|能否|有没有)(\p{Script=Han}{2,10})$/u)?.[1]
+    // A unit and the verb after it need not occur literally in the answer.
+    ?? (measured ? undefined : text.match(/多少(\p{Script=Han}{2,10})$/u)?.[1])
+    ?? text.match(/(?:能申请|可以申请|支持|有)(\p{Script=Han}{3,10})吗$/u)?.[1]
+  if (!tail || /^(?:钱|个|元|次|天|年|种|斤|度|米|小时|分钟)|就|才能|以后|之前|之后|还要|还得/u.test(tail)) return []
+  const feature = tail.replace(/^(?:申请|办理|提供|使用|支持)/u, '').replace(/[吗呢啊]$/u, '')
+  if (/^(?:个)?(?:工作|自然)?(?:年|天|日|月|周|分钟|小时|毫秒|秒|元|钱|次|人|个|种|度)(?:内|后|前)?$/u.test(feature)) return []
+  return topicKeywords(retrieveKeywords(feature)).filter(key => !GENERIC_ACTIONS.has(key))
+}
+
+export function evidenceConstraint(query: string): (evidence: string, title?: string) => boolean {
+  const supportsQuantity = quantityConstraint(query)
+  const terms = requestedAttribute(query, supportsQuantity !== undefined)
+  const anchors = topicKeywords(retrieveKeywords(query)).filter(term =>
+    /^\p{Script=Han}{2}$/u.test(term) && !GENERIC_ACTIONS.has(term))
+  const prefix = query.match(/^([\p{Script=Han}]{6,})[，,]\s*(?:如何|怎么)/u)?.[1]
+  const subject = prefix ? topicKeywords(retrieveKeywords(prefix)) : []
+  // With many independent terms, one accidental bigram is a poor reason
+  // to push context. Exact keys and concise follow-ups have their own gates.
+  const longQuestion = (query.match(/\p{Script=Han}/gu)?.length ?? 0) >= 20
+  const minimum = longQuestion && !extractStrictIdentifiers(query).length ? Math.min(3, Math.floor(anchors.length / 6)) : 0
+  return (evidence, title) => {
+    if (subject.length && !subject.some(term => evidence.includes(term))) return false
+    if (supportsQuantity && !supportsQuantity(evidence)) return false
+    if (minimum > 1) {
+      let strength = 0
+      for (const term of anchors) {
+        if (!evidence.includes(term)) continue
+        strength += title?.includes(term) ? 3 : 1
+        if (strength >= minimum) break
+      }
+      if (strength < minimum) return false
+    }
+    let matched = 0
+    for (const term of terms) if (evidence.includes(term)) matched++
+    return matched * 2 >= terms.length
+  }
+}
+
+/** Require a shared topic before automatic delivery. Keep the stricter
+ * identifier checks separate from the signal that starts a search. */
+export function sharesKeywords(query: string, hitText: string, namedBase?: string): boolean {
+  const keywords = topicKeywords(retrieveKeywords(query))
   if (keywords.length === 0) return true
   const lowerHit = hitText.toLowerCase()
-  return keywords.some(keyword => lowerHit.includes(keyword))
+  // For a short, explicit Chinese possessive question, also require
+  // evidence of the named subject. An attribute such as "rate" or a
+  // general action can occur in unrelated documents.
+  const subject = query.match(/^([\p{Script=Han}]{3,10})的[\p{Script=Han}]{2,8}(?:如何|怎么|是否|多少)/u)?.[1]
+  if (subject) {
+    const anchors = topicKeywords(retrieveKeywords(subject)).filter(term => !GENERIC_ACTIONS.has(term))
+    if (anchors.length >= 2 && !anchors.some(term => lowerHit.includes(term))) return false
+  }
+  const shortCodes = keywords.filter(term => isShortCode(term) && !(namedBase && containsBaseName(namedBase, term)))
+  if (shortCodes.some(term => !new RegExp(`(?:^|[^a-z0-9_])${term}(?![a-z0-9_])`).test(lowerHit))) return false
+  return keywords.some(keyword =>
+    (keywords.length < 3 || !GENERIC_ACTIONS.has(keyword)) && lowerHit.includes(keyword))
 }
 
 export function queryFocusRange(text: string, query: string): { start: number; end: number } | undefined {
@@ -265,6 +269,8 @@ export function queryFocusRange(text: string, query: string): { start: number; e
     const index = haystack.indexOf(exact)
     if (index >= 0) return { start: index, end: index + exact.length }
   }
+  const passage = passageFocus(text, query)
+  if (passage) return passage
   const terms = [
     ...extractStrictIdentifiers(query).map(identifier => identifier.value),
     ...topicKeywords(retrieveKeywords(query)),

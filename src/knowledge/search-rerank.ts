@@ -2,7 +2,7 @@ import { estimateContextTokens, serializeContextWindow } from './context-protoco
 import { localRerankChildIsWarm } from './local-rerank.js'
 import { throwIfAborted } from './net.js'
 import { rerankCandidates, rerankErrorDetail, rerankTechnicalMessage } from './rerank.js'
-import { attachContextWindows } from './search-context.js'
+import { attachContextWindows, type DocumentCheck, type SearchCandidate } from './search-context.js'
 import type { Store } from './store.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import type { KnowledgeConfig, RerankErrorDetail, RerankStatus, SearchHit } from './types.js'
@@ -27,33 +27,30 @@ export class SearchReranker {
     store: Store,
     config: KnowledgeConfig,
     query: string,
-    input: readonly SearchHit[],
+    input: readonly SearchCandidate[],
     topK: number,
-    allowRerank: boolean,
-    signal?: AbortSignal,
-  ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
+    options: { allowed: () => boolean; matchesDocument?: DocumentCheck; signal?: AbortSignal },
+  ): Promise<{ hits: SearchCandidate[]; reranked: boolean; rerank?: RerankStatus }> {
+    const { signal, allowed, matchesDocument } = options
     throwIfAborted(signal)
     const original = [...input]
-    const rerankModel = allowRerank ? config.rerankModel.trim() : ''
+    const rerankModel = allowed() ? config.rerankModel.trim() : ''
     if (rerankModel === '') return { hits: original, reranked: false }
-    if (original.length <= 1) {
+    const currentEvidence = () => attachContextWindows(
+      store, original, query, config.siblingChunks, RERANK_EVIDENCE_TOKENS,
+      matchesDocument, rerankTitleReserve,
+    )
+    const contextual = currentEvidence()
+    const candidateCount = contextual.length
+    if (candidateCount <= 1) {
       return {
-        hits: original,
+        hits: contextual,
         reranked: false,
-        rerank: this.notNeededRerankStatus(rerankModel, original.length),
+        rerank: this.notNeededRerankStatus(rerankModel, candidateCount),
       }
     }
 
     const rerankQuery = fitRerankQuery(query)
-    const contextual = attachContextWindows(
-      store,
-      original,
-      query,
-      config.siblingChunks,
-      RERANK_EVIDENCE_TOKENS,
-      hit => rerankTitleReserve(hit.documentTitle),
-    )
-    const candidateCount = contextual.length
     const rerankStartedAt = Date.now()
     // A cold local child loads ~280MB before it can score anything, and that load
     // shares this single deadline with the inference it precedes. Without an
@@ -62,23 +59,29 @@ export class SearchReranker {
     // reranker unusable until a manual self-test (issue #18). The allowance is
     // granted only when the child has not scored anything yet.
     const rerankTimeoutMs = rerankModel.startsWith('local:')
-      ? config.localRerankTimeoutMs + (localRerankChildIsWarm() ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
+      ? config.localRerankTimeoutMs + (localRerankChildIsWarm(rerankModel.slice('local:'.length)) ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
       : 60_000
     try {
+      const candidates = contextual.map(hit => ({ id: hit.chunkId, text: rerankEvidenceText(hit) }))
       const scores = await rerankCandidates(
         config.rerankBaseUrl,
         config.rerankModel,
         config.rerankApiKey,
         rerankQuery,
-        contextual.map(hit => ({
-          id: hit.chunkId,
-          text: rerankEvidenceText(hit),
-        })),
+        candidates,
         {
           topN: topK,
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,
           retries: rerankModel.startsWith('local:') ? 0 : 1,
+          retryAllowed: () => {
+            if (!allowed()) return false
+            // The HTTP retry would repeat the exact previous request body.
+            // Validate the title and every excerpt, including neighbours.
+            const live = currentEvidence()
+            return live.length === candidates.length && live.every((hit, i) =>
+              hit.chunkId === candidates[i].id && rerankEvidenceText(hit) === candidates[i].text)
+          },
           ...(signal !== undefined ? { signal } : {}),
         },
       )

@@ -47,7 +47,9 @@ parentPort?.on('message', message => {
     try {
       // pdf-parse v1 is CommonJS; the default export is the parser function.
       const mod = await import('pdf-parse')
-      const result = await mod.default(Buffer.from(data))
+      // The parent transfers a private, exact-length ArrayBuffer. A Buffer
+      // view shares that storage for the lifetime of this parse.
+      const result = await mod.default(Buffer.from(data.buffer, data.byteOffset, data.byteLength))
       parentPort?.postMessage({ id, ok: true, text: typeof result?.text === 'string' ? result.text : '' })
     } catch (error) {
       parentPort?.postMessage({ id, ok: false, error: error instanceof Error ? error.message : String(error) })

@@ -2,6 +2,7 @@
 
 import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
+import { isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
 import { CrossEncoderResponseError, scoreCrossEncoder } from './rerank-adapter.js'
@@ -32,11 +33,13 @@ interface TransformersModule {
 
 interface Runner {
   modelId: string
+  cacheDir: string
   rerank(query: string, texts: readonly string[]): Promise<number[]>
   dispose(): Promise<void>
   batchSize(): number
 }
 
+let defaultEndpoint: string | undefined
 let transformers: TransformersModule | null = null
 let activeRunner: Runner | null = null
 let operationChain: Promise<unknown> = Promise.resolve()
@@ -59,6 +62,7 @@ function progress(modelId: string, status: LocalRerankProgressEvent['status'], v
 async function loadTransformers(): Promise<TransformersModule> {
   if (transformers !== null) return transformers
   transformers = (await import('@huggingface/transformers')) as unknown as TransformersModule
+  defaultEndpoint = transformers.env.remoteHost
   return transformers
 }
 
@@ -91,10 +95,11 @@ async function quarantineModel(modelId: string, cacheDir: string): Promise<void>
   await rm(join(cacheDir, modelId), { recursive: true, force: true }).catch(() => {})
 }
 
-function applyEndpoint(tf: TransformersModule, endpoint: string | undefined): void {
-  if (endpoint !== undefined && endpoint.trim() !== '') {
-    tf.env.remoteHost = endpoint.trim().replace(/\/+$/, '')
-  }
+function transientLoadFailure(error: unknown): boolean {
+  const code = (error as { code?: string })?.code
+  return isEmbeddingOutOfMemory(error)
+    || (code !== undefined && ['EBUSY', 'EPERM', 'ENOSPC', 'ENOMEM', 'EACCES', 'EMFILE', 'ENFILE'].includes(code))
+    || /permission denied|sharing violation|not enough memory|cannot allocate memory/i.test(String(error))
 }
 
 async function disposeRunner(): Promise<void> {
@@ -105,7 +110,7 @@ async function disposeRunner(): Promise<void> {
 
 async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   const tf = await loadTransformers()
-  applyEndpoint(tf, request.hfEndpoint)
+  tf.env.remoteHost = request.hfEndpoint?.trim().replace(/\/+$/, '') || defaultEndpoint
   tf.env.cacheDir = request.cacheDir
   tf.env.allowLocalModels = true
 
@@ -113,76 +118,58 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   // progress events — no extra registry call, and it is what lets a truncated
   // file be told apart from a complete one.
   const expectedSizes = new Map<string, number>()
-  if (!(await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes))) {
-    tf.env.allowRemoteModels = true
-    progress(request.modelId, 'downloading', 0)
-    let lastProgressAt = 0
-    const progressCallback = (info: { status?: string; progress?: number; file?: string; loaded?: number; total?: number }): void => {
-      if (typeof info.file === 'string' && typeof info.total === 'number' && info.total > 0) {
-        expectedSizes.set(basename(info.file), info.total)
-      }
-      if (info.status !== 'progress' || typeof info.progress !== 'number') return
-      const now = Date.now()
-      if (now - lastProgressAt < 250) return
-      lastProgressAt = now
-      progress(request.modelId, 'downloading', info.progress)
+  const cached = await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes)
+  tf.env.allowRemoteModels = !cached
+  const source = cached ? join(request.cacheDir, request.modelId) : request.modelId
+  if (!cached) progress(request.modelId, 'downloading', 0)
+  let lastProgressAt = 0
+  const progressCallback = (info: { status?: string; progress?: number; file?: string; total?: number }): void => {
+    if (typeof info.file === 'string' && typeof info.total === 'number' && info.total > 0) {
+      expectedSizes.set(basename(info.file), info.total)
     }
-    let downloadedModel: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>> | undefined
-    try {
-      downloadedModel = await tf.AutoModel.from_pretrained(request.modelId, {
-        dtype: 'q8',
-        progress_callback: progressCallback,
-        trust_remote_code: false,
-        session_options: LOCAL_SESSION_OPTIONS,
-      })
-      await tf.AutoTokenizer.from_pretrained(request.modelId, {
-        progress_callback: progressCallback,
-        trust_remote_code: false,
-      })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      progress(request.modelId, 'error', 0, `${message} · ${NETWORK_HINT}`)
-      // A failed transfer must not leave a half-written cache that the next run
-      // would accept as downloaded.
-      await quarantineModel(request.modelId, request.cacheDir)
-      throw error
-    } finally {
-      await downloadedModel?.dispose?.().catch(() => {})
-    }
-    if (!(await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes))) {
-      await quarantineModel(request.modelId, request.cacheDir)
-      const message = 'local rerank weights are incomplete after download (the transfer was truncated); the partial cache was removed, retry the download'
-      progress(request.modelId, 'error', 0, `${message} · ${NETWORK_HINT}`)
-      throw new Error(message)
-    }
+    if (info.status !== 'progress' || typeof info.progress !== 'number') return
+    const now = Date.now()
+    if (now - lastProgressAt < 250) return
+    lastProgressAt = now
+    progress(request.modelId, 'downloading', info.progress)
   }
 
-  // Deliberately NOT publishing 'validating' here. A routine load is not a
-  // verification, and publishing it as one re-armed the readiness gate's
-  // "checking" veto for every concurrent search whenever a child started (first
-  // use, after an idle kill, after a dispose, or on a model switch) — issue #18.
-  // The load reports `ready` below, and only a real self-test announces
-  // validation.
-  tf.env.allowRemoteModels = false
-  const localPath = join(request.cacheDir, request.modelId)
-  let model: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>>
+  // A successful download has already initialized both runtime objects.
+  // Validate the saved weights and reuse that session for the self-test.
+  const options = cached
+    ? { local_files_only: true, trust_remote_code: false }
+    : { progress_callback: progressCallback, trust_remote_code: false }
+  let loaded: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>> | undefined
   let tokenizer: Awaited<ReturnType<TransformersModule['AutoTokenizer']['from_pretrained']>>
   try {
-    model = await tf.AutoModel.from_pretrained(localPath, { dtype: 'q8', local_files_only: true, trust_remote_code: false, session_options: LOCAL_SESSION_OPTIONS })
-    tokenizer = await tf.AutoTokenizer.from_pretrained(localPath, { local_files_only: true, trust_remote_code: false })
+    loaded = await tf.AutoModel.from_pretrained(source, { ...options, dtype: 'q8', session_options: LOCAL_SESSION_OPTIONS })
+    tokenizer = await tf.AutoTokenizer.from_pretrained(source, options)
+    if (!cached && !(await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes))) {
+      throw new Error('local rerank weights are incomplete after download (the transfer was truncated)')
+    }
   } catch (error) {
-    // A cache that exists but cannot be loaded is worthless and was previously
-    // permanent: `hasOnnxWeights` kept reporting "downloaded" while every load
-    // failed. Discard it so the next attempt re-downloads.
-    await quarantineModel(request.modelId, request.cacheDir)
+    // Tokenizer loading may fail after ONNX has opened the weights. Release
+    // the session before any file operation, especially on Windows.
+    await loaded?.dispose?.().catch(() => {})
     const detail = error instanceof Error ? error.message : String(error)
-    const message = `local rerank model could not be loaded from the cache (${detail}); the cache was removed, retry to download it again`
+    if (transientLoadFailure(error)) {
+      progress(request.modelId, 'error', 0, detail)
+      throw error
+    }
+    await quarantineModel(request.modelId, request.cacheDir)
+    const message = cached
+      ? `local rerank model could not be loaded from the cache (${detail}); the cache was removed, retry to download it again`
+      : `${detail} · ${NETWORK_HINT}`
     progress(request.modelId, 'error', 0, message)
     throw new Error(message)
+  } finally {
+    tf.env.allowRemoteModels = false
   }
+  const model = loaded
   let safeBatchSize = 16
   return {
     modelId: request.modelId,
+    cacheDir: request.cacheDir,
     async rerank(query, texts) {
       const result = await scoreCrossEncoder(tokenizer, model, query, texts, safeBatchSize)
       safeBatchSize = result.batchSize
@@ -194,7 +181,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
 }
 
 async function ensureRunner(request: LocalRerankRequest): Promise<Runner> {
-  if (activeRunner?.modelId === request.modelId) return activeRunner
+  if (activeRunner?.modelId === request.modelId && activeRunner.cacheDir === request.cacheDir) return activeRunner
   await disposeRunner()
   activeRunner = await createRunner(request)
   return activeRunner
@@ -225,15 +212,11 @@ async function handle(request: LocalRerankRequest): Promise<LocalRerankSuccessRe
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'shutdown', ok: true }
   }
   if (request.operation === 'dispose') {
-    await disposeRunner()
+    if (activeRunner?.modelId === request.modelId && activeRunner.cacheDir === request.cacheDir) await disposeRunner()
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'dispose', ok: true }
   }
   if (request.operation === 'load') {
     await ensureRunner(request)
-    // `createRunner()` reports validating while it opens the local ONNX
-    // session. A plain load used by a normal search never enters selfTest(),
-    // so it must publish its terminal state here as well. Otherwise the main
-    // process permanently gates the next query as `model_checking` (#18).
     progress(request.modelId, 'ready', 100)
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'load', ok: true }
   }

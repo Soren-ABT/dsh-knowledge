@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { BaseSourceInfo, DirectoryScanProgress, DirectoryScanSnapshot, KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
+import { startVisiblePoll } from './visible-poll.js'
 import { C, style } from './theme.js'
 
 export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval }: {
@@ -41,30 +42,22 @@ export function DirectoryScanStatus({ initial, api, t, onFinish }: {
 }): JSX.Element {
   const [progress, setProgress] = useState(initial)
   const [reconnecting, setReconnecting] = useState(false)
-  useEffect(() => {
-    let disposed = false
-    let timer: number | undefined
-    const poll = async (): Promise<void> => {
-      let delay = 800
-      try {
-        const snapshot = await api.getDirectoryRescan(initial.sourceId)
-        if (disposed) return
-        if (snapshot.active?.runId !== initial.runId) {
-          onFinish(initial, snapshot)
-          return
-        }
-        setProgress(snapshot.active)
-        setReconnecting(false)
-      } catch {
-        if (disposed) return
-        setReconnecting(true)
-        delay = 2000
+  useEffect(() => startVisiblePoll(async signal => {
+    try {
+      const snapshot = await api.getDirectoryRescan(initial.sourceId, signal)
+      if (signal.aborted) return null
+      if (snapshot.active?.runId !== initial.runId) {
+        onFinish(initial, snapshot)
+        return null
       }
-      timer = window.setTimeout(() => { void poll() }, delay)
+      setProgress(snapshot.active)
+      setReconnecting(false)
+      return 800
+    } catch {
+      if (!signal.aborted) setReconnecting(true)
+      return 2000
     }
-    void poll()
-    return () => { disposed = true; window.clearTimeout(timer) }
-  }, [api, initial, onFinish])
+  }), [api, initial, onFinish])
   return (
     <div role="status" style={{ fontSize: 12, color: C.muted, overflowWrap: 'anywhere' }}>
       {progress.title} · {t('directoryScanProgress')} {progress.processed}

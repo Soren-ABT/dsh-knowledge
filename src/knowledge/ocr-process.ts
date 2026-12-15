@@ -9,7 +9,8 @@
  */
 
 import { join } from 'node:path'
-import { OCR_PROTOCOL_VERSION, type OcrProcessRequest, type OcrProcessResponse } from './ocr-protocol.js'
+import { recognizePdfPages } from './ocr-renderer.js'
+import { MAX_OCR_INPUT_BYTES, OCR_PROTOCOL_VERSION, ocrError, type OcrProcessRequest, type OcrProcessResponse } from './ocr-protocol.js'
 import type { PaddleOcrService as PaddleOcrServiceType } from 'ppu-paddle-ocr'
 import type { createWorker as TesseractCreateWorker } from 'tesseract.js'
 
@@ -54,7 +55,8 @@ async function getPaddle(modelDir: string): Promise<PaddleOcrServiceType> {
 
 async function recognizeWithPaddle(service: PaddleOcrServiceType, png: Buffer): Promise<string> {
   // ppu-paddle-ocr's recognize() takes an ArrayBuffer of image bytes.
-  const buffer = png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer
+  const buffer = png.byteLength === png.buffer.byteLength && png.buffer instanceof ArrayBuffer
+    ? png.buffer : png.buffer.slice(png.byteOffset, png.byteOffset + png.byteLength) as ArrayBuffer
   const result = await service.recognize(buffer, { flatten: true })
   return result.text ?? ''
 }
@@ -77,6 +79,16 @@ async function recognizeWithTesseract(png: Buffer, langPath: string): Promise<st
   return data.text
 }
 
+async function recognize(png: Buffer, modelDir: string): Promise<string> {
+  try {
+    const service = await getPaddle(modelDir)
+    return (await recognizeWithPaddle(service, png)).trim()
+  } catch {
+    // Use a locally supplied Tesseract dictionary if Paddle is unavailable.
+    return (await recognizeWithTesseract(png, modelDir)).trim()
+  }
+}
+
 let queue = Promise.resolve()
 process.on('disconnect', () => process.exit(0))
 process.on('message', (message: OcrProcessRequest): void => {
@@ -90,22 +102,25 @@ process.on('message', (message: OcrProcessRequest): void => {
     respond({ protocolVersion: OCR_PROTOCOL_VERSION, id: message.id, operation: 'status', ok: true })
     return
   }
-  const { id, modelDir } = message
-  const png = Buffer.from(message.png)
+  const { id, modelDir, operation } = message
+  const base = { protocolVersion: OCR_PROTOCOL_VERSION, id, operation }
   queue = queue.then(async () => {
     try {
-      let text = ''
-      try {
-        const service = await getPaddle(modelDir)
-        text = (await recognizeWithPaddle(service, png)).trim()
-      } catch {
-        // PaddleOCR unavailable/failed — fall back to Tesseract if its
-        // traineddata is present (a previous download, or manual placement).
-        text = (await recognizeWithTesseract(png, modelDir)).trim()
+      const data = operation === 'recognize_pdf' ? message.pdf : message.png
+      if (!(data instanceof Uint8Array) || data.byteLength > MAX_OCR_INPUT_BYTES) {
+        throw ocrError('ocr_incomplete', 'Invalid or oversized OCR input')
       }
-      respond({ protocolVersion: OCR_PROTOCOL_VERSION, id, operation: 'recognize', ok: true, text })
+      if (operation === 'recognize_pdf') {
+        const pages = await recognizePdfPages(data, png => recognize(png, modelDir), message.deadline,
+          completed => respond({ ...base, ok: true, completed }))
+        respond({ ...base, ok: true, pages })
+      } else {
+        const text = await recognize(Buffer.from(data.buffer, data.byteOffset, data.byteLength), modelDir)
+        respond({ ...base, ok: true, text })
+      }
     } catch (error) {
-      respond({ protocolVersion: OCR_PROTOCOL_VERSION, id, operation: 'recognize', ok: false, error: error instanceof Error ? error.message : String(error) })
+      const code = (error as { code?: string })?.code === 'ocr_incomplete' ? 'ocr_incomplete' : 'ocr_failed'
+      respond({ ...base, ok: false, code, error: error instanceof Error ? error.message : String(error) })
     }
   })
 })
