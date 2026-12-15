@@ -28,7 +28,13 @@ vi.mock('mupdf', () => ({
   Matrix: { scale: mock.matrix }, ColorSpace: { DeviceRGB: 'rgb' },
 }))
 vi.mock('../src/knowledge/ocr-process-client.js', () => ({
-  OcrProcessClient: class { recognize = mock.recognize; async dispose() {} },
+  OcrProcessClient: class {
+    async recognizePdf(bytes: Uint8Array, _dir: string, deadline: number) {
+      const { recognizePdfPages } = await import('../src/knowledge/ocr-renderer.js')
+      return recognizePdfPages(bytes, mock.recognize, deadline, () => {})
+    }
+    async dispose() {}
+  },
 }))
 
 import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
@@ -45,6 +51,21 @@ afterEach(async () => {
 })
 
 describe('complete and bounded OCR rasters (#37)', () => {
+  it('releases each page before recognition and never pre-renders the rest', async () => {
+    const { recognizePdfPages } = await import('../src/knowledge/ocr-renderer.js')
+    const progress = vi.fn()
+    let current = 0
+    const texts = await recognizePdfPages(new Uint8Array([1]), async () => {
+      current++
+      expect(mock.pixmapDestroyed).toHaveBeenCalledTimes(current)
+      expect(mock.pageDestroyed).toHaveBeenCalledTimes(current)
+      return current === 2 ? '' : String(current)
+    }, Date.now() + 10_000, progress)
+    expect(texts).toEqual(['1', '3'])
+    expect(progress.mock.calls).toEqual([[1], [2], [3]])
+    expect(mock.documentDestroyed).toHaveBeenCalledOnce()
+  })
+
   it('keeps ordinary pages at 216dpi and large pixel-sized scans at 1x', () => {
     expect(ocrRenderScale(612, 792)).toBe(3)
     expect(ocrRenderScale(2800, 4600)).toBe(1)
@@ -100,5 +121,7 @@ describe('complete and bounded OCR rasters (#37)', () => {
     mock.recognize.mockResolvedValueOnce('page one').mockRejectedValueOnce(Object.assign(new Error('child exited'), { code: 'ocr_process_crash' }))
     await expect(ocrPdfText(new Uint8Array([1]))).rejects.toMatchObject({ code: 'ocr_process_crash' })
     expect(mock.recognize).toHaveBeenCalledTimes(2)
+    expect(mock.pixmapDestroyed).toHaveBeenCalledTimes(2)
+    expect(mock.documentDestroyed).toHaveBeenCalledOnce()
   })
 })

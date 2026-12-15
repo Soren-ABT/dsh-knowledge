@@ -20,6 +20,8 @@ export interface BaseConfig {
   embeddingBaseUrl?: string
   embeddingModel?: string
   embeddingApiKey?: string
+  /** Per-base opt-out. Omit to allow the configured or global reranker. */
+  rerankEnabled?: boolean
   rerankModel?: string
   rerankBaseUrl?: string
   rerankApiKey?: string
@@ -232,6 +234,7 @@ export interface KnowledgeConfig {
   chunkOverlap: number
   topK: number
   searchMode: SearchMode
+  vectorIndex?: 'exact' | 'int8'
   similarityThreshold: number
   mmrDiversity: number
   rrfVectorWeight: number
@@ -319,7 +322,10 @@ export interface SearchResult {
     requestedMode: SearchMode
     effectiveMode: SearchMode
     lexical: { attempted: boolean; succeeded: boolean; returnedCount: number; errorCode?: string }
-    vector: { attempted: boolean; succeeded: boolean; returnedCount: number; errorCode?: string }
+    vector: {
+      attempted: boolean; succeeded: boolean; returnedCount: number; errorCode?: string
+      vectorMode?: 'exact' | 'int8' | 'mixed'; rescored?: number
+    }
   }
   total: number
   reranked: boolean
@@ -411,7 +417,8 @@ interface Envelope<T> {
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
 export class KnowledgeApi {
-  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000): Promise<T> {
+  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal): Promise<T> {
+    const timeout = AbortSignal.timeout(timeoutMs)
     const response = await fetch(`/knowledge${path}`, {
       method,
       headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}) },
@@ -420,7 +427,7 @@ export class KnowledgeApi {
       // call with a clear error instead of an indefinite spinner. Long-running
       // jobs (reindex of a whole base) pass a larger budget so a slow sweep is
       // not cut short while the server is still working.
-      signal: AbortSignal.timeout(timeoutMs),
+      signal: signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout,
     })
     let envelope: Envelope<T>
     try {
@@ -435,8 +442,8 @@ export class KnowledgeApi {
     return envelope.value
   }
 
-  getConfig(): Promise<KnowledgeConfig> {
-    return this.call('GET', '/config')
+  getConfig(signal?: AbortSignal): Promise<KnowledgeConfig> {
+    return this.call('GET', '/config', undefined, undefined, signal)
   }
 
   planMineruDeployment(root: string, existingModels?: string, pythonExecutable?: string): Promise<MineruDeploymentPlan> {
@@ -444,7 +451,7 @@ export class KnowledgeApi {
   }
   detectMineruPython(executable?: string): Promise<MineruPythonDiscovery> { return this.call('POST', '/processors/managed/python', { executable }, 70_000) }
 
-  mineruDeploymentStatus(): Promise<MineruDeploymentStatus> { return this.call('GET', '/processors/managed/status') }
+  mineruDeploymentStatus(signal?: AbortSignal): Promise<MineruDeploymentStatus> { return this.call('GET', '/processors/managed/status', undefined, undefined, signal) }
   prepareMineruDeployment(planId: string): Promise<MineruDeploymentStatus> { return this.call('POST', '/processors/managed/prepare', { planId, confirm: true }) }
   mineruDeploymentAction(action: 'start' | 'stop' | 'cancel'): Promise<MineruDeploymentStatus> { return this.call('POST', `/processors/managed/${action}`, {}) }
   useManagedMineru(): Promise<{ applied: boolean }> { return this.call('POST', '/processors/managed/use', {}) }
@@ -453,17 +460,17 @@ export class KnowledgeApi {
     return this.call('POST', '/processors/check', baseId === undefined ? {} : { baseId })
   }
 
-  getLocalModelStatus(model?: string): Promise<LocalModelStatus> {
+  getLocalModelStatus(model?: string, signal?: AbortSignal): Promise<LocalModelStatus> {
     const query = model !== undefined ? `?model=${encodeURIComponent(model)}` : ''
-    return this.call('GET', `/local-model-status${query}`)
+    return this.call('GET', `/local-model-status${query}`, undefined, undefined, signal)
   }
 
-  getModelSuggestions(): Promise<ModelSuggestions> {
-    return this.call('GET', '/model-suggestions')
+  getModelSuggestions(signal?: AbortSignal): Promise<ModelSuggestions> {
+    return this.call('GET', '/model-suggestions', undefined, undefined, signal)
   }
 
-  listLocalModels(): Promise<LocalModelSummary[]> {
-    return this.call('GET', '/local-models')
+  listLocalModels(signal?: AbortSignal): Promise<LocalModelSummary[]> {
+    return this.call('GET', '/local-models', undefined, undefined, signal)
   }
 
   downloadLocalModel(id: string): Promise<LocalModelSummary> {
@@ -486,8 +493,8 @@ export class KnowledgeApi {
     return this.call('DELETE', `/local-models/remove?model=${encodeURIComponent(id)}`)
   }
 
-  getOcrStatus(): Promise<{ status: string; progress: number; message: string }> {
-    return this.call('GET', '/local-ocr')
+  getOcrStatus(signal?: AbortSignal): Promise<{ status: string; progress: number; message: string }> {
+    return this.call('GET', '/local-ocr', undefined, undefined, signal)
   }
 
   downloadOcr(): Promise<{ status: string; progress: number; message: string }> {
@@ -507,8 +514,8 @@ export class KnowledgeApi {
     return this.call('POST', '/local-models/cache-directory', { path })
   }
 
-  listOllamaModels(baseUrl: string): Promise<{ models: Array<{ name: string; size?: number }> }> {
-    return this.call('GET', `/local-ollama/tags?baseUrl=${encodeURIComponent(baseUrl)}`)
+  listOllamaModels(baseUrl: string, signal?: AbortSignal): Promise<{ models: Array<{ name: string; size?: number }> }> {
+    return this.call('GET', `/local-ollama/tags?baseUrl=${encodeURIComponent(baseUrl)}`, undefined, undefined, signal)
   }
 
   pullOllamaModel(model: string, baseUrl: string): Promise<{ started: boolean }> {
@@ -523,13 +530,13 @@ export class KnowledgeApi {
     return this.call('DELETE', '/local-ollama/delete', { model, baseUrl })
   }
 
-  getOllamaPullStatus(model: string): Promise<{ status: string; progress: number; message: string }> {
-    return this.call('GET', `/local-ollama/status?model=${encodeURIComponent(model)}`)
+  getOllamaPullStatus(model: string, signal?: AbortSignal): Promise<{ status: string; progress: number; message: string }> {
+    return this.call('GET', `/local-ollama/status?model=${encodeURIComponent(model)}`, undefined, undefined, signal)
   }
 
   /** In-flight pulls, so the settings panel restores its cards after close/reopen. */
-  listActiveOllamaPulls(): Promise<{ pulls: Array<{ model: string; status: string; progress: number; message: string }> }> {
-    return this.call('GET', '/local-ollama/pulls')
+  listActiveOllamaPulls(signal?: AbortSignal): Promise<{ pulls: Array<{ model: string; status: string; progress: number; message: string }> }> {
+    return this.call('GET', '/local-ollama/pulls', undefined, undefined, signal)
   }
 
   setConfig(overrides: Partial<KnowledgeConfig>): Promise<KnowledgeConfig> {
@@ -549,8 +556,8 @@ export class KnowledgeApi {
     return this.call('POST', '/probe-embedding-dimensions', options)
   }
 
-  listBases(): Promise<BaseSummary[]> {
-    return this.call('GET', '/bases')
+  listBases(signal?: AbortSignal): Promise<BaseSummary[]> {
+    return this.call('GET', '/bases', undefined, undefined, signal)
   }
 
   createBase(name: string, description: string, group: string, config?: BaseConfig): Promise<{ id: string; name: string }> {
@@ -583,8 +590,8 @@ export class KnowledgeApi {
     return this.call('DELETE', `/bases/${encodeURIComponent(id)}`)
   }
 
-  listGroups(): Promise<string[]> {
-    return this.call('GET', '/groups')
+  listGroups(signal?: AbortSignal): Promise<string[]> {
+    return this.call('GET', '/groups', undefined, undefined, signal)
   }
 
   createGroup(name: string): Promise<string[]> {
@@ -599,16 +606,16 @@ export class KnowledgeApi {
     return this.call('DELETE', '/groups', { name })
   }
 
-  getKnowledgeToggle(): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
-    return this.call('GET', '/knowledge-toggle')
+  getKnowledgeToggle(signal?: AbortSignal): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
+    return this.call('GET', '/knowledge-toggle', undefined, undefined, signal)
   }
 
   setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
     return this.call('PUT', '/knowledge-toggle', patch)
   }
 
-  stats(baseId?: string): Promise<BaseStats> {
-    return this.call('GET', baseId !== undefined ? `/bases/${encodeURIComponent(baseId)}/stats` : '/stats')
+  stats(baseId?: string, signal?: AbortSignal): Promise<BaseStats> {
+    return this.call('GET', baseId !== undefined ? `/bases/${encodeURIComponent(baseId)}/stats` : '/stats', undefined, undefined, signal)
   }
 
   startReindexBase(baseId: string): Promise<{ jobId: string; total: number }> {
@@ -627,8 +634,8 @@ export class KnowledgeApi {
     return this.call('POST', `/reindex/${encodeURIComponent(jobId)}/cancel`)
   }
 
-  listDocuments(baseId: string): Promise<DocumentSummary[]> {
-    return this.call('GET', `/bases/${encodeURIComponent(baseId)}/documents`)
+  listDocuments(baseId: string, signal?: AbortSignal): Promise<DocumentSummary[]> {
+    return this.call('GET', `/bases/${encodeURIComponent(baseId)}/documents`, undefined, undefined, signal)
   }
 
   addTextDocument(baseId: string, title: string, content: string, parentDirectoryId?: string): Promise<{ id: string; title: string; chunkCount: number }> {
@@ -707,7 +714,7 @@ export class KnowledgeApi {
     return this.call('POST', `/import-directory/${encodeURIComponent(jobId)}/cancel`)
   }
 
-  getIndexingStatus(): Promise<Array<{
+  getIndexingStatus(signal?: AbortSignal): Promise<Array<{
     docId: string
     baseId: string
     title: string
@@ -717,14 +724,14 @@ export class KnowledgeApi {
     processingProgress?: ProcessingProgress
     error?: { code: string; message: string }
   }>> {
-    return this.call('GET', '/indexing-status')
+    return this.call('GET', '/indexing-status', undefined, undefined, signal)
   }
 
-  getDocument(documentId: string, opts?: { rawTextLimit?: number }): Promise<DocumentDetail> {
+  getDocument(documentId: string, opts?: { rawTextLimit?: number }, signal?: AbortSignal): Promise<DocumentDetail> {
     const query = opts?.rawTextLimit !== undefined
       ? `?rawTextLimit=${encodeURIComponent(String(opts.rawTextLimit))}&includeChunks=false`
       : ''
-    return this.call('GET', `/documents/${encodeURIComponent(documentId)}${query}`)
+    return this.call('GET', `/documents/${encodeURIComponent(documentId)}${query}`, undefined, undefined, signal)
   }
 
   renameDocument(documentId: string, title: string): Promise<{ id: string; title: string }> {
@@ -743,18 +750,18 @@ export class KnowledgeApi {
     return this.call('POST', `/documents/${encodeURIComponent(sourceId)}/rescan`, { runId })
   }
 
-  getDirectoryRescan(sourceId: string): Promise<DirectoryScanSnapshot> {
-    return this.call('GET', `/documents/${encodeURIComponent(sourceId)}/rescan`)
+  getDirectoryRescan(sourceId: string, signal?: AbortSignal): Promise<DirectoryScanSnapshot> {
+    return this.call('GET', `/documents/${encodeURIComponent(sourceId)}/rescan`, undefined, undefined, signal)
   }
 
   cancelProcessing(documentId: string): Promise<{ cancelled: boolean }> {
     return this.call('POST', `/documents/${encodeURIComponent(documentId)}/cancel`)
   }
 
-  readDocumentEvidence(documentId: string, options: { revision?: string; pageIndex?: number; blockId?: string; blockOffset?: number; maxTokens?: number } = {}): Promise<DocumentEvidence> {
+  readDocumentEvidence(documentId: string, options: { revision?: string; pageIndex?: number; blockId?: string; blockOffset?: number; maxTokens?: number } = {}, signal?: AbortSignal): Promise<DocumentEvidence> {
     const params = new URLSearchParams()
     for (const [key, value] of Object.entries(options)) if (value !== undefined) params.set(key, String(value))
-    return this.call('GET', `/documents/${encodeURIComponent(documentId)}/evidence?${params}`)
+    return this.call('GET', `/documents/${encodeURIComponent(documentId)}/evidence?${params}`, undefined, undefined, signal)
   }
 
   refreshUrlDocument(documentId: string): Promise<{ changed: boolean; title: string; chunkCount: number }> {
@@ -781,13 +788,14 @@ export class KnowledgeApi {
     return this.call('DELETE', '/documents', { ids, recursive })
   }
 
-  listChunks(documentId: string, limit?: number): Promise<ChunkView[]> {
+  listChunks(documentId: string, limit?: number, offset?: number, signal?: AbortSignal): Promise<ChunkView[]> {
     const params = new URLSearchParams()
     if (limit !== undefined) params.set('limit', String(limit))
+    if (offset !== undefined) params.set('offset', String(offset))
     // The route returns every stored vector unless told otherwise; the preview
     // never reads them, and they are the bulk of the payload on a large document.
     params.set('includeEmbeddings', 'false')
-    return this.call('GET', `/documents/${encodeURIComponent(documentId)}/chunks?${params.toString()}`)
+    return this.call('GET', `/documents/${encodeURIComponent(documentId)}/chunks?${params.toString()}`, undefined, undefined, signal)
   }
 
   search(request: {
@@ -795,6 +803,8 @@ export class KnowledgeApi {
     baseId?: string
     baseIds?: string[]
     topK?: number
+    groupByDocument?: boolean
+    exactVector?: boolean
     mode?: SearchMode
     threshold?: number
     filter?: {
@@ -806,7 +816,7 @@ export class KnowledgeApi {
       updatedAfter?: number
       updatedBefore?: number
     }
-  }): Promise<SearchResult> {
-    return this.call('POST', '/search', request)
+  }, signal?: AbortSignal): Promise<SearchResult> {
+    return this.call('POST', '/search', request, undefined, signal)
   }
 }

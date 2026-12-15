@@ -8,6 +8,7 @@
 import type { DocumentSourceSpan } from './processing-types.js'
 import { sliceSourceSpans } from './source-spans.js'
 import { snapSliceEnd } from './text-safety.js'
+import { estimateDocumentTokens as estimateTokens } from './context-protocol.js'
 
 /** One chunk: its text plus the markdown heading path introducing it. */
 export interface ChunkPiece {
@@ -464,11 +465,4 @@ function findCut(block: string, end: number, min: number): number {
     }
   }
   return bestPos > min ? bestPos : end
-}
-
-/** CJK-heavy text costs ~1.5 chars/token, latin ~4 — same rule as the service layer. */
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
-  const latin = text.length - cjk
-  return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
 }

@@ -17,6 +17,7 @@ import type {
 
 /** Per-base config overrides, validated at the durable boundary. */
 export const baseConfigSchema = z.object({
+  rerankEnabled: z.boolean().optional(),
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
   embeddingModel: z.string().optional(),
@@ -104,6 +105,8 @@ const documentSchema = z.object({
    *  (Cherry's pathStorage): reindexing the container rescans the path and
    *  picks up new/removed files. Absent on legacy/created containers. */
   sourcePath: z.string().optional(),
+  sourceDetached: z.boolean().optional(),
+  pendingSourceChildren: z.record(z.string(), z.string()).optional(),
   syncIntervalMinutes: z.union([z.literal(0), z.literal(5), z.literal(15), z.literal(60)]).optional(),
   lastDirectorySync: z.object({
       runId: z.string().optional(),
@@ -130,6 +133,7 @@ const documentSchema = z.object({
 
 /** Runtime overrides merged over the plugin Config defaults (user-editable). */
 export const configOverridesSchema = z.object({
+  vectorIndex: z.enum(['exact', 'int8']).optional(),
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
   embeddingModel: z.string().optional(),
@@ -179,6 +183,7 @@ export const configOverridesSchema = z.object({
 
 /** Partial runtime config stored in the domain global slot. */
 export interface ConfigOverrides {
+  vectorIndex?: KnowledgeConfig['vectorIndex']
   embeddingProvider?: KnowledgeConfig['embeddingProvider']
   embeddingBaseUrl?: string
   embeddingModel?: string

@@ -139,11 +139,32 @@ export class ArtifactRepository {
     return parsed
   }
 
+  /** Seal an independent evidence revision for a restored document. Verify the
+   * manifest once and read blobs serially under the processor output budget. */
+  async copyEvidence(baseId: string, documentId: string, info: DocumentProcessingInfo, targetBase: string, targetDoc: string) {
+    const parsed = await this.load(baseId, documentId, info)
+    const assets = []
+    let total = 0
+    for (const asset of parsed.assets) {
+      total += asset.byteLength
+      if (!Number.isSafeInteger(total) || total > MAX_RESULT_BYTES) throw new Error('restored evidence exceeds asset limit')
+      const { bytes } = await this.readVerifiedBlob(baseId, documentId, info, asset)
+      assets.push({ id: asset.id, bytes })
+    }
+    const processing = await this.save(targetBase, targetDoc, { document: parsed, assets })
+    return { parsed, processing, text: parsed.text }
+  }
+
   async readAsset(baseId: string, documentId: string, info: DocumentProcessingInfo, assetId: string): Promise<{ bytes: Uint8Array; mimeType: string } | undefined> {
     component(assetId)
     const parsed = await this.load(baseId, documentId, info)
     const asset = parsed.assets.find(value => value.id === assetId)
     if (asset === undefined) return undefined
+    return this.readVerifiedBlob(baseId, documentId, info, asset)
+  }
+
+  private async readVerifiedBlob(baseId: string, documentId: string, info: DocumentProcessingInfo, asset: ParsedDocument['assets'][number]) {
+    const assetId = component(asset.id)
     // Active content (SVG/HTML) must never execute in the app's origin.
     if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(asset.mimeType)) throw new Error('unsupported evidence asset type')
     const key = this.key(baseId, documentId, info.revision)

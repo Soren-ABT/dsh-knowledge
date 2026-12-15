@@ -6,7 +6,8 @@
  * @module dsh-knowledge/client/LocalModelsSection
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { startVisiblePoll } from './visible-poll.js'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { KnowledgeApi } from './api.js'
 import type { LocalModelSummary } from './api.js'
@@ -33,7 +34,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
    *  cannot overwrite each other, and rendered with success styling instead of
    *  the red error banner. */
   const [notice, setNotice] = useState<string | null>(null)
-  /** Failure reported by the 1s background poll — the only slot it may clear. */
+  /** Failure reported by the background poll — the only slot it may clear. */
   const [pollError, setPollError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [customRerankerId, setCustomRerankerId] = useState('')
@@ -57,45 +58,48 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // Recommended Ollama models (embedding + vision), mirroring the local-model registry posture.
   const [ollamaSuggestions, setOllamaSuggestions] = useState<{ ollamaEmbedding: string[]; ollamaVision: string[] }>({ ollamaEmbedding: [], ollamaVision: [] })
 
-  const refresh = useCallback(async (): Promise<void> => {
+  const [pollVersion, setPollVersion] = useState(0)
+  const refresh = useCallback((): void => setPollVersion(version => version + 1), [])
+  const working = busyId !== null || ocrBusy
+  useEffect(() => startVisiblePoll(async signal => {
     try {
-      const [next, ocr] = await Promise.all([api.listLocalModels(), api.getOcrStatus()])
-      setModels(next)
-      setOcrStatus(ocr)
-      // The poll clears only ITS OWN failure slot. Clearing the shared error slot
-      // here erased every action's message within a second (the poll runs every
-      // second, and several actions call refresh() in their own finally), so a
-      // failed download looked like it had silently succeeded.
+      const [inventory, ocrState] = await Promise.allSettled([api.listLocalModels(signal), api.getOcrStatus(signal)])
+      if (signal.aborted) return null
+      if (inventory.status === 'rejected') throw inventory.reason
+      if (ocrState.status === 'rejected') throw ocrState.reason
+      const next = inventory.value
+      const ocr = ocrState.value
+      setModels(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
+      setOcrStatus(current => JSON.stringify(current) === JSON.stringify(ocr) ? current : ocr)
+      // A successful background poll must never erase an action's error.
       setPollError(null)
+      const active = working || ocr.status === 'downloading' || next.some(model =>
+        model.status === 'downloading' || model.status === 'validating' || model.health === 'checking' || model.runtimeState === 'loading')
+      return active ? 1000 : 10_000
     } catch (err) {
-      setPollError(err instanceof Error ? err.message : String(err))
+      if (!signal.aborted) setPollError(err instanceof Error ? err.message : String(err))
+      return 3000
     }
-  }, [api])
-
-  useEffect(() => {
-    void refresh()
-    const timer = window.setInterval(() => { void refresh() }, 1000)
-    return () => window.clearInterval(timer)
-  }, [refresh])
+  }), [api, pollVersion, working])
 
   // Load the current mirror + cache-dir settings once.
   useEffect(() => {
-    void api.getConfig().then(config => {
+    const request = new AbortController()
+    void api.getConfig(request.signal).then(config => {
+      if (request.signal.aborted) return
       setMirror(config.hfEndpoint)
       setCacheDir(config.localModelCacheDir)
       setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
       setMirrorLoaded(true)
-    }).catch(() => { setMirrorLoaded(true) })
-  }, [api])
-
-  // Load the Ollama recommendations once.
-  useEffect(() => {
-    void api.getModelSuggestions().then(suggestions => {
+    }).catch(() => { if (!request.signal.aborted) setMirrorLoaded(true) })
+    void api.getModelSuggestions(request.signal).then(suggestions => {
+      if (request.signal.aborted) return
       setOllamaSuggestions({
         ollamaEmbedding: suggestions.ollamaEmbedding ?? [],
         ollamaVision: suggestions.ollamaVision ?? [],
       })
     }).catch(() => {})
+    return () => request.abort()
   }, [api])
 
   const saveMirror = useCallback(async (): Promise<void> => {
@@ -191,67 +195,84 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     }
   }, [api, cacheDir, t])
 
+  const tagRequest = useRef<AbortController | null>(null)
+  const [tagsBusy, setTagsBusy] = useState(false)
+  const [tagsError, setTagsError] = useState<string | null>(null)
   const refreshOllamaTags = useCallback(async (): Promise<void> => {
-    setOllamaBusy(true)
-    setError(null)
+    tagRequest.current?.abort()
+    const request = new AbortController()
+    tagRequest.current = request
+    setTagsBusy(true)
     try {
-      const { models: installed } = await api.listOllamaModels(ollamaBase)
-      setOllamaInstalled(installed)
+      const { models } = await api.listOllamaModels(ollamaBase, request.signal)
+      if (!request.signal.aborted) {
+        setOllamaInstalled(models)
+        setTagsError(null)
+      }
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
+      if (!request.signal.aborted) setTagsError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
     } finally {
-      setOllamaBusy(false)
+      if (!request.signal.aborted) setTagsBusy(false)
     }
   }, [api, ollamaBase, t])
 
-  // Live Ollama pull progress (polled only while a pull is actually running).
-  // The moment a pull leaves the `pulling` state its card clears and, on
-  // success, an installed-model refresh brings the new model into the list.
-  // A failed pull stays visible as an error card until dismissed.
+  // Keep failed cards until dismissed, but never keep polling them. A
+  // transient transport error leaves the last progress and retry intact.
   useEffect(() => {
-    if (pullingModels.length === 0) return
-    const timer = window.setInterval(() => {
-      void (async (): Promise<void> => {
-        let finishedReady = false
-        const next: Array<{ model: string; status: string; progress: number; message: string }> = []
-        for (const pull of pullingModels) {
-          const status = await api.getOllamaPullStatus(pull.model).catch(() => null)
-          if (status === null) continue
-          if (status.status === 'pulling' || status.status === 'error') {
-            next.push({ model: pull.model, ...status })
-          } else if (status.status === 'ready') {
-            finishedReady = true
-          }
-        }
-        setPullingModels(next)
-        if (finishedReady) void refreshOllamaTags()
-      })()
+    if (!pullingModels.some(pull => pull.status === 'pulling')) return
+    return startVisiblePoll(async signal => {
+      const next: typeof pullingModels = []
+      let finishedReady = false
+      for (const pull of pullingModels) {
+        if (pull.status === 'error') { next.push(pull); continue }
+        const status = await api.getOllamaPullStatus(pull.model, signal).catch(() => null)
+        if (signal.aborted) return null
+        if (status === null) next.push(pull)
+        else if (status.status === 'pulling' || status.status === 'error') next.push({ model: pull.model, ...status })
+        else if (status.status === 'ready') finishedReady = true
+      }
+      // A cancel or a new pull may have landed during the requests.
+      setPullingModels(current => current === pullingModels ? next : current)
+      if (finishedReady) void refreshOllamaTags()
+      return null
     }, 1000)
-    return () => window.clearInterval(timer)
   }, [api, pullingModels, refreshOllamaTags])
 
-  // Load the installed-model list on mount, and again whenever the Ollama
-  // base URL changes (a different server has a different model set). Without
-  // this the list stayed empty until the user clicked "refresh installed" —
-  // or until a pull happened to finish.
   useEffect(() => {
-    void refreshOllamaTags()
-  }, [refreshOllamaTags])
-
-  // Restore progress cards after a panel close/reopen: the pull lives in the
-  // service (it survives the component), only the UI state was lost.
-  useEffect(() => {
-    void api.listActiveOllamaPulls().then(({ pulls }) => {
-      if (pulls.length > 0) setPullingModels(pulls)
+    const request = new AbortController()
+    void api.listActiveOllamaPulls(request.signal).then(({ pulls }) => {
+      if (!request.signal.aborted && pulls.length) {
+        setPullingModels(current => [...current, ...pulls.filter(pull => !current.some(item => item.model === pull.model))])
+      }
     }).catch(() => {})
+    return () => request.abort()
   }, [api])
 
   // Two-step delete: the first click arms the chip, the second executes.
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
+  useEffect(() => {
+    if (pendingDelete === null) return
+    const timer = window.setTimeout(() => setPendingDelete(null), 3000)
+    return () => window.clearTimeout(timer)
+  }, [pendingDelete])
+
+  // Debounce edits and retire the previous server's model list and delete
+  // confirmation immediately when the endpoint changes.
+  useEffect(() => {
+    setOllamaInstalled([])
+    setTagsError(null)
+    setPendingDelete(null)
+    setTagsBusy(false)
+    const timer = window.setTimeout(() => { void refreshOllamaTags() }, 250)
+    return () => {
+      window.clearTimeout(timer)
+      tagRequest.current?.abort()
+    }
+  }, [refreshOllamaTags])
+
   const deleteOllama = useCallback(async (model: string): Promise<void> => {
     if (pendingDelete !== model) {
       setPendingDelete(model)
-      window.setTimeout(() => setPendingDelete(current => (current === model ? null : current)), 3000)
       return
     }
     setPendingDelete(null)
@@ -259,14 +280,13 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.deleteOllamaModel(model, ollamaBase)
-      const { models: installed } = await api.listOllamaModels(ollamaBase)
-      setOllamaInstalled(installed)
+      await refreshOllamaTags()
     } catch (err) {
       setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
     } finally {
       setOllamaBusy(false)
     }
-  }, [api, ollamaBase, pendingDelete, t])
+  }, [api, ollamaBase, pendingDelete, refreshOllamaTags, t])
 
   const pullOllama = useCallback(async (): Promise<void> => {
     const model = ollamaModel.trim()
@@ -292,10 +312,10 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   const cancelOllama = useCallback(async (model: string): Promise<void> => {
     try {
       await api.cancelOllamaPull(model)
+      setPullingModels(prev => prev.filter(p => p.model !== model))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-    setPullingModels(prev => prev.filter(p => p.model !== model))
     setOllamaBusy(false)
   }, [api])
 
@@ -308,7 +328,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusyId(null)
-      void refresh()
+      refresh()
     }
   }, [api, refresh])
 
@@ -319,7 +339,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      void refresh()
+      refresh()
     }
   }, [api, refresh])
 
@@ -328,7 +348,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.removeLocalModel(id)
-      await refresh()
+      refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -345,7 +365,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       await api.registerCustomLocalReranker(id)
       setCustomRerankerId('')
       setCustomRerankerAccepted(false)
-      await refresh()
+      refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -358,7 +378,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.selfTestLocalModel(id)
-      await refresh()
+      refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -371,7 +391,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.downloadOcr()
-      await refresh()
+      refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -384,7 +404,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.removeOcr()
-      await refresh()
+      refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -595,13 +615,14 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <input
             style={{ ...style.input, flex: 1 }}
             placeholder="http://127.0.0.1:11434"
-            value={ollamaBase}
+            value={ollamaBase} disabled={ollamaBusy}
             onChange={(e) => setOllamaBase(e.target.value)}
           />
-          <button className="kb-btn" style={style.button} disabled={ollamaBusy} onClick={() => void refreshOllamaTags()}>
+          <button className="kb-btn" style={style.button} disabled={ollamaBusy || tagsBusy} onClick={() => void refreshOllamaTags()}>
             <IconRefresh size={13} />{t('ollamaRefresh')}
           </button>
         </div>
+        {tagsError !== null && <div role="alert" style={style.error}>{tagsError}</div>}
         {ollamaInstalled.length > 0 && (
           <div style={{ marginTop: 10, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
             <div style={{ fontSize: 11, color: C.muted, marginBottom: 6 }}>{t('ollamaInstalledTitle')}</div>

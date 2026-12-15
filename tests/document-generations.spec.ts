@@ -81,6 +81,7 @@ describe('generation staging and atomic publication', () => {
     const fixture = await storage()
     // Prime the vector cache before replacing its generation.
     await fixture.store.retrievalLane!.vector([1, 0], [base.id], 10)
+    expect(fixture.store.catalog.list(base.id)).toEqual([document])
     fixture.documentPut.mockRejectedValueOnce(new Error('simulated disk error'))
     await expect(fixture.store.commitDocumentGeneration(nextDocument, [newChunk])).rejects.toBeInstanceOf(DocumentGenerationCommitError)
     expect(fixture.documents.get(document.id)).toEqual(document)

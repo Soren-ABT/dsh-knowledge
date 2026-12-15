@@ -6,6 +6,16 @@ environment rather than an optional extra.
 
 ## Development setup
 
+Start with `node scripts/doctor.mjs`. This offline check uses built-in Node modules and reports the SDK path and version, Git revision when available, SQLite capabilities, installed links and package entry points. Use `--json` for automation. After installation run `npm run verify:architecture` to check the runtime import graph. See [architecture and lifetimes](./docs/architecture.md) for module ownership and upgrade behavior.
+
+If the sibling `dsh` path belongs to a desktop installation, leave it intact. Prepare a separate workspace following the steps below. From your working tree, pass the trusted plugin checkout in that other workspace to the following command.
+
+```sh
+node scripts/check-isolated.mjs /path/to/compatible-workspace/dsh-knowledge
+```
+
+The two lockfiles must match. This runs checks on a fresh copy of the current source, with a temporary DSH home and links to the prepared SDK and dependencies. It runs the doctor, architecture check, typecheck, tests, build, retrieval, catalog, panel and worker checks. It does not install packages or change the desktop profile. Dependency tools can update their own caches. Use a normal checkout to retain build artifacts.
+
 Use Node.js 24.9.0 or newer and the pnpm version declared by each repository.
 Check out the repositories
 as siblings because the development dependencies use `link:../dsh/...`:
@@ -58,6 +68,7 @@ npm run verify:workspace
 npm run typecheck
 npm test
 npm run build
+npm run smoke:linked
 npm run benchmark
 npm run audit:prod
 npm run verify:package
@@ -65,6 +76,12 @@ npm run verify:package
 
 The workspace check is dependency-free and should run before `pnpm install` in
 clean environments. It rejects missing or non-boolean native build decisions.
+
+The linked-profile smoke test uses a compiled DSH checkout at `../dsh` or
+`DSH_SDK_DIR`. It creates a temporary profile, checks the host's resolution of
+runtime peers, starts the knowledge route on loopback and verifies the tools.
+For the packaged CLI path, run `npm run smoke:packed` with the pinned DSH CLI
+on PATH or set `DSH_CMD` to its JavaScript entry point.
 
 `npm run release:check` is the maintainer's final, non-publishing release gate.
 It expects a clean Git working tree and never creates a tag, pushes, or

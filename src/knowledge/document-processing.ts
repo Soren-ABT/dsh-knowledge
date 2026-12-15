@@ -126,7 +126,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
       if (remoteFailure !== undefined) warnings.push({ code: 'processor_fallback', message: `${processorErrorMessage(remoteFailure)}; used built-in local parsing` })
       progress({ stage: 'parsing' })
       try {
-        const text = await parseDocumentBuffer(bytes, input.fileName, input.mimeType)
+        const text = await parseDocumentBuffer(bytes, input.fileName, input.mimeType, input.signal)
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {

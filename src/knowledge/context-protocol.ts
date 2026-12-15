@@ -19,9 +19,22 @@ import { sourceSpanLabel } from './source-spans.js'
  * across platforms; it does not download or initialise a model tokenizer. */
 export function estimateContextTokens(text: string): number {
   if (text.length === 0) return 0
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
+  // Counting with match(/.../g) creates a separate array entry for every CJK
+  // code unit, including when counting an entire document before chunking.
+  if (!/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/.test(text)) return Math.ceil(text.length / 4)
+  let cjk = 0
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    if ((c >= 0x4e00 && c <= 0x9fff) || (c >= 0x3400 && c <= 0x4dbf)
+      || (c >= 0x3040 && c <= 0x30ff) || (c >= 0xac00 && c <= 0xd7af)) cjk++
+  }
   const latin = text.length - cjk
   return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
+}
+
+/** Persisted counts and chunk-size ratios historically have a floor of one. */
+export function estimateDocumentTokens(text: string): number {
+  return text.length ? estimateContextTokens(text) : 1
 }
 
 /** Serialize the exact evidence seen by rerank, tools, auto-preview and evals.

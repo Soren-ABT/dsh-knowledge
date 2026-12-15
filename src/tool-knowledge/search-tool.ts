@@ -22,6 +22,8 @@ export function registerSearchTool(ctx: Context): void {
       baseId: { type: 'string', description: 'Optional knowledge base id to restrict the search to.' },
       baseIds: { type: 'array', items: { type: 'string' }, description: 'Search a subset of enabled bases. Use either baseId or baseIds. An empty list matches nothing.' },
       topK: { type: 'number', description: 'Optional number of results (default from config).' },
+      groupByDocument: { type: 'boolean', description: 'Return the best matching chunk per document before applying topK. Use for coverage across sources. By default a document may contribute multiple chunks.' },
+      exactVector: { type: 'boolean', description: 'Scan original vectors directly for this search, bypassing the INT8 index. May increase latency.' },
       mode: { type: 'string', enum: ['auto', 'hybrid', 'vector', 'lexical'], description: 'Optional search mode.' },
       docIds: { type: 'array', items: { type: 'string' }, description: 'Optional document ids to restrict the search to.' },
       excludeDocIds: { type: 'array', items: { type: 'string' }, description: 'Optional exact document ids to exclude before candidate limits and TopK. Exclusion takes precedence over docIds; an empty array has no effect.' },
@@ -56,6 +58,8 @@ export function registerSearchTool(ctx: Context): void {
               vector: {
                 type: 'object', additionalProperties: false, required: true,
                 properties: {
+                  vectorMode: { type: 'string', enum: ['exact', 'int8', 'mixed'] },
+                  rescored: { type: 'number' },
                   attempted: { type: 'boolean', required: true }, succeeded: { type: 'boolean', required: true },
                   returnedCount: { type: 'number', required: true }, errorCode: { type: 'string' },
                 },
@@ -152,9 +156,18 @@ export function registerSearchTool(ctx: Context): void {
         ...(args.baseId !== undefined ? { baseId: args.baseId } : {}),
         ...(args.baseId === undefined && scope !== undefined ? { baseIds: scope } : {}),
         ...(args.topK !== undefined ? { topK: args.topK } : {}),
+        ...(args.groupByDocument !== undefined ? { groupByDocument: args.groupByDocument } : {}),
+        ...(args.exactVector !== undefined ? { exactVector: args.exactVector } : {}),
         ...(args.mode !== undefined ? { mode: args.mode } : {}),
         ...(Object.keys(filter).length > 0 ? { filter } : {}),
-      })
+      }, { invocation: true })
+      // Search can await a remote embedding or rerank. The user may have
+      // deselected a base in the meantime. Withhold the entire stale result,
+      // including the structured hits, rather than redacting only its labels.
+      const allowed = new Set(knowledge.resolveInvocationScope(args.baseIds).enabled.map(base => base.id))
+      if (!knowledge.isEnabled() || value.hits.some(hit => !allowed.has(hit.baseId))) {
+        throw new Error('knowledge invocation scope changed during search; search again')
+      }
       // Traceable citations: quote blocks + source line, one per top hit —
       // the model can quote them verbatim so answers stay grounded.
       return toolOutput({ ...value, citations: value.hits.map(hit => citationOf(hit)) })

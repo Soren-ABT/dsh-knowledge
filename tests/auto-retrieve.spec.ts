@@ -138,6 +138,39 @@ afterEach(() => {
 })
 
 describe('autoRetrieveBackground', () => {
+  it('does not treat library names or generated chunk IDs as factual support', async () => {
+    const knowledge = stubKnowledge({
+      baseNames: ['出差报销七天'],
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+        hits: [hit('报销需取得主管同意。', 0.9, '报销', undefined, 'b0', 'RQ-777')],
+      }),
+    })
+    for (const query of ['报销要几天？', '报销编号 RQ-777']) {
+      const agent = stubAgent()
+      await autoRetrieveBackground(knowledge, agent as never, query)
+      expect(agent.injected).toHaveLength(0)
+    }
+  })
+
+  it('rejects an unrelated measurement even when the document ranks first', async () => {
+    const agent = stubAgent()
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0,
+        hits: [
+          hit('牵引绳需每隔六个月更换。', 0.9, '维护周期', undefined, 'b0', 'timer'),
+          hit('牵引绳总长为 180 cm。', 0.8, '规格', undefined, 'b0', 'length'),
+        ],
+      }),
+    })
+    await autoRetrieveBackground(knowledge, agent as never, '牵引绳有几米长？')
+    expect(agent.injected).toHaveLength(1)
+    const message = agent.injected[0] as { content: Array<{ text: string }> }
+    expect(message.content[0].text).toContain('180 cm')
+    expect(message.content[0].text).not.toContain('六个月')
+  })
+
   it('isolates injection history when two service instances see the same agent id', async () => {
     const search = async (): Promise<SearchResult> => ({
       query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
@@ -641,6 +674,22 @@ describe('autoRetrieveBackground', () => {
     expect(searched.length).toBe(1)
     expect(searched[0].baseId).toBe('b0')
     expect(agent.injected).toHaveLength(1)
+  })
+
+  it('separates a short library name from codes in the question', async () => {
+    const knowledge = stubKnowledge({
+      baseNames: ['B2'],
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+        hits: [hit('报销流程见通知', 0.8)],
+      }),
+    })
+    const agent = stubAgent()
+    await autoRetrieveBackground(knowledge, agent as never, '看看 B2 里的报销流程')
+    expect(agent.injected).toHaveLength(1)
+    const next = stubAgent()
+    await autoRetrieveBackground(knowledge, next as never, '看看 B2 里的报销流程 E8')
+    expect(next.injected).toHaveLength(0)
   })
 
   it('fails closed when the explicitly named base is outside scope or opted out', async () => {

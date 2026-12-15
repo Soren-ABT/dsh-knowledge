@@ -1,0 +1,338 @@
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
+import type { LaneResult } from './chunkdb.js'
+import { indexLocked, nonBlockingIndexWrite } from './lazy-index.js'
+import type { KnowledgeChunk } from './types.js'
+import { releaseVectorBuffer, type VectorScores } from './vector-score.js'
+import { dropVectorPages, vectorPageState, VectorPages, VectorPageSearch } from './vector-pages.js'
+import { DenseShortlist, MAX_DIMENSIONS } from './vector-quantization.js'
+
+interface VectorScanRequest {
+  readonly scores: VectorScores
+  readonly baseIds: string[]
+  /** A bound JSON array of included document ids, if the search selected any. */
+  readonly selectedDocuments?: string
+  readonly excludedDocuments: boolean
+  readonly int8: boolean
+  readonly model?: string
+  /** SQL fragments are produced by the chunk store. User values are bound. */
+  readonly restriction: string
+  readonly params: string[]
+  readonly deadlineAt?: number
+  readonly signal?: AbortSignal
+  readonly columns: string
+  readonly decode: (row: Record<string, SQLOutputValue>) => KnowledgeChunk
+}
+
+const SLICE_MS = 6
+const CHECK_ROWS = 128
+const MAX_BATCH_BYTES = 256 * 1024
+const CHECK_WINNERS = 16
+
+function timeoutError(): DOMException {
+  return new DOMException('knowledge search deadline exceeded', 'TimeoutError')
+}
+
+/** Stream fixed-width batches over the existing (base_id, rowid) index.
+ * The inner LIMIT bounds work even for an entire library of NULLs or a
+ * different model. Read ids and payloads from the same ordered input.
+ * SQLite concatenates raw bytes with no separator. Cast back to BLOB in
+ * SQL so invalid UTF-8, embedded NULs and float bit patterns never enter a
+ * JS string. Use this only for UTF-8 stores to avoid encoding conversion. */
+function* scanBatches(db: DatabaseSync, request: VectorScanRequest, width: number): Generator<void> {
+  const { scores, baseIds, restriction, params } = request
+  const limit = Math.min(CHECK_ROWS, Math.floor(MAX_BATCH_BYTES / width))
+  const batch = db.prepare(`
+    SELECT max(rid) AS last,
+      count(*) FILTER (WHERE length(v) > 0 AND length(v) % 4 = 0) AS total,
+      json_group_array(rid) FILTER (WHERE length(v) = ${width}) AS ids,
+      CAST(group_concat(v, '') FILTER (WHERE length(v) = ${width}) AS BLOB) AS vectors
+    FROM (SELECT c.rowid AS rid, CASE WHEN typeof(c.embedding) = 'blob'${restriction} THEN c.embedding END AS v
+          FROM chunk c INDEXED BY chunk_base_idx
+          WHERE c.base_id = ? AND c.rowid > ? ORDER BY c.rowid LIMIT ${limit})
+  `)
+  for (const [base, id] of baseIds.entries()) {
+    let after = -Infinity
+    for (;;) {
+      const row = batch.get(...params, id, after)!
+      if (row.last === null) break
+      after = row.last as number
+      scores.total += row.total as number
+      const blob = row.vectors as Uint8Array | null
+      if (blob) {
+        scores.acceptBatch(JSON.parse(row.ids as string), blob, base)
+        releaseVectorBuffer(blob)
+      }
+      yield
+    }
+  }
+}
+
+function* scanExact(db: DatabaseSync, request: VectorScanRequest): Generator<void> {
+  const { scores, baseIds, selectedDocuments, restriction, params } = request
+  const dimensions = scores.queries[0].values.length
+  if (!selectedDocuments && !request.excludedDocuments && dimensions > 0 && dimensions <= MAX_DIMENSIONS
+    && scores.queries.every(q => q.values.length === dimensions)
+    && db.prepare('PRAGMA encoding').get()?.encoding === 'UTF-8') {
+    yield* scanBatches(db, request, dimensions * Float32Array.BYTES_PER_ELEMENT)
+    return
+  }
+  // A CASE keeps excluded BLOBs out of JS while allowing checkpoints even
+  // if every row in a very large base fails a document or model filter.
+  // Explicit document selections seek those documents directly. The SQL
+  // base guard still applies before any BLOB crosses the SQLite boundary.
+  const byDocument = selectedDocuments !== undefined
+  const baseOrder = byDocument ? new Map(baseIds.map((id, index) => [id, index])) : undefined
+  const scopes = byDocument ? [selectedDocuments] : baseIds
+  const bindings = byDocument ? [JSON.stringify(baseIds), ...params] : params
+  const guard = byDocument ? 'c.base_id IN (SELECT value FROM json_each(?)) AND ' : ''
+  const projection = restriction || byDocument
+    ? `CASE WHEN ${guard}c.embedding IS NOT NULL${restriction} THEN c.embedding END` : 'c.embedding'
+  const rows = db.prepare(byDocument
+    ? `SELECT c.rowid AS rid, ${projection} AS embedding, c.base_id FROM chunk c
+        WHERE c.doc_id IN (SELECT value FROM json_each(?))`
+    : `SELECT c.rowid AS rid, ${projection} AS embedding FROM chunk c WHERE c.base_id = ? ORDER BY c.rowid`)
+  const arrays = typeof rows.setReturnArrays === 'function'
+  if (arrays) rows.setReturnArrays(true)
+  let processed = 0
+  for (const [index, scope] of scopes.entries()) {
+    for (const row of rows.iterate(...bindings, scope)) {
+      const blob = arrays ? row[1] : row.embedding
+      if (blob) {
+        const base = baseOrder ? baseOrder.get((arrays ? row[2] : row.base_id) as string)! : index
+        scores.accept((arrays ? row[0] : row.rid) as number, blob as Uint8Array, base)
+      }
+      if (++processed % CHECK_ROWS !== 0) continue
+      yield
+    }
+  }
+}
+
+/** A single reusable read connection keeps the write connection free between
+ * slices. Each scan and its winner lookup share one snapshot. No implicit rowid
+ * survives the snapshot, and no copy of the corpus is held in memory. */
+export class VectorScan {
+  private readonly file: string
+  private reader?: DatabaseSync
+  private readonly pending = new Set<() => void>()
+  private busy = false
+  private closed = false
+  private pages?: VectorPages
+  private dropRetry?: NodeJS.Timeout
+  private warned = false
+
+  constructor(private readonly writer: DatabaseSync) {
+    this.file = String(writer.prepare('PRAGMA database_list').get()?.file ?? '')
+  }
+
+  private builder(): VectorPages {
+    this.cancelDrop()
+    if (this.pages?.current()) return this.pages
+    this.pages?.close()
+    return this.pages = new VectorPages(this.writer)
+  }
+
+  private builderFor(request: VectorScanRequest): VectorPages | undefined {
+    const { scores } = request
+    if (!request.int8 || request.selectedDocuments || request.excludedDocuments
+      || !(scores.limit > 0 && scores.limit <= 256) || scores.queries.length > 4
+      || scores.queries.some(q => q.values.length > MAX_DIMENSIONS)) return
+    try { return this.builder() } catch { this.warnIndex() }
+  }
+
+  async prepareIndex(signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted()
+    if (this.closed) throw new DOMException('vector build cancelled', 'AbortError')
+    const builder = this.builder()
+    for (;;) {
+      signal?.throwIfAborted()
+      if (this.closed || this.pages !== builder) throw new DOMException('vector build cancelled', 'AbortError')
+      if (builder.step()) {
+        if (!builder.current()) throw new DOMException('vector build cancelled', 'AbortError')
+        return
+      }
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+  }
+
+  dropIndex(): void {
+    this.cancelDrop()
+    this.pages?.close()
+    this.pages = undefined
+    this.warned = false
+    this.removeIndex(0)
+  }
+
+  private cancelDrop(): void {
+    if (this.dropRetry) clearTimeout(this.dropRetry)
+    this.dropRetry = undefined
+  }
+
+  private removeIndex(attempt: number): void {
+    try {
+      nonBlockingIndexWrite(this.writer, () => dropVectorPages(this.writer))
+    } catch (error) {
+      // Back off for up to four seconds without stalling the event loop.
+      // A new opt-in read or shutdown invalidates the pending cleanup.
+      if (!indexLocked(error) || attempt >= 8) {
+        if (attempt === 0) throw error
+        console.warn('knowledge: optional vector pages could not be removed')
+        return
+      }
+      this.dropRetry = setTimeout(() => {
+        this.dropRetry = undefined
+        if (!this.closed) this.removeIndex(attempt + 1)
+      }, Math.min(32 * 2 ** attempt, 1024))
+      this.dropRetry.unref()
+    }
+  }
+
+  get active(): boolean {
+    return this.busy
+  }
+
+  /** Serialize scans on this reader only. Other plugin operations (including
+   * writes) may proceed while SQLite retains its WAL read snapshot. */
+  async run(request: VectorScanRequest): Promise<LaneResult[]> {
+    this.check(request)
+    // Capture the builder before queueing. A drop cancels all earlier
+    // requests' ability to schedule a fresh build.
+    const builder = this.builderFor(request)
+    // An in-memory database has no independent read connection. Finish the
+    // scan synchronously so unrelated writes never share its transaction.
+    if (!this.file) return this.scan(request, builder)
+    if (this.busy) await this.wait(request)
+    this.busy = true
+    try {
+      return await this.scan(request, builder)
+    } finally {
+      const next = this.pending.values().next().value
+      if (next) next()
+      else this.busy = false
+    }
+  }
+
+  /** Drop a cancelled request immediately, even if another long scan still
+   * owns the reader. Only the active request may release its snapshot. */
+  private wait({ signal, deadlineAt }: VectorScanRequest): Promise<void> {
+    return new Promise((resolve, reject) => {
+      let timer: NodeJS.Timeout | undefined
+      const finish = (reason?: unknown) => {
+        clearTimeout(timer)
+        signal?.removeEventListener('abort', cancel)
+        this.pending.delete(start)
+        if (reason === undefined) resolve()
+        else reject(reason)
+      }
+      const start = () => finish()
+      const cancel = () => finish(signal?.reason)
+      const ms = deadlineAt === undefined ? Infinity : deadlineAt - Date.now()
+      if (ms <= 0x7fffffff) timer = setTimeout(() => finish(timeoutError()), Math.max(ms, 0))
+      signal?.addEventListener('abort', cancel, { once: true })
+      this.pending.add(start)
+    })
+  }
+
+  private check({ signal, deadlineAt }: VectorScanRequest): void {
+    signal?.throwIfAborted()
+    if (this.closed) throw new DOMException('knowledge database closed', 'AbortError')
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) throw timeoutError()
+  }
+
+  private connection(): DatabaseSync {
+    if (!this.file) return this.writer
+    if (!this.reader) {
+      this.reader = new DatabaseSync(this.file, { readOnly: true })
+      // This connection streams rows and has little use for a large page cache.
+      this.reader.exec('PRAGMA cache_size = -512')
+    }
+    return this.reader
+  }
+
+  private async scan(request: VectorScanRequest, builder: VectorPages | undefined): Promise<LaneResult[]> {
+    const { baseIds, columns, decode } = request
+    let scores = request.scores
+    this.check(request)
+    if (!scores.queries.length || !baseIds.length) return scores.queries.map(() => ({ total: 0, hits: [] }))
+    const db = this.connection()
+    let reranked: number | undefined
+    let build = false
+    let finished = false
+    let sliceStart = performance.now()
+    const checkpoint = (): Promise<void> | undefined => {
+      this.check(request)
+      if (!this.file || performance.now() - sliceStart < SLICE_MS) return
+      return new Promise<void>(resolve => setImmediate(resolve)).then(() => {
+        this.check(request)
+        sliceStart = performance.now()
+      })
+    }
+    db.exec('SAVEPOINT knowledge_vector_snapshot')
+    try {
+      if (builder && this.pages === builder) {
+        try {
+          const state = vectorPageState(db)
+          build = state !== 'ready'
+          if (state !== 'cold') {
+            const search = new VectorPageSearch(scores)
+            for (const _ of search.run(db, request, state === 'dirty')) {
+              const pause = checkpoint()
+              if (pause) await pause
+            }
+            reranked = search.reranked
+            if (reranked !== undefined) scores = search.scores
+          }
+        } catch (error) {
+          this.check(request)
+          if (!(error instanceof DenseShortlist)) this.warnIndex()
+        }
+      }
+      if (reranked === undefined) {
+        for (const _ of scanExact(db, request)) {
+          const pause = checkpoint()
+          if (pause) await pause
+        }
+      }
+      this.check(request)
+      const ids = new Set(scores.queries.flatMap(query => query.winners.map(hit => hit.rowid)))
+      const hydrated = new Map<number, KnowledgeChunk>()
+      if (ids.size) {
+        const winners = db.prepare(`SELECT rowid AS rid, ${columns} FROM chunk
+          WHERE rowid IN (SELECT value FROM json_each(?))`)
+        for (const row of winners.iterate(JSON.stringify([...ids]))) {
+          hydrated.set(row.rid as number, decode(row))
+          if (hydrated.size % CHECK_WINNERS !== 0) continue
+          const pause = checkpoint()
+          if (pause) await pause
+        }
+      }
+      this.check(request)
+      finished = true
+      return scores.queries.map(query => ({
+        total: scores.total,
+        ...(request.int8 ? reranked === undefined
+          ? { vectorMode: 'exact' as const } : { vectorMode: 'int8' as const, reranked } : {}),
+        hits: query.winners.map(hit => ({ ...hydrated.get(hit.rowid)!, score: hit.score })),
+      }))
+    } finally {
+      if (!this.closed) db.exec('RELEASE knowledge_vector_snapshot')
+      // Don't grow the WAL with a background rebuild while the cold
+      // search itself is still pinning a snapshot.
+      if (finished && build && !this.closed && builder && this.pages === builder) {
+        try { builder.available() } catch { this.warnIndex() }
+      }
+    }
+  }
+
+  private warnIndex(): void {
+    if (!this.warned) console.warn('knowledge: vector index unavailable, continuing with exact search')
+    this.warned = true
+  }
+
+  close(): void {
+    this.closed = true
+    this.cancelDrop()
+    this.pages?.close()
+    this.reader?.close()
+    this.reader = undefined
+  }
+}

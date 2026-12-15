@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type { KnowledgeApi, MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery } from './api.js'
+import { startVisiblePoll } from './visible-poll.js'
 import type { Translate, KnowledgeKey } from './locales.js'
 import { C, accentSoft, style } from './theme.js'
 
@@ -52,28 +53,28 @@ export function MineruDeploymentSection({ api, t, pickDirectory }: { api: Knowle
   const statusRevision = useRef(0)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { saveDraft({ root, existing, python, manualPython }) }, [root, existing, python, manualPython])
-  useEffect(() => {
-    let canceled = false
-    let timer: ReturnType<typeof setTimeout> | undefined
-    async function poll() {
-      let fastPoll = false
-      const revision = statusRevision.current
-      try {
-        const next = await api.mineruDeploymentStatus()
-        fastPoll = next.active || next.service === 'starting' || next.service === 'stopping'
-        if (!canceled && revision === statusRevision.current) { setStatus(next); setStatusError(null) }
-      } catch (reason) { if (!canceled && revision === statusRevision.current) setStatusError(reason instanceof Error ? reason.message : String(reason)) }
-      if (!canceled) timer = setTimeout(() => void poll(), fastPoll ? 1200 : 8000)
+  useEffect(() => startVisiblePoll(async signal => {
+    const revision = statusRevision.current
+    try {
+      const next = await api.mineruDeploymentStatus(signal)
+      if (!signal.aborted && revision === statusRevision.current) {
+        setStatus(next)
+        setStatusError(null)
+      }
+      return next.active || next.service === 'starting' || next.service === 'stopping' ? 1200 : 8000
+    } catch (reason) {
+      if (!signal.aborted && revision === statusRevision.current) {
+        setStatusError(reason instanceof Error ? reason.message : String(reason))
+      }
+      return 8000
     }
-    void poll()
-    return () => { canceled = true; clearTimeout(timer) }
-  }, [api])
+  }), [api])
   useEffect(() => {
-    let canceled = false
-    void api.getConfig().then(config => {
-      if (!canceled) { setPythonIndexUrl(config.mineruPythonIndexUrl || DEFAULT_PYTHON_INDEX); setPythonIndexSaved(true) }
-    }).catch(() => { if (!canceled) setPythonIndexSaved(false) })
-    return () => { canceled = true }
+    const request = new AbortController()
+    void api.getConfig(request.signal).then(config => {
+      if (!request.signal.aborted) { setPythonIndexUrl(config.mineruPythonIndexUrl || DEFAULT_PYTHON_INDEX); setPythonIndexSaved(true) }
+    }).catch(() => { if (!request.signal.aborted) setPythonIndexSaved(false) })
+    return () => request.abort()
   }, [api])
   useEffect(() => { if (confirming) dialog.current?.showModal(); else dialog.current?.close() }, [confirming])
   const locked = busy || status?.active === true || status?.service === 'running'

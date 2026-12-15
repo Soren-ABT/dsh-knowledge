@@ -48,8 +48,15 @@ function fail(name, detail) {
   results.push(`${name}: FAILED — ${detail}`)
 }
 
-function delay(ms) {
-  return new Promise(resolvePromise => setTimeout(resolvePromise, ms))
+async function waitForExit(exit) {
+  let timer
+  try {
+    return await Promise.race([exit, new Promise(resolve => {
+      timer = setTimeout(() => resolve('timeout'), STEP_TIMEOUT_MS)
+    })])
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** Wait for the next IPC message, or reject on timeout / early exit. */
@@ -99,7 +106,7 @@ async function smokeForkedBundle({ name, file, probe }) {
     // then exit cleanly when asked to shut down.
     const exit = new Promise(resolvePromise => child.once('exit', code => resolvePromise(code)))
     child.send({ protocolVersion: PROTOCOL_VERSION, id: probe.id + 1, operation: 'shutdown', modelId: probe.modelId, cacheDir: probe.cacheDir })
-    const code = await Promise.race([exit, delay(STEP_TIMEOUT_MS).then(() => 'timeout')])
+    const code = await waitForExit(exit)
     if (code !== 0) {
       fail(name, `did not exit cleanly on shutdown (${String(code)})`)
       return
@@ -127,7 +134,7 @@ async function smokeWorkerBundle({ name, file, probe, expectReply }) {
     }
     const exit = new Promise(resolvePromise => worker.once('exit', code => resolvePromise(code)))
     worker.postMessage({ type: 'shutdown' })
-    const code = await Promise.race([exit, delay(STEP_TIMEOUT_MS).then(() => 'timeout')])
+    const code = await waitForExit(exit)
     if (code !== 0) {
       fail(name, `did not exit cleanly on shutdown (${String(code)})`)
       return

@@ -137,7 +137,12 @@ function renderer(file: string, props: Record<string, unknown>) {
     './icons.js': new Proxy({}, { get: () => () => null }),
     './MineruDeploymentSection.js': { MineruDeploymentSection: mineruPlaceholder },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
-  }, { window, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout })
+    './visible-poll.js': { startVisiblePoll: (poll: (signal: AbortSignal) => Promise<number>) => {
+      const request = new AbortController()
+      void poll(request.signal)
+      return () => request.abort()
+    } },
+  }, { window, AbortController, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout })
   const component = exported[file.replace('.tsx', '')] as Component
   const render = (): Element => {
     stateCursor = 0

@@ -53,6 +53,7 @@ describe('resolveConfig', () => {
     const { chunkStorePath: _chunkStorePath, ...expected } = base
     expect(resolveConfig(base, {})).toEqual({
       ...expected,
+      vectorIndex: 'exact',
       mineruLocalUrl: 'http://127.0.0.1:8000',
       mineruLocalApiKey: '',
       mineruTier: 'basic',
@@ -61,6 +62,12 @@ describe('resolveConfig', () => {
       injectUsagePrompt: true,
       autoRetrieveCitation: true,
     })
+  })
+  it('opts into a global vector index only on an explicit, valid setting', () => {
+    expect(resolveConfig({ ...base, vectorIndex: 'int8' }, {}).vectorIndex).toBe('int8')
+    expect(resolveConfig({ ...base, vectorIndex: 'int8' }, { vectorIndex: 'exact' }).vectorIndex).toBe('exact')
+    expect(resolveConfig(base, configOverridesSchema.parse({ vectorIndex: 'int8' })).vectorIndex).toBe('int8')
+    expect(() => configOverridesSchema.parse({ vectorIndex: 'unknown' })).toThrow()
   })
   it('applies runtime overrides', () => {
     const resolved = resolveConfig(base, { embeddingProvider: 'openai', chunkSize: 1000, searchMode: 'hybrid', rerankModel: 'jina-reranker-v2-base-multilingual' })

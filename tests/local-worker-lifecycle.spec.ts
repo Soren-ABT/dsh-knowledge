@@ -9,11 +9,11 @@ interface ProcessDouble {
   killed: boolean
 }
 
-type ProcessMode = 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
+type ProcessMode = 'success' | 'backpressure' | 'send_error' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'hang_embed' | 'runtime_error_once' | 'oom_once'
 const processState = vi.hoisted(() => ({ instances: [] as ProcessDouble[], mode: 'success' as ProcessMode }))
 
 /** Simulated Windows scanner lock on the staging promotion rename. */
-const renameState = vi.hoisted(() => ({ attempts: 0, failCount: 0, code: 'EPERM' }))
+const renameState = vi.hoisted(() => ({ attempts: 0, failCount: 0, code: 'EPERM', markerWrites: 0 }))
 const promotionDelay = vi.hoisted(() => vi.fn<(ms: number, value: undefined, options: { signal: AbortSignal }) => Promise<void>>())
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
@@ -26,6 +26,7 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   return {
     ...actual,
     rename: async (from: string, to: string) => {
+      if (to.endsWith('.dsh-embedding-ready.json')) renameState.markerWrites++
       if (from.includes(`${sep}.staging${sep}`)) {
         renameState.attempts += 1
         if (renameState.attempts <= renameState.failCount) {
@@ -47,10 +48,16 @@ vi.mock('node:child_process', async () => {
 
     unref(): this { return this }
 
-    send(message: unknown): boolean {
+    send(message: unknown, callback?: (error: Error | null) => void): boolean {
       this.messages.push(message)
       const request = message as { protocolVersion?: number; id?: number; operation?: string; cacheDir?: string; modelId?: string }
       if (request.id !== undefined && request.operation !== undefined) {
+        if (request.operation === 'embed' && processState.mode === 'hang_embed') return true
+        if (request.operation === 'embed' && processState.mode === 'send_error') {
+          processState.mode = 'success'
+          queueMicrotask(() => callback?.(new Error('closed')))
+          return false
+        }
         if (request.operation === 'embed' && processState.mode === 'crash_once') {
           processState.mode = 'success'
           queueMicrotask(() => this.emit('exit', 1, 'SIGKILL'))
@@ -101,7 +108,7 @@ vi.mock('node:child_process', async () => {
             : {}),
         }))
       }
-      return true
+      return processState.mode !== 'backpressure'
     }
 
     kill(): boolean {
@@ -141,6 +148,7 @@ describe('local embedding process lifecycle', () => {
     processState.instances.length = 0
     processState.mode = 'success'
     renameState.attempts = 0
+    renameState.markerWrites = 0
     renameState.failCount = 0
     renameState.code = 'EPERM'
     promotionDelay.mockReset().mockResolvedValue(undefined)
@@ -179,6 +187,82 @@ describe('local embedding process lifecycle', () => {
     expect(processState.instances).toHaveLength(1)
     expect(child.killed).toBe(false)
     expect(getLocalModelStatus('test/model').runtimeState).toBe('loaded')
+  })
+
+  it('stops an abandoned unshared inference without restarting it during disposal', async () => {
+    processState.mode = 'hang_embed'
+    const controller = new AbortController()
+    const pending = embedTexts('local', '', 'test/model', '', ['gone'], controller.signal)
+    const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    controller.abort()
+    await Promise.all([disposeLocalModelWorker(), disposeLocalModelWorker(), rejected])
+    expect(processState.instances).toHaveLength(1)
+    expect(processState.instances[0].killed).toBe(true)
+    expect(processState.instances[0].messages).toHaveLength(1)
+    processState.mode = 'success'
+    await expect(embedTexts('local', '', 'test/model', '', ['again'])).resolves.toEqual([[1, 0]])
+  })
+
+  it('evicts a previous model and releases the sole resident exactly once after inactivity', async () => {
+    setLocalWorkerIdleTimeoutMs(100)
+    await loadLocalModel('test/model')
+    await loadLocalModel('switch/model')
+    expect(getLocalModelStatus('test/model').runtimeState).toBe('unloaded')
+    expect(getLocalModelStatus('switch/model').runtimeState).toBe('loaded')
+    const worker = processState.instances[0]
+    worker.messages.length = 0
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(worker.messages).toEqual([expect.objectContaining({ operation: 'release', modelId: 'switch/model' })])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('writes readiness once for a warm model, then validates again when the session changes', async () => {
+    setLocalWorkerIdleTimeoutMs(0)
+    await loadLocalModel('test/model')
+    for (let i = 0; i < 32; i++) await embedTexts('local', '', 'test/model', '', ['query'])
+    await disposeLocalModelWorker()
+    expect(renameState.markerWrites).toBe(1)
+    await loadLocalModel('test/model')
+    expect(renameState.markerWrites).toBe(2)
+  })
+
+  it('does not start an idle worker solely to delete an unloaded model', async () => {
+    await removeLocalModel('test/model')
+    expect(processState.instances).toHaveLength(0)
+    await expect(stat(join(root, 'test', 'model'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('cancels queued inference while the model is downloading without a later embedding request', async () => {
+    processState.mode = 'hang_download'
+    const load = loadLocalModel('cancel-embed/model').catch(e => e)
+    await vi.waitFor(() => expect(getLocalModelStatus('cancel-embed/model').status).toBe('downloading'))
+    const controller = new AbortController()
+    const pending = embedTexts('local', '', 'cancel-embed/model', '', ['gone'], controller.signal)
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+    await cancelLocalModel('cancel-embed/model')
+    await load
+    expect(processState.instances[0].messages).not.toContainEqual(expect.objectContaining({ operation: 'embed' }))
+  })
+
+  it('clears every progress deadline instead of killing the next session after thirty minutes', async () => {
+    setLocalWorkerIdleTimeoutMs(0)
+    await loadLocalModel('progress/model')
+    expect(vi.getTimerCount()).toBe(0)
+    await vi.advanceTimersByTimeAsync(31 * 60_000)
+    expect(processState.instances[0].killed).toBe(false)
+    await expect(embedTexts('local', '', 'progress/model', '', ['next'])).resolves.toEqual([[1, 0]])
+    expect(processState.instances).toHaveLength(1)
+  })
+
+  it('waits for a backpressured message and retries only a real IPC error', async () => {
+    processState.mode = 'backpressure'
+    await expect(embedTexts('local', '', 'test/model', '', ['large'])).resolves.toEqual([[1, 0]])
+    expect(processState.instances).toHaveLength(1)
+    processState.mode = 'send_error'
+    await expect(embedTexts('local', '', 'test/model', '', ['retry'])).resolves.toEqual([[1, 0]])
+    expect(processState.instances[0].killed).toBe(true)
+    expect(processState.instances).toHaveLength(2)
   })
 
   it('returns memory errors to the batch policy without retrying the same oversized request', async () => {

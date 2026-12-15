@@ -11,6 +11,51 @@ import {
   serializeContextWindow as protocolSerialize,
 } from '../src/knowledge/context-protocol.js'
 import type { ContextChunkExcerpt, KnowledgeChunk } from '../src/knowledge/types.js'
+import { estimateDocumentTokens } from '../src/knowledge/context-protocol.js'
+import { attachContextWindows } from '../src/knowledge/search-context.js'
+import type { Store } from '../src/knowledge/store.js'
+
+it('preserves the estimator for all UTF-16 code units and empty stored documents', () => {
+  for (let offset = 0; offset < 65536; offset += 257) {
+    const text = String.fromCharCode(...Array.from({ length: 257 }, (_, i) => i + offset))
+    const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
+    expect(protocolEstimate(text)).toBe(Math.ceil(cjk / 1.5 + (text.length - cjk) / 4))
+  }
+  expect(estimateDocumentTokens('')).toBe(1)
+  expect(protocolEstimate('')).toBe(0)
+})
+
+it('keeps the longest true overlap after many repeated prefixes', () => {
+  const duplicate = 'AB'.repeat(1000)
+  const left = chunk(0, duplicate + 'C' + duplicate)
+  const right = chunk(1, duplicate + 'D' + duplicate)
+  const result = composeContextWindow([right, left], left, { maxTokens: 10000 })
+  expect(result.after[0].text).toBe('D' + duplicate)
+  expect(result.after[0].textStart).toBe(duplicate.length)
+  const gap = composeContextWindow([left, chunk(9, 'far')], left, { after: 2, maxTokens: 10000 })
+  expect(gap.after).toEqual([])
+  expect(gap.hasMoreAfter).toBe(true)
+})
+
+it('composes ordered hit windows from disjoint, unsorted ranges in one read', () => {
+  const chunks = Array.from({ length: 900 }, (_, i) => chunk(i, 'paragraph ' + i))
+  let reads = 0
+  const store = {
+    listChunksByIndexRanges() { reads++; return [...chunks].reverse() },
+    getDocument() { return { baseId: 'base-1', chunkCount: chunks.length, title: 'title' } },
+    getBase() { return {} },
+  } as unknown as Store
+  const hits = [80, 79, 800, 0, 899].map(i => ({ ...chunks[i], chunkId: chunks[i].id, score: 1 }))
+  const attached = attachContextWindows(store, hits, '', 2, 1000)
+  expect(reads).toBe(1)
+  expect(attached).toHaveLength(hits.length)
+  for (const [i, hit] of attached.entries()) {
+    const anchor = chunks[hits[i].index]
+    expect(hit.contextWindow).toEqual(composeContextWindow(chunks, anchor, {
+      maxTokens: 1000, before: 2, after: 2, documentChunkCount: chunks.length,
+    }))
+  }
+})
 
 function chunk(index: number, text: string, heading = 'Guide', docId = 'doc-1'): KnowledgeChunk {
   return {
@@ -63,6 +108,37 @@ function expectExactUnicodeExcerpt(excerpt: ContextChunkExcerpt, original: Knowl
 }
 
 describe('composeContextWindow', () => {
+  it('keeps the requested row when neighbouring records repeat all of its labels', () => {
+    const text = Array.from({ length: 80 }, (_, i) => '节点' + (i + 1) + '，湿度均值为' + i + '%。').join('\n')
+    const anchor = sourcedChunk(0, text)
+    const window = composeContextWindow([anchor], anchor, {
+      before: 0, after: 0, maxTokens: 72, documentChunkCount: 1, focus: '请帮忙查节点43的湿度均值',
+    })
+    expect(window.anchor.text).toContain('节点43，湿度均值为42%')
+    expectExactUnicodeExcerpt(window.anchor, anchor)
+  })
+
+  it('locates a concentrated technical passage beyond a repeated introduction and preserves source offsets', () => {
+    const text = '相机术语和登记流程。'.repeat(160) + '参考板的相机标定参数应以联合校正结果为准。' + '其他章节。'.repeat(80)
+    const anchor = sourcedChunk(0, text)
+    const window = composeContextWindow([anchor], anchor, {
+      before: 0, after: 0, maxTokens: 76, documentChunkCount: 1, focus: '相机的标定参数从哪份校正记录里找？',
+    })
+    expect(window.anchor.text).toContain('联合校正结果')
+    expect(window.estimatedTokens).toBeLessThanOrEqual(76)
+    expectExactUnicodeExcerpt(window.anchor, anchor)
+  })
+
+  it('centres a complete key instead of the first occurrence inside a longer name', () => {
+    const text = '配置 server.worker_count_old。'.repeat(120) + '新键 server.worker_count 决定并行度。' + '其他章节。'.repeat(80)
+    const anchor = sourcedChunk(0, text)
+    const window = composeContextWindow([anchor], anchor, {
+      before: 0, after: 0, maxTokens: 70, documentChunkCount: 1, focus: '如何修改server.worker_count的默认值',
+    })
+    expect(window.anchor.text).toContain('决定并行度')
+    expectExactUnicodeExcerpt(window.anchor, anchor)
+  })
+
   it('returns before, anchor and after in document order from unsorted input', () => {
     const chunks = [chunk(2, 'after'), chunk(0, 'before'), chunk(1, 'anchor')]
     const window = composeContextWindow(chunks, chunks[2], {

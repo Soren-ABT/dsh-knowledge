@@ -6,6 +6,10 @@
  */
 
 import type { KnowledgeChunk, SearchMode } from './types.js'
+import { isShortCode, rankedQueryWords } from './lexical-query.js'
+import { refinePassages } from './han-relevance.js'
+import { coverComparison } from './comparison.js'
+import { containsStrictIdentifier, identifierFragments, rankingIdentifiers } from './identifier.js'
 
 /** The search/embedding text of a chunk: context (title/heading path) + body. */
 export function searchTextOf(chunk: KnowledgeChunk): string {
@@ -182,6 +186,7 @@ export interface RankOptions {
   mmr: boolean
   mmrLambda: number
   queryVector?: number[]
+  rrfVectorWeight?: number
 }
 
 export interface RankedHit {
@@ -193,7 +198,10 @@ export interface RankedHit {
 
 /** Rank candidates with the selected strategy, then threshold + top-k. */
 export function rank(query: string, candidates: readonly RankableChunk[], options: RankOptions): RankedHit[] {
-  const queryTokens = tokenize(query)
+  const queryTokens = [...new Set(rankedQueryWords(tokenize(query)))]
+  const identifiers = rankingIdentifiers(query)
+  const fragments = identifierFragments(identifiers)
+  const codes = queryTokens.filter(term => isShortCode(term) && !fragments.has(term))
   const vectorAvailable = options.queryVector !== undefined
     && candidates.some(candidate => candidate.embedding !== undefined && candidate.embedding.length === options.queryVector!.length)
 
@@ -203,9 +211,33 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   else mode = vectorAvailable ? 'hybrid' : 'lexical'
   if (mode !== 'lexical' && !vectorAvailable) mode = 'lexical'
 
-  const scorer = buildBm25(candidates)
   const lexical = new Map<string, number>()
-  for (const candidate of candidates) lexical.set(candidate.id, normalizeBm25(scorer.score(candidate.id, queryTokens)))
+  if (mode !== 'vector') {
+    const scorer = buildBm25(candidates)
+    for (const candidate of candidates) {
+      if (codes.length && !scorer.score(candidate.id, codes)) continue
+      const score = normalizeBm25(scorer.score(candidate.id, queryTokens))
+      if (score > 0) lexical.set(candidate.id, score)
+    }
+    if (lexical.size > 1 && (identifiers.length || /[\p{Script=Han}_]/u.test(query))) {
+      const ordered = candidates.filter(c => lexical.has(c.id))
+        .map(c => ({ id: c.id, text: c.text, score: lexical.get(c.id)! }))
+        .sort((a, b) => b.score - a.score)
+      const pool = ordered.slice(0, Math.max(32, options.topK))
+      const cutoff = pool.at(-1)!.score
+      for (const key of identifiers.slice(0, 8)) {
+        const match = ordered.find(c => containsStrictIdentifier(c.text, key))
+        if (match && !pool.includes(match)) pool.push(match)
+      }
+      const refined = coverComparison(query, refinePassages(query, pool, pool.length), pool.length)
+      // Preserve the tail for fusion without comparing its uncalibrated
+      // BM25 values to scores on a different scale.
+      const remaining = new Set(pool.map(hit => hit.id))
+      const ceiling = refined.at(-1)!.score / cutoff
+      for (const [id, score] of lexical) if (!remaining.has(id)) lexical.set(id, score * ceiling)
+      for (const hit of refined) lexical.set(hit.id, hit.score)
+    }
+  }
 
   const vector = new Map<string, number>()
   if (options.queryVector !== undefined) {
@@ -224,9 +256,10 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   } else {
     const vectorOrder = [...vector.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
     const lexicalOrder = [...lexical.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
-    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder])
-    const maxFused = 2 / (RRF_K + 1)
-    ranked = candidates.map(candidate => ({
+    const weight = options.rrfVectorWeight ?? 1
+    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [weight, 1])
+    const maxFused = (weight + 1) / (RRF_K + 1)
+    ranked = candidates.filter(candidate => fused.has(candidate.id)).map(candidate => ({
       id: candidate.id,
       score: (fused.get(candidate.id) ?? 0) / maxFused,
       vectorScore: vector.get(candidate.id),

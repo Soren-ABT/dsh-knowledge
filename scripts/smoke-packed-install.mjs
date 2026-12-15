@@ -3,7 +3,8 @@
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { npmInvocation } from './npm-cli.mjs'
+import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatUninstallWarning, runSupervised, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
 
@@ -13,14 +14,6 @@ const UNINSTALL_TIMEOUT_MS = 120_000
 
 function command(name) {
   return process.platform === 'win32' ? `${name}.cmd` : name
-}
-
-/** `pack` uses npm-only flags (`--ignore-scripts`, `--cache`), which pnpm's own
- *  CLI rejects, so an `npm_execpath` pointing at pnpm cannot be reused here. */
-function npmInvocation(args) {
-  const execpath = process.env.npm_execpath
-  if (execpath !== undefined && !/^pnpm/i.test(basename(execpath))) return [process.execPath, [execpath, ...args]]
-  return [command('npm'), args]
 }
 
 function run(executable, args, options = {}) {
@@ -100,10 +93,15 @@ async function stopProcess(child) {
   } else {
     child.kill('SIGTERM')
   }
-  await Promise.race([
-    exited,
-    new Promise((_, reject) => setTimeout(() => reject(new Error('DSH did not stop within the shutdown deadline')), SHUTDOWN_TIMEOUT_MS)),
-  ])
+  let timer
+  try {
+    await Promise.race([
+      exited,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('DSH did not stop within the shutdown deadline')), SHUTDOWN_TIMEOUT_MS)
+      }),
+    ])
+  } finally { clearTimeout(timer) }
 }
 
 async function main() {
@@ -155,6 +153,7 @@ async function main() {
     const packed = JSON.parse(packedOutput)[0]
     if (packed?.filename === undefined) throw new Error('npm pack did not return a tarball filename')
     const tarball = resolve(packDir, packed.filename)
+    console.log('Packed smoke artifact integrity', packed.integrity)
     run(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'add', tarball], {
       env,
       stdio: 'inherit',

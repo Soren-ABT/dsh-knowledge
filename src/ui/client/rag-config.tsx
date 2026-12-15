@@ -8,7 +8,8 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { KnowledgeApi } from './api.js'
-import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode } from './api.js'
+import { useLocalModelStatus } from './use-local-model-status.js'
+import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, ModelSuggestions, SearchMode } from './api.js'
 import { accentSoft, C, style } from './theme.js'
 import { IconRefresh } from './icons.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
@@ -37,18 +38,21 @@ interface PanelProps {
   onSaved: () => void
 }
 
+type ConfigDraft = KnowledgeConfig & Pick<BaseConfig, 'rerankEnabled'>
+
 export function RagConfigPanel(props: PanelProps): JSX.Element {
   const { base, globalConfig, api, t, busy, onSaved } = props
   // The panel edits one of two rows: this base's overrides or the global
   // defaults. The switch lives inside the panel so an existing base stays
   // selected while filling in defaults for base-less conversation searches.
   const [scope, setScope] = useState<'base' | 'global'>('base')
-  const [values, setValues] = useState<KnowledgeConfig>(() => ({
+  const baseInitial = useMemo<ConfigDraft>(() => ({
     ...globalConfig,
     ...(base.config ?? {}),
-  }))
+    rerankEnabled: base.config?.rerankEnabled !== false,
+  }), [globalConfig, base.config])
+  const [values, setValues] = useState<ConfigDraft>(baseInitial)
   const [advancedOpen, setAdvancedOpen] = useState(false)
-  const [localStatus, setLocalStatus] = useState<LocalModelStatus | null>(null)
   const [suggestions, setSuggestions] = useState<ModelSuggestions>({ embedding: [], local: [], rerank: [], ollamaEmbedding: [], ollamaVision: [] })
   // Models actually downloaded/installed on this machine — the pickers below
   // are dropdowns over these lists, not free-typed names.
@@ -69,23 +73,18 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [processorCheckError, setProcessorCheckError] = useState(false)
 
   useEffect(() => {
-    let cancelled = false
-    void api.getModelSuggestions().then(result => { if (!cancelled) setSuggestions(result) }).catch(() => {})
-    return () => { cancelled = true }
-  }, [api])
-
-  // Downloaded local models (Settings → Local Models): ready embedding
-  // models feed the `local` embedding dropdown, ready rerankers the rerank
-  // suggestions (as `local:` prefixed ids).
-  useEffect(() => {
-    let cancelled = false
-    void api.listLocalModels().then(list => {
-      if (cancelled) return
+    const controller = new AbortController()
+    const { signal } = controller
+    void api.getModelSuggestions(signal).then(result => {
+      if (!signal.aborted) setSuggestions(result)
+    }).catch(() => {})
+    void api.listLocalModels(signal).then(list => {
+      if (signal.aborted) return
       const ready = list.filter(m => m.status === 'ready').map(m => ({ id: m.id, kind: m.kind as string }))
       setReadyLocalEmbeddings(ready.filter(m => m.kind === 'embedding').map(m => m.id))
       setReadyLocalRerankers(ready.filter(m => m.kind === 'reranking').map(m => m.id))
     }).catch(() => {})
-    return () => { cancelled = true }
+    return () => controller.abort()
   }, [api])
 
   // Installed Ollama models, per relevant base URL: the embedding picker
@@ -107,78 +106,50 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     }
   }
 
+  // Never probe the URL of another provider (issue #91). A shared Ollama
+  // server should receive just one request for both pickers. Coalesce URL
+  // edits and cancel the older generation so it cannot auto-fix a new draft.
+  const embeddingHost = values.embeddingProvider === 'ollama' ? ollamaBaseFor(values.embeddingBaseUrl) : null
+  const captionHost = values.imageCaptionProvider === 'ollama' ? ollamaBaseFor(values.imageCaptionBaseUrl) : null
   useEffect(() => {
-    // Never probe Ollama's /api/tags for another provider: an OpenAI-compatible
-    // base URL is not an Ollama base (issue #91), and the 404 used to clear the
-    // model dropdown and show a false "unreachable" hint.
-    if (values.embeddingProvider !== 'ollama') {
-      setOllamaEmbeddingModels([])
-      setOllamaEmbeddingUnreachable(false)
-      return
+    setOllamaEmbeddingModels([])
+    setOllamaCaptionModels([])
+    setOllamaEmbeddingUnreachable(false)
+    setOllamaCaptionUnreachable(false)
+    if (!embeddingHost && !captionHost) return
+    const controller = new AbortController()
+    const update = (host: string, names: string[] | null): void => {
+      if (controller.signal.aborted) return
+      if (host === embeddingHost) {
+        setOllamaEmbeddingModels(names ?? [])
+        setOllamaEmbeddingUnreachable(names === null)
+        if (names) autoFixOllamaTag('embedding', values.embeddingModel, names)
+      }
+      if (host === captionHost) {
+        setOllamaCaptionModels(names ?? [])
+        setOllamaCaptionUnreachable(names === null)
+        if (names) autoFixOllamaTag('caption', values.imageCaptionModel, names)
+      }
     }
-    let cancelled = false
-    const base = ollamaBaseFor(values.embeddingBaseUrl)
-    void api.listOllamaModels(base).then(({ models }) => {
-      if (cancelled) return
-      const names = models.map(m => m.name)
-      setOllamaEmbeddingModels(names)
-      setOllamaEmbeddingUnreachable(false)
-      autoFixOllamaTag('embedding', values.embeddingModel, names)
-    }).catch(() => {
-      if (cancelled) return
-      setOllamaEmbeddingModels([])
-      setOllamaEmbeddingUnreachable(true)
-    })
-    return () => { cancelled = true }
-  }, [api, values.embeddingProvider, values.embeddingBaseUrl])
-  useEffect(() => {
-    // Same provider gate for the vision/caption picker (issue #91).
-    if (values.imageCaptionProvider !== 'ollama') {
-      setOllamaCaptionModels([])
-      setOllamaCaptionUnreachable(false)
-      return
+    const timer = window.setTimeout(() => {
+      for (const host of new Set([embeddingHost, captionHost])) {
+        if (host) void api.listOllamaModels(host, controller.signal)
+          .then(({ models }) => update(host, models.map(item => item.name)))
+          .catch(() => update(host, null))
+      }
+    }, 250)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
     }
-    let cancelled = false
-    const base = ollamaBaseFor(values.imageCaptionBaseUrl)
-    void api.listOllamaModels(base).then(({ models }) => {
-      if (cancelled) return
-      const names = models.map(m => m.name)
-      setOllamaCaptionModels(names)
-      setOllamaCaptionUnreachable(false)
-      autoFixOllamaTag('caption', values.imageCaptionModel, names)
-    }).catch(() => {
-      if (cancelled) return
-      setOllamaCaptionModels([])
-      setOllamaCaptionUnreachable(true)
-    })
-    return () => { cancelled = true }
-  }, [api, values.imageCaptionProvider, values.imageCaptionBaseUrl])
+  }, [api, embeddingHost, captionHost])
 
   const listId = (kind: 'embedding' | 'local' | 'rerank'): string => `kb-${kind}-models-${scope === 'base' ? base.id : 'global'}`
 
-  useEffect(() => {
-    if (values.embeddingProvider !== 'local') { setLocalStatus(null); return }
-    let cancelled = false
-    const model = values.embeddingModel.trim() === '' ? 'onnx-community/Qwen3-Embedding-0.6B-ONNX' : values.embeddingModel.trim()
-    const poll = async (): Promise<void> => {
-      try {
-        const status = await api.getLocalModelStatus(model)
-        if (!cancelled) setLocalStatus(status)
-      } catch {
-        // keep the last known status on transient failures
-      }
-    }
-    void poll()
-    const timer = window.setInterval(() => { void poll() }, 800)
-    return () => { cancelled = true; window.clearInterval(timer) }
-  }, [api, values.embeddingProvider, values.embeddingModel])
+  const localStatus = useLocalModelStatus(api, values.embeddingProvider === 'local'
+    ? (values.embeddingModel.trim() || 'onnx-community/Qwen3-Embedding-0.6B-ONNX') : null)
 
-  const baseInitial = useMemo<KnowledgeConfig>(() => ({
-    ...globalConfig,
-    ...(base.config ?? {}),
-  }), [globalConfig, base.config])
-
-  const initial = useMemo<KnowledgeConfig>(
+  const initial = useMemo<ConfigDraft>(
     () => (scope === 'global' ? { ...globalConfig } : baseInitial),
     [scope, baseInitial, globalConfig],
   )
@@ -220,7 +191,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const hadModel = initial.embeddingProvider !== 'none' && (initial.embeddingModel ?? '').trim() !== ''
   const needsRebuild = embeddingChanged && hadModel && (base.documentCount ?? 0) > 0
 
-  const patch = (p: Partial<KnowledgeConfig>): void => setValues(prev => ({ ...prev, ...p }))
+  const patch = (p: Partial<ConfigDraft>): void => setValues(prev => ({ ...prev, ...p }))
 
   // Number inputs. Two traps, both of which used to reach the durable schema and
   // come back as an opaque validation error on save:
@@ -288,12 +259,13 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       }
       setProbing(false)
     }
+    const { rerankEnabled, ...settings } = values
     if (scope === 'global') {
       // Global defaults are a merged override row: send only what changed, so
       // unrelated overrides (and other settings that share the same domain
       // slot) stay exactly as they are.
       const patch: Record<string, unknown> = {}
-      for (const key of Object.keys(values) as Array<keyof KnowledgeConfig>) {
+      for (const key of Object.keys(settings) as Array<keyof KnowledgeConfig>) {
         if (values[key] !== initial[key]) patch[key] = values[key]
       }
       try {
@@ -305,9 +277,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       return
     }
     const overrides: BaseConfig = {}
+    if (rerankEnabled !== initial.rerankEnabled) overrides.rerankEnabled = rerankEnabled
     const current = (base.config ?? {}) as Record<string, unknown>
-    for (const key of Object.keys(values) as Array<keyof KnowledgeConfig>) {
+    for (const key of Object.keys(settings) as Array<keyof KnowledgeConfig>) {
+      if (key === 'vectorIndex') continue
       const value = values[key]
+      // Toggling reranking alone must leave every stored override intact,
+      // even a pinned model whose name happens to match the global default.
+      if (value === initial[key]) continue
       const wasOverridden = current[key] !== undefined
       if (value !== globalConfig[key] || wasOverridden) {
         // A string field set back to its global value clears the override.
@@ -326,7 +303,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
   // Vector mode filters raw cosine scores even without a reranker, so hiding
   // the control left an active threshold the user could not see or change.
-  const usesThreshold = values.rerankModel.trim() !== '' || values.searchMode === 'vector'
+  const allowRerank = scope === 'global' || values.rerankEnabled !== false
+  const usesThreshold = (allowRerank && values.rerankModel.trim() !== '') || values.searchMode === 'vector'
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16, minHeight: 0 }}>
@@ -667,11 +645,18 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
 
         {/* 重排模型 */}
         <Section title={t('rerankModel')} hint={t('rerankHint')}>
+          {scope === 'base' && (
+            <FieldRow label={t('baseRerankEnabled')} hint={t('baseRerankEnabledHint')}>
+              <input type="checkbox" aria-label={t('baseRerankEnabled')} checked={allowRerank}
+                onChange={e => patch({ rerankEnabled: e.target.checked })} />
+            </FieldRow>
+          )}
           <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
             <div style={{ flex: '1 1 220px', minWidth: 0 }}>
               <label style={style.label}>{t('modelLabel')}</label>
               <input
                 list={listId('rerank')}
+                disabled={!allowRerank}
                 style={style.input}
                 value={values.rerankModel}
                 onChange={(e) => patch({ rerankModel: e.target.value })}
@@ -679,13 +664,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             </div>
             <div style={{ flex: '1 1 220px', minWidth: 0 }}>
               <label style={style.label}>{t('rerankBaseUrl')}</label>
-              <input style={style.input} value={values.rerankBaseUrl} onChange={(e) => patch({ rerankBaseUrl: e.target.value })} />
+              <input style={style.input} disabled={!allowRerank} value={values.rerankBaseUrl} onChange={(e) => patch({ rerankBaseUrl: e.target.value })} />
             </div>
           </div>
           <div style={{ marginTop: 10 }}>
             <label style={style.label}>{t('rerankApiKey')}</label>
             <input
               style={style.input}
+              disabled={!allowRerank}
               value={values.rerankApiKey ?? ''}
               onChange={(e) => patch({ rerankApiKey: e.target.value })}
             />
@@ -699,6 +685,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 min={10_000}
                 max={300_000}
                 step={5_000}
+                disabled={!allowRerank}
                 value={values.localRerankTimeoutMs}
                 onChange={(e) => patchNumber('localRerankTimeoutMs', e.target.value)}
               />
@@ -720,6 +707,15 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               ))}
             </select>
           </Section>
+          {scope === 'global' && (
+            <Section title={t('vectorIndex')} hint={t('vectorIndexHint')}>
+              <select aria-label={t('vectorIndex')} style={style.input} value={values.vectorIndex ?? 'exact'}
+                onChange={event => patch({ vectorIndex: event.target.value === 'int8' ? 'int8' : 'exact' })}>
+                <option value="exact">{t('vectorExact')}</option>
+                <option value="int8">{t('vectorInt8')}</option>
+              </select>
+            </Section>
+          )}
           {/* Top K + 阈值 */}
           <Section title={t('topK')} hint={t('topKHint')}>
             <Slider

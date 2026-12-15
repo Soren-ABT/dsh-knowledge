@@ -6,9 +6,8 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
-import { existsSync } from 'node:fs'
-import { Worker } from 'node:worker_threads'
-import { fileURLToPath } from 'node:url'
+import { parsePdfInWorker, PdfParseUnavailable, pdfParseSignal } from './pdf-parse-client.js'
+export { disposePdfParseWorker } from './pdf-parse-client.js'
 
 /**
  * The formats a knowledge import accepts (Cherry's `knowledgeSupportedFileExts`
@@ -69,9 +68,11 @@ export async function parseDocumentBuffer(
   buffer: Uint8Array,
   fileName: string,
   mimeType?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
+  signal?.throwIfAborted()
   const ext = extensionOf(fileName)
-  if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer)
+  if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer, pdfParseSignal(signal))
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
     return parseDocx(buffer)
   }
@@ -298,13 +299,14 @@ async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
 }
 
 /** OCR fallback shared by the empty-text and corrupt-text-layer paths. */
-async function ocrFallback(bytes: Uint8Array): Promise<string> {
+async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+  signal?.throwIfAborted()
   const { isOcrReady, ocrPdfText } = await import('./ocr.js')
   if (!isOcrReady()) return ''
-  return await ocrPdfText(bytes)
+  return await ocrPdfText(bytes, signal)
 }
 
-async function parsePdf(buffer: Uint8Array): Promise<string> {
+async function parsePdf(buffer: Uint8Array, signal: AbortSignal): Promise<string> {
   // Primary engine: pdf-parse (pdf.js). On failure or an empty extraction,
   // fall back to @firecrawl/anydoc (Cherry's AnydocReader fallback posture):
   // anydoc detects the format by content signature and returns structured
@@ -313,10 +315,12 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
   let primaryError: Error | null = null
   let text = ''
   try {
-    text = await parsePdfInWorker(buffer)
+    text = await parsePdfInWorker(buffer, signal)
   } catch (error) {
+    if (error instanceof PdfParseUnavailable) throw error
     primaryError = error instanceof Error ? error : new Error(String(error))
   }
+  signal?.throwIfAborted()
   if (text.trim().length > 0) {
     // A text layer exists — decide whether it is usable:
     // - healthy lines (avg ≥ 5 chars): keep it;
@@ -330,24 +334,32 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
     } catch {
       // reassembly unavailable — fall through to OCR
     }
+    signal.throwIfAborted()
     if (averageLineLength(reassembled) >= 12 && reassembled.trim().length > 0) return reassembled
-    const recognized = await ocrFallback(buffer)
+    const recognized = await ocrFallback(buffer, signal)
+    signal.throwIfAborted()
     if (recognized.trim().length > 0) return recognized
     // anydoc as the last resort before the fragmented original.
     try {
       const anydoc = await loadAnydoc()
+      signal.throwIfAborted()
       const markdown = (await anydoc.toMarkdownBytes(Buffer.from(buffer))).trim()
+      signal.throwIfAborted()
       if (markdown.length > 0) return markdown
     } catch {
+      signal.throwIfAborted()
       // fallback failed — report the primary engine's error below
     }
     return text
   }
   try {
     const anydoc = await loadAnydoc()
+    signal.throwIfAborted()
     const markdown = (await anydoc.toMarkdownBytes(Buffer.from(buffer))).trim()
+    signal.throwIfAborted()
     if (markdown.length > 0) return markdown
   } catch {
+    signal.throwIfAborted()
     // fallback failed — report the primary engine's error below
   }
   // Last resort for scanned PDFs (Cherry's local-document posture): when the
@@ -356,13 +368,16 @@ async function parsePdf(buffer: Uint8Array): Promise<string> {
   let ocrReady = false
   let ocrFailure: Error | undefined
   try {
+    signal?.throwIfAborted()
     const { isOcrReady, ocrPdfText } = await import('./ocr.js')
     ocrReady = isOcrReady()
     if (ocrReady) {
-      const recognized = await ocrPdfText(buffer)
+      const recognized = await ocrPdfText(buffer, signal)
+      signal.throwIfAborted()
       if (recognized.trim().length > 0) return recognized
     }
   } catch (error) {
+    signal?.throwIfAborted()
     // The models ARE downloaded (isOcrReady() was true), so this is an engine
     // failure — telling the user to download models they already have sends them
     // in the wrong direction (issue #17).
@@ -512,93 +527,6 @@ function stripXmlText(xml: string, tag: string): string {
 }
 
 // ── lazy loaders ─────────────────────────────────────────────────────────────
-
-// ── pdf-parse worker client ──────────────────────────────────────────────────
-// pdf-parse v1 leaks an unhandled rejection on documents that fail to load (see
-// pdf-parse-worker.ts). Its own thread keeps that stray rejection out of the
-// host process on every Node version, and gives each call a hard timeout so a
-// wedged parse cannot pin an import forever.
-
-/** Per-request ceiling; a PDF the engine cannot finish must not block an import. */
-const PDF_PARSE_WORKER_TIMEOUT_MS = 120_000
-
-let pdfParseWorker: Worker | null = null
-let pdfParseRequestSeq = 0
-/** Set once the worker bundle is known to be absent (a partial install). */
-let pdfParseWorkerMissing = false
-const pdfParsePending = new Map<number, { resolve(text: string): void; reject(error: Error): void }>()
-
-function failAllPdfParsePending(error: Error): void {
-  for (const { reject } of pdfParsePending.values()) reject(error)
-  pdfParsePending.clear()
-}
-
-function ensurePdfParseWorker(): Worker {
-  if (pdfParseWorker !== null) return pdfParseWorker
-  const worker = new Worker(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))
-  worker.unref()
-  worker.on('message', (message: { id?: number; ok?: boolean; text?: string; error?: string }): void => {
-    if (message.id === undefined) return
-    const pending = pdfParsePending.get(message.id)
-    if (pending === undefined) return
-    pdfParsePending.delete(message.id)
-    if (message.ok === true) pending.resolve(message.text ?? '')
-    else pending.reject(new Error(message.error ?? 'pdf-parse worker failed'))
-  })
-  const onFailure = (error: Error): void => {
-    if (pdfParseWorker !== worker) return
-    failAllPdfParsePending(error)
-    pdfParseWorker = null
-  }
-  worker.on('error', error => onFailure(error instanceof Error ? error : new Error(String(error))))
-  worker.on('exit', () => onFailure(new Error('pdf-parse worker exited')))
-  pdfParseWorker = worker
-  return worker
-}
-
-function postPdfParseRequest(bytes: Uint8Array): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const id = ++pdfParseRequestSeq
-    const timer = setTimeout(() => {
-      pdfParsePending.delete(id)
-      const worker = pdfParseWorker
-      pdfParseWorker = null
-      failAllPdfParsePending(new Error('pdf-parse worker timed out'))
-      void worker?.terminate()
-      reject(new Error('PDF parsing failed: pdf-parse timed out'))
-    }, PDF_PARSE_WORKER_TIMEOUT_MS)
-    timer.unref?.()
-    pdfParsePending.set(id, {
-      resolve: text => { clearTimeout(timer); resolve(text) },
-      reject: error => { clearTimeout(timer); reject(error) },
-    })
-    try {
-      // postMessage structured-clones the bytes, so the caller's buffer stays
-      // usable (an import reuses the same bytes for raw storage and OCR).
-      ensurePdfParseWorker().postMessage({ id, data: Uint8Array.from(bytes) })
-    } catch (error) {
-      pdfParsePending.delete(id)
-      clearTimeout(timer)
-      reject(error instanceof Error ? error : new Error(String(error)))
-    }
-  })
-}
-
-/** Degraded path for an install with no worker bundle: parsing still works, but
- *  pdf-parse's stray rejection is no longer contained. */
-async function parsePdfInProcess(bytes: Uint8Array): Promise<string> {
-  const mod = await import('pdf-parse')
-  const result = await mod.default(Buffer.from(bytes))
-  return typeof result?.text === 'string' ? result.text : ''
-}
-
-async function parsePdfInWorker(bytes: Uint8Array): Promise<string> {
-  if (!pdfParseWorkerMissing && !existsSync(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))) {
-    pdfParseWorkerMissing = true
-    console.warn('[dsh-knowledge] pdf-parse worker bundle is missing; parsing PDFs in-process')
-  }
-  return pdfParseWorkerMissing ? parsePdfInProcess(bytes) : postPdfParseRequest(bytes)
-}
 
 async function loadMammoth(): Promise<{ extractRawText(input: { buffer: Buffer }): Promise<{ value?: string }> }> {
   const mod = await import('mammoth')

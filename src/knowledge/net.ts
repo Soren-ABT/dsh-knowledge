@@ -44,6 +44,8 @@ export interface HttpFetchOptions {
   deadlineAt?: number
   /** Extra retries after the first failed attempt (default 1). */
   retries?: number
+  /** Recheck authorization before reusing a body after a failed attempt. */
+  retryAllowed?: () => boolean
   /** Redirect policy (default: follow, like fetch). SSRF guards pass 'manual'. */
   redirect?: 'follow' | 'manual'
   /** External abort (e.g. a delete cancelling an in-flight paid request). */
@@ -61,6 +63,7 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
   let lastError: unknown
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     throwIfAborted(signal)
+    if (attempt > 0 && options.retryAllowed && !options.retryAllowed()) break
     const remainingMs = deadlineAt !== undefined ? Math.ceil(deadlineAt - Date.now()) : timeoutMs
     if (remainingMs <= 0) {
       lastError = new DOMException('The operation timed out', 'TimeoutError')

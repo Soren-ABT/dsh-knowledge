@@ -20,6 +20,7 @@ beforeAll(async () => {
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
         import { KnowledgePanel, SidebarKnowledgeAction } from './src/ui/client/KnowledgeSection'
+        import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         const store = createKnowledgePanelStore()
         const t = key => key
@@ -36,6 +37,7 @@ beforeAll(async () => {
           <div data-shell-overlay=""><KnowledgePanel store={store} api={api} t={t} /></div>
         </>))
         window.unmount = () => root.unmount()
+        window.openModels = () => flushSync(() => root.render(<LocalModelsSection api={api} t={t} close={() => {}} />))
       `,
     },
     nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url))],
@@ -204,5 +206,67 @@ describe('desktop knowledge panel (#83)', () => {
     }
     expect(escape().defaultPrevented).toBe(true)
     await vi.waitFor(() => expect(panel.isConnected).toBe(false))
+  })
+})
+
+describe('local model settings request lifecycle', () => {
+  const settings = overrides => {
+    const api = Object.assign(page.window.panelApi, {
+      getConfig: async () => ({hfEndpoint: '', localModelCacheDir: '', localWorkerIdleTimeoutMs: 60000}),
+      getModelSuggestions: async () => ({}),
+      listLocalModels: vi.fn(async () => []),
+      getOcrStatus: vi.fn(async () => ({status: 'idle', progress: 0, message: ''})),
+      mineruDeploymentStatus: vi.fn(async () => ({active: false, phase: 'absent', service: 'stopped'})),
+      listActiveOllamaPulls: async () => ({pulls: []}),
+      listOllamaModels: async () => ({models: []}),
+      ...overrides,
+    })
+    page.window.HTMLDialogElement.prototype.close ??= () => {}
+    page.window.openModels()
+    return api
+  }
+  const visibility = hidden => {
+    Object.defineProperty(doc, 'hidden', {configurable: true, value: hidden})
+    doc.dispatchEvent(new page.window.Event('visibilitychange'))
+  }
+
+  it('retires old Ollama inventory requests when editing a server URL and debounces keystrokes', async () => {
+    const first = Promise.withResolvers()
+    const listOllamaModels = vi.fn().mockReturnValueOnce(first.promise)
+      .mockResolvedValue({models: [{name: 'new-server-model'}]})
+    settings({listOllamaModels})
+    await vi.waitFor(() => expect(listOllamaModels).toHaveBeenCalledOnce())
+    const input = doc.querySelector('input[placeholder^="http://127."]')
+    for (const host of ['http://test', 'http://test.local']) {
+      Object.getOwnPropertyDescriptor(page.window.HTMLInputElement.prototype, 'value').set.call(input, host)
+      input.dispatchEvent(new page.window.Event('input', {bubbles: true}))
+    }
+    await vi.waitFor(() => expect(listOllamaModels.mock.calls[0][1].aborted).toBe(true))
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('new-server-model'))
+    first.resolve({models: [{name: 'stale-server-model'}]})
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(listOllamaModels.mock.calls.map(call => call[0])).toEqual(['http://127.0.0.1:11434', 'http://test.local'])
+    expect(doc.body.textContent).not.toContain('stale-server-model')
+  })
+
+  it('aborts hidden inventory polls, preserves errors, and skips idle download cards', async () => {
+    const slow = Promise.withResolvers()
+    const listLocalModels = vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue([])
+    const getOllamaPullStatus = vi.fn()
+    const api = settings({
+      listLocalModels, getOllamaPullStatus,
+      listActiveOllamaPulls: async () => ({pulls: [{model: 'old', status: 'error', message: 'prior pull failed', progress: 0}]}),
+    })
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('prior pull failed'))
+    visibility(true)
+    expect(listLocalModels.mock.calls[0][0].aborted).toBe(true)
+    visibility(false)
+    await vi.waitFor(() => expect(listLocalModels).toHaveBeenCalledTimes(2))
+    slow.resolve([])
+    await new Promise(resolve => setTimeout(resolve, 1100))
+    expect(api.getOcrStatus).toHaveBeenCalledTimes(2)
+    expect(api.mineruDeploymentStatus).toHaveBeenCalledTimes(2)
+    expect(getOllamaPullStatus).not.toHaveBeenCalled()
+    expect(doc.body.textContent).toContain('prior pull failed')
   })
 })

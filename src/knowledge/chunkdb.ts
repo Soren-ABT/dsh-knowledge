@@ -9,8 +9,8 @@
  * - `chunk_fts` is an external-content FTS5 table (trigram tokenizer) over the
  *   search text (context + body), kept in sync by AFTER INSERT/DELETE/UPDATE
  *   triggers — the lexical lane.
- * - The vector lane brute-force scans the scope's BLOBs at query time (no ANN
- *   index yet — the same posture as Cherry's first version).
+ * - Vector search defaults to exact float32 cosine. An optional, incremental
+ *   int8 index shortlists candidates for float32 rescoring.
  *
  * Nothing is loaded into memory at open: every read is a bounded SQL query, so
  * resident memory no longer scales with the corpus.
@@ -24,8 +24,17 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { EmbeddingProgress, KnowledgeChunk, KnowledgeDocument } from './types.js'
+import type { ChunkStats } from './store.js'
 import { validSourceSpan } from './source-spans.js'
+import { VectorScores } from './vector-score.js'
+import { VectorScan } from './vector-scan.js'
+import { HanIndex, hanQuery } from './han-index.js'
+import { refinePassages } from './han-relevance.js'
+import { coverComparison } from './comparison.js'
+import { containsStrictIdentifier, rankingIdentifiers } from './identifier.js'
+import { WordIndex, englishTerms } from './word-index.js'
 import { searchTextOf } from './retrieval.js'
+import { compileLexicalQuery, isShortCode, MAX_MATCH_TERMS } from './lexical-query.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -45,11 +54,15 @@ function dshHome(): string {
   return fromEnv !== undefined && fromEnv.trim() !== '' ? fromEnv : join(homedir(), '.dsh')
 }
 
-/** Max bound parameters per reuse query (SQLite's limit is ~999; Cherry uses 500). */
+/** Bound the JSON argument and temporary set for one embedding reuse lookup. */
 const EMBEDDING_HASH_QUERY_BATCH = 500
 
 /** Chunk rows deleted per statement (each row fires the FTS tombstone trigger). */
 const DELETE_BATCH_SIZE = 2000
+// On a fresh database SQLite may select chunk_base_idx over the document
+// predicate and scan every chunk on each insertion or replacement. The
+// constructor creates this index before any writes, including legacy imports.
+const DELETE_DOCUMENT = 'DELETE FROM chunk INDEXED BY chunk_doc_position WHERE doc_id = ? AND base_id = ?'
 /** Yield the host event loop after this much cumulative delete time (Cherry's budget). */
 const DELETE_YIELD_BUDGET_MS = 50
 
@@ -68,52 +81,8 @@ function throwIfDeadlineExpired(deadlineAt: number | undefined): void {
   }
 }
 
-// ── FTS query compilation (trigram tokenizer) ────────────────────────────────
-
-/**
- * Cap on MATCH terms per query. Bounds the term *count* a long CJK question can
- * contribute (each character past the second adds a trigram), not the size of
- * any one term. Whole words rank ahead of trigram windows in
- * {@link extractMatchTerms}, so the cap sheds the tail of a long clause rather
- * than a rare word sitting at the end of the question (Cherry's ftsQuery.ts).
- */
-const MAX_MATCH_TERMS = 64
-
-/** Extract word/number tokens (Unicode letters, numbers, underscore) from free user text. */
-function extractFtsTokens(query: string): string[] {
-  return query.match(/[\p{L}\p{N}_]+/gu) ?? []
-}
-
-/** Tokens a trigram index can MATCH: whole words (≥3 chars) and CJK trigram windows. */
-function extractMatchTerms(query: string): string[] {
-  const trigrams: string[] = []
-  const words: string[] = []
-  for (const token of extractFtsTokens(query)) {
-    const chars = [...token]
-    let cursor = 0
-    while (cursor < chars.length) {
-      const unsegmented = UNSEGMENTED_SCRIPT.test(chars[cursor])
-      let end = cursor + 1
-      while (end < chars.length && UNSEGMENTED_SCRIPT.test(chars[end]) === unsegmented) end += 1
-      const run = chars.slice(cursor, end)
-      if (!unsegmented || run.length <= 3) {
-        words.push(run.join(''))
-      } else {
-        for (let start = 0; start + 3 <= run.length; start += 1) trigrams.push(run.slice(start, start + 3).join(''))
-      }
-      cursor = end
-    }
-  }
-  const distinct = [...new Set([...words.filter(word => [...word].length >= 3), ...trigrams])]
-  if (distinct.length > MAX_MATCH_TERMS) {
-    console.warn(`[dsh-knowledge] BM25 query exceeds the MATCH term cap; shedding the tail (${distinct.length} terms)`)
-  }
-  return distinct.slice(0, MAX_MATCH_TERMS)
-}
-
-/** Terms of 1–2 characters: no trigram, applied as LIKE filters (Cherry's approach). */
-function extractShortTerms(query: string): string[] {
-  return [...new Set(extractFtsTokens(query).filter(token => [...token].length < 3))]
+function quotedMatch(terms: string[]): string {
+  return terms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
 }
 
 /**
@@ -137,21 +106,21 @@ function docFilterSql(filter: RetrievalDocumentFilter | undefined, column: strin
   return conditions.length > 0 ? { sql: conditions.join(''), params } : null
 }
 
-const UNSEGMENTED_SCRIPT = /[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}]/u
-
 /** `%`-wrapped LIKE pattern matching `token` as a literal substring. */
 function toLikePattern(token: string): string {
   return `%${token.replace(/[\\%_]/g, ch => `\\${ch}`)}%`
 }
 
-/**
- * True when the query yields no trigram-indexable term (symbols-only input
- * like `!!!`, or every token is 1–2 chars). A MATCH with no terms would be
- * `MATCH ''`, which FTS5 rejects with a syntax error — route to the safe
- * LIKE scan instead (which simply matches nothing for symbol-only input).
- */
-function needsLikeFallback(query: string): boolean {
-  return extractMatchTerms(query).length === 0
+// Delimit ASCII codes even inside Chinese sentences. A substring would
+// confuse P2 with P20, XP2 and P2_backup, especially on the LIKE fallback.
+function literalPredicate(column: string, term: string): string {
+  return isShortCode(term)
+    ? `(' ' || lower(${column}) || ' ') GLOB ?`
+    : `${column} LIKE ? ESCAPE '\\'`
+}
+
+function literalPattern(term: string): string {
+  return isShortCode(term) ? `*[^a-z0-9_]${term.toLowerCase()}[^a-z0-9_]*` : toLikePattern(term)
 }
 
 // ── embedding BLOB codec (little-endian float32) ─────────────────────────────
@@ -161,50 +130,13 @@ function encodeEmbedding(values: readonly number[]): Buffer {
 }
 
 function decodeEmbedding(blob: Buffer | null | undefined): number[] | undefined {
-  if (blob === undefined || blob === null || blob.byteLength === 0) return undefined
-  return Array.from(new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4))
-}
-
-/** Decode an embedding BLOB straight into a Float32Array for cosine scoring. */
-function decodeEmbeddingFloat32(blob: Buffer | null | undefined): Float32Array | undefined {
-  if (blob === undefined || blob === null || blob.byteLength === 0) return undefined
-  return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
-}
-
-/** Cosine similarity between two equal-length float32 vectors (true cosine,
- *  correct for raw and unit-normalized vectors alike; NaN-safe). */
-function cosineFloat32(a: Float32Array, b: Float32Array): number {
-  if (a.length === 0 || a.length !== b.length) return 0
-  let dot = 0
-  let normA = 0
-  let normB = 0
-  for (let i = 0; i < a.length; i += 1) {
-    const av = a[i]
-    const bv = b[i]
-    dot += av * bv
-    normA += av * av
-    normB += bv * bv
-  }
-  const norm = Math.sqrt(normA) * Math.sqrt(normB)
-  if (norm === 0) return 0
-  const cosine = dot / norm
-  return Number.isFinite(cosine) ? Math.max(0, Math.min(1, cosine)) : 0
-}
-
-interface ScoredId { id: string; score: number }
-
-/** Keep the best K in descending score order. Equal scores retain scan order. */
-function retainCandidate(winners: ScoredId[], limit: number, id: string, score: number): void {
-  if (limit < 1 || (winners.length === limit && score <= winners[limit - 1].score)) return
-  let low = 0
-  let high = winners.length
-  while (low < high) {
-    const middle = (low + high) >>> 1
-    if (score > winners[middle].score) high = middle
-    else low = middle + 1
-  }
-  if (winners.length === limit) winners.pop()
-  winners.splice(low, 0, { id, score })
+  if (!blob?.byteLength || blob.byteLength % Float32Array.BYTES_PER_ELEMENT) return undefined
+  const values = new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / Float32Array.BYTES_PER_ELEMENT)
+  // Array.from(Float32Array) grows a boxed array through an iterator. A
+  // fixed-length copy avoids that churn when hundreds of winners need MMR.
+  const vector = new Array<number>(values.length)
+  for (let i = 0; i < values.length; i++) vector[i] = values[i]
+  return vector
 }
 
 /**
@@ -230,10 +162,19 @@ export interface LaneResult {
   /** Size of the scanned candidate pool (the pre-limit corpus). */
   total: number
   hits: LaneHit[]
+  /** Actual path and number of float32 candidates rescored for an int8 request. */
+  vectorMode?: 'exact' | 'int8'
+  reranked?: number
 }
 
 /** Document selection shared by lexical and vector candidate retrieval. */
 export interface RetrievalDocumentFilter {
+  /** Skip BLOB decoding for candidates that will never participate in MMR. */
+  readonly includeEmbeddings?: boolean
+  /** A vector-only restriction. Legacy untagged rows keep dimension checks. */
+  readonly embeddingModel?: string
+  /** Select the optional int8 shortlist. Exact is always the default. */
+  readonly vectorMode?: 'exact' | 'int8'
   /** Absent means unrestricted; an empty array matches no documents. */
   readonly docIds?: readonly string[]
   /** Exact ids removed before counting, scoring, or limiting candidates. */
@@ -241,11 +182,14 @@ export interface RetrievalDocumentFilter {
 }
 
 export interface RetrievalLane {
+  /** Optional maintenance hooks for the derived, local int8 pages. */
+  prepareVectorIndex?(signal?: AbortSignal): Promise<void>
+  dropVectorIndex?(): void
   /** FTS5 BM25 hits over the scope (score normalized into [0, 1)). */
   lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult>
-  /** Brute-force cosine hits over the scope's stored vectors. */
-  vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult>
-  vectorMany?(embeddings: readonly (readonly number[])[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult[]>
+  /** Cosine hits over the scope's stored vectors. */
+  vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult>
+  vectorMany?(embeddings: readonly (readonly number[])[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult[]>
 }
 
 export interface StagedDocumentGeneration {
@@ -275,15 +219,32 @@ export function validateDocumentGeneration(doc: KnowledgeDocument, chunks: reado
 /** The chunk store: bounded SQL reads, single-transaction writes. */
 export class ChunkDatabase implements RetrievalLane {
   private readonly db: DatabaseSync
+  private readonly vectorScan: VectorScan
+  private readonly han: HanIndex
+  private readonly words: WordIndex
+  private lastCount?: { scope: string; edits: number; version: number; total: number }
+  private lastCoverage?: { key: string; ids: string[]; missing: string[] }
+  private lastStats?: { key: string; value: ChunkStats }
 
-  private static readonly SELECT_COLUMNS = 'chunk_id, doc_id, base_id, idx, text, heading, context, embedding, embedding_model, source_spans, processing_revision'
+  private static columns(includeEmbeddings: boolean): string {
+    return `chunk_id, doc_id, base_id, idx, text, heading, context, ${includeEmbeddings ? 'embedding' : 'NULL AS embedding'}, embedding_model, source_spans, processing_revision`
+  }
 
   constructor(path: string) {
     mkdirSync(dirname(path), { recursive: true })
     this.db = new DatabaseSync(path)
+    this.vectorScan = new VectorScan(this.db)
+    this.words = new WordIndex(this.db)
+    this.han = new HanIndex(this.db)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
     this.db.exec('PRAGMA foreign_keys = OFF')
+    // Used only on the posting list of the complete identifier. No stored
+    // trigger or generated column depends on this connection-local helper.
+    this.db.function('knowledge_identifier', { deterministic: true, directOnly: true }, (text, token) => {
+      if (typeof text !== 'string' || typeof token !== 'string') return 0
+      return Number(containsStrictIdentifier(text, { value: token, kind: /^\d+$/.test(token) ? 'numeric' : 'compound' }))
+    })
     // Abort long synchronous scans from inside SQLite itself. AbortSignal
     // timers cannot fire while DatabaseSync blocks the JS event loop, so the
     // non-deterministic row guard checks the absolute deadline during VM
@@ -316,7 +277,10 @@ export class ChunkDatabase implements RetrievalLane {
         embedding_text_hash TEXT,
         fts_rowid INTEGER
       );
-      CREATE INDEX IF NOT EXISTS chunk_doc_idx ON chunk(doc_id);
+      -- Seek context windows and page a long document without sorting its
+      -- entire contents. Install the replacement before retiring its prefix.
+      CREATE INDEX IF NOT EXISTS chunk_doc_position ON chunk(doc_id, idx);
+      DROP INDEX IF EXISTS chunk_doc_idx;
       CREATE INDEX IF NOT EXISTS chunk_base_idx ON chunk(base_id);
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
         search_text, content='chunk', content_rowid='fts_rowid', tokenize='trigram'
@@ -344,6 +308,9 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateFtsRowidColumn()
     this.migrateEvidenceColumns()
     this.migrateFromBundleLayout()
+    // A read-only view over the live trigram dictionary, not a second index.
+    this.db.exec("CREATE VIRTUAL TABLE temp.knowledge_vocab USING fts5vocab(main, chunk_fts, 'row')")
+    this.db.exec("CREATE VIRTUAL TABLE temp.knowledge_terms USING fts5vocab(main, chunk_fts, 'instance')")
   }
 
   private migrateEvidenceColumns(): void {
@@ -521,42 +488,48 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   listChunks(baseId: string): KnowledgeChunk[] {
-    const rows = this.db.prepare(`SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE base_id = ? ORDER BY doc_id, idx`).all(baseId) as unknown as ChunkRow[]
+    const rows = this.db.prepare(`SELECT ${ChunkDatabase.columns(true)} FROM chunk WHERE base_id = ? ORDER BY doc_id, idx`).all(baseId) as unknown as ChunkRow[]
     return rows.map(rowToChunk)
   }
 
-  getChunk(id: string): KnowledgeChunk | undefined {
+  getChunk(id: string, includeEmbeddings = true): KnowledgeChunk | undefined {
     const row = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE chunk_id = ?`,
+      `SELECT ${ChunkDatabase.columns(includeEmbeddings)} FROM chunk WHERE chunk_id = ?`,
     ).get(id) as unknown as ChunkRow | undefined
     return row === undefined ? undefined : rowToChunk(row)
   }
 
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
-    const sql = `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE doc_id = ? ORDER BY idx`
-    const rows = limit !== undefined
-      ? this.db.prepare(`${sql} LIMIT ? OFFSET ?`).all(docId, limit, offset ?? 0)
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings = true): KnowledgeChunk[] {
+    const sql = `SELECT ${ChunkDatabase.columns(includeEmbeddings)} FROM chunk WHERE doc_id = ? ORDER BY idx`
+    const rows = limit !== undefined || offset !== undefined
+      ? this.db.prepare(`${sql} LIMIT ? OFFSET ?`).all(docId, limit ?? -1, offset ?? 0)
       : this.db.prepare(sql).all(docId)
     return (rows as unknown as ChunkRow[]).map(rowToChunk)
   }
 
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` — the
    *  sibling context around a search hit, fetched with one bounded SQL query. */
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings = true): KnowledgeChunk[] {
     const rows = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE doc_id = ? AND idx >= ? AND idx <= ? ORDER BY idx`,
+      `SELECT ${ChunkDatabase.columns(includeEmbeddings)} FROM chunk WHERE doc_id = ? AND idx >= ? AND idx <= ? ORDER BY idx`,
     ).all(docId, fromIdx, toIdx) as unknown as ChunkRow[]
     return rows.map(rowToChunk)
   }
 
   /** Fetch several already-merged document ranges in one SQL statement. */
-  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[] {
+  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings = true): KnowledgeChunk[] {
     if (ranges.length === 0) return []
-    const clauses = ranges.map(() => '(doc_id = ? AND idx >= ? AND idx <= ?)').join(' OR ')
-    const params = ranges.flatMap(range => [range.docId, Math.trunc(range.fromIdx), Math.trunc(range.toIdx)])
-    const rows = this.db.prepare(
-      `SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk WHERE ${clauses} ORDER BY doc_id, idx`,
-    ).all(...params) as unknown as ChunkRow[]
+    // Feed the range set through a single bound parameter. The inner lookup
+    // is covered by chunk_doc_position and unions rowids before loading text
+    // or vectors, including when callers supply overlapping ranges.
+    const params = ranges.map(r => [r.docId, Math.trunc(r.fromIdx), Math.trunc(r.toIdx)])
+    const rows = this.db.prepare(`
+      SELECT ${ChunkDatabase.columns(includeEmbeddings)} FROM chunk WHERE rowid IN (
+        SELECT c.rowid FROM json_each(?) r CROSS JOIN chunk c
+        WHERE c.doc_id = json_extract(r.value, '$[0]')
+          AND c.idx BETWEEN json_extract(r.value, '$[1]') AND json_extract(r.value, '$[2]')
+      ) ORDER BY doc_id, idx
+    `).all(JSON.stringify(params)) as unknown as ChunkRow[]
     return rows.map(rowToChunk)
   }
 
@@ -583,7 +556,7 @@ export class ChunkDatabase implements RetrievalLane {
     // Scoped to the doc's own base: doc ids are UUIDs (globally unique in
     // practice), but an un-scoped delete would silently wipe another base's
     // rows if that invariant ever broke.
-    const deleteOld = this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?')
+    const deleteOld = this.db.prepare(DELETE_DOCUMENT)
     const insert = this.db.prepare(
       'INSERT INTO chunk (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     )
@@ -702,7 +675,7 @@ export class ChunkDatabase implements RetrievalLane {
     if (doc.chunkCount !== chunks.length) throw new Error('document generation chunk count mismatch')
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ?').run(doc.id, doc.baseId)
+      this.db.prepare(DELETE_DOCUMENT).run(doc.id, doc.baseId)
       const insert = this.db.prepare(`INSERT INTO chunk
         (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
@@ -735,7 +708,7 @@ export class ChunkDatabase implements RetrievalLane {
   discardPublishedGeneration(doc: KnowledgeDocument): void {
     // Reused IDs must not let an old journal delete a newer incarnation's rows.
     if (doc.processing?.revision !== undefined) {
-      this.db.prepare('DELETE FROM chunk WHERE doc_id = ? AND base_id = ? AND processing_revision = ?')
+      this.db.prepare(DELETE_DOCUMENT + ' AND processing_revision = ?')
         .run(doc.id, doc.baseId, doc.processing.revision)
 
     }
@@ -776,10 +749,12 @@ export class ChunkDatabase implements RetrievalLane {
     // Batch the deletes so a huge document never blocks the host event loop in
     // one statement (every row fires the FTS tombstone trigger); yield to the
     // message pump after ~50ms of cumulative work (Cherry's
-    // DELETE_YIELD_BUDGET_MS in deleteMaterials). `ORDER BY rowid` keeps each
-    // batch deterministically anchored so the loop always makes progress.
+    // DELETE_YIELD_BUDGET_MS in deleteMaterials). The document index gives
+    // stable (idx, rowid) order without sorting the remaining rows every time.
     const stmt = this.db.prepare(
-      `DELETE FROM chunk WHERE rowid IN (SELECT rowid FROM chunk WHERE ${where} ORDER BY rowid LIMIT ?)`,
+      `DELETE FROM chunk WHERE rowid IN (
+         SELECT rowid FROM chunk INDEXED BY chunk_doc_position WHERE ${where} ORDER BY idx, rowid LIMIT ?
+       )`,
     )
     let started = Date.now()
     for (;;) {
@@ -837,6 +812,12 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   private reclaimSpaceUnchecked(): { vacuumed: boolean; reclaimedBytes: number } {
+    // A truncating checkpoint would block the only JavaScript thread for
+    // busy_timeout while the reader needs that thread to finish its snapshot.
+    if (this.vectorScan.active) {
+      this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
+      return { vacuumed: false, reclaimedBytes: 0 }
+    }
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     const pageSize = this.readPragmaInt('page_size')
     const pageCount = this.readPragmaInt('page_count')
@@ -870,29 +851,30 @@ export class ChunkDatabase implements RetrievalLane {
    * valid reuse key (vectors from another model are not comparable). Rows
    * without a vector (a failed/lexical-only import) never match.
    *
-   * Batch size stays well under SQLite's bound-parameter limit (Cherry uses
-   * 500 for the same reason).
+   * Batch size limits the temporary JSON argument and deduplication set.
    */
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {
     const vectors = new Map<string, number[]>()
+    if (!hashes.length) return vectors
+    // Repeated headers can share one hash across thousands of rows. Seek a
+    // single indexed winner before crossing the SQLite/JS boundary, retaining
+    // the previous preference for committed data over staged checkpoints.
+    const lookup = this.db.prepare(`
+      SELECT requested.value AS hash, coalesce(
+        (SELECT embedding FROM chunk
+          WHERE embedding_text_hash = requested.value AND embedding_model = ? AND length(embedding) > 0
+          ORDER BY rowid DESC LIMIT 1),
+        (SELECT embedding FROM document_generation_chunk
+          WHERE embedding_text_hash = requested.value AND embedding_model = ? AND length(embedding) > 0
+          ORDER BY rowid ASC LIMIT 1)
+      ) AS embedding FROM json_each(?) requested
+    `)
     for (let i = 0; i < hashes.length; i += EMBEDDING_HASH_QUERY_BATCH) {
-      const batch = hashes.slice(i, i + EMBEDDING_HASH_QUERY_BATCH)
-      if (batch.length === 0) continue
-      const placeholders = batch.map(() => '?').join(',')
-      const rows = this.db.prepare(
-        `SELECT embedding_text_hash, embedding FROM chunk
-         WHERE embedding_text_hash IN (${placeholders}) AND embedding_model = ? AND embedding IS NOT NULL`,
-      ).all(...batch, embeddingModel) as Array<{ embedding_text_hash: string; embedding: Buffer }>
-      for (const row of rows) {
-        const vector = decodeEmbedding(row.embedding)
-        if (vector !== undefined) vectors.set(row.embedding_text_hash, vector)
-      }
-      const candidates = this.db.prepare(`SELECT embedding_text_hash, embedding FROM document_generation_chunk
-        WHERE embedding_text_hash IN (${placeholders}) AND embedding_model = ? AND embedding IS NOT NULL`)
-        .all(...batch, embeddingModel) as Array<{ embedding_text_hash: string; embedding: Buffer }>
-      for (const row of candidates) {
-        const vector = decodeEmbedding(row.embedding)
-        if (vector !== undefined && !vectors.has(row.embedding_text_hash)) vectors.set(row.embedding_text_hash, vector)
+      const batch = new Set(hashes.slice(i, i + EMBEDDING_HASH_QUERY_BATCH).filter(hash => !vectors.has(hash)))
+      if (!batch.size) continue
+      for (const row of lookup.iterate(embeddingModel, embeddingModel, JSON.stringify([...batch]))) {
+        const vector = decodeEmbedding(row.embedding as Buffer | null)
+        if (vector !== undefined) vectors.set(row.hash as string, vector)
       }
     }
     return vectors
@@ -900,16 +882,44 @@ export class ChunkDatabase implements RetrievalLane {
 
   /** Per-doc chunk presence + embedding coverage in one grouped pass (listDocuments). */
   docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> } {
-    const rows = this.db.prepare(
-      'SELECT doc_id, SUM(CASE WHEN embedding IS NULL THEN 1 ELSE 0 END) AS missing FROM chunk WHERE base_id = ? GROUP BY doc_id',
-    ).all(baseId) as Array<{ doc_id: string; missing: number }>
-    const withChunks = new Set<string>()
-    const missingEmbedding = new Set<string>()
-    for (const row of rows) {
-      withChunks.add(row.doc_id)
-      if (row.missing > 0) missingEmbedding.add(row.doc_id)
+    return this.catalogRead(baseId, key => {
+      const cached = this.lastCoverage
+      if (key && cached?.key === key) {
+        return { withChunks: new Set(cached.ids), missingEmbedding: new Set(cached.missing) }
+      }
+      const rows = this.db.prepare(
+        'SELECT doc_id, MAX(embedding IS NULL) AS missing FROM chunk WHERE base_id = ? GROUP BY doc_id',
+      ).iterate(baseId)
+      const withChunks = new Set<string>()
+      const missingEmbedding = new Set<string>()
+      let characters = 0
+      for (const row of rows) {
+        const id = row.doc_id as string
+        characters += id.length
+        withChunks.add(id)
+        if (row.missing) missingEmbedding.add(id)
+      }
+      // Retain one bounded array pair, never the caller's mutable sets.
+      this.lastCoverage = key && withChunks.size <= 32_768 && characters <= 1_048_576
+        ? { key, ids: [...withChunks], missing: [...missingEmbedding] }
+        : undefined
+      return { withChunks, missingEmbedding }
+    })
+  }
+
+  /** Pin the revision and all aggregate statements to a single read snapshot.
+   * total_changes sees our connection's writes, data_version sees other writers.
+   * Never cache a caller's open transaction, which could still roll back. */
+  private catalogRead<T>(scope: string | undefined, read: (key?: string) => T): T {
+    if (this.db.isTransaction) return read()
+    this.db.exec('SAVEPOINT knowledge_catalog')
+    try {
+      if (scope === undefined || scope.length > 32_768) return read()
+      const revision = this.db.prepare('SELECT total_changes() AS edits, data_version AS version FROM pragma_data_version').get()!
+      return read(`${revision.edits}:${revision.version}:${scope}`)
+    } finally {
+      this.db.exec('RELEASE knowledge_catalog')
     }
-    return { withChunks, missingEmbedding }
   }
 
   /** Every document id that still has chunk rows, for orphan reconciliation:
@@ -922,31 +932,43 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   /** Aggregate chunk stats for `stats()`: counts, embedding presence/dimensions, model tags. */
-  chunkStats(baseIds: readonly string[]): {
-    count: number
-    embedded: boolean
-    dimensions?: number
-    embeddingModelCounts: Array<{ baseId: string; model: string; count: number }>
-  } {
+  chunkStats(baseIds: readonly string[]): ChunkStats {
+    if (!baseIds.length) return { count: 0, embedded: false, embeddingModelCounts: [] }
+    return this.catalogRead(baseIds.length <= 256 ? JSON.stringify(baseIds) : undefined, key => {
+      const cached = this.lastStats
+      if (key && cached?.key === key) {
+        return { ...cached.value, embeddingModelCounts: cached.value.embeddingModelCounts.map(row => ({ ...row })) }
+      }
+      const value = this.readChunkStats(baseIds)
+      const counts = value.embeddingModelCounts
+      this.lastStats = key && counts.length <= 256 && counts.every(row => row.baseId.length + row.model.length <= 1024)
+        ? { key, value: { ...value, embeddingModelCounts: counts.map(row => ({ ...row })) } }
+        : undefined
+      return value
+    })
+  }
+
+  private readChunkStats(baseIds: readonly string[]): ChunkStats {
     const scope = [...baseIds]
     const placeholders = scope.map(() => '?').join(',')
     const count = scope.length > 0
       ? (this.db.prepare(`SELECT COUNT(*) AS c FROM chunk WHERE base_id IN (${placeholders})`).get(...scope) as { c: number }).c
       : 0
     if (count === 0) return { count, embedded: false, embeddingModelCounts: [] }
-    const embedded = scope.length > 0 && (this.db.prepare(`SELECT 1 AS one FROM chunk WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1`).get(...scope)) !== undefined
-    let dimensions: number | undefined
-    if (embedded && scope.length > 0) {
-      const row = this.db.prepare(`SELECT embedding FROM chunk WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1`).get(...scope) as { embedding: Buffer } | undefined
-      dimensions = row !== undefined ? decodeEmbedding(row.embedding)?.length : undefined
-    }
+    const sample = this.db.prepare(`
+      SELECT length(embedding) AS bytes FROM chunk
+      WHERE base_id IN (${placeholders}) AND embedding IS NOT NULL LIMIT 1
+    `).get(...scope)
+    if (!sample) return { count, embedded: false, embeddingModelCounts: [] }
+    const bytes = Number(sample.bytes)
     const modelRows = this.db.prepare(
       `SELECT base_id, embedding_model, COUNT(*) AS c FROM chunk WHERE embedding IS NOT NULL AND embedding_model IS NOT NULL AND base_id IN (${placeholders}) GROUP BY base_id, embedding_model`,
     ).all(...scope) as Array<{ base_id: string; embedding_model: string; c: number }>
     return {
       count,
-      embedded,
-      ...(dimensions !== undefined ? { dimensions } : {}),
+      embedded: true,
+      ...(bytes > 0 && bytes % Float32Array.BYTES_PER_ELEMENT === 0
+        ? { dimensions: bytes / Float32Array.BYTES_PER_ELEMENT } : {}),
       embeddingModelCounts: modelRows.map(row => ({ baseId: row.base_id, model: row.embedding_model, count: row.c })),
     }
   }
@@ -955,7 +977,20 @@ export class ChunkDatabase implements RetrievalLane {
 
   async lexical(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
     try {
-      return await this.lexicalUnchecked(query, baseIds, limit, filter, deadlineAt)
+      // Anchor ranking and hydration to the same WAL snapshot. Another
+      // writer can delete and reuse the highest fts_rowid between statements.
+      // Never keep the connection in a transaction across an event loop turn.
+      this.db.exec('SAVEPOINT knowledge_lexical')
+      try {
+        const result = this.lexicalUnchecked(query, baseIds, limit, filter, deadlineAt)
+        throwIfDeadlineExpired(deadlineAt)
+        if (result.total && deadlineAt === undefined) {
+          result.hits = coverComparison(query, result.hits, limit, subject =>
+            this.lexicalUnchecked(subject, baseIds, 8, filter).hits)
+        }
+        return result
+      }
+      finally { this.db.exec('RELEASE knowledge_lexical') }
     } catch (error) {
       // node:sqlite wraps exceptions raised by a user-defined function. Restore
       // the public timeout identity once the absolute clock confirms that the
@@ -967,7 +1002,23 @@ export class ChunkDatabase implements RetrievalLane {
     }
   }
 
-  private async lexicalUnchecked(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
+  /** COUNT on a base index is still linear. Reuse just the last unfiltered
+   * count. total_changes covers this connection, data_version other writers.
+   * No query strings, per-user filter sets or chunk content are retained. */
+  private lexicalCount(bases: string[], where: string, params: (string | number)[], filtered: boolean): number {
+    const count = () => Number(this.db.prepare(`SELECT COUNT(*) AS c FROM chunk c WHERE ${where}`).get(...params)!.c)
+    if (filtered || bases.length > 256) return count()
+    const scope = JSON.stringify(bases)
+    const revision = this.db.prepare('SELECT total_changes() AS edits, data_version AS version FROM pragma_data_version').get()!
+    const edits = Number(revision.edits), version = Number(revision.version)
+    const last = this.lastCount
+    if (last && last.scope === scope && last.edits === edits && last.version === version) return last.total
+    const total = count()
+    this.lastCount = { scope, edits, version, total }
+    return total
+  }
+
+  private lexicalUnchecked(query: string, baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): LaneResult {
     throwIfDeadlineExpired(deadlineAt)
     const scope = [...baseIds]
     if (scope.length === 0) return { total: 0, hits: [] }
@@ -976,30 +1027,99 @@ export class ChunkDatabase implements RetrievalLane {
     // everything) — the service layer guards too, but the lane stands alone.
     if (query.trim().length === 0) return { total: 0, hits: [] }
     const docFilter = docFilterSql(filter, 'c.doc_id')
+    const columns = ChunkDatabase.columns(filter?.includeEmbeddings !== false)
     const placeholders = scope.map(() => '?').join(',')
-    const deadlineSql = deadlineAt !== undefined ? ' AND knowledge_before_deadline(?, c.chunk_id)' : ''
+    const deadlineSql = deadlineAt !== undefined ? ' AND knowledge_before_deadline(?, c.rowid)' : ''
     const scopeSql = `c.base_id IN (${placeholders})${docFilter?.sql ?? ''}${deadlineSql}`
     const params: Array<string | number> = [...scope, ...(docFilter?.params ?? []), ...(deadlineAt !== undefined ? [deadlineAt] : [])]
-    const total = (this.db.prepare(`SELECT COUNT(*) AS c FROM chunk c WHERE ${scopeSql}`).get(...params) as { c: number }).c
+    const total = this.lexicalCount(scope, scopeSql, params, docFilter !== null)
+    throwIfDeadlineExpired(deadlineAt)
     if (total === 0) return { total: 0, hits: [] }
 
-    const shortTerms = extractShortTerms(query)
-    const likeFilters = shortTerms.map(() => `(c.search_text LIKE ? ESCAPE '\\')`).join(' AND ')
-    if (needsLikeFallback(query)) {
-      const tokens = shortTerms.slice(0, MAX_MATCH_TERMS)
+    const han = total >= 2048 ? hanQuery(query) : undefined
+    if (han && this.han.available()) {
+      const ranked = this.han.rank(quotedMatch(han.terms), han.chars, scopeSql, params, limit, deadlineAt !== undefined, query)
+      throwIfDeadlineExpired(deadlineAt)
+      if (ranked.length) {
+        const winners = this.db.prepare(`
+          SELECT ${columns}, c.fts_rowid AS seq FROM json_each(?) r
+          CROSS JOIN chunk c WHERE c.fts_rowid = r.value AND ${scopeSql} ORDER BY r.key
+        `).all(JSON.stringify(ranked.map(hit => hit.seq)), ...params) as unknown as Array<ChunkRow & { seq: number }>
+        throwIfDeadlineExpired(deadlineAt)
+        const scoreById = new Map(ranked.map(hit => [hit.seq, hit.score]))
+        return { total, hits: winners.map(row => ({ ...rowToChunk(row), score: scoreById.get(row.seq)! })) }
+      }
+    }
+
+    const keys = rankingIdentifiers(query).slice(0, 8)
+    const finish = (hits: LaneHit[]): LaneResult => {
+      // A large family of short near-matches can crowd the exact model or
+      // API path out of BM25's shortlist. Supplement only missing keys from
+      // their own trigram postings, with the same snapshot and SQL scope.
+      if (keys.length) {
+        const required = compileLexicalQuery(query).short.filter(isShortCode)
+        const predicates = required.map(term => ' AND ' + literalPredicate('c.search_text', term)).join('')
+        for (const key of keys) {
+          if (hits.some(hit => containsStrictIdentifier(searchTextOf(hit), key))) continue
+          throwIfDeadlineExpired(deadlineAt)
+          const matches = this.db.prepare(`
+            SELECT ${columns} FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
+            WHERE chunk_fts MATCH ? AND ${scopeSql}${predicates} AND knowledge_identifier(c.search_text, ?)
+            LIMIT 8
+          `).all(quotedMatch([key.value]), ...params, ...required.map(literalPattern), key.value) as unknown as ChunkRow[]
+          for (const row of matches) {
+            if (!hits.some(hit => hit.id === row.chunk_id)) hits.push({ ...rowToChunk(row), score: 0.25 })
+          }
+        }
+      }
+      return { total, hits: refinePassages(query, hits, limit) }
+    }
+
+    // Prefer word-level ranking for English prose in larger collections.
+    // Filter inside the ordered query, before its limit. Hydrate only winners.
+    const terms = total >= 256 ? englishTerms(query) : []
+    if (terms.length && this.words.available()) {
+      // With a deadline, defer sorting to the outer query. An FTS-internal
+      // rank sort can process the entire result before the first row guard.
+      const ranked = this.db.prepare(`
+        WITH winners AS MATERIALIZED (
+          SELECT c.chunk_id AS winner, rank AS term_score
+          FROM chunk_words JOIN chunk c ON c.fts_rowid = chunk_words.rowid
+          WHERE chunk_words MATCH ? AND rank MATCH 'bm25(4.0,1.0)' AND ${scopeSql}
+          ORDER BY ${deadlineAt === undefined ? 'rank' : 'rank + 0'} LIMIT ?
+        )
+        SELECT ${columns}, term_score FROM winners JOIN chunk c ON c.chunk_id = winner
+        ORDER BY term_score, c.fts_rowid
+      `).all(quotedMatch(terms), ...params, limit) as unknown as Array<ChunkRow & { term_score: number }>
+      throwIfDeadlineExpired(deadlineAt)
+      if (ranked.length) {
+        const hits = ranked.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.term_score) }))
+        return keys.length ? finish(hits) : { total, hits }
+      }
+    }
+    const { short: shortTerms, match: matchTerms, pairs } = compileLexicalQuery(query)
+    const pool = pairs.length >= 2 || /[a-z0-9][_.-][a-z0-9]/i.test(query) ? Math.max(32, limit) : limit
+    const identifiers = shortTerms.filter(isShortCode)
+    const likeFilters = shortTerms.map(term => `(${literalPredicate('c.search_text', term)})`).join(' AND ')
+    const shortSearch = (tokens: string[]): LaneResult => {
       if (tokens.length === 0) return { total, hits: [] }
-      const coverage = tokens.map(() => "(c.search_text LIKE ? ESCAPE '\\' OR coalesce(c.context, '') LIKE ? ESCAPE '\\')").join(' + ')
-      const patterns = tokens.flatMap(token => [toLikePattern(token), toLikePattern(token)])
+      const predicate = (term: string) =>
+        `(${literalPredicate('c.search_text', term)} OR ${literalPredicate("coalesce(c.context, '')", term)})`
+      const coverage = tokens.map(predicate).join(' + ')
+      const required = identifiers.length && identifiers.length < tokens.length ? identifiers : []
+      const codeSql = required.length ? ' AND (' + required.map(predicate).join(' OR ') + ')' : ''
+      const patterns = tokens.flatMap(token => [literalPattern(token), literalPattern(token)])
+      const codes = required.flatMap(token => [literalPattern(token), literalPattern(token)])
       const rows = this.db.prepare(`
         WITH winners AS MATERIALIZED (
           SELECT c.chunk_id AS id, length(c.search_text) AS size, (${coverage}) AS matched
-          FROM chunk c WHERE ${scopeSql} AND matched > 0
+          FROM chunk c WHERE ${scopeSql}${codeSql} AND matched > 0
           ORDER BY matched DESC, size ASC, id ASC LIMIT ?
         )
-        SELECT ${ChunkDatabase.SELECT_COLUMNS}, w.size, w.matched
+        SELECT ${columns}, w.size, w.matched
         FROM winners w JOIN chunk c ON c.chunk_id = w.id
         ORDER BY w.matched DESC, w.size ASC, w.id ASC
-      `).all(...patterns, ...params, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
+      `).all(...patterns, ...params, ...codes, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
       return {
         total,
         hits: rows.map(row => ({
@@ -1008,10 +1128,10 @@ export class ChunkDatabase implements RetrievalLane {
         })),
       }
     }
-    const matchTerms = extractMatchTerms(query)
-    const matchQuery = matchTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
+    if (!matchTerms.length) return shortSearch(shortTerms)
+    const matchQuery = quotedMatch(matchTerms)
     const baseSql = `
-      SELECT ${ChunkDatabase.SELECT_COLUMNS}, bm25(chunk_fts) AS fts_score
+      SELECT ${columns}, bm25(chunk_fts) AS fts_score
       FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
       WHERE ${scopeSql} AND chunk_fts MATCH ?
     `
@@ -1019,73 +1139,165 @@ export class ChunkDatabase implements RetrievalLane {
       ? `${baseSql} AND ${likeFilters} ORDER BY fts_score ASC LIMIT ?`
       : `${baseSql} ORDER BY fts_score ASC LIMIT ?`
     const relaxedSql = `${baseSql} ORDER BY fts_score ASC LIMIT ?`
-    params.push(matchQuery)
-    const filteredParams = [...params]
-    for (const term of shortTerms) filteredParams.push(toLikePattern(term))
-    filteredParams.push(limit)
+    const filteredParams = [...params, matchQuery]
+    for (const term of shortTerms) filteredParams.push(literalPattern(term))
+    filteredParams.push(pool)
     let rows = this.db.prepare(matchSql).all(...filteredParams) as unknown as Array<ChunkRow & { fts_score: number }>
+    // Short mixed identifiers (e.g. a priority code) can be the only literal
+    // term in a paraphrase. Keep their scope and exclusions on fallback.
+    if (!rows.length && identifiers.length) {
+      return shortSearch(identifiers)
+    }
     if (rows.length === 0 && shortTerms.length > 0) {
       // Cherry's relaxation: a filler short term ('to', 「的」) can eliminate
       // every candidate; retry without the filters rather than returning
       // nothing — the ranked MATCH terms alone decide the result.
-      params.push(limit)
-      rows = this.db.prepare(relaxedSql).all(...params) as unknown as Array<ChunkRow & { fts_score: number }>
+      rows = this.db.prepare(relaxedSql).all(...params, matchQuery, pool) as unknown as Array<ChunkRow & { fts_score: number }>
     }
-    const hits: LaneHit[] = rows.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score) }))
-    return { total, hits }
-  }
+    const hits: LaneHit[] = rows.map(row => {
+      // FTS5 clamps IDF to 1e-6 for common terms. A literal phrase in a
+      // single-document library should still clear the automatic evidence gate.
+      const raw = normalizeBm25(-row.fts_score)
+      const chunk = rowToChunk(row)
+      const full = searchTextOf(chunk).toLowerCase().includes(query.trim().toLowerCase())
+      return { ...chunk, score: full ? 0.25 + 0.75 * raw : raw }
+    })
+    hits.sort((a, b) => b.score - a.score)
+    if (pairs.length < 2 || identifiers.length) return finish(hits)
 
-  async vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult> {
-    const [result] = await this.vectorMany([embedding], baseIds, limit, filter, deadlineAt)
-    return result
-  }
-
-  /** Exact cosine over a single SQLite snapshot. Only winning rows are hydrated. */
-  async vectorMany(embeddings: readonly (readonly number[])[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number): Promise<LaneResult[]> {
-    throwIfDeadlineExpired(deadlineAt)
-    const queries = embeddings.map(values => Float32Array.from(values))
-    const winners = queries.map((): ScoredId[] => [])
-    if (!queries.length || !baseIds.length || filter?.docIds?.length === 0) return winners.map(() => ({ total: 0, hits: [] }))
-    const docFilter = docFilterSql(filter, 'c.doc_id')
-    const deadline = deadlineAt === undefined ? '' : ' AND knowledge_before_deadline(?, c.chunk_id)'
-    const scan = this.db.prepare(`SELECT c.chunk_id, c.embedding FROM chunk c
-      WHERE c.base_id = ? AND c.embedding IS NOT NULL${deadline}${docFilter?.sql ?? ''} ORDER BY c.rowid`)
-    const params = [...(deadlineAt === undefined ? [] : [deadlineAt]), ...(docFilter?.params ?? [])]
-    let total = 0
-    this.db.exec('SAVEPOINT knowledge_vector_snapshot')
-    try {
-      for (const baseId of new Set(baseIds)) {
-        for (const row of scan.iterate(baseId, ...params)) {
-          const vector = decodeEmbeddingFloat32(row.embedding as Buffer)
-          if (vector === undefined) continue
-          total++
-          for (let i = 0; i < queries.length; i++) {
-            if (queries[i].length === vector.length) retainCandidate(winners[i], limit, row.chunk_id as string, cosineFloat32(queries[i], vector))
+    // A connective can break every trigram while leaving multiple significant
+    // pairs intact. Supplement sparse results, never enlarge the returned pool.
+    const winners = new Map(hits.map(hit => [hit.id, hit]))
+    if (hits.length < pool || total <= 512) {
+      throwIfDeadlineExpired(deadlineAt)
+      const expanded = total > 512 ? this.expandPrefixes(pairs, total, scopeSql, params, deadlineAt) : undefined
+      if (expanded === undefined || expanded.length) {
+        const coverage = pairs.map(() => '(instr(c.search_text, ?) > 0)').join(' + ')
+        const from = expanded ? 'chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid' : 'chunk c'
+        const where = expanded ? ' AND chunk_fts MATCH ?' : ''
+        const extra = this.db.prepare(`
+          WITH winners AS MATERIALIZED (
+            SELECT c.chunk_id AS id, c.fts_rowid AS seq, (${coverage}) AS matched FROM ${from}
+            WHERE ${scopeSql}${where} AND matched > 0
+            ORDER BY matched DESC, seq ASC LIMIT ?
+          )
+          SELECT ${columns}, matched FROM winners w JOIN chunk c ON c.chunk_id = w.id
+          ORDER BY matched DESC, seq ASC
+        `).all(...pairs, ...params, ...(expanded ? [quotedMatch(expanded)] : []), pool) as unknown as Array<ChunkRow & { matched: number }>
+        for (const row of extra) {
+          // Break coverage ties by term frequency, with saturation so that
+          // repetition cannot crowd out another distinct matching term.
+          const text = row.context ? row.context + '\n' + row.text : row.text
+          const repeated = pairs.some(term => text.indexOf(term) !== text.lastIndexOf(term))
+          const strength = row.matched + (repeated ? 0.5 : 0)
+          const score = strength / (strength + Math.sqrt(pairs.length))
+          const prior = winners.get(row.chunk_id)
+          // A common trailing particle alone should not turn a single pair
+          // into a stronger match than a multi-term result.
+          const lower = text.toLowerCase()
+          const grammatical = prior && row.matched === 1 && matchTerms.every(term =>
+            !lower.includes(term.toLowerCase()) || /[的了吗呢吧着过]$/u.test(term))
+          if (prior === undefined || prior.score < score || grammatical) {
+            winners.set(row.chunk_id, { ...(prior ?? rowToChunk(row)), score })
           }
         }
       }
-      throwIfDeadlineExpired(deadlineAt)
-      const ids = [...new Set(winners.flatMap(result => result.map(hit => hit.id)))]
-      const hydrated = new Map<string, KnowledgeChunk>()
-      if (ids.length) {
-        const rows = this.db.prepare(`SELECT ${ChunkDatabase.SELECT_COLUMNS} FROM chunk
-          WHERE chunk_id IN (SELECT value FROM json_each(?))`).iterate(JSON.stringify(ids))
-        for (const row of rows) {
-          const chunk = rowToChunk(row as unknown as ChunkRow)
-          hydrated.set(chunk.id, chunk)
-        }
-      }
-      throwIfDeadlineExpired(deadlineAt)
-      return winners.map(result => ({ total, hits: result.map(hit => ({ ...hydrated.get(hit.id)!, score: hit.score })) }))
-    } catch (error) {
-      throwIfDeadlineExpired(deadlineAt)
-      throw error
-    } finally {
-      this.db.exec('RELEASE knowledge_vector_snapshot')
     }
+    throwIfDeadlineExpired(deadlineAt)
+    return finish([...winners.values()].sort((a, b) => b.score - a.score))
   }
 
+  /** Select prefixes inside the scope before applying the expansion cap.
+   * Otherwise an excluded document can crowd out every eligible trigram.
+   * CROSS JOIN keeps the vocabulary range seek outside the rowid lookup. */
+  private expandPrefixes(pairs: string[], total: number, scopeSql: string, params: Array<string | number>, deadlineAt?: number): string[] {
+    const seek = this.db.prepare(`
+      SELECT t.term, t.doc FROM temp.knowledge_vocab t
+      WHERE t.term >= ? AND t.term < ? AND EXISTS (
+        SELECT 1 FROM temp.knowledge_terms v CROSS JOIN chunk c
+        WHERE v.term = t.term AND c.fts_rowid = v.doc AND ${scopeSql}
+      ) LIMIT 16
+    `)
+    // Frequent pairs from repeated templates add little evidence, yet can
+    // make a supplementary lookup rescore the entire library. The dictionary
+    // count is an upper bound only. Confirm frequency inside the actual scope.
+    const cutoff = Math.min(2048, Math.ceil(total / 5))
+    const frequency = this.db.prepare(`
+      SELECT count(*) AS n FROM (
+        SELECT 1 FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
+        WHERE ${scopeSql} AND chunk_fts MATCH ? LIMIT ?
+      )
+    `)
+    const groups = pairs.map(pair => {
+      throwIfDeadlineExpired(deadlineAt)
+      const terms = (seek.all(pair, pair + '\u{10ffff}', ...params) as Array<{ term: string; doc: number }>)
+        .filter(entry => !entry.term.includes('\0'))
+      if (terms.reduce((sum, entry) => sum + entry.doc, 0) >= cutoff) {
+        const query = quotedMatch(terms.map(entry => entry.term))
+        if (Number(frequency.get(...params, query, cutoff)?.n) >= cutoff) return []
+      }
+      return terms
+    })
+    const terms: string[] = []
+    for (let i = 0; i < 16; i++) {
+      for (const group of groups) {
+        const term = group[i]?.term
+        if (term) terms.push(term)
+        if (terms.length >= MAX_MATCH_TERMS) return terms
+      }
+    }
+    return terms
+  }
+
+  async vector(
+    embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter,
+    deadlineAt?: number, signal?: AbortSignal,
+  ): Promise<LaneResult> {
+    const [result] = await this.vectorMany([embedding], baseIds, limit, filter, deadlineAt, signal)
+    return result
+  }
+
+  /** All passes use a single SQLite snapshot. Only winning rows are hydrated. */
+  async vectorMany(
+    embeddings: readonly (readonly number[])[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter,
+    deadlineAt?: number, signal?: AbortSignal,
+  ): Promise<LaneResult[]> {
+    signal?.throwIfAborted()
+    throwIfDeadlineExpired(deadlineAt)
+    if (!embeddings.length || !baseIds.length || filter?.docIds?.length === 0) {
+      return embeddings.map(() => ({ total: 0, hits: [] }))
+    }
+    const docFilter = docFilterSql({ excludeDocIds: filter?.excludeDocIds }, 'c.doc_id')
+    const model = filter?.embeddingModel
+    const modelSql = model === undefined ? '' : ' AND (c.embedding_model IS NULL OR c.embedding_model = ?)'
+    return this.vectorScan.run({
+      scores: new VectorScores(embeddings, limit),
+      baseIds: [...new Set(baseIds)],
+      int8: filter?.vectorMode === 'int8',
+      excludedDocuments: docFilter !== null,
+      model,
+      selectedDocuments: filter?.docIds && JSON.stringify(filter.docIds),
+      restriction: modelSql + (docFilter?.sql ?? ''),
+      params: [...(model === undefined ? [] : [model]), ...(docFilter?.params ?? [])],
+      deadlineAt, signal, columns: ChunkDatabase.columns(filter?.includeEmbeddings !== false),
+      decode: row => rowToChunk(row as unknown as ChunkRow),
+    })
+  }
+
+  /** Explicit warm-up for bulk tools. Interactive searches use the
+   * background builder instead of waiting for all existing rows. */
+  prepareWordIndex(): Promise<void> { return this.words.prepare() }
+  prepareHanIndex(): Promise<void> { return this.han.prepare() }
+  prepareVectorIndex(signal?: AbortSignal): Promise<void> { return this.vectorScan.prepareIndex(signal) }
+  /** Stop building and free the optional tables. Disable int8 first to
+   * prevent a new eligible query from requesting another build. */
+  dropVectorIndex(): void { this.vectorScan.dropIndex() }
+
   close(): void {
+    this.lastCoverage = this.lastStats = this.lastCount = undefined
+    this.han.close()
+    this.words.close()
+    this.vectorScan.close()
     this.db.close()
   }
 }

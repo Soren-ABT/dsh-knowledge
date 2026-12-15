@@ -28,6 +28,7 @@ export interface Config {
   chunkOverlap: number
   topK: number
   searchMode: SearchMode
+  vectorIndex?: KnowledgeConfig['vectorIndex']
   similarityThreshold: number
   mmrDiversity: number
   /** Relative weight of the vector lane in RRF hybrid fusion (0.1–5, 1 = balanced). */
@@ -124,6 +125,7 @@ export const Config: Schema<Config> = Schema.object({
   chunkOverlap: Schema.number().default(200),
   topK: Schema.number().default(6),
   searchMode: Schema.union(['auto', 'hybrid', 'vector', 'lexical']).default('auto'),
+  vectorIndex: Schema.union(['exact', 'int8']).default('exact'),
   similarityThreshold: Schema.number().default(0),
   mmrDiversity: Schema.number().default(0),
   rrfVectorWeight: Schema.number().default(1),
@@ -187,6 +189,7 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     chunkOverlap,
     topK,
     searchMode: overrides.searchMode ?? config.searchMode,
+    vectorIndex: (overrides.vectorIndex ?? config.vectorIndex) === 'int8' ? 'int8' : 'exact',
     similarityThreshold: clampNumber(overrides.similarityThreshold ?? config.similarityThreshold, 0, 1, 0),
     mmrDiversity: clampNumber(overrides.mmrDiversity ?? config.mmrDiversity, 0, 1, 0),
     rrfVectorWeight,
@@ -238,7 +241,7 @@ export function resolveConfigFor(config: Config, overrides: ConfigOverrides, bas
     embeddingBaseUrl: baseConfig.embeddingBaseUrl ?? resolved.embeddingBaseUrl,
     embeddingModel: baseConfig.embeddingModel ?? resolved.embeddingModel,
     embeddingApiKey: baseConfig.embeddingApiKey ?? resolved.embeddingApiKey,
-    rerankModel: baseConfig.rerankModel ?? resolved.rerankModel,
+    rerankModel: baseConfig.rerankEnabled === false ? '' : baseConfig.rerankModel ?? resolved.rerankModel,
     rerankBaseUrl: baseConfig.rerankBaseUrl ?? resolved.rerankBaseUrl,
     rerankApiKey: baseConfig.rerankApiKey ?? resolved.rerankApiKey,
     localRerankTimeoutMs: clampInt(baseConfig.localRerankTimeoutMs ?? resolved.localRerankTimeoutMs, 10_000, 300_000, 60_000),

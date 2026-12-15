@@ -99,6 +99,27 @@ async function mountService(ctx = new Context()): Promise<KnowledgeServiceType> 
   return ctx.get('knowledge') as unknown as KnowledgeServiceType
 }
 
+function pauseMetadataWrite(service: KnowledgeServiceType, method: 'putBase' | 'setGroups') {
+  const store = (service as unknown as { store: Store }).store
+  let release!: () => void
+  let notify!: () => void
+  const started = new Promise<void>(resolve => { notify = resolve })
+  const pending = new Promise<void>(resolve => { release = resolve })
+  const pause = <T>(write: (value: T) => Promise<void>) => async (value: T) => {
+    notify()
+    await pending
+    return write(value)
+  }
+  if (method === 'putBase') {
+    const write = store.putBase.bind(store)
+    vi.spyOn(store, 'putBase').mockImplementationOnce(pause(write))
+  } else {
+    const write = store.setGroups.bind(store)
+    vi.spyOn(store, 'setGroups').mockImplementationOnce(pause(write))
+  }
+  return { started, release }
+}
+
 function expectOrderedContextWindow(hit: SearchHit): void {
   const window = hit.contextWindow
   expect(window).toBeDefined()
@@ -892,6 +913,92 @@ describe('KnowledgeService', () => {
 
     await service.deleteGroup('工作笔记')
     expect(service.listBases().find(b => b.id === base.id)?.group).toBeUndefined()
+  })
+
+  it('does not recreate a deleted base after a slow group registration', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'original' })
+    const gate = pauseMetadataWrite(service, 'setGroups')
+    const moving = service.renameBase(base.id, { group: 'added' })
+    await gate.started
+    const deleting = service.deleteBase(base.id)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    gate.release()
+    await Promise.all([moving, deleting])
+    expect(service.listBases()).toEqual([])
+  })
+
+  it('merges concurrent group registrations and preserves other base edits', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'original' })
+    const gate = pauseMetadataWrite(service, 'setGroups')
+    const moving = service.renameBase(base.id, { group: 'a' })
+    await gate.started
+    const editing = service.renameBase(base.id, { name: 'edited', config: { autoRetrieve: false } })
+    const creating = service.createBase({ name: 'another', group: 'b' })
+    const adding = service.createGroup('c')
+    await new Promise<void>(resolve => setImmediate(resolve))
+    gate.release()
+    await Promise.all([moving, editing, creating, adding])
+    expect(service.listGroups()).toEqual(['a', 'b', 'c'])
+    expect(service.listBases([base.id])[0]).toMatchObject({ name: 'edited', group: 'a', config: { autoRetrieve: false } })
+  })
+
+  it.each(['rename', 'delete'])('rechecks group members after a slow %s', async action => {
+    const service = await mountService()
+    await service.createBase({ name: 'first', group: 'old' })
+    const second = await service.createBase({ name: 'second', group: 'old' })
+    const third = await service.createBase({ name: 'third', group: 'old' })
+    const gate = pauseMetadataWrite(service, 'putBase')
+    const moving = action === 'rename' ? service.renameGroup('old', 'new') : service.deleteGroup('old')
+    await gate.started
+    try {
+      await service.deleteBase(second.id)
+      await service.renameBase(third.id, { name: 'edited', config: { autoRetrieve: false } })
+    } finally {
+      gate.release()
+    }
+    await moving
+    expect(service.listBases([second.id])).toEqual([])
+    const edited = service.listBases([third.id])[0]
+    expect(edited).toMatchObject({ name: 'edited', config: { autoRetrieve: false } })
+    expect(edited.group).toBe(action === 'rename' ? 'new' : undefined)
+  })
+
+  it('keeps privacy edits made during a delayed import timestamp write', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'original' })
+    const gate = pauseMetadataWrite(service, 'putBase')
+    const adding = service.addTextDocument({ baseId: base.id, title: 'doc', content: 'example' })
+    await gate.started
+    const editing = service.renameBase(base.id, { config: { autoRetrieve: false } })
+    await new Promise<void>(resolve => setImmediate(resolve))
+    gate.release()
+    await Promise.all([adding, editing])
+    expect(service.getConfigFor(base.id).autoRetrieve).toBe(false)
+  })
+
+  it('honors a pending provider disable before sending a queued import', async () => {
+    const service = await mountService()
+    const base = await service.createBase({
+      name: 'original',
+      config: { embeddingProvider: 'openai', embeddingBaseUrl: 'https://embed.invalid', embeddingModel: 'test' },
+    })
+    const gate = pauseMetadataWrite(service, 'putBase')
+    const fetch = vi.fn(async () => Response.json({ data: [{ index: 0, embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const disabling = service.renameBase(base.id, { config: { embeddingProvider: 'none' } })
+      await gate.started
+      const adding = service.addTextDocument({ baseId: base.id, title: 'doc', content: 'private example' })
+      await new Promise<void>(resolve => setImmediate(resolve))
+      gate.release()
+      const [, document] = await Promise.all([disabling, adding])
+      expect(document.chunkCount).toBeGreaterThan(0)
+      expect(fetch).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('bumps base updatedAt when documents are added or removed', async () => {

@@ -1,4 +1,5 @@
 import { clampInt } from './bounds.js'
+import { passageFocus } from './passage-focus.js'
 import type { ContextChunkExcerpt, ContextWindow, KnowledgeChunk } from './types.js'
 import { estimateContextTokens, serializeContextWindow, serializeExcerpt } from './context-protocol.js'
 import { sliceSourceSpans } from './source-spans.js'
@@ -49,25 +50,33 @@ export function composeContextWindow(
   const maxTokens = clampInt(options.maxTokens, 1, 1_000_000, DEFAULT_CONTEXT_TOKENS)
   const crossHeading = options.crossHeading === true
 
+  // A document may have thousands of prefetched blocks. Keep only the
+  // requested radius, tracking distant blocks solely for availability hints.
   const byIndex = new Map<number, KnowledgeChunk>()
+  let firstLoaded = anchor.index
+  let lastLoaded = anchor.index
   for (const chunk of chunks) {
-    if (chunk.docId === anchor.docId && chunk.baseId === anchor.baseId
-      && chunk.processingRevision === anchor.processingRevision) byIndex.set(chunk.index, chunk)
+    if (chunk.docId !== anchor.docId || chunk.baseId !== anchor.baseId
+      || chunk.processingRevision !== anchor.processingRevision) continue
+    if (chunk.index < firstLoaded) firstLoaded = chunk.index
+    if (chunk.index > lastLoaded) lastLoaded = chunk.index
+    if (chunk.index >= anchor.index - beforeLimit && chunk.index <= anchor.index + afterLimit) {
+      byIndex.set(chunk.index, chunk)
+    }
   }
-  byIndex.set(anchor.index, anchor)
-  const ordered = [...byIndex.values()].sort((a, b) => a.index - b.index || a.id.localeCompare(b.id))
-  const earlierLoaded = ordered.filter(chunk => chunk.index < anchor.index)
-  const laterLoaded = ordered.filter(chunk => chunk.index > anchor.index)
-  const sameHeading = (chunk: KnowledgeChunk): boolean => crossHeading || normalizeHeading(chunk.heading) === normalizeHeading(anchor.heading)
-  const eligibleBefore = takeWhile(contiguousTowardAnchor(earlierLoaded, anchor.index, -1), sameHeading)
-  const eligibleAfter = takeWhile(contiguousTowardAnchor(laterLoaded, anchor.index, 1), sameHeading)
-
-  // Keep only the requested nearest chunks, then return to reading order.
-  const beforeChunks = eligibleBefore.slice(0, beforeLimit).reverse()
-  const afterChunks = eligibleAfter.slice(0, afterLimit)
-
-  let anchorExcerpt = excerptOf(anchor)
-  anchorExcerpt = fitAnchorToBudget(anchorExcerpt, maxTokens, options.focus)
+  const heading = normalizeHeading(anchor.heading)
+  function neighbours(direction: -1 | 1, limit: number): KnowledgeChunk[] {
+    const result: KnowledgeChunk[] = []
+    for (let distance = 1; distance <= limit; distance++) {
+      const chunk = byIndex.get(anchor.index + direction * distance)
+      if (!chunk || (!crossHeading && normalizeHeading(chunk.heading) !== heading)) break
+      result.push(chunk)
+    }
+    return result
+  }
+  const beforeChunks = neighbours(-1, beforeLimit).reverse()
+  const afterChunks = neighbours(1, afterLimit)
+  const anchorExcerpt = fitExcerptBySerializedBudget(excerptOf(anchor), maxTokens, 'focus', true, options.focus)
 
   const deduplicated = removeAdjacentOverlap(beforeChunks.map(excerptOf), anchorExcerpt, afterChunks.map(excerptOf))
   const beforeExcerpts = deduplicated.before
@@ -103,13 +112,13 @@ export function composeContextWindow(
   const finalHasMoreBefore = options.hasMoreBefore
     ?? (first.truncatedStart
       || first.index > 0
-      || earlierLoaded.some(chunk => chunk.index < first.index))
+      || firstLoaded < first.index)
   const finalHasMoreAfter = options.hasMoreAfter
     ?? (last.truncatedEnd
       || (options.documentChunkCount !== undefined
         ? last.index < Math.max(0, Math.trunc(options.documentChunkCount) - 1)
-        : laterLoaded.some(chunk => chunk.index > last.index)))
-  return makeWindow(anchor, window.before, window.anchor, window.after, finalHasMoreBefore, finalHasMoreAfter)
+        : lastLoaded > last.index))
+  return { ...window, hasMoreBefore: finalHasMoreBefore, hasMoreAfter: finalHasMoreAfter }
 }
 
 function excerptOf(chunk: KnowledgeChunk): ContextChunkExcerpt {
@@ -128,33 +137,6 @@ function excerptOf(chunk: KnowledgeChunk): ContextChunkExcerpt {
 
 function normalizeHeading(heading: string | undefined): string {
   return heading?.trim() ?? ''
-}
-
-/** Walk outwards from the anchor and stop at a missing index. This prevents a
- * partial prefetch from silently bridging an unloaded chunk. */
-function contiguousTowardAnchor(chunks: readonly KnowledgeChunk[], anchorIndex: number, direction: -1 | 1): KnowledgeChunk[] {
-  const byIndex = new Map(chunks.map(chunk => [chunk.index, chunk]))
-  const result: KnowledgeChunk[] = []
-  for (let index = anchorIndex + direction; ; index += direction) {
-    const chunk = byIndex.get(index)
-    if (chunk === undefined) break
-    result.push(chunk)
-  }
-  return result
-}
-
-function takeWhile<T>(values: readonly T[], predicate: (value: T) => boolean): T[] {
-  const result: T[] = []
-  for (const value of values) {
-    if (!predicate(value)) break
-    result.push(value)
-  }
-  return result
-}
-
-function fitAnchorToBudget(excerpt: ContextChunkExcerpt, maxTokens: number, focus?: string): ContextChunkExcerpt {
-  if (estimateContextTokens(serializeExcerpt(excerpt, true)) <= maxTokens) return excerpt
-  return fitExcerptBySerializedBudget(excerpt, maxTokens, 'focus', true, focus)
 }
 
 function fitSide(
@@ -210,10 +192,11 @@ function fitExcerptBySerializedBudget(
 
   let low = 0
   let high = source.text.length
+  const range = mode === 'focus' ? focusRange(source.text, focus) : undefined
   let best = sliceExcerpt(source, 0, 0)
   while (low <= high) {
     const length = Math.floor((low + high) / 2)
-    const candidate = cropExcerpt(source, length, mode, focus)
+    const candidate = cropExcerpt(source, length, mode, range)
     if (estimateContextTokens(serializeExcerpt(candidate, anchor)) <= tokenBudget) {
       best = candidate
       low = length + 1
@@ -228,14 +211,13 @@ function cropExcerpt(
   excerpt: ContextChunkExcerpt,
   length: number,
   mode: 'head' | 'tail' | 'focus',
-  focus?: string,
+  range?: { start: number; end: number },
 ): ContextChunkExcerpt {
   if (length <= 0) return sliceExcerpt(excerpt, 0, 0)
   if (length >= excerpt.text.length) return excerpt
   if (mode === 'head') return sliceExcerpt(excerpt, 0, sentenceEnd(excerpt.text, length))
   if (mode === 'tail') return sliceExcerpt(excerpt, sentenceStart(excerpt.text, excerpt.text.length - length), excerpt.text.length)
 
-  const range = focusRange(excerpt.text, focus)
   // Missing focus degrades to the opening instead of an arbitrary middle
   // slice. The opening normally carries definitions required by later text.
   if (range === undefined) return sliceExcerpt(excerpt, 0, sentenceEnd(excerpt.text, length))
@@ -272,6 +254,8 @@ function focusRange(text: string, focus: string | undefined): { start: number; e
   const haystack = text.toLowerCase()
   const exact = haystack.indexOf(needle.toLowerCase())
   if (exact >= 0) return { start: exact, end: exact + needle.length }
+  const passage = passageFocus(text, needle)
+  if (passage) return passage
 
   // Fall back to the longest meaningful query component (identifier, word or
   // CJK run), keeping generic prompt words from stealing the centre.
@@ -355,10 +339,29 @@ function removeAdjacentOverlap(
 
 function longestSuffixPrefix(left: string, right: string): number {
   const max = Math.min(left.length, right.length)
-  for (let length = max; length >= MIN_OVERLAP_CHARS; length -= 1) {
-    if (left.slice(left.length - length) === right.slice(0, length)) return length
+  if (max < MIN_OVERLAP_CHARS) return 0
+  // Typical neighbours share either no paragraph or one short fragment.
+  // Reject the first case without allocating a prefix table.
+  const seed = right.slice(0, MIN_OVERLAP_CHARS)
+  const first = left.indexOf(seed, left.length - max)
+  if (first < 0) return 0
+  const length = left.length - first
+  if (right.startsWith(left.slice(first))) return length
+
+  // Repeated boilerplate can have many almost-identical suffixes. A prefix
+  // function bounds the work to two linear passes even on that input.
+  const prefix = new Uint32Array(length)
+  for (let i = 1, j = 0; i < length; i++) {
+    while (j && right[i] !== right[j]) j = prefix[j - 1]
+    if (right[i] === right[j]) j++
+    prefix[i] = j
   }
-  return 0
+  let matched = 0
+  for (let i = first; i < left.length; i++) {
+    while (matched && left[i] !== right[matched]) matched = prefix[matched - 1]
+    if (left[i] === right[matched]) matched++
+  }
+  return matched >= MIN_OVERLAP_CHARS ? matched : 0
 }
 
 function makeWindow(
@@ -383,6 +386,7 @@ function makeWindow(
 }
 
 function enforceSerializedBudget(window: ContextWindow, maxTokens: number, focus?: string): ContextWindow {
+  if (window.estimatedTokens <= maxTokens) return window
   let before = [...window.before]
   let after = [...window.after]
   let anchor = window.anchor

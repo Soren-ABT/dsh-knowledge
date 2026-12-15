@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+## 0.6.0 — Local retrieval and large libraries
+
+This stable version includes the 0.6.0 beta changes below. See the [bilingual release notes](./docs/releases/v0.6.0.md) and [benchmark methods](./benchmarks/v0.6.0.md).
+
+- Batch compatible exact vector reads, keep only nearby chunks when composing evidence and use a shared constant-space token estimator. Replace repeated suffix comparisons with linear overlap detection.
+- Reuse bounded SQLite summaries for repeated directory and statistics requests. Invalidate on local writes and external commits. Seek by document for scoped chunk cleanup.
+- Recheck the active chat scope before provider calls and retries. Coordinate group and library metadata updates with concurrent deletion and settings changes.
+- Keep production source maps without duplicating original source text. Development builds retain embedded sources. Exercise the production build once across release checks.
+
+- Add an opt-in SQLite INT8 vector index with incremental refresh, original-vector rescoring and exact fallback for uncertain rankings. Expose the executed mode and a per-search exact override in the API, tool and recall panel.
+- Improve Chinese identifier, comparison and long-passage retrieval. Check visible document text for requested measurements before attaching automatic context. Add vector scale, Chinese evidence and multi-domain retrieval benchmarks.
+- Add lazy Chinese bigram and English Porter indexes for larger SQLite collections. Preserve literal identifier searches, scoped filtering and a consistent read snapshot during concurrent replacement.
+- Stream exact vector scans from a dedicated reader, batch compatible query variants, reorder indexed provider responses and check evidence freshness before remote retries. Reuse a derived metadata catalog for list, statistics and duplicate checks.
+- Bound file ingestion across libraries, isolate PDF and OCR workloads and release idle model runtimes. Limit document regex execution and propagate search cancellation.
+- Page the document inventory and preview chunks, suspend hidden polling and load preview tabs on demand. Stream large list responses with optional gzip. Minify production client builds.
+- Add offline environment and dependency checks, isolated source verification, package-level UI and service regression gates, and optional public and local-model evaluation scripts.
+
+- Preserve the beginning and end of long Chinese queries (#103), search short mixed-script phrases and distinguish short identifiers such as P2 and P20. Expand sparse CJK results within the selected scope. Exclude zero-score lexical rows from fusion and honor vector weights in memory.
+- Add opt-in `groupByDocument` to the HTTP API, search tool and recall panel (#105). Keep the best ranked excerpt per document in the candidate pool and retain its citation.
+- Use the selected knowledge bases' embedding and rerank settings throughout a search. Skip incompatible remote calls and ignore vectors explicitly tagged with a different model. Allow individual bases to opt out of global reranking.
+- Recheck agent scope before reranking and delivery, preserve partial evidence across follow-ups, and avoid repeating excerpts. Show fallback reasons, score types, copyable citations and empty states in the panel. Limit bulk selection to visible items and confirm deletion against the original selection.
+- Keep the previous raw file and index when a replacement fails. Track directory ownership across path changes and restarts, protect manual uploads and retry cleanup after an interrupted deletion. Restore nested folders, source bytes, retryable failures and processing evidence into an independent copy.
+- Declare host-provided peers for linked bundles (#104). Add a linked-profile smoke test and run the retrieval benchmark against both memory and SQLite, including paraphrases and negative prompts.
+- Keep standalone Node clients alive through local embedding, reranking and shutdown. Replace pending download deadlines on progress and handle IPC backpressure without retrying a queued request.
+
 ## 0.6.0-beta.2 — 2026-12-09 — Resumable indexing and reliable retrieval
 
 - Run directory rescans in the background with a task ID, last path, and a summary that can be reopened from the panel. Restore inline PDF previews when the upload has a missing or generic MIME type. Fix titlebar controls and Escape focus in supported host layouts. Allow the global automatic citation request to be disabled while retaining source labels (#83–#89).

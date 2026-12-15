@@ -29,6 +29,8 @@ export interface RerankExecutionOptions {
   deadlineAt?: number
   /** Extra remote attempts after the first failure (default 1). */
   retries?: number
+  /** A remote retry must still be allowed to send the original evidence. */
+  retryAllowed?: () => boolean
   /** Owner cancellation. An external abort is never retried. */
   signal?: AbortSignal
 }
@@ -158,6 +160,7 @@ export async function rerankCandidates(
       timeoutMs: options.timeoutMs,
       ...(options.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
       retries: options.retries,
+      ...(options.retryAllowed && { retryAllowed: options.retryAllowed }),
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     })
   } catch (error) {

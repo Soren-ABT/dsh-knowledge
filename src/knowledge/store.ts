@@ -9,13 +9,15 @@
  * @module dsh-knowledge/knowledge/store
  */
 
+import { copyDocument, DocumentCatalog } from './document-catalog.js'
+import { MemoryStore } from './memory-store.js'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { isMetadataWriteFailure, MetadataWriter } from './metadata-write.js'
-import { ChunkDatabase, hashEmbeddingText, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath, searchTextOf, validateDocumentGeneration } from './chunkdb.js'
+import { ChunkDatabase, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath } from './chunkdb.js'
 import type { RetrievalLane, StagedDocumentGeneration } from './chunkdb.js'
 import type {
   KnowledgeBase,
@@ -24,16 +26,8 @@ import type {
   EmbeddingProgress,
 } from './types.js'
 
-/** An explicit false distinguishes a finished empty index from legacy
- *  source-only rows that still need crash recovery. */
-export function completedChunkState(chunkCount: number): Pick<KnowledgeDocument, 'chunkCount' | 'incomplete'> {
-  return chunkCount === 0 ? { chunkCount, incomplete: false } : { chunkCount }
-}
-
-export function hasCompletedEmptyIndex(doc: KnowledgeDocument): boolean {
-  return doc.chunkCount === 0 && doc.incomplete === false && doc.rawText !== undefined
-    && doc.embeddingError === undefined && doc.errorCode === undefined
-}
+import { hasCompletedEmptyIndex } from './index-state.js'
+export { completedChunkState, hasCompletedEmptyIndex } from './index-state.js'
 
 export interface ChunkStats {
   count: number
@@ -144,6 +138,7 @@ interface InterruptedImportRecovery {
 }
 
 export interface Store {
+  readonly catalog: DocumentCatalog
   /** Recovery completed while opening the durable store, reused by the service. */
   readonly startupRecovery?: InterruptedImportRecovery
   listBases(): KnowledgeBase[]
@@ -156,6 +151,7 @@ export interface Store {
   getDocument(id: string): KnowledgeDocument | undefined
   putDocument(doc: KnowledgeDocument): Promise<void>
   deleteDocument(id: string): Promise<void>
+  deleteDocuments(ids: readonly string[]): Promise<void>
   /** Incremental candidate batches, invisible until commit; same revision upserts. */
   stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], replace?: boolean): Promise<void>
   discardStagedDocumentGeneration(docId: string): Promise<void>
@@ -165,12 +161,12 @@ export interface Store {
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
-  getChunk(id: string): KnowledgeChunk | undefined
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[]
+  getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` (sibling context around a search hit). */
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[]
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Several merged document ranges fetched as one storage operation. */
-  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[]
+  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings?: boolean): KnowledgeChunk[]
   putChunks(chunks: KnowledgeChunk[]): Promise<void>
   /**
    * Incrementally persist a batch of chunks WITHOUT clearing the document's
@@ -318,6 +314,7 @@ export async function openStore(
       // Loaded state remains usable. Do not replace it with an empty store or
       // continue destructive cleanup while metadata reconciliation is pending.
       if (!isMetadataWriteFailure(error)) throw error
+      store.hideOrphanedBases()
       console.warn(`dsh-knowledge: startup metadata repair deferred: ${error instanceof Error ? error.message : String(error)}`)
     }
     if (recovery !== undefined) {
@@ -349,7 +346,9 @@ export async function openStore(
 }
 
 class DomainStore implements Store {
+  readonly catalog = new DocumentCatalog(() => this.visibleDocuments(), 'store')
   startupRecovery?: InterruptedImportRecovery
+  private readonly pendingBaseCleanup = new Set<string>()
   private readonly metadata = new MetadataWriter()
   private documentWriteChain: Promise<void> = Promise.resolve()
   constructor(
@@ -375,62 +374,120 @@ class DomainStore implements Store {
   }
 
   putBase(base: KnowledgeBase): Promise<void> {
-    return this.metadata.run(() => this.bases.put(base.id, base))
+    const existing = this.bases.get(base.id)
+    return this.metadata.run(() => {
+      // A touch/rename can queue behind an in-flight delete and otherwise
+      // turn a stale update back into an insert.
+      if (existing && this.bases.get(base.id)?.createdAt !== existing.createdAt) {
+        throw new Error('knowledge base deleted before update')
+      }
+      return this.bases.put(base.id, base)
+    })
   }
 
   deleteBase(id: string): Promise<void> {
     return this.writeDocuments(async () => {
+      // The base record is the deletion commit point. After it disappears,
+      // child cleanup can be recovered on open, but cannot undo the delete.
       await this.metadata.run(() => this.bases.delete(id))
-      // Collect the base's document rows too. They live in the shared domain
-      // table, so removing only the base row leaves unreachable records behind
-      // that startup recovery would re-queue forever. Copy the entries because
-      // the loop below mutates the same table.
-      for (const [docId, doc] of [...this.documents.entries()]) {
-        if (doc.baseId !== id) continue
-        this.chunkDb.discardDocumentGenerations(docId)
-        await this.metadata.run(() => this.documents.delete(docId))
+      this.pendingBaseCleanup.add(id)
+      this.catalog.drop(id)
+      try {
+        const ids = [...this.documents.entries()].filter(([, doc]) => doc.baseId === id).map(([docId]) => docId)
+        await this.removeDocumentRecords(ids)
+        this.pendingBaseCleanup.delete(id)
+      } catch (error) {
+        console.warn(`dsh-knowledge: base ${id} deleted; child metadata cleanup deferred to startup: ${error instanceof Error ? error.message : String(error)}`)
       }
     })
   }
 
-  listDocuments(baseId?: string): KnowledgeDocument[] {
-    const pending = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
-    const documents: KnowledgeDocument[] = []
-    for (const [, value] of this.documents.entries()) {
-      if (baseId !== undefined && value.baseId !== baseId) continue
-      const next = pending.get(value.id)
-      documents.push(next !== undefined && next.previousCreatedAt === value.createdAt && next.document.baseId === value.baseId
-        ? next.document : value)
+  /** A failed startup repair can leave more than one deleted base on disk. */
+  hideOrphanedBases(): void {
+    this.catalog.invalidate()
+    for (const [, doc] of this.documents.entries()) {
+      if (!this.getBase(doc.baseId)) this.pendingBaseCleanup.add(doc.baseId)
     }
-    return documents
+  }
+
+  listDocuments(baseId?: string): KnowledgeDocument[] {
+    if (baseId !== undefined) return this.catalog.list(baseId)
+    return Array.from(this.visibleDocuments(), copyDocument)
+  }
+
+  private *visibleDocuments(): Iterable<KnowledgeDocument> {
+    const pending = new Map(this.chunkDb.pendingDocumentGenerations().map(item => [item.document.id, item]))
+    for (const [, value] of this.documents.entries()) {
+      if (this.pendingBaseCleanup.has(value.baseId)) continue
+      const next = pending.get(value.id)
+      yield next !== undefined && next.previousCreatedAt === value.createdAt && next.document.baseId === value.baseId
+        ? next.document : value
+    }
   }
 
   getDocument(id: string): KnowledgeDocument | undefined {
     const current = this.documents.get(id)
-    if (current === undefined) return undefined
+    if (current === undefined || this.pendingBaseCleanup.has(current.baseId)) return undefined
     const pending = this.chunkDb.pendingDocumentGeneration(id)
     return pending !== undefined && pending.previousCreatedAt === current.createdAt && pending.document.baseId === current.baseId
-      ? pending.document : current
+      ? pending.document : copyDocument(current)
   }
 
-  putDocument(doc: KnowledgeDocument): Promise<void> {
+  putDocument(input: KnowledgeDocument): Promise<void> {
+    const doc = copyDocument(input)
+    const existing = this.documents.get(doc.id)
+    const base = this.getBase(doc.baseId)
     return this.writeDocuments(async () => {
+      // Check again *inside* the serialized write. A delete ahead of us may
+      // have completed after the caller read the original metadata.
+      const prior = this.documents.get(doc.id)
+      if (this.pendingBaseCleanup.has(doc.baseId) || (existing && prior?.createdAt !== existing.createdAt)
+        || (base && this.getBase(doc.baseId)?.createdAt !== base.createdAt)) {
+        throw new Error('document or knowledge base deleted before update')
+      }
       const pending = this.chunkDb.pendingDocumentGeneration(doc.id)
       if (pending !== undefined && doc.processing?.revision !== pending.document.processing?.revision) {
         throw new Error('stale_document_generation')
       }
       await this.metadata.run(() => this.documents.put(doc.id, doc))
-      if (pending !== undefined) this.chunkDb.acknowledgeDocumentGeneration(doc.id)
+      if (prior && prior.baseId !== doc.baseId) this.catalog.delete(prior.baseId, doc.id)
+      this.catalog.put(doc)
+      if (pending !== undefined) {
+        try { this.chunkDb.acknowledgeDocumentGeneration(doc.id) }
+        catch (error) { this.catalog.invalidate(); throw error }
+      }
     })
   }
 
   deleteDocument(id: string): Promise<void> {
-    return this.writeDocuments(async () => {
-      // Delete the authoritative object first. A crash before journal cleanup
-      // is safe: recovery never recreates a missing object.
-      await this.metadata.run(() => this.documents.delete(id))
-      this.chunkDb.discardDocumentGenerations(id)
-    })
+    return this.deleteDocuments([id])
+  }
+
+  deleteDocuments(ids: readonly string[]): Promise<void> {
+    return this.writeDocuments(() => this.removeDocumentRecords(ids))
+  }
+
+  private async removeDocumentRecords(ids: readonly string[]): Promise<void> {
+    if (!ids.length) return
+    // Persist the whole tree in one DomainKV write when supported. A failed
+    // write leaves every source and its journal untouched. Older DSH builds
+    // only have delete(), so process their children before the parent.
+    const table = this.documents as typeof this.documents & { deleteMany?(ids: readonly string[]): Promise<number> }
+    const affected = ids.map(id => table.get(id))
+    const deleteMany = table.deleteMany?.bind(table)
+    if (ids.length > 1 && deleteMany) {
+      await this.metadata.run(() => deleteMany(ids))
+    } else {
+      try {
+        for (const id of ids) await this.metadata.run(() => table.delete(id))
+      } catch (error) {
+        // Some legacy hosts commit one child at a time.
+        this.catalog.invalidate()
+        throw error
+      }
+    }
+    for (const doc of affected) if (doc) this.catalog.delete(doc.baseId, doc.id)
+    for (const id of ids) this.chunkDb.discardDocumentGenerations(id)
   }
 
   private writeDocuments<T>(operation: () => Promise<T>): Promise<T> {
@@ -460,7 +517,8 @@ class DomainStore implements Store {
     return this.writeDocuments(async () => { this.chunkDb.discardStagedDocumentGeneration(docId) })
   }
 
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+  commitDocumentGeneration(input: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+    const doc = copyDocument(input)
     return this.writeDocuments(async () => {
       const current = this.documents.get(doc.id)
       if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
@@ -468,6 +526,7 @@ class DomainStore implements Store {
       }
       if (!doc.embeddingProgress) this.chunkDb.stageDocumentGeneration(doc, chunks)
       this.chunkDb.publishDocumentGeneration(doc, chunks, current.createdAt)
+      this.catalog.put(doc)
       try {
         await this.metadata.run(() => this.documents.put(doc.id, doc))
         this.chunkDb.acknowledgeDocumentGeneration(doc.id)
@@ -477,6 +536,7 @@ class DomainStore implements Store {
 
   recoverDocumentGenerations(): Promise<number> {
     return this.writeDocuments(async () => {
+      this.catalog.invalidate()
       let recovered = 0
       for (const pending of this.chunkDb.pendingDocumentGenerations()) {
         const doc = pending.document
@@ -507,20 +567,20 @@ class DomainStore implements Store {
     return this.chunkDb.listChunks(baseId)
   }
 
-  getChunk(id: string): KnowledgeChunk | undefined {
-    return this.chunkDb.getChunk(id)
+  getChunk(id: string, includeEmbeddings?: boolean): KnowledgeChunk | undefined {
+    return this.chunkDb.getChunk(id, includeEmbeddings)
   }
 
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
-    return this.chunkDb.listChunksByDoc(docId, limit, offset)
+  listChunksByDoc(docId: string, limit?: number, offset?: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
+    return this.chunkDb.listChunksByDoc(docId, limit, offset, includeEmbeddings)
   }
 
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
-    return this.chunkDb.listChunksByIndexRange(docId, fromIdx, toIdx)
+  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[] {
+    return this.chunkDb.listChunksByIndexRange(docId, fromIdx, toIdx, includeEmbeddings)
   }
 
-  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[] {
-    return this.chunkDb.listChunksByIndexRanges(ranges)
+  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings?: boolean): KnowledgeChunk[] {
+    return this.chunkDb.listChunksByIndexRanges(ranges, includeEmbeddings)
   }
 
   async putChunks(chunks: KnowledgeChunk[]): Promise<void> {
@@ -558,19 +618,21 @@ class DomainStore implements Store {
   ): Promise<InterruptedImportRecovery> {
     let removed = 0
     const resume: string[] = []
-    for (const [id, doc] of [...this.documents.entries()]) {
+    const pendingById = new Map(this.chunkDb.pendingDocumentGenerations().map(entry => [entry.document.id, entry]))
+    for (const [id, doc] of this.documents.entries()) {
       // A document whose base no longer exists can never be re-indexed: it is a
       // leftover of a base removal, not a crash mid-import. Collect it instead
       // of resuming it (and rewriting the whole metadata unit) on every boot.
       if (this.getBase(doc.baseId) === undefined) {
         await this.chunkDb.deleteChunks(id)
         await this.metadata.run(() => this.documents.delete(id))
+        this.catalog.delete(doc.baseId, id)
         this.chunkDb.discardDocumentGenerations(id)
         removed += 1
         continue
       }
       // Only a live base can retain a published generation awaiting metadata.
-      const pending = this.chunkDb.pendingDocumentGeneration(id)
+      const pending = pendingById.get(id)
       if (pending !== undefined && pending.previousCreatedAt === doc.createdAt && pending.document.baseId === doc.baseId) continue
       if (doc.sourceType === 'directory') continue
       // Parsing failed in a completed import. Keep its raw source for an
@@ -604,6 +666,7 @@ class DomainStore implements Store {
       if ((doc.updatedAt ?? doc.createdAt) >= startedAt) continue
       await this.chunkDb.deleteChunks(id)
       await this.metadata.run(() => this.documents.delete(id))
+      this.catalog.delete(doc.baseId, id)
       removed += 1
     }
     return { removed, resume }
@@ -617,7 +680,9 @@ class DomainStore implements Store {
   async reconcileChunkCounts(actual: ReadonlyMap<string, number>): Promise<void> {
     for (const [id, doc] of [...this.documents.entries()]) {
       if ((doc.chunkCount ?? 0) !== (actual.get(id) ?? 0)) {
-        await this.metadata.run(() => this.documents.put(id, { ...doc, chunkCount: actual.get(id) ?? 0 }))
+        const updated = { ...doc, chunkCount: actual.get(id) ?? 0 }
+        await this.metadata.run(() => this.documents.put(id, updated))
+        this.catalog.put(updated)
       }
     }
   }
@@ -742,285 +807,7 @@ class DomainStore implements Store {
     await this.globalWriteChain
     await this.metadata.drain()
     this.chunkDb.close()
+    this.catalog.invalidate()
     await this.domain.close()
   }
-}
-
-class MemoryStore implements Store {
-  private readonly bases = new Map<string, KnowledgeBase>()
-  private readonly documents = new Map<string, KnowledgeDocument>()
-  private readonly chunks = new Map<string, KnowledgeChunk>()
-  private readonly staged = new Map<string, StagedDocumentGeneration>()
-  private overrides: ConfigOverrides = {}
-  private groups: string[] = []
-  private enabled = true
-  private enabledBaseIds: string[] | null = []
-
-  listBases(): KnowledgeBase[] {
-    return [...this.bases.values()]
-  }
-
-  getBase(id: string): KnowledgeBase | undefined {
-    return this.bases.get(id)
-  }
-
-  async putBase(base: KnowledgeBase): Promise<void> {
-    this.bases.set(base.id, base)
-  }
-
-  async deleteBase(id: string): Promise<void> {
-    this.bases.delete(id)
-    for (const [docId, generation] of this.staged) if (generation.document.baseId === id) this.staged.delete(docId)
-    for (const [docId, doc] of [...this.documents.entries()]) {
-      if (doc.baseId !== id) continue
-      this.staged.delete(docId)
-      this.documents.delete(docId)
-    }
-  }
-
-  listDocuments(baseId?: string): KnowledgeDocument[] {
-    const documents = [...this.documents.values()]
-    return baseId === undefined ? documents : documents.filter(doc => doc.baseId === baseId)
-  }
-
-  getDocument(id: string): KnowledgeDocument | undefined {
-    return this.documents.get(id)
-  }
-
-  async putDocument(doc: KnowledgeDocument): Promise<void> {
-    this.documents.set(doc.id, doc)
-  }
-
-  async deleteDocument(id: string): Promise<void> {
-    this.documents.delete(id)
-    this.staged.delete(id)
-  }
-
-  async stageDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], replace = false): Promise<void> {
-    this.assertGenerationTarget(doc)
-    validateDocumentGeneration(doc, chunks)
-    const previous = this.staged.get(doc.id)
-    const same = !replace && previous?.document.processing?.revision === doc.processing?.revision
-      && (doc.processing !== undefined || previous?.document.updatedAt === doc.updatedAt)
-    const byId = new Map((same ? previous?.chunks ?? [] : []).map(chunk => [chunk.id, chunk]))
-    for (const chunk of chunks) byId.set(chunk.id, chunk)
-    this.staged.set(doc.id, { document: doc, chunks: [...byId.values()].sort((a, b) => a.index - b.index) })
-  }
-
-  getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined {
-    const doc = this.documents.get(docId)
-    return doc !== undefined && this.bases.has(doc.baseId) ? this.staged.get(docId) : undefined
-  }
-
-  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
-    this.assertGenerationTarget(doc)
-    validateDocumentGeneration(doc, chunks)
-    if (doc.chunkCount !== chunks.length) throw new Error('document generation chunk count mismatch')
-    // No await between replacing rows and the document: one observable write.
-    for (const [id, chunk] of this.chunks) if (chunk.docId === doc.id && chunk.baseId === doc.baseId) this.chunks.delete(id)
-    for (const chunk of chunks) this.chunks.set(chunk.id, chunk)
-    this.documents.set(doc.id, doc)
-    if (!doc.embeddingProgress) this.staged.delete(doc.id)
-  }
-
-  private assertGenerationTarget(doc: KnowledgeDocument): void {
-    const current = this.documents.get(doc.id)
-    if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || !this.bases.has(doc.baseId)) {
-      throw new Error('document_generation_target_missing')
-    }
-  }
-
-  async recoverDocumentGenerations(): Promise<number> { return 0 }
-  async discardStagedDocumentGeneration(docId: string): Promise<void> { this.staged.delete(docId) }
-
-  listChunks(baseId: string): KnowledgeChunk[] {
-    return [...this.chunks.values()].filter(chunk => chunk.baseId === baseId)
-  }
-
-  getChunk(id: string): KnowledgeChunk | undefined {
-    return this.chunks.get(id)
-  }
-
-  listChunksByDoc(docId: string, limit?: number, offset?: number): KnowledgeChunk[] {
-    const chunks = [...this.chunks.values()].filter(chunk => chunk.docId === docId).sort((a, b) => a.index - b.index)
-    const start = offset ?? 0
-    const count = limit ?? chunks.length
-    return chunks.slice(start, start + count)
-  }
-
-  listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number): KnowledgeChunk[] {
-    return [...this.chunks.values()]
-      .filter(chunk => chunk.docId === docId && chunk.index >= fromIdx && chunk.index <= toIdx)
-      .sort((a, b) => a.index - b.index)
-  }
-
-  listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[]): KnowledgeChunk[] {
-    const seen = new Set<string>()
-    const chunks: KnowledgeChunk[] = []
-    for (const range of ranges) {
-      for (const chunk of this.listChunksByIndexRange(range.docId, range.fromIdx, range.toIdx)) {
-        if (seen.has(chunk.id)) continue
-        seen.add(chunk.id)
-        chunks.push(chunk)
-      }
-    }
-    return chunks.sort((a, b) => a.docId.localeCompare(b.docId) || a.index - b.index)
-  }
-
-  async putChunks(chunks: KnowledgeChunk[]): Promise<void> {
-    // Mirror the SQLite store's replace semantics: drop the document's old
-    // rows, then insert the new bundle (a reindex must not leave stale chunks).
-    const docId = chunks.length > 0 ? chunks[0].docId : undefined
-    if (docId !== undefined) await this.deleteChunks(docId)
-    for (const chunk of chunks) this.chunks.set(chunk.id, chunk)
-  }
-
-  async putChunkBatch(chunks: KnowledgeChunk[]): Promise<void> {
-    for (const chunk of chunks) this.chunks.set(chunk.id, chunk)
-  }
-
-  async deleteChunks(docId: string, baseId?: string): Promise<void> {
-    for (const [id, chunk] of this.chunks) {
-      if (chunk.docId === docId && (baseId === undefined || chunk.baseId === baseId)) this.chunks.delete(id)
-    }
-  }
-
-  async deleteChunksByBase(baseId: string): Promise<void> {
-    for (const [id, chunk] of this.chunks) {
-      if (chunk.baseId === baseId) this.chunks.delete(id)
-    }
-  }
-
-  listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {
-    const wanted = new Set(hashes)
-    const vectors = new Map<string, number[]>()
-    for (const chunk of [...this.chunks.values(), ...[...this.staged.values()].flatMap(item => item.chunks)]) {
-      if (chunk.embedding === undefined || chunk.embeddingModel !== embeddingModel) continue
-      const hash = hashEmbeddingText(searchTextOf(chunk))
-      if (wanted.has(hash)) vectors.set(hash, chunk.embedding)
-    }
-    return vectors
-  }
-
-  chunkCountsByDoc(baseIds: readonly string[]): Map<string, number> {
-    const scope = new Set(baseIds)
-    const counts = new Map<string, number>()
-    for (const chunk of this.chunks.values()) {
-      if (!scope.has(chunk.baseId)) continue
-      counts.set(chunk.docId, (counts.get(chunk.docId) ?? 0) + 1)
-    }
-    return counts
-  }
-
-  async recoverInterruptedImports(startedAt: number): Promise<{ removed: number; resume: string[] }> {
-    const withChunks = new Set<string>()
-    for (const chunk of this.chunks.values()) withChunks.add(chunk.docId)
-    let removed = 0
-    const resume: string[] = []
-    for (const [id, doc] of [...this.documents.entries()]) {
-      if (!this.bases.has(doc.baseId)) {
-        await this.deleteChunks(id)
-        this.documents.delete(id)
-        removed += 1
-        continue
-      }
-      if (doc.sourceType === 'directory') continue
-      if (doc.errorCode === 'parse_failed' || (doc.embeddingError !== undefined && !doc.incomplete)) continue
-      if (doc.incomplete === true) {
-        if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
-        continue
-      }
-      if (withChunks.has(id) || hasCompletedEmptyIndex(doc)) continue
-      if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
-        if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
-        continue
-      }
-      if ((doc.updatedAt ?? doc.createdAt) >= startedAt) continue
-      this.documents.delete(id)
-      removed += 1
-    }
-    return { removed, resume }
-  }
-
-  async reconcileOrphanRaws(): Promise<number> {
-    // In-memory store keeps no raw files on disk.
-    return 0
-  }
-
-  async reconcileOrphanChunks(): Promise<number> {
-    // The in-memory store deletes chunks with their document in one op.
-    return 0
-  }
-
-  docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> } {
-    const withChunks = new Set<string>()
-    const missingEmbedding = new Set<string>()
-    for (const chunk of this.chunks.values()) {
-      if (chunk.baseId !== baseId) continue
-      withChunks.add(chunk.docId)
-      if (chunk.embedding === undefined) missingEmbedding.add(chunk.docId)
-    }
-    return { withChunks, missingEmbedding }
-  }
-
-  chunkStats(baseIds: readonly string[]): ChunkStats {
-    const scope = new Set(baseIds)
-    const modelCounts = new Map<string, number>()
-    let count = 0
-    let embedded = false
-    let dimensions: number | undefined
-    for (const chunk of this.chunks.values()) {
-      if (!scope.has(chunk.baseId)) continue
-      count += 1
-      if (chunk.embedding === undefined) continue
-      embedded = true
-      if (dimensions === undefined) dimensions = chunk.embedding.length
-      if (chunk.embeddingModel !== undefined) {
-        const key = `${chunk.baseId}\u0000${chunk.embeddingModel}`
-        modelCounts.set(key, (modelCounts.get(key) ?? 0) + 1)
-      }
-    }
-    return {
-      count,
-      embedded,
-      ...(dimensions !== undefined ? { dimensions } : {}),
-      embeddingModelCounts: [...modelCounts.entries()].map(([key, countValue]) => {
-        const [baseId, model] = key.split('\u0000')
-        return { baseId, model, count: countValue }
-      }),
-    }
-  }
-
-  getConfigOverrides(): ConfigOverrides {
-    return { ...this.overrides }
-  }
-
-  async setConfigOverrides(overrides: ConfigOverrides): Promise<void> {
-    this.overrides = { ...this.overrides, ...overrides }
-  }
-
-  getGroups(): string[] {
-    return [...this.groups]
-  }
-
-  async setGroups(groups: string[]): Promise<void> {
-    this.groups = [...groups]
-  }
-
-  getEnabled(): boolean {
-    return this.enabled
-  }
-
-  getEnabledBaseIds(): string[] | null {
-    return this.enabledBaseIds === null ? null : [...this.enabledBaseIds]
-  }
-
-  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
-    if (patch.enabled !== undefined) this.enabled = patch.enabled
-    if (patch.enabledBaseIds !== undefined) {
-      this.enabledBaseIds = patch.enabledBaseIds === null ? null : [...patch.enabledBaseIds]
-    }
-  }
-
-  async close(): Promise<void> {}
 }

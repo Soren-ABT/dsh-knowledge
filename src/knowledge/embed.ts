@@ -8,9 +8,8 @@
  * @module dsh-knowledge/knowledge/embed
  */
 
-import { createHash } from 'node:crypto'
-import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, rename, rm } from 'node:fs/promises'
+import { EmbeddingReadinessWriter, isDownloadedAt, readEmbeddingReadiness, type LocalEmbeddingReadiness } from './embedding-readiness.js'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
@@ -90,6 +89,7 @@ export async function embedTexts(
   apiKey: string,
   texts: readonly string[],
   signal?: AbortSignal,
+  retryAllowed?: () => boolean,
 ): Promise<number[][]> {
   throwIfAborted(signal)
   if (texts.length === 0) return []
@@ -98,16 +98,16 @@ export async function embedTexts(
   if (provider === 'local') {
     // The owning search can stop waiting immediately while the isolated child
     // finishes its current job; only a hard fault terminates that child.
-    return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts), signal)
+    return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts, signal), signal)
   }
   if (model.trim() === '') throw new Error('embedding model is empty')
   if (provider === 'openai') {
     if (baseUrl.trim() === '') throw new Error('embedding base URL is empty')
-    return embedOpenAI(baseUrl, model, apiKey, safeTexts, signal)
+    return embedOpenAI(baseUrl, model, apiKey, safeTexts, signal, retryAllowed)
   }
   // Ollama defaults an empty base URL to the well-known local endpoint, so a
   // base with an unset URL still embeds against http://127.0.0.1:11434.
-  if (provider === 'ollama') return embedOllama(baseUrl, model, apiKey, safeTexts, signal)
+  if (provider === 'ollama') return embedOllama(baseUrl, model, apiKey, safeTexts, signal, retryAllowed)
   throw new Error(`unknown embedding provider ${String(provider)}`)
 }
 
@@ -153,16 +153,7 @@ export interface LocalModelStatus {
   loadDurationMs?: number
 }
 
-/** Persistent evidence that a local embedding model was opened in the
- * isolated runtime and produced a validated vector. */
-export interface LocalEmbeddingReadiness {
-  readonly schemaVersion: 1
-  readonly modelId: string
-  readonly fingerprint: string
-  readonly dimensions: number
-  readonly validatedAt: number
-  readonly runtime: typeof LOCAL_MODEL_RUNTIME & { readonly node: string }
-}
+export type { LocalEmbeddingReadiness } from './embedding-readiness.js'
 
 type Pooling = 'last_token' | 'cls' | 'mean'
 
@@ -185,7 +176,7 @@ export function poolingFor(modelId: string): Pooling {
 
 /** Current load/download state for an isolated local model (for the settings panel). */
 const localModelStatus = new Map<string, LocalModelStatus>()
-const EMBEDDING_READY_FILE = '.dsh-embedding-ready.json'
+const readiness = new EmbeddingReadinessWriter()
 
 export function getLocalModelStatus(modelId: string): LocalModelStatus {
   return localModelStatus.get(modelId) ?? { model: modelId, status: 'idle', progress: 0, message: '', runtimeState: 'unloaded' }
@@ -201,66 +192,8 @@ export async function isLocalModelDownloaded(modelId: string): Promise<boolean> 
   return isDownloadedAt(join(localModelCacheDir(), modelId))
 }
 
-function embeddingReadinessPath(modelId: string): string {
-  return join(localModelCacheDir(), modelId, EMBEDDING_READY_FILE)
-}
-
-async function localModelFingerprint(modelId: string): Promise<string | undefined> {
-  const root = join(localModelCacheDir(), modelId)
-  const files: Array<{ path: string; size: number; mtimeMs: number }> = []
-  const walk = async (directory: string): Promise<void> => {
-    for (const entry of await readdir(directory, { withFileTypes: true })) {
-      if (entry.name === EMBEDDING_READY_FILE) continue
-      const path = join(directory, entry.name)
-      if (entry.isDirectory()) await walk(path)
-      else if (entry.isFile()) {
-        const metadata = await stat(path)
-        files.push({
-          path: path.slice(root.length + 1).replaceAll('\\', '/'),
-          size: metadata.size,
-          mtimeMs: Math.trunc(metadata.mtimeMs),
-        })
-      }
-    }
-  }
-  try {
-    await walk(root)
-    files.sort((a, b) => a.path.localeCompare(b.path))
-    return createHash('sha256').update(JSON.stringify(files)).digest('hex')
-  } catch {
-    return undefined
-  }
-}
-
-export async function getLocalEmbeddingReadiness(modelId: string): Promise<LocalEmbeddingReadiness | undefined> {
-  try {
-    const record = JSON.parse(await readFile(embeddingReadinessPath(modelId), 'utf8')) as Partial<LocalEmbeddingReadiness>
-    const dimensions = record.dimensions
-    if (record.schemaVersion !== 1 || record.modelId !== modelId || !Number.isInteger(dimensions) || dimensions === undefined || dimensions <= 0
-      || typeof record.fingerprint !== 'string' || typeof record.validatedAt !== 'number' || typeof record.runtime?.node !== 'string'
-      || record.runtime.transformers !== LOCAL_MODEL_RUNTIME.transformers || record.runtime.onnxruntime !== LOCAL_MODEL_RUNTIME.onnxruntime) return undefined
-    const fingerprint = await localModelFingerprint(modelId)
-    return fingerprint !== undefined && fingerprint === record.fingerprint ? record as LocalEmbeddingReadiness : undefined
-  } catch {
-    return undefined
-  }
-}
-
-async function writeLocalEmbeddingReadiness(modelId: string, dimensions: number): Promise<void> {
-  const fingerprint = await localModelFingerprint(modelId)
-  if (fingerprint === undefined || dimensions <= 0) return
-  const record: LocalEmbeddingReadiness = {
-    schemaVersion: 1,
-    modelId,
-    fingerprint,
-    dimensions,
-    validatedAt: Date.now(),
-    runtime: { node: process.versions.node, ...LOCAL_MODEL_RUNTIME },
-  }
-  const destination = embeddingReadinessPath(modelId)
-  const temporary = `${destination}.tmp-${process.pid}-${Date.now()}`
-  await writeFile(temporary, `${JSON.stringify(record)}\n`, 'utf8')
-  await rename(temporary, destination)
+export function getLocalEmbeddingReadiness(modelId: string): Promise<LocalEmbeddingReadiness | undefined> {
+  return readEmbeddingReadiness(localModelCacheDir(), modelId)
 }
 
 // Embeddings run in a disposable child process rather than a worker thread.
@@ -285,16 +218,17 @@ export function setLocalWorkerIdleTimeoutMs(ms: number): void {
 }
 
 let localWorker: ChildProcess | null = null
+let shutdown: Promise<void> | undefined
+let workerLifetime = 0
+const stoppingWorkers = new Set<Promise<void>>()
 let localWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null
 let localRequestSeq = 0
-/** Re-arms the in-flight request's budget when the child reports progress, for
- *  operations whose duration is legitimately unbounded (download, first load). */
-let reArmActiveRequest: (() => void) | undefined
 let localActiveModelId: string | null = null
 const localPending = new Map<number, {
   operation: LocalEmbedOperation
   modelId: string
   expectedCount?: number
+  refreshTimeout?: () => void
   resolve: (value: unknown) => void
   reject: (error: Error) => void
 }>()
@@ -321,12 +255,16 @@ function ensureLocalWorker(): ChildProcess {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
     // Test runners and `--input-type` cannot be forwarded to a child that
     // executes an ESM file. The process needs no debugger inheritance either.
-    execArgv: process.execArgv.filter(arg => !arg.startsWith('--input-type') && !arg.startsWith('--inspect')),
+    execArgv: [],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
   })
   worker.unref()
   worker.on('message', (message: unknown): void => {
     if (localWorker !== worker) return
     if (isLocalEmbedProgress(message)) {
+      // The child releases its previous session before reporting progress
+      // on the next model, even if that new download ultimately fails.
+      if (localActiveModelId && localActiveModelId !== message.modelId) markRuntimeUnloaded(localActiveModelId)
       const current = getLocalModelStatus(message.modelId)
       // The child can report a loaded pipeline while it still points at staging.
       const staging = message.status !== 'error' && [...localPending.values()].some(
@@ -347,8 +285,9 @@ function ensureLocalWorker(): ChildProcess {
       // from firing mid-download (it would terminate the worker and kill the
       // request) and re-arm the request budget too, so a slow-but-progressing
       // transfer is never killed for taking long.
-      armIdleTimer()
-      reArmActiveRequest?.()
+      for (const request of localPending.values()) {
+        if (request.modelId === message.modelId) request.refreshTimeout?.()
+      }
       return
     }
     if (!isLocalEmbedResponse(message)) {
@@ -393,7 +332,7 @@ function ensureLocalWorker(): ChildProcess {
       } else {
         if (pending.operation === 'load') markRuntimeLoaded(pending.modelId)
         if (pending.operation === 'release') {
-          localModelStatus.set(pending.modelId, { ...getLocalModelStatus(pending.modelId), runtimeState: 'unloaded' })
+          markRuntimeUnloaded(pending.modelId)
         }
         pending.resolve(undefined)
       }
@@ -412,6 +351,11 @@ function ensureLocalWorker(): ChildProcess {
     clearIdleTimer()
   }
   worker.on('error', (error) => onWorkerFailure(error instanceof Error ? error : new Error(String(error))))
+  worker.on('disconnect', () => {
+    if (localWorker !== worker) return
+    onWorkerFailure(new Error('local embedding process is not available (IPC disconnected)'))
+    try { worker.kill('SIGKILL') } catch { /* already gone */ }
+  })
   worker.on('exit', (code, signal) => onWorkerFailure(new Error(`local embedding process exited (${code ?? 'null'}${signal === null ? '' : `, ${signal}`})`)))
   localWorker = worker
   return worker
@@ -433,7 +377,17 @@ function validateEmbeddingResponse(response: LocalEmbedResponse, expectedCount: 
   return vectors
 }
 
+function markRuntimeUnloaded(modelId: string): void {
+  if (modelId === localActiveModelId) {
+    localActiveModelId = null
+    void readiness.reset()
+  }
+  localModelStatus.set(modelId, { ...getLocalModelStatus(modelId), runtimeState: 'unloaded' })
+}
+
 function markRuntimeLoaded(modelId: string): void {
+  if (localActiveModelId !== null && localActiveModelId !== modelId) markRuntimeUnloaded(localActiveModelId)
+  localActiveModelId = modelId
   const current = getLocalModelStatus(modelId)
   localModelStatus.set(modelId, {
     ...current, status: 'ready', progress: 100, message: '', runtimeState: 'loaded',
@@ -443,6 +397,8 @@ function markRuntimeLoaded(modelId: string): void {
 }
 
 function resetRuntimeStates(error?: Error): void {
+  localActiveModelId = null
+  void readiness.reset()
   for (const [id, state] of localModelStatus) {
     if (state.runtimeState !== undefined && state.runtimeState !== 'unloaded') {
       localModelStatus.set(id, { ...state, runtimeState: error === undefined ? 'unloaded' : 'error',
@@ -453,17 +409,10 @@ function resetRuntimeStates(error?: Error): void {
 
 function armIdleTimer(): void {
   clearIdleTimer()
-  if (localWorkerIdleTimeoutMs <= 0) return
+  if (localWorkerIdleTimeoutMs <= 0 || localActiveModelId === null || !localWorker || localPending.size > 0 || shutdown) return
   localWorkerIdleTimer = setTimeout(() => {
     localWorkerIdleTimer = null
-    // Never release while a request is in flight: the worker may be in the
-    // middle of a long download/load/inference (>60s). Only release when
-    // nothing is pending, mirroring Cherry's idle-release timer.
-    if (localPending.size > 0) {
-      armIdleTimer()
-      return
-    }
-    if (localWorker === null || localActiveModelId === null) return
+    if (localWorker === null || localActiveModelId === null || localPending.size > 0) return
     // Release native sessions while retaining the isolated process. A later
     // hard failure can still terminate the process and start from a clean
     // ONNX runtime, without ever touching the host process.
@@ -472,19 +421,31 @@ function armIdleTimer(): void {
   localWorkerIdleTimer.unref?.()
 }
 
-function postToWorker(message: unknown): void {
+function postToWorker(id: number, message: unknown): void {
   const worker = ensureLocalWorker()
-  armIdleTimer()
-  if (worker.connected !== true || worker.send(message as never) !== true) {
-    throw new Error('local embedding process is not available')
-  }
+  clearIdleTimer()
+  if (!worker.connected) throw new Error('local embedding process is not available')
+  worker.channel?.ref()
+  // send() returning false can mean the IPC queue is full. The callback
+  // distinguishes an actual send error from backpressure on a large batch.
+  worker.send(message as never, error => {
+    if (error && localWorker === worker && localPending.has(id)) {
+      void terminateLocalWorker(new Error('local embedding process is not available'))
+    }
+  })
 }
 
 function callWorker(
   operation: LocalEmbedOperation,
   payload: { modelId: string; texts?: string[]; pooling?: Pooling; cacheDir?: string },
+  signal?: AbortSignal,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
+    throwIfAborted(signal)
+    if (shutdown && operation !== 'shutdown') {
+      reject(new Error('local embedding process is shutting down'))
+      return
+    }
     if (localPending.size >= LOCAL_PROCESS_MAX_PENDING) {
       reject(new Error('local embedding process is busy'))
       return
@@ -497,24 +458,38 @@ function callWorker(
     // per-request ceiling.
     const progressAware = operation === 'download' || operation === 'load'
     let requestTimer: ReturnType<typeof setTimeout> | undefined
+    // This deadline can be the only referenced handle for an awaited
+    // inference in a CLI. Only the idle-release timer is unreferenced.
     const armRequestTimer = (): void => {
+      // A progress event replaces the old deadline. A stale timer must
+      // never kill another request or a replacement worker 30 minutes later.
+      clearTimeout(requestTimer)
       requestTimer = setTimeout(() => {
-        localPending.delete(id)
+        if (!localPending.delete(id)) return
         // An expired active inference could be holding a native session in an
         // unknown state. Destroy only the child, never the DSH host process.
         void terminateLocalWorker(new Error('local embedding process timed out'))
         reject(new Error('local embedding process timed out'))
-      }, LOCAL_WORKER_REQUEST_TIMEOUT_MS)
-      requestTimer.unref?.()
+      }, operation === 'release' || operation === 'shutdown' ? LOCAL_RELEASE_ACK_TIMEOUT_MS : LOCAL_WORKER_REQUEST_TIMEOUT_MS)
+    }
+    const onAbort = (): void => {
+      // A shared child may still be serving other requests. Only stop an
+      // unshared inference. Its caller stops waiting in either case.
+      if (localPending.size === 1 && localPending.has(id)) {
+        void terminateLocalWorker(new Error('local embedding inference cancelled'))
+      }
     }
     const clearRequestTimer = (): void => {
       clearTimeout(requestTimer)
-      if (progressAware && reArmActiveRequest === armRequestTimer) reArmActiveRequest = undefined
+      signal?.removeEventListener('abort', onAbort)
+      if (localPending.size === 0) localWorker?.channel?.unref()
+      armIdleTimer()
     }
-    if (progressAware) reArmActiveRequest = armRequestTimer
     armRequestTimer()
+    signal?.addEventListener('abort', onAbort, { once: true })
     localPending.set(id, {
       operation,
+      ...(progressAware ? { refreshTimeout: armRequestTimer } : {}),
       modelId: payload.modelId,
       expectedCount: payload.texts?.length,
       resolve: (value) => { clearRequestTimer(); resolve(value) },
@@ -524,18 +499,17 @@ function callWorker(
     if ((operation === 'embed' || operation === 'load') && current.runtimeState !== 'loaded' && current.runtimeState !== 'loading') {
       localModelStatus.set(payload.modelId, { ...current, runtimeState: 'loading', loadStartedAt: Date.now(), message: '' })
     }
-    localActiveModelId = payload.modelId
     try {
-      postToWorker({
-      protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
-      id,
-      operation,
-      modelId: payload.modelId,
-      cacheDir: payload.cacheDir ?? localModelCacheDir(),
-      hfEndpoint: hfEndpointOverride
-        ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
-      texts: payload.texts,
-      pooling: payload.pooling,
+      postToWorker(id, {
+        protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
+        id,
+        operation,
+        modelId: payload.modelId,
+        cacheDir: payload.cacheDir ?? localModelCacheDir(),
+        hfEndpoint: hfEndpointOverride
+          ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
+        texts: payload.texts,
+        pooling: payload.pooling,
       })
     } catch (error) {
       localPending.delete(id)
@@ -545,21 +519,27 @@ function callWorker(
   })
 }
 
-async function embedLocal(modelId: string, texts: readonly string[]): Promise<number[][]> {
+async function embedLocal(modelId: string, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+  const lifetime = workerLifetime
   const load = localEmbeddingLoads.get(modelId)
   if (load !== undefined) await load.promise
+  throwIfAborted(signal)
+  if (lifetime !== workerLifetime) throw new Error('local embedding process disposed')
+  const cacheDir = localModelCacheDir()
+  const run = () => callWorker('embed', { modelId, cacheDir, texts: [...texts], pooling: poolingFor(modelId) }, signal) as Promise<number[][]>
+  let vectors: number[][]
   try {
-    const vectors = await callWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
-    void writeLocalEmbeddingReadiness(modelId, vectors[0]?.length ?? 0).catch(() => {})
-    return vectors
+    vectors = await run()
   } catch (error) {
     // One clean child restart is safe for a crashed/failed native session.
     // Do not retry malformed input or a repeatedly failing model indefinitely.
-    if (!isRecoverableLocalProcessError(error)) throw error
-    const vectors = await callWorker('embed', { modelId, texts: [...texts], pooling: poolingFor(modelId) }) as number[][]
-    void writeLocalEmbeddingReadiness(modelId, vectors[0]?.length ?? 0).catch(() => {})
-    return vectors
+    throwIfAborted(signal)
+    if (shutdown || lifetime !== workerLifetime || !isRecoverableLocalProcessError(error)) throw error
+    vectors = await run()
   }
+  throwIfAborted(signal)
+  if (lifetime === workerLifetime) await readiness.publish(cacheDir, modelId, vectors[0]?.length ?? 0).catch(() => {})
+  return vectors
 }
 
 /**
@@ -586,6 +566,8 @@ export async function loadLocalModel(modelId: string, task: 'feature-extraction'
   }
   const active = localEmbeddingLoads.get(modelId)
   if (active !== undefined) return active.promise
+  if (shutdown) throw new Error('local embedding process is shutting down')
+  if (localEmbeddingLoads.size >= LOCAL_PROCESS_MAX_PENDING) throw new Error('local embedding process is busy')
   const cacheDir = localModelCacheDir()
   const controller = new AbortController()
   const promise = prepareLocalEmbedding(modelId, cacheDir, controller.signal)
@@ -629,29 +611,7 @@ async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: 
   signal.throwIfAborted()
   const probe = await callWorker('embed', { modelId, cacheDir, texts: ['dsh local embedding readiness probe'], pooling: poolingFor(modelId) }) as number[][]
   signal.throwIfAborted()
-  await writeLocalEmbeddingReadiness(modelId, probe[0]?.length ?? 0)
-}
-
-async function isDownloadedAt(modelRoot: string): Promise<boolean> {
-  try {
-    const [config, onnxEntries, tokenizer] = await Promise.all([
-      stat(join(modelRoot, 'config.json')),
-      readdir(join(modelRoot, 'onnx')),
-      Promise.any([
-        stat(join(modelRoot, 'tokenizer.json')),
-        stat(join(modelRoot, 'tokenizer_config.json')),
-        stat(join(modelRoot, 'vocab.txt')),
-        stat(join(modelRoot, 'spiece.model')),
-      ]),
-    ])
-    if (config.size <= 0 || tokenizer.size <= 0) return false
-    for (const name of onnxEntries) {
-      if (name.endsWith('.onnx') && (await stat(join(modelRoot, 'onnx', name))).size > 0) return true
-    }
-    return false
-  } catch {
-    return false
-  }
+  await readiness.publish(cacheDir, modelId, probe[0]?.length ?? 0, true)
 }
 
 /** Promotion retry budget for a staged download. The delays sum to ~10s:
@@ -715,10 +675,13 @@ export async function cancelLocalModel(modelId: string): Promise<void> {
 
 /** Drop a loaded extractor (frees its native sessions) and delete its cached weights. */
 export async function removeLocalModel(modelId: string): Promise<void> {
-  if (localModelStatus.get(modelId)?.status === 'downloading') {
+  if (localEmbeddingLoads.has(modelId) || localModelStatus.get(modelId)?.status === 'downloading') {
     throw new Error('模型正在下载，完成后才能删除')
   }
-  await withTimeout(callWorker('release', { modelId }), LOCAL_RELEASE_ACK_TIMEOUT_MS).catch(() => {})
+  if (localWorker !== null && (localActiveModelId === modelId || getLocalModelStatus(modelId).runtimeState === 'loading')) {
+    await callWorker('release', { modelId })
+  }
+  await readiness.reset()
   localModelStatus.delete(modelId)
   await rm(join(localModelCacheDir(), modelId), { recursive: true, force: true })
 }
@@ -732,9 +695,8 @@ async function terminateLocalWorker(error: Error): Promise<void> {
   failAllPending(error)
   if (worker === null) return
   const processToStop = worker
-  await new Promise<void>(resolve => {
+  const exit = new Promise<void>(resolve => {
     const timer = setTimeout(done, LOCAL_RELEASE_ACK_TIMEOUT_MS)
-    timer.unref?.()
     function done(): void {
       clearTimeout(timer)
       processToStop.removeListener('exit', done)
@@ -743,6 +705,8 @@ async function terminateLocalWorker(error: Error): Promise<void> {
     processToStop.once('exit', done)
     try { processToStop.kill('SIGTERM') } catch { done() }
   })
+  stoppingWorkers.add(exit)
+  try { await exit } finally { stoppingWorkers.delete(exit) }
 }
 
 function isRecoverableLocalProcessError(error: unknown): boolean {
@@ -754,13 +718,18 @@ function isRecoverableLocalProcessError(error: unknown): boolean {
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('local embedding operation timed out')), timeoutMs)
-    timer.unref?.()
     promise.then(value => { clearTimeout(timer); resolve(value) }, error => { clearTimeout(timer); reject(error) })
   })
 }
 
 /** Gracefully terminate the isolated embedding process during plugin teardown. */
-export async function disposeLocalModelWorker(): Promise<void> {
+export function disposeLocalModelWorker(): Promise<void> {
+  if (!shutdown) shutdown = closeEmbeddingWorker().finally(() => { shutdown = undefined })
+  return shutdown
+}
+
+async function closeEmbeddingWorker(): Promise<void> {
+  workerLifetime++
   clearIdleTimer()
   const reason = new Error('local embedding process disposed')
   const loads = [...localEmbeddingLoads.values()]
@@ -771,6 +740,8 @@ export async function disposeLocalModelWorker(): Promise<void> {
     if (localWorker === worker) await terminateLocalWorker(reason)
   }
   await Promise.allSettled(loads.map(load => load.cancellation ?? load.promise))
+  await Promise.all(stoppingWorkers)
+  await readiness.reset()
   resetRuntimeStates()
 }
 
@@ -790,6 +761,7 @@ async function embedOpenAI(
   apiKey: string,
   texts: readonly string[],
   signal?: AbortSignal,
+  retryAllowed?: () => boolean,
 ): Promise<number[][]> {
   const url = `${trimBase(baseUrl)}/embeddings`
   const response = await httpFetch(url, {
@@ -800,17 +772,28 @@ async function embedOpenAI(
     },
     body: JSON.stringify({ model, input: texts }),
     timeoutMs: 60000,
+    ...(retryAllowed && { retryAllowed }),
     ...(signal !== undefined ? { signal } : {}),
   })
   if (!response.ok) {
     throw new Error(`embedding request failed: HTTP ${response.status} ${await response.text()}`)
   }
-  const json = (await response.json()) as { data?: Array<{ embedding?: number[] }> }
-  const vectors = (json.data ?? []).map(entry => entry.embedding)
-  if (vectors.length !== texts.length || vectors.some(v => v === undefined || v.length === 0)) {
+  const json = (await response.json()) as { data?: Array<{ index?: number; embedding?: number[] }> }
+  if (!Array.isArray(json.data) || json.data.length !== texts.length) {
     throw new Error('embedding response did not return one vector per input')
   }
-  return (vectors as number[][]).map(normalize)
+  // Some compatible endpoints send items in completion order. Accept an
+  // entirely positional response, or require a full permutation of indices.
+  const indexed = json.data.some(row => row?.index !== undefined)
+  const vectors = new Array<number[]>(texts.length)
+  for (const [i, row] of json.data.entries()) {
+    const index = indexed ? row?.index : i
+    if (index === undefined || !Number.isInteger(index) || index < 0 || index >= texts.length || vectors[index]) {
+      throw new Error('embedding response has invalid input indices')
+    }
+    vectors[index] = checkedVector(row?.embedding, json.data[0]?.embedding?.length)
+  }
+  return vectors
 }
 
 async function embedOllama(
@@ -819,6 +802,7 @@ async function embedOllama(
   _apiKey: string,
   texts: readonly string[],
   signal?: AbortSignal,
+  retryAllowed?: () => boolean,
 ): Promise<number[][]> {
   const base = trimBase(baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl)
   // Modern Ollama: POST /api/embed { model, input: [..] } -> { embeddings: [[..]] }
@@ -827,20 +811,26 @@ async function embedOllama(
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, input: texts }),
     timeoutMs: 60000,
+    ...(retryAllowed && { retryAllowed }),
     ...(signal !== undefined ? { signal } : {}),
   })
   if (response.ok) {
     const json = (await response.json()) as { embeddings?: number[][] }
-    if (json.embeddings?.length === texts.length) return json.embeddings.map(normalize)
+    if (Array.isArray(json.embeddings) && json.embeddings.length === texts.length) {
+      const width = json.embeddings[0]?.length
+      return json.embeddings.map(row => checkedVector(row, width))
+    }
   }
   // Legacy Ollama: one prompt at a time -> { embedding: [..] }
   const vectors: number[][] = []
   for (const text of texts) {
+    if (retryAllowed && !retryAllowed()) throw new Error('embedding request no longer permitted')
     const legacy = await httpFetch(`${base}/api/embeddings`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, prompt: text }),
       timeoutMs: 60000,
+      ...(retryAllowed && { retryAllowed }),
       ...(signal !== undefined ? { signal } : {}),
     })
     if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await legacy.text()}`)
@@ -848,12 +838,18 @@ async function embedOllama(
     if (json.embedding === undefined || json.embedding.length === 0) {
       throw new Error('ollama embedding response missing a vector')
     }
-    vectors.push(normalize(json.embedding))
+    vectors.push(checkedVector(json.embedding, vectors[0]?.length))
   }
   return vectors
 }
 
-/** L2-normalize a vector in place. */
+function checkedVector(values: unknown, width?: number): number[] {
+  if (!Array.isArray(values) || !values.length || (width !== undefined && values.length !== width)
+    || !values.every(Number.isFinite)) throw new Error('embedding response has invalid values or dimensions')
+  return normalize(values)
+}
+
+/** L2-normalize a vector. */
 export function normalize(vector: number[]): number[] {
   let sum = 0
   for (const value of vector) sum += value * value

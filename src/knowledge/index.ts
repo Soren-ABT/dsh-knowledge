@@ -10,8 +10,11 @@ import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
 import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { chunkText, mergeSemanticSegments, refineChunksByTokenLimit, splitSemanticSegments } from './chunk.js'
 import type { ChunkPiece } from './chunk.js'
+import { estimateDocumentTokens as estimateTokens } from './context-protocol.js'
 import { chunkParsedDocument } from './structured-chunk.js'
 import { ArtifactRepository } from './artifacts.js'
 import { processDocumentFile, processorErrorCode, processorErrorMessage, type ProcessedFile } from './document-processing.js'
@@ -19,16 +22,19 @@ import { probeMineruLocal } from './mineru-local.js'
 import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
+import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
+import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { processingBudget } from './processor-transport.js'
-import { composeContextWindow } from './context.js'
-import { clampInt } from './bounds.js'
+import { DocumentQueries, reconstructFromChunks, safeIndexingErrorMessage } from './document-queries.js'
+export { clampRawTextLimit, MAX_RAW_TEXT_LIMIT } from './document-queries.js'
 import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
-import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { DirectorySyncScheduler } from './directory-sync-scheduler.js'
 import type { ConfigOverrides } from './domain.js'
+import { embeddingKey } from './embedding-key.js'
 import {
   DEFAULT_LOCAL_MODEL,
   disposeLocalModelWorker,
@@ -46,13 +52,14 @@ import type { LocalModelStatus } from './embed.js'
 import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
-import { downloadOcrModels, disposeOcrWorker, getOcrModelStatus, removeOcrModels, type OcrModelStatus } from './ocr.js'
+import { downloadOcrModels, disposeOcrWorker, getOcrModelStatus, removeOcrModels, setOcrWorkerIdleTimeoutMs, type OcrModelStatus } from './ocr.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
-import { SUPPORTED_DOCUMENT_EXTENSIONS, extensionOf, mimeTypeForFileName } from './parse.js'
+import { SUPPORTED_DOCUMENT_EXTENSIONS, extensionOf, mimeTypeForFileName, disposePdfParseWorker } from './parse.js'
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import { completedChunkState, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
+import { restoreOrder } from './restore.js'
 import type { StorageDomainFacility, Store } from './store.js'
 import { isMetadataWriteFailure } from './metadata-write.js'
 import {
@@ -70,13 +77,10 @@ import type {
   AddFilesResult,
   AddTextDocumentRequest,
   BaseConfig,
-  BaseSourceInfo,
   BaseStats,
   BaseSummary,
   CreateBaseRequest,
-  ContextWindow,
   DeleteImpact,
-  DocumentDetail,
   DocumentSourceType,
   DocumentSummary,
   DirectoryImportResult,
@@ -160,20 +164,6 @@ export const MODEL_SUGGESTIONS = {
   ],
 } as const
 
-/** Max characters one deep-read slice returns (Cherry's CONCEPT_READ_MAX_CHARS). */
-const CONCEPT_READ_MAX_CHARS = 20_000
-/** Characters of context kept on each side of a grep match in its snippet (Cherry's pad). */
-const CONCEPT_GREP_SNIPPET_PAD = 60
-/** Max characters of any single line grep runs its pattern over (Cherry's catastrophic-backtracking guard). */
-const CONCEPT_GREP_MAX_LINE_CHARS = 2000
-/**
- * Hard cap for a caller-supplied `rawTextLimit`. The limit exists to bound a
- * document payload; without an upper bound a single request could ask for the
- * whole (arbitrarily large) text, and without a lower bound a negative value
- * slices from the end instead of capping. Clamping lives in the service so
- * every caller (HTTP, tools, tests) shares the same contract.
- */
-export const MAX_RAW_TEXT_LIMIT = 5_000_000
 /** How long a finished job's final progress stays visible (Cherry's linger TTL). */
 const PROGRESS_LINGER_TTL_MS = 60_000
 /** A terminal indexing FAILURE stays visible far longer than an in-progress
@@ -190,8 +180,10 @@ const ARTIFACT_CLEANUP_CONCURRENCY = 4
 
 interface RebuiltSource {
   text: string
+  bindPath?: string
   processed?: ProcessedFile
   title?: string
+  upload?: { mimeType?: string }
   urlCheckedAt?: number
   rawFilePath?: string
   candidateRawFilePath?: string
@@ -232,31 +224,6 @@ interface IndexingFailure {
   readonly expireAt: number
 }
 
-/** Raised by same-name conflict detection (`conflict: 'detect'`); the HTTP
- *  layer maps it to 409 Conflict so callers can re-submit with a strategy. */
-export class ConflictError extends Error {
-  readonly code = 'conflict'
-}
-
-/** Raised when a caller names a base that does not exist; the HTTP layer maps
- *  it to 404 so a typo answers "not found" instead of a plausible empty
- *  summary that hides the mistake. */
-export class NotFoundError extends Error {
-  readonly code = 'not_found'
-}
-
-/** A deterministic source-identity failure. Unlike a parse or provider
- * failure, retrying without resolving the identified tree would be unsafe. */
-export class DirectorySourceError extends Error {
-  constructor(
-    readonly code: 'ambiguous_source' | 'source_path_conflict' | 'recursive_confirmation_required' | 'invalid_sync_source',
-    message: string,
-    readonly details?: Record<string, unknown>,
-  ) {
-    super(message)
-  }
-}
-
 export class KnowledgeService extends Service {
   static inject = ['webServer']
   static Config = Config
@@ -278,23 +245,24 @@ export class KnowledgeService extends Service {
    */
   private readonly progressLinger = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; expireAt: number }>()
   private readonly indexingFailures = new Map<string, IndexingFailure>()
-  // Cherry Studio parity: per-base worker pool (Cherry's knowledge jobs run at
-  // defaultConcurrency 5 on a per-base queue). Rows are created up front and
-  // flip status as the queued parse+ingest tasks run in the background.
-  private readonly ingestQueues = new Map<string, { pending: Array<() => Promise<void>>; running: number }>()
-  // Per-base write chain guarding dedup-check + first persist (read-then-write),
-  // so two concurrent imports of identical content cannot both pass the check.
-  private readonly baseWriteChains = new Map<string, Promise<unknown>>()
-  private readonly localEmbeddingBatchLimits = new Map<string, number>()
-  private readonly directorySyncChains = new Map<string, Promise<unknown>>()
-  private readonly directoryScans = new Map<string, DirectoryScan>()
   private readonly shutdown = new AbortController()
+  private readonly ingest = new IngestQueue(error => this.reportBackgroundError('ingest task', error))
+  private readonly background = new BackgroundWork((label, error) => this.reportBackgroundError(label, error))
+  private readonly renaming = new Set<string>()
+  // Acquire the group registry before a base lock, never in reverse. A
+  // group move only holds one base at a time so other edits can proceed.
+  private readonly groupWrites = new KeyedSerial(this.shutdown.signal)
+  private readonly baseWrites = new KeyedSerial(this.shutdown.signal)
+  private readonly directorySyncs = new KeyedSerial(this.shutdown.signal)
+  private readonly localEmbeddingBatchLimits = new Map<string, number>()
+  private readonly directoryScans = new Map<string, DirectoryScan>()
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
   private readonly directorySyncScheduler = new DirectorySyncScheduler(
     id => this.reindexDocument(id),
     (id, error) => this.ctx.logger.warn(`knowledge: scheduled directory sync ${id} failed: ${error instanceof Error ? error.message : String(error)}`),
   )
+  private readonly documents = new DocumentQueries(() => this.requireStore())
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
     baseId => this.getConfigFor(baseId),
@@ -331,14 +299,26 @@ export class KnowledgeService extends Service {
     // answers status/model calls, so a local model worker it started must not
     // outlive it.
     this.ctx.effect(() => async () => {
-      this.shutdown.abort()
-      await Promise.allSettled(this.urlTasks.values())
+      this.cancelProcessors()
+      await Promise.allSettled([
+        ...this.urlTasks.values(), this.directorySyncs.drain(), this.groupWrites.drain(), this.baseWrites.drain(),
+      ])
+      // A writer can release its base lock before handing a raw upload to
+      // ingest. Foreground rebuilds also own rollback after cancellation.
+      // Keep SQLite open until both producers and consumers have settled.
+      do {
+        await Promise.all([this.background.drain(), this.ingest.drain()])
+      } while (this.background.busy || this.ingest.busy)
+      // A processor may have reached a worker between its first disposal and
+      // the cancellation checkpoint. Close any such late worker as well.
+      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposePdfParseWorker(), disposeOcrWorker()])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
     // ~600MB model can never outlive the plugin (Cherry: lifecycle-managed worker).
     this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
     this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
+    this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
     if (store === undefined) { this.resolveStore(); return }
@@ -355,18 +335,15 @@ export class KnowledgeService extends Service {
         progress: counts && counts.total > 0 ? Math.round(100 * counts.completed / counts.total) : 0,
         expireAt: Infinity })
     }
-    this.ctx.effect(() => () => {
-      this.shutdown.abort()
-      this.directorySyncScheduler.dispose()
-      for (const controller of this.processingControllers.values()) controller.abort()
-      for (const active of this.indexing.values()) active.controller?.abort()
-    }, 'knowledge: cancel document processors')
+    this.ctx.effect(() => () => this.cancelProcessors(), 'knowledge: cancel document processors')
     // Artifact GC deletes revision directories older than seven days; it is not
     // needed for readiness. Scanning every document here used to put two
     // filesystem calls per document on the startup path — on a large library
     // (7k+ documents) that could exceed the host's 60s startup budget. Run it
     // detached so the panel and tools become available immediately.
-    this.runBackground('artifact cleanup', this.collectStaleArtifacts())
+    // File-only cleanup may be waiting on an uninterruptible filesystem
+    // call. The collector checks shutdown before every further store access.
+    void this.collectStaleArtifacts().catch(error => this.reportBackgroundError('artifact cleanup', error))
     // Reapply the RUNTIME overrides persisted in the domain (they survive
     // restarts): without this, a saved localModelCacheDir / hfEndpoint was
     // only live after the next explicit save — model downloads/checks and the
@@ -376,6 +353,7 @@ export class KnowledgeService extends Service {
     setLocalModelCacheDir(resolved.localModelCacheDir)
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+    setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     for (const source of store.listDocuments()) {
       if (source.sourceType === 'directory' && source.sourcePath !== undefined && source.parentDirectoryId === undefined
           && store.getBase(source.baseId) !== undefined) {
@@ -396,7 +374,7 @@ export class KnowledgeService extends Service {
         for (const model of models) {
           if (this.shutdown.signal.aborted) return
           if (model.status === 'unhealthy' && model.health === 'unchecked') {
-            this.runBackground('local reranker validation', selfTestLocalModel(model.id, this.shutdown.signal))
+            this.background.run('local reranker validation', selfTestLocalModel(model.id, this.shutdown.signal))
           }
         }
       }).catch(() => {})
@@ -410,11 +388,12 @@ export class KnowledgeService extends Service {
     // mark these documents interrupted for a manual retry.
     const recovery = store.startupRecovery ?? store.recoverInterruptedImports(Date.now())
     const resume = Promise.resolve(recovery).then(async ({ resume: resumeIds }) => {
-      if (resumeIds.length === 0) return
+      if (resumeIds.length === 0 || this.shutdown.signal.aborted) return
       if (!this.getConfig().resumeInterruptedOnStartup) {
         const reason = 'import was interrupted by a shutdown; reindex to resume'
         let marked = 0
         for (const id of resumeIds) {
+          if (this.shutdown.signal.aborted) return
           try {
             const doc = store.getDocument(id)
             if (doc !== undefined) {
@@ -432,9 +411,9 @@ export class KnowledgeService extends Service {
         return
       }
       this.ctx.logger.info(`knowledge: resuming ${resumeIds.length} interrupted import(s)`)
-      this.runBackground('interrupted-import recovery', this.resumeInterruptedDocuments(resumeIds))
+      await this.resumeInterruptedDocuments(resumeIds)
     })
-    void resume.catch(error => this.ctx.logger.warn(`knowledge: interrupted-import recovery failed: ${error instanceof Error ? error.message : String(error)}`))
+    this.background.run('interrupted-import recovery', resume)
     this.armUrlRefreshTimer()
   }
 
@@ -446,7 +425,7 @@ export class KnowledgeService extends Service {
     const arm = (delay: number): void => {
       if (this.shutdown.signal.aborted) return
       timer = setTimeout(() => {
-        this.runBackground('URL refresh sweep', this.refreshStaleUrls().finally(() => arm(60 * 60_000)))
+        this.background.run('URL refresh sweep', this.refreshStaleUrls().finally(() => arm(60 * 60_000)))
       }, delay)
       timer.unref?.()
     }
@@ -489,6 +468,7 @@ export class KnowledgeService extends Service {
    */
   private async resumeInterruptedDocuments(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
+      if (this.shutdown.signal.aborted) return
       try {
         const store = this.requireStore()
         const doc = store.getDocument(id)
@@ -496,6 +476,7 @@ export class KnowledgeService extends Service {
         if (doc.rawFilePath !== undefined && doc.rawText === undefined) {
           // Crash before the text was persisted: rebuild from the raw copy.
           const bytes = await store.raw?.read(doc.rawFilePath)
+          if (this.shutdown.signal.aborted) return
           if (bytes === null || bytes === undefined || bytes.byteLength === 0) {
             this.ctx.logger.warn(`knowledge: raw source missing for interrupted import "${doc.title}", dropping it`)
             await store.deleteDocument(id)
@@ -537,6 +518,7 @@ export class KnowledgeService extends Service {
           }
         }
       } catch (error) {
+        if (this.shutdown.signal.aborted) return
         // A storage failure says nothing about parsing/embedding. Preserve the
         // resumable row and any published-generation journal for the next boot.
         if (isMetadataWriteFailure(error) || (error as { published?: boolean } | null)?.published === true) {
@@ -565,6 +547,7 @@ export class KnowledgeService extends Service {
 
   /** Resume the persisted candidate without paying for a second parse. */
   private async finishRecoveredGeneration(previous: KnowledgeDocument, candidate: KnowledgeDocument, processed: ProcessedFile): Promise<void> {
+    this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     const controller = new AbortController()
     this.indexing.set(previous.id, { baseId: previous.baseId, title: previous.title, phase: 'embedding', total: 0, progress: 0, controller })
@@ -619,17 +602,23 @@ export class KnowledgeService extends Service {
     this.ctx.logger.warn(`knowledge: ${message}`)
   }
 
-  /**
-   * Detach a background task so its rejection can never surface as an
-   * unhandledRejection — the host treats one as a fatal load failure and the
-   * desktop app exits with it. Metadata persistence goes through an atomic
-   * `tmp + rename` unit, which can fail transiently on Windows (`EPERM` while
-   * another handle holds the file); such a failure must degrade to a warning.
-   */
-  private runBackground(label: string, task: Promise<unknown>): void {
-    void task.catch(error => {
-      this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
-    })
+  private cancelProcessors(): void {
+    this.shutdown.abort()
+    this.directorySyncScheduler.dispose()
+    for (const job of this.jobs.values()) if (!job.done) job.cancelled = true
+    for (const controller of this.processingControllers.values()) controller.abort()
+    for (const active of this.indexing.values()) active.controller?.abort()
+  }
+
+  /** A caller awaiting a request is independent of the plugin's lifetime.
+   * Keep the complete operation visible to teardown, including its cleanup. */
+  private trackImport<T>(work: () => Promise<T>): Promise<T> {
+    this.shutdown.signal.throwIfAborted()
+    return this.background.track(work())
+  }
+
+  private reportBackgroundError(label: string, error: unknown): void {
+    if (!this.shutdown.signal.aborted) this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 
   /**
@@ -686,23 +675,22 @@ export class KnowledgeService extends Service {
   }
 
   /**
-   * Rerank settings for proactive (cross-base) retrieval, which has no single
-   * base config: the global rerank model wins; otherwise the first enabled
-   * base that configured one. Returns undefined when none is set.
+   * A proactive batch may use a single reranker only when every participating
+   * base resolves to the same settings. Never send one base's excerpts to a
+   * provider configured exclusively for another base.
    */
   rerankSettings(bases?: ReadonlyArray<Pick<KnowledgeBase, 'id'>>): { model: string; baseUrl: string; apiKey: string } | undefined {
-    const global = this.getConfig()
-    if (global.rerankModel.trim() !== '') {
-      return { model: global.rerankModel, baseUrl: global.rerankBaseUrl, apiKey: global.rerankApiKey }
-    }
+    let common: { model: string; baseUrl: string; apiKey: string } | undefined
     for (const base of bases ?? this.resolveInvocationScope().enabled) {
       const config = this.getConfigFor(base.id)
       if (!config.autoRetrieve || config.autoRetrieveWeight === 0) continue
-      if (config.rerankModel.trim() !== '') {
-        return { model: config.rerankModel, baseUrl: config.rerankBaseUrl, apiKey: config.rerankApiKey }
-      }
+      const model = config.rerankModel.trim()
+      if (!model) return undefined
+      if (common !== undefined && (common.model !== model || common.baseUrl !== config.rerankBaseUrl
+        || common.apiKey !== config.rerankApiKey)) return undefined
+      common = { model, baseUrl: config.rerankBaseUrl, apiKey: config.rerankApiKey }
     }
-    return undefined
+    return common
   }
 
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
@@ -717,13 +705,19 @@ export class KnowledgeService extends Service {
     }
     await store.setConfigOverrides(overrides)
     const resolved = this.getConfig()
+    if (overrides.vectorIndex === 'exact' && resolved.vectorIndex === 'exact') {
+      // Only derived pages are removed. Leave VACUUM to ordinary maintenance.
+      try { store.retrievalLane?.dropVectorIndex?.() }
+      catch (error) { this.reportBackgroundError('remove optional vector index', error) }
+    }
     // Reapply the mirror switch, model cache dir, and worker idle timeout
     // live, so the panel can change them without a restart.
     setHfEndpoint(resolved.hfEndpoint)
     setLocalModelCacheDir(resolved.localModelCacheDir)
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    for (const baseId of backfill) this.runBackground('in-place embedding backfill', this.reindexBase(baseId))
+    setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+    for (const baseId of backfill) this.background.run('in-place embedding backfill', this.reindexBase(baseId))
     return resolved
   }
 
@@ -807,6 +801,11 @@ export class KnowledgeService extends Service {
   // ── bases ─────────────────────────────────────────────────────────────────
 
   async createBase(request: CreateBaseRequest): Promise<KnowledgeBase> {
+    const create = () => this.createBaseUnlocked(request)
+    return request.group?.trim() ? this.groupWrites.run('groups', create) : create()
+  }
+
+  private async createBaseUnlocked(request: CreateBaseRequest): Promise<KnowledgeBase> {
     const name = request.name.trim()
     if (name.length === 0) throw new Error('base name is required')
     const now = Date.now()
@@ -832,33 +831,98 @@ export class KnowledgeService extends Service {
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
   async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
+    return this.trackImport(() => this.restoreBaseContents(sourceBaseId, name, config))
+  }
+
+  private async restoreBaseContents(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
     const store = this.requireStore()
     const source = store.getBase(sourceBaseId)
     if (source === undefined) throw new Error(`knowledge base not found: ${sourceBaseId}`)
-    // Cherry's restore flow rebuilds with a (possibly different) embedding
-    // model: an explicit config overrides the source's (used when the user
-    // switches models), otherwise the source config carries over.
+    const ordered = restoreOrder(store.listDocuments(sourceBaseId))
+    if (ordered.some(doc => this.indexing.has(doc.id) || this.processingControllers.has(doc.id))) {
+      throw new ConflictError('source is still being indexed; retry after processing completes')
+    }
+    // A model change overrides only the selected fields, including an
+    // explicit opt-out of inherited reranking. No disk watcher is cloned.
     const base = await this.createBase({
       name: name.trim() || `${source.name} (恢复)`,
       description: source.description,
       group: source.group,
-      config: config ?? source.config,
+      config: config ? mergeBaseConfig(source.config, config) : source.config,
     })
-    for (const doc of store.listDocuments(sourceBaseId)) {
-      if (doc.sourceType === 'directory') continue
-      const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(doc.id))
-      if (text.trim().length === 0) continue
+    const written = new Map<string, KnowledgeDocument>()
+    try {
+      await this.restoreDocuments(base, ordered, written)
+      if (!store.getBase(base.id) || written.size !== ordered.length
+        || [...written.keys()].some(id => !store.getDocument(id))) {
+        throw new ConflictError('restore destination changed during processing')
+      }
+      return base
+    } catch (error) {
+      // A missing file or corrupt revision must not publish a partial copy.
+      // Never remove a concurrent edit made to the new base through the UI.
+      await this.directorySyncs.rollback(base.id, () => this.baseWrites.rollback(base.id, async () => {
+        const current = store.getBase(base.id)
+        if (!current) return
+        if (!isDeepStrictEqual({ ...current, updatedAt: base.updatedAt }, base)
+          || store.listDocuments(base.id).some(doc => !isDeepStrictEqual(written.get(doc.id), doc))) {
+          throw new ConflictError('restore incomplete; destination was edited and has been left in place')
+        }
+        await this.deleteBaseUnlocked(base.id)
+      }))
+      throw error
+    }
+  }
+
+  private async restoreDocuments(
+    base: KnowledgeBase, ordered: KnowledgeDocument[], written: Map<string, KnowledgeDocument>,
+  ): Promise<void> {
+    const store = this.requireStore()
+    const copied = new Map<string, string>()
+    for (const doc of ordered) {
+      this.shutdown.signal.throwIfAborted()
+      const parentDirectoryId = doc.parentDirectoryId ? copied.get(doc.parentDirectoryId) : undefined
+      if (doc.sourceType === 'directory') {
+        const directory = await this.createDirectory(base.id, doc.title, parentDirectoryId)
+        copied.set(doc.id, directory.id)
+        written.set(directory.id, directory)
+        continue
+      }
+      const documentId = crypto.randomUUID()
+      const processed = doc.processing ? await this.artifacts.copyEvidence(
+        doc.baseId, doc.id, doc.processing, base.id, documentId,
+      ) : undefined
+      const text = doc.rawText ?? processed?.text ?? reconstructFromChunks(store.listChunksByDoc(doc.id, undefined, undefined, false))
+      if (processed && processed.text !== text) throw new Error('restore failed: evidence does not match the document text')
       // Copy the original bytes into the restored base so reindex stays
       // rebuildable from source there too (Cherry's restore carries raw/).
       let rawFilePath: string | undefined
       if (store.raw !== undefined && doc.rawFilePath !== undefined) {
         const raw = await store.raw.read(doc.rawFilePath)
-        if (raw !== null) {
-          const ext = rawExtensionOf(doc.rawFilePath)
-          rawFilePath = await store.raw.write(base.id, crypto.randomUUID(), ext, raw)
-        }
+        if (raw === null) throw new Error(`restore incomplete: missing original file for ${doc.title}`)
+        rawFilePath = await store.raw.write(base.id, documentId, rawExtensionOf(doc.rawFilePath), raw)
       }
-      await this.ingestDocument({
+      if (!text.trim() && !hasCompletedEmptyIndex(doc)) {
+        if (!rawFilePath) throw new Error(`restore incomplete: missing source for ${doc.title}`)
+        // Preserve retryable parse failures without invoking an external parser.
+        await this.withBaseWriteLock(base.id, async () => {
+          this.assertDestination(base.id, parentDirectoryId)
+          const failed: KnowledgeDocument = {
+            id: documentId, baseId: base.id, sourceType: doc.sourceType, title: doc.title,
+            ...(parentDirectoryId ? { parentDirectoryId } : {}),
+            ...(doc.fileName ? { fileName: doc.fileName } : {}),
+            ...(doc.mimeType ? { mimeType: doc.mimeType } : {}),
+            rawFilePath, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: false,
+            errorCode: doc.errorCode ?? 'parse_failed', embeddingError: doc.embeddingError ?? 'source requires reparsing',
+          }
+          await store.putDocument(failed)
+          written.set(documentId, failed)
+        })
+        continue
+      }
+      const restored = await this.ingestDocument({
+        documentId, parentDirectoryId, processed,
+        onInitialWrite: row => written.set(row.id, row),
         baseId: base.id,
         title: doc.title,
         sourceType: doc.sourceType,
@@ -869,19 +933,19 @@ export class KnowledgeService extends Service {
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         text,
       })
+      written.set(restored.id, restored)
     }
-    return base
   }
 
   async deleteBase(id: string): Promise<void> {
-    return this.withDirectorySyncLock(id, () => this.deleteBaseUnlocked(id))
+    return this.withDirectorySyncLock(id, () => this.withBaseWriteLock(id, () => this.deleteBaseUnlocked(id)))
   }
 
   private async deleteBaseUnlocked(id: string): Promise<void> {
     const store = this.requireStore()
     if (store.getBase(id) === undefined) throw new Error(`knowledge base not found: ${id}`)
-    for (const doc of store.listDocuments(id)) {
-      this.directorySyncScheduler.remove(doc.id)
+    const documents = store.listDocuments(id)
+    for (const doc of documents) {
       this.processingControllers.get(doc.id)?.abort()
       this.processingProgress.delete(doc.id)
     }
@@ -894,19 +958,37 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     }
-    // Two statements: the base record plus one chunk sweep by base id.
-    await store.deleteChunksByBase(id)
-    await store.raw?.deleteBase(id)
+    // Only reclaim bytes after the authoritative delete succeeds. A failed
+    // metadata write must leave a live library searchable and rebuildable.
     await store.deleteBase(id)
-    await this.artifacts.deleteBase(id)
-    // A whole-base delete frees a large chunk of pages; hand them back to the
-    // OS (threshold-gated, so a small base never pays for a VACUUM).
-    await this.reconcileAfterDelete()
+    for (const doc of documents) this.clearDocumentStatus(doc.id)
+    // The base is already gone. Retry cleanup independently so a locked
+    // source cannot suppress removal of chunks or processed evidence.
+    for (const cleanup of [
+      () => store.deleteChunksByBase(id),
+      () => store.raw?.deleteBase(id),
+      () => this.artifacts.deleteBase(id),
+      () => this.reconcileAfterDelete(),
+    ]) {
+      try { await cleanup() }
+      catch {
+        await sleep(50)
+        try { await cleanup() }
+        catch (error) {
+          this.ctx.logger.warn(`knowledge: base ${id} deleted; cleanup pending: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
+    }
     // Keep a selected id as a stale marker. If it was the last selected base,
     // enabledScope() must resolve to [] (fail closed), never broaden to all.
   }
 
   async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
+    const update = () => this.withBaseWriteLock(id, () => this.renameBaseUnlocked(id, request))
+    return request.group?.trim() ? this.groupWrites.run('groups', update) : update()
+  }
+
+  private async renameBaseUnlocked(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
     const store = this.requireStore()
     const existing = store.getBase(id)
     if (existing === undefined) throw new Error(`knowledge base not found: ${id}`)
@@ -922,29 +1004,25 @@ export class KnowledgeService extends Service {
         : {}),
       updatedAt: Date.now(),
     }
-    // A base moved into a new group must register that group (createBase does;
-    // renaming must not leave a group that owns bases but is absent from the
-    // sidebar's group list).
-    const nextGroup = next.group
-    if (nextGroup !== undefined && !store.getGroups().includes(nextGroup)) {
-      await store.setGroups([...store.getGroups(), nextGroup])
-    }
     // Cherry's embedding-model change routes (resolveEmbeddingModelChangeRoute):
     // an empty base saves directly; a BM25-only base gaining a model backfills
     // vectors in place; switching an already-configured model invalidates every
     // stored vector and must go through rebuild (restore) — refuse the direct
     // change with that guidance instead of silently breaking retrieval.
-    const patch = request.config
-    if (patch !== undefined) {
+    let backfill = false
+    if (request.config !== undefined) {
       const oldConfig = this.getConfigFor(id)
       const newConfig = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), next.config)
-      if (this.checkEmbeddingModelChange(existing, oldConfig, newConfig)) {
-        await store.putBase(next)
-        this.runBackground('in-place embedding backfill', this.reindexBase(id))
-        return next
-      }
+      backfill = this.checkEmbeddingModelChange(existing, oldConfig, newConfig)
+    }
+    // Only an explicit assignment can add a group. Validate settings first
+    // so a rejected model change cannot create an empty group.
+    const group = request.group?.trim()
+    if (group && !store.getGroups().includes(group)) {
+      await store.setGroups([...store.getGroups(), group])
     }
     await store.putBase(next)
+    if (backfill) this.background.run('in-place embedding backfill', this.reindexBase(id))
     return next
   }
 
@@ -953,27 +1031,14 @@ export class KnowledgeService extends Service {
     const allowed = baseIds === undefined ? undefined : new Set(baseIds)
     const bases = store.listBases().filter(base => allowed === undefined || allowed.has(base.id))
     if (bases.length === 0) return []
-    const byBase = new Map(bases.map(base => [base.id, [] as KnowledgeDocument[]]))
-    for (const doc of store.listDocuments()) byBase.get(doc.baseId)?.push(doc)
     return bases.map(base => {
-      const documents = byBase.get(base.id)!
-      const chunkCount = documents.reduce((sum, doc) => sum + doc.chunkCount, 0)
-      const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
-      const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
-      const storedDocCount = documents.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0)
-      const sourceInfo = baseSourceLines(documents)
       return {
         id: base.id,
         name: base.name,
         description: base.description,
         ...(base.group !== undefined ? { group: base.group } : {}),
-        documentCount: documents.length,
-        storedDocCount,
-        chunkCount,
-        charCount,
-        tokenCount,
+        ...store.catalog.summary(base.id),
         ...(base.config !== undefined ? { config: base.config } : {}),
-        ...(sourceInfo.length > 0 ? { sourceInfo } : {}),
         createdAt: base.createdAt,
         updatedAt: base.updatedAt,
       }
@@ -987,6 +1052,10 @@ export class KnowledgeService extends Service {
   }
 
   async createGroup(name: string): Promise<string[]> {
+    return this.groupWrites.run('groups', () => this.createGroupUnlocked(name))
+  }
+
+  private async createGroupUnlocked(name: string): Promise<string[]> {
     const store = this.requireStore()
     const trimmed = name.trim()
     if (trimmed.length === 0) throw new Error('group name is required')
@@ -998,46 +1067,79 @@ export class KnowledgeService extends Service {
   }
 
   async renameGroup(from: string, to: string): Promise<string[]> {
+    return this.groupWrites.run('groups', () => this.renameGroupUnlocked(from, to))
+  }
+
+  private async renameGroupUnlocked(from: string, to: string): Promise<string[]> {
     const store = this.requireStore()
     const trimmed = to.trim()
     if (trimmed.length === 0) throw new Error('group name is required')
     const groups = new Set(store.getGroups())
     if (!groups.has(from)) throw new Error(`group "${from}" does not exist`)
-    if (groups.has(trimmed) && from !== trimmed) throw new Error(`group "${trimmed}" already exists`)
-    groups.delete(from)
+    if (from === trimmed) return this.listGroups()
+    if (groups.has(trimmed)) throw new Error(`group "${trimmed}" already exists`)
+    // Keep both names registered while members are moving. A failed or
+    // interrupted write must not strand a library outside the sidebar.
     groups.add(trimmed)
-    for (const base of store.listBases()) {
-      if (base.group === from) await store.putBase({ ...base, group: trimmed, updatedAt: Date.now() })
-    }
+    await store.setGroups([...groups])
+    await this.moveGroupMembers(from, trimmed)
+    groups.delete(from)
     await store.setGroups([...groups])
     return [...groups].sort((a, b) => a.localeCompare(b))
   }
 
   async deleteGroup(name: string): Promise<void> {
+    return this.groupWrites.run('groups', async () => {
+      const store = this.requireStore()
+      await this.moveGroupMembers(name)
+      await store.setGroups(store.getGroups().filter(group => group !== name))
+    })
+  }
+
+  private async moveGroupMembers(from: string, to?: string): Promise<void> {
     const store = this.requireStore()
-    const groups = store.getGroups().filter(group => group !== name)
-    await store.setGroups(groups)
-    for (const base of store.listBases()) {
-      if (base.group === name) await store.putBase({ ...base, group: undefined, updatedAt: Date.now() })
+    for (const { id, group } of store.listBases()) {
+      if (group !== from) continue
+      await this.withBaseWriteLock(id, async () => {
+        // A previous member's write may have taken long enough for another
+        // member to be edited, removed from the group or deleted entirely.
+        const current = store.getBase(id)
+        if (current?.group === from) await store.putBase({ ...current, group: to, updatedAt: Date.now() })
+      })
     }
   }
 
   // ── documents ─────────────────────────────────────────────────────────────
 
+  private assertDestination(baseId: string, parentDirectoryId?: string): void {
+    const store = this.requireStore()
+    if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    if (parentDirectoryId === undefined) return
+    const parent = store.getDocument(parentDirectoryId)
+    if (parent?.baseId !== baseId || parent.sourceType !== 'directory') {
+      throw new Error('parentDirectoryId must identify a directory in the target knowledge base')
+    }
+  }
+
   async addTextDocument(request: AddTextDocumentRequest): Promise<KnowledgeDocument> {
+    this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     if (request.content.trim().length === 0) throw new Error('document content is empty')
-    return this.ingestDocument({
+    return this.trackImport(() => this.ingestDocument({
       baseId: request.baseId,
       title: request.title.trim(),
       sourceType: 'text',
       ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
       text: request.content,
-    })
+    }))
   }
 
   async addFileDocument(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
+    return this.trackImport(() => this.prepareFileImport(request))
+  }
+
+  private async prepareFileImport(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     // Reject unsupported formats before the row is created (Cherry's
@@ -1058,39 +1160,28 @@ export class KnowledgeService extends Service {
     // run under the per-base write lock: two concurrent imports of the same
     // file name must not both pass the "taken" check and end up with the same
     // fileName (the rename strategy would silently degrade to keep).
-    let fileName = request.fileName
-    let title = request.title?.trim() || request.fileName
     const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
       // Re-run the conflict check against the freshest document list (a
       // concurrent add may have landed since the first pass above).
+      this.assertDestination(request.baseId, request.parentDirectoryId)
       const conflictStrategyNow = request.conflict ?? this.getConfigFor(request.baseId).conflictStrategy
-      if (conflictStrategyNow === 'keep') {
-        // Cherry's "keep both" auto-renames; dsh's keep keeps the EXISTING
-        // item and skips the incoming duplicate, reporting it via `skipped`
-        // so the UI can tell the user instead of silently dropping the file.
-        const existing = store.listDocuments(request.baseId).find(doc => doc.fileName === request.fileName)
-        if (existing !== undefined) {
-          return { skippedDoc: existing }
-        }
-      } else {
-        const existing = store.listDocuments(request.baseId).find(doc => doc.fileName === request.fileName)
-        if (existing !== undefined) {
-          if (conflictStrategyNow === 'replace') {
-            await store.deleteChunks(existing.id, request.baseId)
-            if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
-            await store.deleteDocument(existing.id)
-          } else if (conflictStrategyNow === 'detect') {
-            throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
-          }
-        }
+      const matches = store.catalog.files(request.baseId, request.parentDirectoryId, request.fileName)
+      const existing = matches[0]
+      if (existing && conflictStrategyNow === 'keep') return { skippedDoc: existing }
+      if (existing && conflictStrategyNow === 'detect') {
+        throw new ConflictError(`same-name document exists: ${request.fileName} (id ${existing.id}) — re-upload with conflict=replace or conflict=rename`)
       }
+      if (matches.length > 1 && conflictStrategyNow === 'replace') {
+        throw new ConflictError('multiple same-name documents in this folder; select a different file name')
+      }
+      const replacing = conflictStrategyNow === 'replace' ? existing : undefined
+      if (replacing && !request.contentBase64.trim()) throw new Error('replacement file content is required')
       let resolvedFileName = request.fileName
-      let resolvedTitle = request.title?.trim() || request.fileName
-      if (conflictStrategyNow === 'rename') {
-        const taken = new Set(store.listDocuments(request.baseId).map(doc => doc.fileName))
+      let resolvedTitle = request.title?.trim() || replacing?.title || request.fileName
+      if (conflictStrategyNow === 'rename' && existing) {
         let candidate = resolvedFileName
         let counter = 1
-        while (taken.has(candidate)) {
+        while (store.catalog.files(request.baseId, request.parentDirectoryId, candidate).length) {
           const dot = resolvedFileName.lastIndexOf('.')
           const base = dot > 0 ? resolvedFileName.slice(0, dot) : resolvedFileName
           const ext = dot > 0 ? resolvedFileName.slice(dot) : ''
@@ -1103,12 +1194,14 @@ export class KnowledgeService extends Service {
         }
       }
       const newDocId = crypto.randomUUID()
+      const manual = request.parentDirectoryId !== undefined && store.getDocument(request.parentDirectoryId)?.sourcePath !== undefined
       const placeholder: KnowledgeDocument = {
         id: newDocId,
         baseId: request.baseId,
         title: resolvedTitle,
         sourceType: 'file',
         fileName: resolvedFileName,
+        ...(manual ? { sourceDetached: true } : {}),
         ...(mimeType !== undefined ? { mimeType } : {}),
         ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
         charCount: 0,
@@ -1123,30 +1216,60 @@ export class KnowledgeService extends Service {
       const newRawFilePath = store.raw !== undefined
         ? await store.raw.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), decodeBase64(request.contentBase64))
         : undefined
-      const storedDoc = { ...placeholder, ...(newRawFilePath !== undefined ? { rawFilePath: newRawFilePath } : {}) }
-      await store.putDocument(storedDoc)
-      return { fileName: resolvedFileName, title: resolvedTitle, docId: newDocId, rawFilePath: newRawFilePath, stored: storedDoc }
+      try {
+        this.shutdown.signal.throwIfAborted()
+        // A published file remains the authority until its replacement has
+        // parsed, embedded and committed. Only unfinished first imports use
+        // the original new-placeholder behavior.
+        const previous = replacing && store.getDocument(replacing.id)
+        if (previous && (previous.rawFilePath !== undefined || previous.chunkCount > 0 || hasCompletedEmptyIndex(previous))) {
+          if (this.indexing.has(previous.id)) throw new ConflictError('file is still being indexed')
+          return { fileName: resolvedFileName, title: resolvedTitle, docId: previous.id,
+            rawFilePath: newRawFilePath, stored: previous, previous }
+        }
+        const stored = { ...placeholder, ...(newRawFilePath !== undefined ? { rawFilePath: newRawFilePath } : {}) }
+        await store.putDocument(stored)
+        if (previous) {
+          try { await this.deleteDocumentRecursive(previous.id) }
+          catch (error) {
+            if (store.getDocument(previous.id)) {
+              await store.deleteDocument(newDocId)
+              throw error
+            }
+            this.ctx.logger.warn('knowledge: superseded placeholder cleanup deferred')
+          }
+        }
+        return { fileName: resolvedFileName, title: resolvedTitle, docId: newDocId,
+          rawFilePath: newRawFilePath, stored, previous: undefined }
+      } catch (error) {
+        if (newRawFilePath && !store.getDocument(newDocId)) await store.raw?.delete(newRawFilePath)
+        throw error
+      }
     })
     // keep-strategy skip: the duplicate already exists — report it instead of
     // creating a row (the caller surfaces it as "skipped", not as a failure).
-    if ('skippedDoc' in (lockResult as { skippedDoc?: KnowledgeDocument })) {
-      const skipped = (lockResult as { skippedDoc: KnowledgeDocument }).skippedDoc
-      return { ...skipped, skipped: true }
-    }
-    const { fileName: resolvedFileName, title: resolvedTitle, docId, rawFilePath, stored } = lockResult as {
-      fileName: string
-      title: string
-      docId: string
-      rawFilePath?: string
-      stored: KnowledgeDocument
-    }
-    fileName = resolvedFileName
-    title = resolvedTitle
+    if (lockResult.skippedDoc) return { ...lockResult.skippedDoc, skipped: true }
+    this.queueFileImport({
+      ...lockResult, mimeType, baseId: request.baseId, parentDirectoryId: request.parentDirectoryId,
+      fallbackPayload: lockResult.rawFilePath === undefined ? request.contentBase64 : undefined,
+    })
+    return { ...lockResult.stored, indexingStatus: 'queued' }
+  }
+
+  /** The upload request can hold tens of MiB. Create the callback in a
+   * separate scope, so durable imports can release the entire request. */
+  private queueFileImport(input: {
+    baseId: string; parentDirectoryId?: string; mimeType?: string; fileName: string
+    title: string; docId: string; rawFilePath?: string; previous?: KnowledgeDocument; fallbackPayload?: string
+  }): void {
+    const store = this.requireStore()
+    const { baseId, parentDirectoryId, mimeType, fileName, title, docId, rawFilePath, previous, fallbackPayload } = input
     // The task's abort controller: a delete of the row or base aborts the
     // in-flight MinerU batch and embedding requests (Cherry's job cancel).
     const taskController = new AbortController()
     this.indexingFailures.delete(docId)
-    this.indexing.set(docId, { baseId: request.baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController })
+    this.progressLinger.delete(docId)
+    this.indexing.set(docId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController })
     // Queue the background parse+ingest. The task re-reads the persisted raw
     // copy instead of holding the payload in memory, so a large batch never
     // accumulates file contents in the queue; only a deployment without a raw
@@ -1154,9 +1277,11 @@ export class KnowledgeService extends Service {
     // failed import KEEPS its row (marked failed with the reason — Cherry
     // shows failed rows in the list, reindexable from the raw copy) instead of
     // vanishing from the list.
-    const fallbackPayload = rawFilePath !== undefined ? undefined : request.contentBase64
-    this.enqueueIngest(request.baseId, async () => {
+    this.ingest.enqueue(baseId, async () => {
+      let handedOff = false
       try {
+        this.shutdown.signal.throwIfAborted()
+        taskController.signal.throwIfAborted()
         // Prefer re-reading the persisted raw copy (the queue never holds file
         // contents in memory); fall back to the request payload only when the
         // deployment has no raw backend (e.g. in-memory test stores).
@@ -1170,7 +1295,7 @@ export class KnowledgeService extends Service {
         // row shows why the remote processor rejected the file (log-only
         // before) instead of just the local parser's complaint.
         const extracted = await this.extractDocumentText({
-          baseId: request.baseId,
+          baseId,
           documentId: docId,
           fileName,
           ...(mimeType !== undefined ? { mimeType } : {}),
@@ -1181,23 +1306,36 @@ export class KnowledgeService extends Service {
         if (text.trim().length === 0) {
           throw new Error('parsed document is empty')
         }
+        if (previous) {
+          handedOff = true
+          await this.commitRebuiltDocument(previous, {
+            text, title, upload: { mimeType }, processed: extracted, rawFilePath,
+            candidateRawFilePath: rawFilePath, previousRawFilePath: previous.rawFilePath,
+          }, taskController.signal)
+          return
+        }
         await this.ingestDocument({
-          baseId: request.baseId,
+          baseId,
           title,
           sourceType: 'file',
           fileName,
           ...(mimeType !== undefined ? { mimeType } : {}),
-          ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
+          ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
           placeholderId: docId,
           rawFilePath,
           text,
           processed: extracted,
         }, taskController.signal)
       } catch (error) {
-        this.indexing.delete(docId)
         taskController.abort()
+        if (previous && !handedOff && rawFilePath) await store.raw?.delete(rawFilePath)
+        if (this.shutdown.signal.aborted) return
         if (isMetadataWriteFailure(error)) {
           this.ctx.logger.warn(`knowledge: import metadata write deferred for ${docId}; saved sources retained: ${error instanceof Error ? error.message : String(error)}`)
+          if (previous && store.getDocument(docId)?.rawFilePath === previous.rawFilePath && store.getBase(baseId)) {
+            this.indexingFailures.set(docId, { baseId, title, phase: 'parsing', code: 'metadata_write_failed',
+              message: 'Could not save the replacement. The previous file was retained.', expireAt: Date.now() + FAILURE_LINGER_TTL_MS })
+          }
           return
         }
         if ((error as { published?: boolean }).published === true) return
@@ -1205,15 +1343,17 @@ export class KnowledgeService extends Service {
         // The row may have been deleted (or its base removed) while the task
         // was queued or running — never resurrect it (Cherry's deleting-guard).
         const current = store.getDocument(docId)
-        if (current === undefined || store.getBase(request.baseId) === undefined) return
+        if (current === undefined || store.getBase(baseId) === undefined) return
+        if (previous && this.indexingFailures.has(docId)) return
         this.indexingFailures.set(docId, {
-          baseId: request.baseId,
+          baseId,
           title,
           phase: 'parsing',
           code: 'parse_failed',
           message: safeIndexingErrorMessage(message),
           expireAt: Date.now() + FAILURE_LINGER_TTL_MS,
         })
+        if (previous) return
         try {
           await store.putDocument({ ...current, embeddingError: message, errorCode: 'parse_failed', updatedAt: Date.now() })
         } catch {
@@ -1224,7 +1364,6 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     })
-    return { ...stored, indexingStatus: 'queued' }
   }
 
   /**
@@ -1237,22 +1376,20 @@ export class KnowledgeService extends Service {
    */
   async addFiles(request: AddFilesRequest): Promise<AddFilesResult> {
     const store = this.requireStore()
-    if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    this.assertDestination(request.baseId, request.parentDirectoryId)
     for (const file of request.files) {
+      if (request.conflict !== 'detect' && !file.contentBase64?.trim()) {
+        throw new Error(`file content is required: ${file.fileName}`)
+      }
       if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(file.fileName))) {
         throw new Error(`Unsupported knowledge file type: ${file.fileName}`)
       }
     }
-    const existingNames = new Set(
-      store.listDocuments(request.baseId)
-        .filter(doc => doc.sourceType === 'file')
-        .map(doc => doc.fileName),
-    )
     const seen = new Set<string>()
     const conflicts: string[] = []
     for (const file of request.files) {
       const name = file.fileName
-      if (existingNames.has(name) || seen.has(name)) conflicts.push(name)
+      if (seen.has(name) || store.catalog.files(request.baseId, request.parentDirectoryId, name).length) conflicts.push(name)
       seen.add(name)
     }
     const uniqueConflicts = [...new Set(conflicts)]
@@ -1284,9 +1421,11 @@ export class KnowledgeService extends Service {
 
   /** Start importing a local directory as a cancellable background job. */
   async importDirectory(request: ImportDirectoryRequest): Promise<{ jobId: string; total: number }> {
+    this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     const files = await scanDirectory(request.path)
+    this.shutdown.signal.throwIfAborted()
     const jobId = crypto.randomUUID()
     this.pruneJobs()
     this.jobs.set(jobId, {
@@ -1300,7 +1439,7 @@ export class KnowledgeService extends Service {
       errors: [],
       done: false,
     })
-    this.runBackground('directory import job', this.runDirectoryImport(jobId, files))
+    this.background.run('directory import job', this.runDirectoryImport(jobId, files))
     return { jobId, total: files.length }
   }
 
@@ -1352,8 +1491,11 @@ export class KnowledgeService extends Service {
       createdAt: Date.now(),
       updatedAt: Date.now(),
     }
-    await store.putDocument(document)
-    await this.touchBase(baseId)
+    await this.withBaseWriteLock(baseId, async () => {
+      this.assertDestination(baseId, parentDirectoryId)
+      await store.putDocument(document)
+      await this.touchBaseUnlocked(baseId)
+    })
     return document
   }
 
@@ -1452,12 +1594,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const sourcePath = await this.canonicalDirectoryPath(path)
-    if (parentDirectoryId !== undefined) {
-      const parent = store.getDocument(parentDirectoryId)
-      if (parent === undefined || parent.baseId !== baseId || parent.sourceType !== 'directory') {
-        throw new Error('parentDirectoryId must identify a directory in the target knowledge base')
-      }
-    }
+    this.assertDestination(baseId, parentDirectoryId)
     const candidates = store.listDocuments(baseId).filter(document =>
       document.sourceType === 'directory'
       && document.sourcePath !== undefined
@@ -1472,6 +1609,7 @@ export class KnowledgeService extends Service {
     }
     const existing = candidates[0]
     if (existing !== undefined) {
+      this.assertSourceBindingReady(existing)
       if (existing.parentDirectoryId !== parentDirectoryId) {
         throw new DirectorySourceError(
           'source_path_conflict',
@@ -1487,6 +1625,7 @@ export class KnowledgeService extends Service {
 
   /** Import a single local file by its absolute path (server-side). */
   async importFileFromPath(baseId: string, filePath: string): Promise<{ imported: boolean; title: string }> {
+    this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     // The user-facing name keeps the spelling they chose; the stored source
@@ -1497,7 +1636,7 @@ export class KnowledgeService extends Service {
     if (!SUPPORTED_DOCUMENT_EXTENSION_SET.has(extensionOf(name))) {
       throw new Error(`Unsupported knowledge file type: ${name}`)
     }
-    await this.ingestPathFile(baseId, sourcePath, name)
+    await this.trackImport(() => this.ingestPathFile(baseId, sourcePath, name))
     return { imported: true, title: name }
   }
 
@@ -1565,20 +1704,50 @@ export class KnowledgeService extends Service {
     } catch {
       throw new Error(`path not found: ${trimmed}`)
     }
+    const canonical = await this.canonicalSourcePath(trimmed)
+    return this.withBaseWriteLock(baseId, () => this.commitSourcePath(source, trimmed, canonical, st))
+  }
+
+  private async commitSourcePath(
+    previous: KnowledgeDocument, trimmed: string, canonical: string, st: Pick<import('node:fs').Stats, 'isDirectory' | 'isFile'>,
+  ): Promise<{ set: number }> {
+    // A replacement can commit while stat/realpath waits on a slow volume.
+    // Never resurrect the old revision, raw path or neighboring metadata.
+    const store = this.requireStore()
+    const baseId = previous.baseId
+    const source = store.getDocument(previous.id)
+    if (!source || source.baseId !== baseId || source.parentDirectoryId !== undefined
+      || source.createdAt !== previous.createdAt || source.sourceType !== previous.sourceType
+      || source.processing?.revision !== previous.processing?.revision
+      || source.contentHash !== previous.contentHash || source.rawFilePath !== previous.rawFilePath
+      || source.sourcePath !== previous.sourcePath || this.indexing.has(source.id)) {
+      throw new ConflictError('source changed while validating its path; refresh before rebinding')
+    }
     if (source.sourceType === 'directory') {
       if (!st.isDirectory()) throw new Error('a directory source must be repointed to a directory')
-      const canonical = await this.canonicalSourcePath(trimmed)
       // Repointing must respect the same one-source-one-path invariant that
       // prepareDirectoryImport enforces. Without this check a repoint onto a path
       // another root already owns left TWO trees bound to one directory: the next
       // import then fails closed with `ambiguous_source` for both, and a rescan of
       // the repointed root matches no child by path, so every file is re-created
       // and rejected as a duplicate — a `partial` sync whose items are all failed.
-      const conflict = store.listDocuments(baseId).find(document =>
+      const documents = store.listDocuments(baseId)
+      const managed = new Map([[source.id, source]])
+      for (const child of this.documentTree(source)) {
+        const parent = child.parentDirectoryId && managed.get(child.parentDirectoryId)
+        if (!parent || !child.sourcePath || child.sourceDetached) continue
+        if ((!parent.sourcePath || !this.sameSourcePath(dirname(child.sourcePath), parent.sourcePath))
+          && parent.pendingSourceChildren?.[child.id] !== child.sourcePath) continue
+        if (this.indexing.has(child.id)) throw new ConflictError('a source file is still being indexed; retry after processing completes')
+        managed.set(child.id, child)
+      }
+      const prefix = this.sourcePathKey(canonical).replace(/\/?$/, '/')
+      const conflict = documents.find(document =>
         document.id !== source.id
         && document.sourceType === 'directory'
         && document.sourcePath !== undefined
-        && this.sameSourcePath(document.sourcePath, canonical),
+        && (this.sameSourcePath(document.sourcePath, canonical)
+          || (!managed.has(document.id) && this.sourcePathKey(document.sourcePath).startsWith(prefix))),
       )
       if (conflict !== undefined) {
         throw new DirectorySourceError(
@@ -1587,7 +1756,8 @@ export class KnowledgeService extends Service {
           { sourcePath: canonical, sourceId: conflict.id },
         )
       }
-      await store.putDocument({ ...source, sourcePath: canonical, updatedAt: Date.now() })
+      const children = documents.filter(doc => doc.parentDirectoryId === source.id)
+      await store.putDocument(this.reboundDirectory(source, canonical, children))
     } else {
       if (!st.isFile()) throw new Error('a file source must be repointed to a file')
       const nextFileName = basename(trimmed)
@@ -1596,21 +1766,58 @@ export class KnowledgeService extends Service {
       }
       // Drop stale MIME metadata so parser dispatch follows the new source's
       // extension. Preserve the user-facing title, which may have been renamed.
-      const { mimeType: _staleMimeType, ...withoutMimeType } = source
+      const { mimeType: _staleMimeType, sourceDetached: _detached, ...withoutMimeType } = source
       await store.putDocument({
         ...withoutMimeType,
-        sourcePath: await this.canonicalSourcePath(trimmed),
+        sourcePath: canonical,
         fileName: nextFileName,
         updatedAt: Date.now(),
       })
     }
-    await this.touchBase(baseId)
+    await this.touchBaseUnlocked(baseId)
     return { set: 1 }
   }
 
-  async addUrlDocument(request: ImportUrlRequest, signal?: AbortSignal): Promise<KnowledgeDocument> {
+  /** Publish the new directory path and the exact children it used to own in
+   * one row. Rewriting descendant rows here would leave an unrepairable
+   * half-move after a crash. Each nested directory performs the same handoff
+   * when scanned, and a file switches paths only with a validated generation. */
+  private reboundDirectory(directory: KnowledgeDocument, path: string, children: readonly KnowledgeDocument[]): KnowledgeDocument {
+    const { pendingSourceChildren, ...rest } = directory
+    const pending: Record<string, string> = {}
+    if (directory.sourcePath) {
+      for (const child of children) {
+        if (!child.sourcePath || child.sourceDetached || child.parentDirectoryId !== directory.id) continue
+        if (!this.sameSourcePath(dirname(child.sourcePath), directory.sourcePath)
+          && pendingSourceChildren?.[child.id] !== child.sourcePath) continue
+        if (!this.sameSourcePath(dirname(child.sourcePath), path)) pending[child.id] = child.sourcePath
+      }
+    }
+    return { ...rest, sourcePath: path, updatedAt: Date.now(),
+      ...(Object.keys(pending).length ? { pendingSourceChildren: pending } : {}),
+    }
+  }
+
+  /** Single-item reindex must not follow an old disk path while the change
+   * is awaiting a parent scan. A nested directory may itself be unmoved. */
+  private assertSourceBindingReady(document: KnowledgeDocument): void {
     const store = this.requireStore()
-    if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
+    const seen = new Set<string>()
+    let child = document
+    while (child.parentDirectoryId && child.sourcePath) {
+      if (seen.has(child.id)) throw new Error('cyclic directory hierarchy')
+      seen.add(child.id)
+      const parent = store.getDocument(child.parentDirectoryId)
+      if (!parent) return
+      if (parent.pendingSourceChildren?.[child.id] === child.sourcePath) {
+        throw new DirectorySourceError('source_path_conflict', 'rescan the moved parent directory before reindexing this item')
+      }
+      child = parent
+    }
+  }
+
+  async addUrlDocument(request: ImportUrlRequest, signal?: AbortSignal): Promise<KnowledgeDocument> {
+    this.assertDestination(request.baseId, request.parentDirectoryId)
     const docId = crypto.randomUUID()
     const result = await this.runUrlTask(docId, request.baseId, request.title ?? request.url, async taskSignal => {
       const active = signal ? AbortSignal.any([taskSignal, signal]) : taskSignal
@@ -1660,6 +1867,7 @@ export class KnowledgeService extends Service {
     this.shutdown.signal.throwIfAborted()
     const existing = this.urlTasks.get(id)
     if (existing) return existing
+    if (this.renaming.has(id)) throw new ConflictError('document rename is still in progress')
     if (this.indexing.has(id)) throw new Error(`"${title}" is still being indexed — try again when it finishes`)
     const controller = new AbortController()
     this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
@@ -1671,25 +1879,40 @@ export class KnowledgeService extends Service {
     return task
   }
 
-  /** Preview the exact tree and durable raw snapshots affected by a delete.
-   * This is read-only and is safe to call before showing a destructive UI. */
-  getDeleteImpact(id: string): DeleteImpact {
-    const store = this.requireStore()
-    const root = store.getDocument(id)
-    if (root === undefined) throw new Error(`document not found: ${id}`)
+  /** Use one snapshot for previews, sync preflight and recursive removal. */
+  private documentTree(root: KnowledgeDocument, trackedOnly = false): KnowledgeDocument[] {
+    if (root.sourceType !== 'directory') return [root]
     const childrenByParent = new Map<string, KnowledgeDocument[]>()
-    for (const document of store.listDocuments(root.baseId)) {
+    for (const document of this.requireStore().listDocuments(root.baseId)) {
       if (document.parentDirectoryId === undefined) continue
       const children = childrenByParent.get(document.parentDirectoryId) ?? []
       children.push(document)
       childrenByParent.set(document.parentDirectoryId, children)
     }
-    const nodes: KnowledgeDocument[] = []
-    const visit = (document: KnowledgeDocument): void => {
-      nodes.push(document)
-      for (const child of childrenByParent.get(document.id) ?? []) visit(child)
+    const nodes = [root]
+    const seen = new Set([root.id])
+    for (const node of nodes) {
+      for (const child of childrenByParent.get(node.id) ?? []) {
+        if (seen.has(child.id)) throw new Error('cyclic directory hierarchy')
+        // Disk sync only owns direct, path-bound descendants. Preserve
+        // notes, manual uploads and independently bound sources.
+        if (trackedOnly && (child.sourceDetached || this.indexing.has(child.id)
+          || !node.sourcePath || !child.sourcePath || !this.sameSourcePath(dirname(child.sourcePath), node.sourcePath))) {
+          throw new Error(`cannot remove folder containing an independently managed item: ${child.title}`)
+        }
+        seen.add(child.id)
+        nodes.push(child)
+      }
     }
-    visit(root)
+    return nodes
+  }
+
+  /** Preview the exact tree and durable raw snapshots affected by a delete.
+   * This is read-only and is safe to call before showing a destructive UI. */
+  getDeleteImpact(id: string): DeleteImpact {
+    const root = this.requireStore().getDocument(id)
+    if (root === undefined) throw new Error(`document not found: ${id}`)
+    const nodes = this.documentTree(root)
     const descendants = nodes.length - 1
     return {
       documentId: root.id,
@@ -1722,13 +1945,13 @@ export class KnowledgeService extends Service {
     const existing = store.getDocument(id)
     if (existing === undefined) throw new Error(`document not found: ${id}`)
     this.assertDeleteImpacts([id], options?.recursive === true)
-    await this.withDirectorySyncLock(existing.baseId, async () => {
+    await this.withDirectorySyncLock(existing.baseId, () => this.withBaseWriteLock(existing.baseId, async () => {
       this.assertDeleteImpacts([id], options?.recursive === true)
       await this.deleteDocumentRecursive(id)
       // One updatedAt write per delete, not per descendant.
-      await this.touchBase(existing.baseId)
+      await this.touchBaseUnlocked(existing.baseId)
       await this.reconcileAfterDelete()
-    })
+    }))
   }
 
   /** Post-delete cleanup: drop chunk rows whose document is already gone (a
@@ -1755,31 +1978,37 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Delete one document (recursing into directory containers), one write per item. */
-  private async deleteDocumentRecursive(id: string): Promise<void> {
+  private async deleteDocumentRecursive(id: string, trackedOnly = false): Promise<KnowledgeDocument[]> {
     const store = this.requireStore()
     const existing = store.getDocument(id)
-    if (existing === undefined) return
-    this.directorySyncScheduler.remove(id)
-    // Invalidate any in-flight indexing for this document (Cherry cancels a
-    // subtree's jobs before a delete): its finishing writes must not
-    // resurrect the row or write chunks under the deleted item, and its
-    // paid embedding/MinerU requests must be aborted.
-    const active = this.indexing.get(id)
-    this.processingControllers.get(id)?.abort()
-    this.processingProgress.delete(id)
-    active?.controller?.abort()
-    this.indexing.delete(id)
-    // Deleting a directory container also removes its descendants.
-    if (existing.sourceType === 'directory') {
-      for (const child of store.listDocuments(existing.baseId)) {
-        if (child.parentDirectoryId === id) await this.deleteDocumentRecursive(child.id)
-      }
+    if (existing === undefined) return []
+    const nodes = this.documentTree(existing, trackedOnly)
+    for (const doc of nodes) {
+      this.processingControllers.get(doc.id)?.abort()
+      this.processingProgress.delete(doc.id)
+      this.indexing.get(doc.id)?.controller?.abort()
+      this.indexing.delete(doc.id)
     }
-    if (existing.rawFilePath !== undefined) await store.raw?.delete(existing.rawFilePath)
-    await store.deleteChunks(id, existing.baseId)
-    await store.deleteDocument(id)
-    await this.artifacts.deleteDocument(existing.baseId, id)
+    if (nodes.length === 1) await store.deleteDocument(id)
+    else await store.deleteDocuments(nodes.map(doc => doc.id).reverse())
+    for (const doc of nodes) this.clearDocumentStatus(doc.id)
+    // One locked file must not leave other removed documents searchable.
+    for (const doc of nodes) await store.deleteChunks(doc.id, doc.baseId)
+    let failure: unknown
+    for (const doc of nodes) {
+      try {
+        if (doc.rawFilePath !== undefined) await store.raw?.delete(doc.rawFilePath)
+        await this.artifacts.deleteDocument(doc.baseId, doc.id)
+      } catch (error) { failure ??= error }
+    }
+    if (failure) throw failure
+    return nodes
+  }
+
+  private clearDocumentStatus(id: string): void {
+    this.directorySyncScheduler.remove(id)
+    this.progressLinger.delete(id)
+    this.indexingFailures.delete(id)
   }
 
   /**
@@ -1800,20 +2029,38 @@ export class KnowledgeService extends Service {
     // rename after that write, including when the refresh rolled back.
     const refreshing = this.urlTasks.get(id)
     if (refreshing) await refreshing.catch(() => {})
+    this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     const existing = store.getDocument(id)
     if (existing === undefined) throw new Error(`document not found: ${id}`)
-    const next = { ...existing, title: title.trim() || existing.title, updatedAt: Date.now(),
-      ...(existing.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
-    }
-    await store.putDocument(next)
-    return next
+    return this.withBaseWriteLock(existing.baseId, async () => {
+      // A generation publishes its title and chunks together. Never report
+      // a successful rename that an already-running job can later undo.
+      if (this.indexing.has(id) || this.processingControllers.has(id)) {
+        throw new ConflictError('document is still being indexed; retry the rename after it finishes')
+      }
+      const current = store.getDocument(id)
+      if (!current || current.baseId !== existing.baseId || current.createdAt !== existing.createdAt) {
+        throw new NotFoundError(`document not found: ${id}`)
+      }
+      const next = { ...current, title: title.trim() || current.title, updatedAt: Date.now(),
+        ...(current.sourceType === 'url' && title.trim() ? { urlTitleOverride: true } : {}),
+      }
+      this.renaming.add(id)
+      try { await store.putDocument(next) } finally { this.renaming.delete(id) }
+      return next
+    })
   }
 
   async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean } = {}): Promise<ReindexDocumentResult> {
+    return this.trackImport(() => this.reindexTarget(id, options))
+  }
+
+  private async reindexTarget(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean }): Promise<ReindexDocumentResult> {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
+    if (options.mode !== 'rechunk') this.assertSourceBindingReady(document)
     // A directory container has no content of its own: reindexing it means
     // reindexing its whole subtree (Cherry's reindex-subtree semantics).
     // In-flight leaves are skipped (Cherry's REINDEX_ALLOWED_STATUSES), not
@@ -1834,6 +2081,7 @@ export class KnowledgeService extends Service {
       let failed = 0
       let firstError = ''
       for (const child of store.listDocuments(document.baseId)) {
+        this.shutdown.signal.throwIfAborted()
         if (child.parentDirectoryId !== document.id) continue
         if (this.indexing.has(child.id)) continue
         try {
@@ -1848,9 +2096,24 @@ export class KnowledgeService extends Service {
       }
       // Refresh the container row's timestamp too (Cherry's updatedAt moves
       // with every status flip of the item).
-      await store.putDocument({ ...document, updatedAt: Date.now() })
-      return document
+      return this.withBaseWriteLock(document.baseId, async () => {
+        const current = store.getDocument(id)
+        if (!current || current.sourceType !== 'directory') throw new NotFoundError('directory no longer exists')
+        const refreshed = { ...current, updatedAt: Date.now() }
+        await store.putDocument(refreshed)
+        return refreshed
+      })
     }
+    return this.rebuildLeaf(document, options)
+  }
+
+  private async rebuildLeaf(document: KnowledgeDocument, options: {
+    mode?: 'reparse' | 'rechunk'; strictSource?: boolean; bindPath?: string
+  }): Promise<KnowledgeDocument> {
+    const store = this.requireStore()
+    const id = document.id
+    this.shutdown.signal.throwIfAborted()
+    if (this.renaming.has(id)) throw new ConflictError('document rename is still in progress')
     if (this.indexing.has(id)) {
       throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
     }
@@ -1869,11 +2132,15 @@ export class KnowledgeService extends Service {
       if (options.mode === 'rechunk') {
         const parsed = document.processing !== undefined
           ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined
-        rebuilt = { text: parsed?.text ?? document.rawText ?? reconstructFromChunks(store.listChunksByDoc(id)),
+        rebuilt = { text: parsed?.text ?? document.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, undefined, false)),
           ...(parsed !== undefined && document.processing !== undefined ? { processed: { text: parsed.text, parsed, processing: { ...document.processing, reused: true } } } : {}),
         }
       } else {
-        rebuilt = await this.sourceTextOf(document, controller.signal, options.strictSource)
+        // Validate against the proposed path, but only publish the binding
+        // together with the successfully parsed replacement generation.
+        const source = options.bindPath ? { ...document, sourcePath: options.bindPath } : document
+        rebuilt = await this.sourceTextOf(source, controller.signal, options.strictSource)
+        if (options.bindPath) rebuilt.bindPath = options.bindPath
       }
       return await this.commitRebuiltDocument(document, rebuilt, controller.signal)
     } finally {
@@ -1901,36 +2168,57 @@ export class KnowledgeService extends Service {
       signal.throwIfAborted()
       if (!rebuilt.text.trim()) throw new Error('parsed document is empty')
       const config = this.getConfigFor(document.baseId)
+      const contentHash = sha256(rebuilt.text)
+      if (rebuilt.upload) this.assertUniqueContent(document.baseId, contentHash, id)
       // Mark the document incomplete so a crash mid-reindex is resumed on the
       // next start (buildChunks persists each embedded batch; hash reuse makes
       // the resume re-embed only what never landed). The document continues to
       // reference the previous raw copy until the complete replacement commits.
-      await store.putDocument({ ...document, incomplete: true, updatedAt: Date.now() })
-      generationStarted = true
+      // A partially embedded previous upload owns the only staging slot.
+      // Keep that checkpoint intact until a complete replacement can publish.
+      const changedText = document.rawText !== undefined
+        ? document.rawText !== rebuilt.text
+        : document.contentHash !== undefined && document.contentHash !== contentHash
+      const replacing = rebuilt.upload !== undefined || rebuilt.urlCheckedAt !== undefined || changedText
+        || (rebuilt.bindPath !== undefined && document.sourcePath !== rebuilt.bindPath)
+      const preserveCheckpoint = replacing && document.embeddingProgress !== undefined
+      if (!preserveCheckpoint) {
+        await store.putDocument({ ...document, incomplete: true, updatedAt: Date.now() })
+        generationStarted = true
+      }
       const { processing: _staleProcessing, ...documentWithoutProcessing } = document
+      if (rebuilt.upload) {
+        // Uploading a replacement detaches a prior filesystem source. Do
+        // not silently re-read the stale path on the next manual rebuild.
+        delete documentWithoutProcessing.sourcePath
+        delete documentWithoutProcessing.mimeType
+        if (document.parentDirectoryId && (document.sourcePath || store.getDocument(document.parentDirectoryId)?.sourcePath)) {
+          documentWithoutProcessing.sourceDetached = true
+        }
+      }
       const candidate: KnowledgeDocument = { ...documentWithoutProcessing, rawText: rebuilt.text,
+        contentHash, charCount: rebuilt.text.length, tokenCount: estimateTokens(rebuilt.text),
+        ...(rebuilt.bindPath ? { sourcePath: rebuilt.bindPath } : {}),
         ...(rebuilt.title !== undefined ? { title: rebuilt.title } : {}),
+        ...(rebuilt.upload?.mimeType ? { mimeType: rebuilt.upload.mimeType } : {}),
         ...(rebuilt.urlCheckedAt !== undefined ? { urlCheckedAt: rebuilt.urlCheckedAt } : {}),
         ...(rebuilt.rawFilePath !== undefined ? { rawFilePath: rebuilt.rawFilePath } : {}),
         ...(rebuilt.processed?.processing !== undefined ? { processing: rebuilt.processed.processing } : {}),
       }
       const pieces = this.processingChunks(rebuilt.processed, config)
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces, (batch, replace) => store.stageDocumentGeneration(candidate, batch, replace), signal, candidate.processing?.revision)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(document.baseId, id, candidate.title, rebuilt.text, config, pieces,
+        preserveCheckpoint ? undefined : (batch, replace) => store.stageDocumentGeneration(candidate, batch, replace), signal, candidate.processing?.revision)
       signal.throwIfAborted()
       if (embeddingError !== undefined) {
-        if (document.embeddingProgress || (document.chunkCount === 0 && !hasCompletedEmptyIndex(document))) {
+        if (!replacing && (document.embeddingProgress || (document.chunkCount === 0 && !hasCompletedEmptyIndex(document)))) {
           await this.saveEmbeddingCheckpoint(candidate, chunks, embeddingError, embeddingErrorCode)
           checkpointSaved = true
         }
         throw Object.assign(new Error(`embedding failed; ${checkpointSaved ? 'completed batches retained' : 'the previous document generation was preserved'}: ${safeIndexingErrorMessage(embeddingError)}`), { code: embeddingErrorCode })
       }
-      const { embeddingError: _staleError, errorCode: _staleCode, embeddingProgress: _progress, incomplete: _staleIncomplete, contentHash: _staleHash, ...rest } = candidate
-      const contentHash = sha256(rebuilt.text)
+      const { embeddingError: _staleError, errorCode: _staleCode, embeddingProgress: _progress, incomplete: _staleIncomplete, ...rest } = candidate
       const next: KnowledgeDocument = {
         ...rest,
-        contentHash,
-        charCount: rebuilt.text.length,
-        tokenCount: estimateTokens(rebuilt.text),
         ...completedChunkState(chunks.length),
         updatedAt: Date.now(),
       }
@@ -1942,7 +2230,7 @@ export class KnowledgeService extends Service {
         await discardCandidate()
         return document
       }
-      if (rebuilt.urlCheckedAt !== undefined) {
+      if (rebuilt.urlCheckedAt !== undefined || rebuilt.upload) {
         await this.withBaseWriteLock(document.baseId, async () => {
           signal.throwIfAborted()
           this.assertUniqueContent(document.baseId, contentHash, id)
@@ -1965,10 +2253,10 @@ export class KnowledgeService extends Service {
       await this.touchBase(document.baseId)
       return next
     } catch (error) {
-      if (checkpointSaved) throw error
+      if (checkpointSaved || candidateCommitted || (error as { published?: boolean } | null)?.published === true) throw error
       if (!generationStarted) {
         await discardCandidate()
-      } else if (!candidateCommitted && !isMetadataWriteFailure(error) && (error as { published?: boolean } | null)?.published !== true) {
+      } else if (!isMetadataWriteFailure(error)) {
         await store.discardStagedDocumentGeneration(id)
         await discardCandidate()
         if (store.getDocument(id) !== undefined) await store.putDocument(document)
@@ -2001,6 +2289,7 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal
     resume?: boolean
   }): Promise<ProcessedFile> {
+    this.shutdown.signal.throwIfAborted()
     const controller = new AbortController()
     this.processingControllers.set(input.documentId, controller)
     const signal = input.signal === undefined ? controller.signal : AbortSignal.any([controller.signal, input.signal])
@@ -2038,6 +2327,7 @@ export class KnowledgeService extends Service {
     if (document.sourceType === 'file' && document.sourcePath !== undefined) {
       try {
         const buffer = await readFile(document.sourcePath)
+        if (strictSource && buffer.byteLength === 0) throw new Error('source file is empty')
         if (buffer.byteLength > 0) {
           const fileName = basename(document.sourcePath)
           // A repointed source may use a different extension. Dispatch from
@@ -2117,7 +2407,7 @@ export class KnowledgeService extends Service {
     }
     const text = document.rawText?.trim()
       ? document.rawText
-      : reconstructFromChunks(this.requireStore().listChunksByDoc(document.id))
+      : reconstructFromChunks(this.requireStore().listChunksByDoc(document.id, undefined, undefined, false))
     if (text.trim().length === 0) {
       const detail = sourceFailures.length > 0
         ? sourceFailures.join('; ')
@@ -2146,6 +2436,7 @@ export class KnowledgeService extends Service {
     const result = this.withDirectorySyncLock(document.baseId, async () => {
       const source = this.requireStore().getDocument(document.id)
       if (source === undefined) throw new NotFoundError('directory source no longer exists')
+      this.assertSourceBindingReady(source)
       const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId)
       const current = this.requireStore().getDocument(source.id) ?? source
       return { ...current, sync }
@@ -2157,15 +2448,15 @@ export class KnowledgeService extends Service {
     return scan
   }
 
-  private activeDirectoryScan(doc: KnowledgeDocument): DirectoryScanProgress | undefined {
-    const scan = this.directoryScans.get(doc.id)
+  private activeDirectoryScan(sourceId: string, title: string): DirectoryScanProgress | undefined {
+    const scan = this.directoryScans.get(sourceId)
     if (scan === undefined) return undefined
-    return { runId: scan.runId, sourceId: doc.id, title: doc.title, processed: scan.items.length, lastPath: scan.items.at(-1)?.relativePath }
+    return { runId: scan.runId, sourceId, title, processed: scan.items.length, lastPath: scan.items.at(-1)?.relativePath }
   }
 
   getDirectoryRescan(sourceId: string): DirectoryScanSnapshot {
     const doc = this.requireStore().getDocument(sourceId)
-    return doc === undefined ? {} : { active: this.activeDirectoryScan(doc), last: doc.lastDirectorySync }
+    return doc === undefined ? {} : { active: this.activeDirectoryScan(doc.id, doc.title), last: doc.lastDirectorySync }
   }
 
   startDirectoryRescan(sourceId: string, runId?: string): DirectoryScanSnapshot {
@@ -2175,23 +2466,14 @@ export class KnowledgeService extends Service {
       throw new DirectorySourceError('invalid_sync_source', 'rescan requires a directory bound to a server path')
     }
     if (!this.directoryScans.has(sourceId) && (runId === undefined || runId !== doc.lastDirectorySync?.runId)) {
-      this.runBackground('directory rescan', this.rescanDirectory(doc, runId).result)
+      this.background.run('directory rescan', this.rescanDirectory(doc, runId).result)
     }
     return this.getDirectoryRescan(sourceId)
   }
 
   /** Separate from the short metadata write lock: a scan itself performs writes. */
   private withDirectorySyncLock<T>(baseId: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.directorySyncChains.get(baseId) ?? Promise.resolve()
-    const execute = (): Promise<T> => {
-      if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
-      return task()
-    }
-    const run = previous.then(execute, execute)
-    this.directorySyncChains.set(baseId, run)
-    const cleanup = (): void => { if (this.directorySyncChains.get(baseId) === run) this.directorySyncChains.delete(baseId) }
-    void run.then(cleanup, cleanup)
-    return run
+    return this.directorySyncs.run(baseId, task)
   }
 
   async setDirectorySyncInterval(sourceId: string, intervalMinutes: number): Promise<{ intervalMinutes: number }> {
@@ -2262,7 +2544,7 @@ export class KnowledgeService extends Service {
     }
     this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0 })
     try {
-      const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource)
+      const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource, childrenByParent.get(root.id))
       items.push({
         relativePath: '.',
         kind: 'directory',
@@ -2298,9 +2580,13 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async bindDocumentSourcePath(document: KnowledgeDocument, sourcePath: string): Promise<KnowledgeDocument> {
+  private async bindDocumentSourcePath(
+    document: KnowledgeDocument, sourcePath: string, children: readonly KnowledgeDocument[] = [],
+  ): Promise<KnowledgeDocument> {
     if (document.sourcePath === sourcePath) return document
-    const next = { ...document, sourcePath, updatedAt: Date.now() }
+    const next = document.sourceType === 'directory'
+      ? this.reboundDirectory(document, sourcePath, children)
+      : { ...document, sourcePath, updatedAt: Date.now() }
     await this.requireStore().putDocument(next)
     return next
   }
@@ -2321,13 +2607,14 @@ export class KnowledgeService extends Service {
     kind: 'file' | 'directory',
     diskPath: string,
     name: string,
+    pendingPaths: ReadonlyMap<string, string>,
   ): { document?: KnowledgeDocument; ambiguous?: readonly KnowledgeDocument[] } {
     const expectedType: DocumentSourceType = kind === 'directory' ? 'directory' : 'file'
     const fullPath = join(diskPath, name)
     const exact = children.filter(child =>
       child.sourceType === expectedType
       && child.sourcePath !== undefined
-      && this.sameSourcePath(child.sourcePath, fullPath),
+      && this.sameSourcePath(pendingPaths.get(child.id) ?? child.sourcePath, fullPath),
     )
     if (exact.length > 1) return { ambiguous: exact }
     if (exact.length === 1) return { document: exact[0] }
@@ -2375,25 +2662,59 @@ export class KnowledgeService extends Service {
       return
     }
     entries.sort((left, right) => left.name.localeCompare(right.name))
-    const entriesByName = new Map(entries.map(entry => [entry.name, entry]))
+    const entriesByPath = new Map(entries.map(entry => [this.sourcePathKey(join(diskPath, entry.name)), entry]))
+    const kindConflicts = new Set<string>()
     let children = [...(childrenByParent.get(directory.id) ?? [])]
+    const pendingPaths = new Map<string, string>()
+    for (const child of children) {
+      if (child.sourcePath && !child.sourceDetached && directory.pendingSourceChildren?.[child.id] === child.sourcePath) {
+        pendingPaths.set(child.id, join(diskPath, basename(child.sourcePath)))
+      }
+    }
 
-    // Remove only direct, path-bound children whose source really disappeared
-    // or changed kind. User-created/legacy children with no source path are
+    // Remove only direct, path-bound children whose source really disappeared.
+    // User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
     for (const child of [...children]) {
-      if (child.sourcePath === undefined || this.sourcePathKey(dirname(child.sourcePath)) !== this.sourcePathKey(diskPath)) continue
-      const entry = entriesByName.get(basename(child.sourcePath))
+      const path = pendingPaths.get(child.id) ?? child.sourcePath
+      if (!path) continue
+      if (!this.sameSourcePath(dirname(path), diskPath)) {
+        // An independently imported subtree can share a basename, but its
+        // physical source is not part of this move. Never adopt or duplicate it.
+        const collision = entriesByPath.get(this.sourcePathKey(join(diskPath, basename(path))))
+        if (collision) {
+          kindConflicts.add(collision.name)
+          items.push({
+            relativePath: this.relativeSourcePath(rootPath, join(diskPath, collision.name)),
+            kind: collision.isDirectory() ? 'directory' : 'file', documentId: child.id, action: 'failed',
+            error: { code: 'source_path_conflict', message: 'an independent source already uses this name' },
+          })
+        }
+        continue
+      }
+      const entry = entriesByPath.get(this.sourcePathKey(path))
       const actualKind = entry?.isDirectory() === true ? 'directory' : entry?.isFile() === true ? 'file' : undefined
       const expectedKind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
-      if (expectedKind === undefined || (actualKind === expectedKind) || actualKind === undefined && entry !== undefined) continue
+      if (expectedKind === undefined || (actualKind === expectedKind)
+        || (actualKind === undefined && entry !== undefined && !pendingPaths.has(child.id))) continue
+      if (entry !== undefined || pendingPaths.has(child.id)) {
+        if (entry) kindConflicts.add(entry.name)
+        items.push({
+          relativePath: this.relativeSourcePath(rootPath, path), kind: expectedKind,
+          documentId: child.id, action: 'failed',
+          error: { code: 'source_path_conflict', message: entry
+            ? 'source changed between file and directory; the previous item was retained'
+            : 'source is missing in the new directory; the previous item was retained' },
+        })
+        continue
+      }
       try {
-        await this.deleteTrackedSyncSubtree(child, rootPath, items)
+        await this.withBaseWriteLock(child.baseId, () => this.deleteTrackedSyncSubtree(child, rootPath, items))
         children = children.filter(candidate => candidate.id !== child.id)
         childrenByParent.set(directory.id, children)
       } catch (error) {
         items.push({
-          relativePath: this.relativeSourcePath(rootPath, child.sourcePath),
+          relativePath: this.relativeSourcePath(rootPath, path),
           kind: expectedKind,
           documentId: child.id,
           action: 'failed',
@@ -2403,12 +2724,13 @@ export class KnowledgeService extends Service {
     }
 
     for (const entry of entries) {
+      if (kindConflicts.has(entry.name)) continue
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
       if (entry.isDirectory()) {
-        const resolved = this.resolveDirectoryChild(children, 'directory', diskPath, entry.name)
+        const resolved = this.resolveDirectoryChild(children, 'directory', diskPath, entry.name, pendingPaths)
         if (resolved.ambiguous !== undefined) {
           items.push({
             relativePath,
@@ -2430,7 +2752,7 @@ export class KnowledgeService extends Service {
             children.push(child)
             childrenByParent.set(directory.id, children)
           }
-          const bound = await this.bindDocumentSourcePath(child, fullPath)
+          const bound = await this.bindDocumentSourcePath(child, fullPath, childrenByParent.get(child.id))
           if (bound !== child && action === 'unchanged') action = 'updated'
           const childIndex = children.findIndex(candidate => candidate.id === child!.id)
           if (childIndex >= 0) children[childIndex] = bound
@@ -2442,7 +2764,7 @@ export class KnowledgeService extends Service {
         continue
       }
       if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
-      const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name)
+      const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name, pendingPaths)
       if (resolved.ambiguous !== undefined) {
         items.push({
           relativePath,
@@ -2476,6 +2798,21 @@ export class KnowledgeService extends Service {
         items.push({ relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) })
       }
     }
+    if (directory.pendingSourceChildren) {
+      // A failed or absent candidate must still match on the next scan. A
+      // successful one has switched paths and is now managed normally.
+      const store = this.requireStore()
+      const current = store.getDocument(directory.id)
+      if (!current) return
+      const { pendingSourceChildren, ...rest } = current
+      const remaining = Object.entries(pendingSourceChildren ?? {}).filter(([id, oldPath]) => {
+        const child = store.getDocument(id)
+        return child?.parentDirectoryId === directory.id && !child.sourceDetached && child.sourcePath === oldPath
+      })
+      if (remaining.length !== Object.keys(pendingSourceChildren ?? {}).length) {
+        await store.putDocument(remaining.length ? { ...rest, pendingSourceChildren: Object.fromEntries(remaining) } : rest)
+      }
+    }
   }
 
   private async ingestDirectoryFile(baseId: string, parentDirectoryId: string, sourcePath: string, fileName: string): Promise<KnowledgeDocument> {
@@ -2485,13 +2822,15 @@ export class KnowledgeService extends Service {
   /** Persist source/placeholder before parsing, so path imports recover just
    * like uploads if the host stops during a long-running processor call. */
   private async ingestPathFile(baseId: string, sourcePath: string, fileName: string, parentDirectoryId?: string): Promise<KnowledgeDocument> {
+    this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
-    const buffer = await readFile(sourcePath)
+    const buffer = await readFile(sourcePath, { signal: this.shutdown.signal })
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
     const controller = new AbortController()
     try {
+      this.shutdown.signal.throwIfAborted()
       if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
       await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
         ...(mimeType !== undefined ? { mimeType } : {}),
@@ -2522,40 +2861,44 @@ export class KnowledgeService extends Service {
     } finally { this.indexing.delete(documentId); this.processingProgress.delete(documentId) }
   }
 
+  /** An upload can finish after directory enumeration, including while the
+   * scan waits for the write lock. Never replace or delete a stale target. */
+  private currentSyncTarget(snapshot: KnowledgeDocument): KnowledgeDocument {
+    const current = this.requireStore().getDocument(snapshot.id)
+    if (!current || current.sourceDetached || current.baseId !== snapshot.baseId
+      || current.createdAt !== snapshot.createdAt || current.sourceType !== snapshot.sourceType
+      || current.sourcePath !== snapshot.sourcePath || current.parentDirectoryId !== snapshot.parentDirectoryId
+      || current.rawFilePath !== snapshot.rawFilePath || current.contentHash !== snapshot.contentHash) {
+      throw new DirectorySourceError('source_path_conflict', 'a manual upload or a changed source conflicts with this disk entry')
+    }
+    if (this.indexing.has(current.id)) throw new Error(`"${current.title}" is still being indexed — try again when it finishes`)
+    return current
+  }
+
   /** Returns unchanged only when the live bytes exactly match the stored raw
    * snapshot. A changed source is parsed once up front so an invalid on-disk
    * replacement cannot be silently treated as a successful old-snapshot
    * rebuild. */
   private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string): Promise<'updated' | 'unchanged'> {
-    if (this.indexing.has(document.id)) throw new Error(`"${document.title}" is still being indexed — try again when it finishes`)
+    this.currentSyncTarget(document)
     const store = this.requireStore()
     const buffer = await readFile(sourcePath)
-    const bound = await this.bindDocumentSourcePath(document, sourcePath)
-    const stored = bound.rawFilePath !== undefined ? await store.raw?.read(bound.rawFilePath) : undefined
+    const stored = document.rawFilePath !== undefined ? await store.raw?.read(document.rawFilePath) : undefined
     const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && Buffer.from(stored).equals(buffer)
-    if (unchanged && document.embeddingError === undefined) return bound === document ? 'unchanged' : 'updated'
-    // The unified source reader validates and parses once. A changed live
-    // source must not silently fall back to the previous snapshot.
-    await this.reindexDocument(bound.id, { mode: 'reparse', strictSource: true })
+    if (unchanged && document.embeddingError === undefined) {
+      return this.withBaseWriteLock(document.baseId, async () => {
+        const current = this.currentSyncTarget(document)
+        const bound = await this.bindDocumentSourcePath(current, sourcePath)
+        return bound === current ? 'unchanged' : 'updated'
+      })
+    }
+    await this.rebuildLeaf(this.currentSyncTarget(document), { mode: 'reparse', strictSource: true, bindPath: sourcePath })
     return 'updated'
   }
 
   private async deleteTrackedSyncSubtree(document: KnowledgeDocument, rootPath: string, items: DirectorySyncItem[]): Promise<void> {
-    const store = this.requireStore()
-    const byParent = new Map<string, KnowledgeDocument[]>()
-    for (const candidate of store.listDocuments(document.baseId)) {
-      if (candidate.parentDirectoryId === undefined) continue
-      const children = byParent.get(candidate.parentDirectoryId) ?? []
-      children.push(candidate)
-      byParent.set(candidate.parentDirectoryId, children)
-    }
-    const nodes: KnowledgeDocument[] = []
-    const collect = (node: KnowledgeDocument): void => {
-      nodes.push(node)
-      for (const child of byParent.get(node.id) ?? []) collect(child)
-    }
-    collect(document)
-    await this.deleteDocumentRecursive(document.id)
+    this.currentSyncTarget(document)
+    const nodes = await this.deleteDocumentRecursive(document.id, true)
     for (const node of nodes) {
       items.push({
         relativePath: node.sourcePath !== undefined ? this.relativeSourcePath(rootPath, node.sourcePath) : node.title,
@@ -2581,6 +2924,7 @@ export class KnowledgeService extends Service {
     let failed = 0
     const items: DirectorySyncItem[] = []
     for (const id of this.outermostSelectedIds(ids)) {
+      this.shutdown.signal.throwIfAborted()
       // In-flight documents are skipped (Cherry's REINDEX_ALLOWED_STATUSES),
       // never failed: a base reindex triggered while an import is running must
       // not abort the whole sweep because one row is busy.
@@ -2596,6 +2940,7 @@ export class KnowledgeService extends Service {
           failed += result.sync.failed
         }
       } catch (error) {
+        this.shutdown.signal.throwIfAborted()
         failed += 1
         const document = store.getDocument(id)
         items.push({
@@ -2635,7 +2980,7 @@ export class KnowledgeService extends Service {
       errors: [],
       done: false,
     })
-    this.runBackground('reindex job', this.runReindexJob(jobId, baseId))
+    this.background.run('reindex job', this.runReindexJob(jobId, baseId))
     return { jobId, total: roots.length, documentTotal: documents.length }
   }
 
@@ -2739,7 +3084,7 @@ export class KnowledgeService extends Service {
     for (const id of roots) {
       const document = store.getDocument(id)
       if (document === undefined) continue
-      await this.withDirectorySyncLock(document.baseId, async () => {
+      await this.withDirectorySyncLock(document.baseId, () => this.withBaseWriteLock(document.baseId, async () => {
         if (store.getDocument(id) === undefined) return
         this.assertDeleteImpacts([id], options?.recursive === true)
         const impact = this.getDeleteImpact(id)
@@ -2747,7 +3092,7 @@ export class KnowledgeService extends Service {
         deleted += impact.directories + impact.files
         touched.add(document.baseId)
         removedRoots += 1
-      })
+      }))
     }
     // One updatedAt write per affected base, not per document.
     for (const baseId of touched) await this.touchBase(baseId)
@@ -2765,76 +3110,32 @@ export class KnowledgeService extends Service {
   private outermostSelectedIds(ids: readonly string[]): string[] {
     const store = this.requireStore()
     const selected = new Set(ids.filter(id => store.getDocument(id) !== undefined))
-    if (selected.size === 0) return []
-    const childrenOf = new Map<string, string[]>()
-    for (const base of store.listBases()) {
-      for (const doc of store.listDocuments(base.id)) {
-        const parent = doc.parentDirectoryId
-        if (parent === undefined) continue
-        const list = childrenOf.get(parent) ?? []
-        list.push(doc.id)
-        childrenOf.set(parent, list)
+    // Follow the selected items' parents instead of scanning every base.
+    // A malformed cross-base link must never suppress a selected item.
+    return [...selected].filter(id => {
+      const seen = new Set([id])
+      const doc = store.getDocument(id)!
+      let parentId = doc.parentDirectoryId
+      let inner = false
+      while (parentId !== undefined) {
+        if (seen.has(parentId)) throw new Error('cyclic directory hierarchy')
+        seen.add(parentId)
+        const parent = store.getDocument(parentId)
+        if (parent?.baseId !== doc.baseId || parent.sourceType !== 'directory') break
+        if (selected.has(parentId)) inner = true
+        parentId = parent.parentDirectoryId
       }
-    }
-    // A selected id is "inner" when any of its ancestors is also selected.
-    const inner = new Set<string>()
-    const walk = (docId: string, depth: number): void => {
-      if (depth > 0 && selected.has(docId)) inner.add(docId)
-      for (const child of childrenOf.get(docId) ?? []) walk(child, depth + 1)
-    }
-    for (const id of selected) walk(id, 0)
-    return [...selected].filter(id => !inner.has(id))
+      return !inner
+    })
   }
 
   listDocuments(baseId: string): DocumentSummary[] {
     const store = this.requireStore()
-    // One grouped pass over the base's chunks (embedding is all-or-nothing per
-    // doc), avoiding a full chunk scan per document on every list.
-    const { withChunks, missingEmbedding } = store.docChunkStatus(baseId)
-    const allDocs = store.listDocuments(baseId)
-    const childCount = new Map<string, number>()
-    for (const doc of allDocs) {
-      if (doc.parentDirectoryId !== undefined) {
-        childCount.set(doc.parentDirectoryId, (childCount.get(doc.parentDirectoryId) ?? 0) + 1)
-      }
-    }
-    return allDocs.map(doc => {
-      const directoryScan = this.activeDirectoryScan(doc)
-      const embedded = withChunks.has(doc.id) && !missingEmbedding.has(doc.id)
-      const active = this.indexing.get(doc.id)
-      let status: 'pending' | 'processing' | 'completed' | 'failed' = 'pending'
-      if (doc.sourceType !== 'directory') {
-        if (active !== undefined) status = 'processing'
-        else if (doc.embeddingError !== undefined) status = 'failed'
-        else if (embedded || hasCompletedEmptyIndex(doc)) status = 'completed'
-      }
-      return {
-        id: doc.id,
-        baseId: doc.baseId,
-        title: doc.title,
-        sourceType: doc.sourceType,
-        fileName: doc.fileName,
-        url: doc.url,
-        ...(doc.parentDirectoryId !== undefined ? { parentDirectoryId: doc.parentDirectoryId } : {}),
-        ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-        ...(doc.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: doc.syncIntervalMinutes } : {}),
-        ...(doc.lastDirectorySync !== undefined ? { lastDirectorySync: doc.lastDirectorySync } : {}),
-        ...(directoryScan !== undefined ? { directoryScan } : {}),
-        ...(doc.processing !== undefined ? { processing: doc.processing } : {}),
-        charCount: doc.charCount,
-        tokenCount: doc.tokenCount,
-        chunkCount: doc.chunkCount,
-        ...(doc.sourceType === 'directory' ? { childCount: childCount.get(doc.id) ?? 0 } : {}),
-        embedded,
-        ...(doc.embeddingProgress !== undefined ? { embeddingProgress: doc.embeddingProgress } : {}),
-        ...(doc.embeddingError !== undefined ? { embeddingError: doc.embeddingError } : {}),
-        ...(doc.errorCode !== undefined ? { errorCode: doc.errorCode } : {}),
-        ...(doc.sourceType !== 'directory' ? { status } : {}),
-        ...(active !== undefined ? { indexingProgress: active.progress, indexingPhase: active.phase } : {}),
-        createdAt: doc.createdAt,
-        ...(doc.updatedAt !== undefined ? { updatedAt: doc.updatedAt } : {}),
-      }
-    })
+    return store.catalog.summaries(
+      baseId,
+      { ...store.docChunkStatus(baseId), indexing: this.indexing },
+      this.directoryScans.size ? (id, title) => this.activeDirectoryScan(id, title) : undefined,
+    )
   }
 
   /** Pre-order DFS outline of one base's directory tree (kb_list outline mode). */
@@ -2843,33 +3144,8 @@ export class KnowledgeService extends Service {
     totalItems: number
     nodes: Array<{ depth: number; docId: string; title: string; type: DocumentSourceType; status: string }>
   } {
-    const summaries = this.listDocuments(baseId)
-    const children = new Map<string, DocumentSummary[]>()
-    const roots: DocumentSummary[] = []
-    for (const doc of summaries) {
-      if (doc.parentDirectoryId === undefined) roots.push(doc)
-      else {
-        const list = children.get(doc.parentDirectoryId) ?? []
-        list.push(doc)
-        children.set(doc.parentDirectoryId, list)
-      }
-    }
-    const byTitle = (a: DocumentSummary, b: DocumentSummary): number => a.title.localeCompare(b.title)
-    roots.sort(byTitle)
-    for (const list of children.values()) list.sort(byTitle)
-    const nodes: Array<{ depth: number; docId: string; title: string; type: DocumentSourceType; status: string }> = []
-    const walk = (doc: DocumentSummary, depth: number): void => {
-      nodes.push({
-        depth,
-        docId: doc.id,
-        title: doc.title,
-        type: doc.sourceType,
-        status: doc.status ?? 'completed',
-      })
-      for (const child of children.get(doc.id) ?? []) walk(child, depth + 1)
-    }
-    for (const root of roots) walk(root, 0)
-    return { baseId, totalItems: summaries.length, nodes }
+    const store = this.requireStore()
+    return store.catalog.outline(baseId, { ...store.docChunkStatus(baseId), indexing: this.indexing })
   }
 
   /** Live progress plus recent terminal failures for client-side recovery. */
@@ -3112,7 +3388,7 @@ export class KnowledgeService extends Service {
     // A download in flight writes into the current cache directory; moving
     // its half-written files out from under the worker would corrupt the
     // model. Refuse instead of silently breaking the download.
-    if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload()) {
+    if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || getOcrModelStatus().status === 'downloading') {
       throw new Error('模型正在下载，请先等待下载完成或取消后再迁移')
     }
     // Release loaded models (up to ~600MB each) and the OCR worker BEFORE
@@ -3168,216 +3444,28 @@ export class KnowledgeService extends Service {
     return { moved, from, to: target }
   }
 
-  listChunks(documentId: string, limit?: number, offset?: number): KnowledgeChunk[] {
-    // Bounded SQL read (LIMIT/OFFSET) on the SQLite-backed store.
-    const start = clampInt(offset ?? 0, 0, Number.MAX_SAFE_INTEGER, 0)
-    const count = limit === undefined ? undefined : clampInt(limit, 0, Number.MAX_SAFE_INTEGER, 0)
-    return this.requireStore().listChunksByDoc(documentId, count, start)
+  listChunks(documentId: string, limit?: number, offset?: number, includeEmbeddings = true) {
+    return this.documents.listChunks(documentId, limit, offset, includeEmbeddings)
   }
 
-  /** Read a bounded ordered context window around one current chunk anchor. */
-  getDocumentContext(
-    documentId: string,
-    options: {
-      anchorChunkId?: string
-      anchorIndex?: number
-      before?: number
-      after?: number
-      maxTokens?: number
-      focus?: string
-      crossHeading?: boolean
-    },
-  ): {
-    id: string
-    baseId: string
-    title: string
-    sourceType: DocumentSourceType
-    charCount: number
-    chunkCount: number
-    contextWindow: ContextWindow
-  } {
-    const hasChunkId = options.anchorChunkId !== undefined
-    const hasIndex = options.anchorIndex !== undefined
-    if (hasChunkId === hasIndex) throw new Error('provide exactly one of anchorChunkId or anchorIndex')
-    if (options.focus !== undefined && options.focus.length > 500) throw new Error('focus must not exceed 500 characters')
-    const store = this.requireStore()
-    const doc = store.getDocument(documentId)
-    if (doc === undefined) throw new Error(`document not found: ${documentId}`)
-    let anchor: KnowledgeChunk | undefined
-    if (options.anchorChunkId !== undefined) {
-      anchor = store.getChunk(options.anchorChunkId)
-      if (anchor === undefined) throw new Error('anchor chunk is stale or no longer exists; run knowledge_search again')
-    } else {
-      const requestedIndex = options.anchorIndex!
-      if (!Number.isInteger(requestedIndex) || requestedIndex < 0 || requestedIndex >= doc.chunkCount) {
-        throw new Error('anchorIndex is outside this document')
-      }
-      const index = requestedIndex
-      anchor = store.listChunksByIndexRange(documentId, index, index)[0]
-      if (anchor === undefined) throw new Error('anchorIndex is outside this document')
-    }
-    if (anchor.docId !== documentId || anchor.baseId !== doc.baseId) {
-      throw new Error('anchor chunk does not belong to the requested document')
-    }
-    const before = clampInt(options.before ?? 2, 0, 10, 2)
-    const after = clampInt(options.after ?? 2, 0, 10, 2)
-    const maxTokens = clampInt(options.maxTokens ?? 1600, 128, 4096, 1600)
-    const chunks = store.listChunksByIndexRange(documentId, anchor.index - before, anchor.index + after)
-    const contextWindow = composeContextWindow(chunks, anchor, {
-      before,
-      after,
-      maxTokens,
-      focus: options.focus,
-      crossHeading: options.crossHeading === true,
-      documentChunkCount: doc.chunkCount,
-    })
-    return {
-      id: doc.id,
-      baseId: doc.baseId,
-      title: doc.title,
-      sourceType: doc.sourceType,
-      charCount: doc.charCount,
-      chunkCount: doc.chunkCount,
-      contextWindow,
-    }
+  getDocumentContext(documentId: string, options: Parameters<DocumentQueries['getDocumentContext']>[1]) {
+    return this.documents.getDocumentContext(documentId, options)
   }
 
-  getDocument(id: string, opts?: { includeChunks?: boolean; rawTextLimit?: number }): DocumentDetail {
-    const store = this.requireStore()
-    const doc = store.getDocument(id)
-    if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const rawText = doc.rawText
-    const rawTextLimit = clampRawTextLimit(opts?.rawTextLimit)
-    const truncated = rawText !== undefined && rawTextLimit !== undefined && rawText.length > rawTextLimit
-    return {
-      id: doc.id,
-      baseId: doc.baseId,
-      title: doc.title,
-      sourceType: doc.sourceType,
-      ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
-      ...(doc.url !== undefined ? { url: doc.url } : {}),
-      ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-      ...(doc.rawFilePath !== undefined ? { rawFilePath: doc.rawFilePath } : {}),
-      ...(doc.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: doc.syncIntervalMinutes } : {}),
-      ...(doc.lastDirectorySync !== undefined ? { lastDirectorySync: doc.lastDirectorySync } : {}),
-      ...(doc.processing !== undefined ? { processing: doc.processing } : {}),
-      ...(doc.embeddingProgress !== undefined ? { embeddingProgress: doc.embeddingProgress } : {}),
-      ...(doc.embeddingError !== undefined ? { embeddingError: safeIndexingErrorMessage(doc.embeddingError) } : {}),
-      ...(doc.errorCode !== undefined ? { errorCode: doc.errorCode } : {}),
-      rawText: truncated ? rawText.slice(0, snapSliceEnd(rawText, rawTextLimit)) : rawText,
-      ...(truncated ? { rawTextTruncated: true } : {}),
-      charCount: doc.charCount,
-      ...(doc.tokenCount !== undefined ? { tokenCount: doc.tokenCount } : {}),
-      chunkCount: doc.chunkCount,
-      createdAt: doc.createdAt,
-      ...(opts?.includeChunks === false ? {} : { chunks: store.listChunksByDoc(id) }),
-    }
+  getDocument(id: string, opts?: { includeChunks?: boolean; rawTextLimit?: number }) {
+    return this.documents.getDocument(id, opts)
   }
 
-  /** Original source bytes of a file document (for the download route). */
-  async getRawFile(id: string): Promise<{ bytes: Uint8Array; fileName: string; mimeType?: string } | undefined> {
-    const store = this.requireStore()
-    const doc = store.getDocument(id)
-    if (doc === undefined || doc.rawFilePath === undefined) return undefined
-    const bytes = await store.raw?.read(doc.rawFilePath)
-    if (bytes === null || bytes === undefined) return undefined
-    const fileName = doc.fileName ?? doc.title
-    return { bytes, fileName, mimeType: mimeTypeForFileName(fileName, doc.mimeType) }
+  getRawFile(id: string) {
+    return this.documents.getRawFile(id)
   }
 
-  /** Read one document's source text as a `[charStart, charEnd)` slice (kb_read read mode). */
-  readDocumentText(id: string, charStart?: number, charEnd?: number): {
-    id: string
-    baseId: string
-    title: string
-    sourceType: DocumentSourceType
-    totalChars: number
-    charStart: number
-    charEnd: number
-    content: string
-    truncated: boolean
-  } {
-    const store = this.requireStore()
-    const doc = store.getDocument(id)
-    if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id))
-    const total = text.length
-    const rawStart = clampInt(charStart ?? 0, 0, total, 0)
-    const start = snapSliceStart(text, rawStart)
-    // Where the caller would have ended without the cap (an omitted charEnd
-    // reads to the document end) — Cherry's readConcept slice cap.
-    const naturalEnd = clampInt(charEnd ?? total, start, total, total)
-    const rawEnd = Math.max(start, Math.min(naturalEnd, start + CONCEPT_READ_MAX_CHARS))
-    const end = Math.max(start, snapSliceEnd(text, rawEnd))
-    return {
-      id: doc.id,
-      baseId: doc.baseId,
-      title: doc.title,
-      sourceType: doc.sourceType,
-      totalChars: total,
-      charStart: start,
-      charEnd: end,
-      content: text.slice(start, end),
-      // "There is more to read" — true both when the 20k cap cut the slice
-      // short and when the caller stopped before the document end.
-      truncated: end < total,
-    }
+  readDocumentText(id: string, charStart?: number, charEnd?: number) {
+    return this.documents.readDocumentText(id, charStart, charEnd)
   }
 
-  /** Grep one document's source text for a regular expression (kb_read grep mode). */
-  grepDocument(id: string, pattern: string, maxMatches?: number, ignoreCase = true): {
-    id: string
-    baseId: string
-    title: string
-    totalMatches: number
-    matches: Array<{ line: number; charStart: number; charEnd: number; snippet: string }>
-  } {
-    const store = this.requireStore()
-    const doc = store.getDocument(id)
-    if (doc === undefined) throw new Error(`document not found: ${id}`)
-    const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id))
-    let regex: RegExp
-    try {
-      regex = new RegExp(pattern, `g${ignoreCase ? 'i' : ''}`)
-    } catch (error) {
-      throw new Error(`invalid regex: ${error instanceof Error ? error.message : String(error)}`)
-    }
-    const cap = clampInt(maxMatches ?? 50, 1, 200, 50)
-    // Cherry's scanConceptMatches: the pattern runs over ONE truncated line at
-    // a time (2000 chars), so a catastrophic-backtracking pattern ((a+)+$) can
-    // never freeze the host by spanning the whole document; `totalMatches`
-    // counts the whole text even past the returned-match cap.
-    const matches: Array<{ line: number; charStart: number; charEnd: number; snippet: string }> = []
-    let totalMatches = 0
-    let lineNumber = 0
-    let lineStart = 0
-    while (lineStart <= text.length) {
-      lineNumber += 1
-      const newlineIndex = text.indexOf('\n', lineStart)
-      const lineEnd = newlineIndex === -1 ? text.length : newlineIndex
-      const line = text.slice(lineStart, snapSliceEnd(text, Math.min(lineEnd, lineStart + CONCEPT_GREP_MAX_LINE_CHARS)))
-      regex.lastIndex = 0
-      for (let match = regex.exec(line); match !== null; match = regex.exec(line)) {
-        totalMatches += 1
-        const matchLength = match[0].length
-        const matchStart = lineStart + match.index
-        const matchEnd = matchStart + matchLength
-        if (matches.length < cap) {
-          const snippetStart = snapSliceStart(text, Math.max(0, matchStart - CONCEPT_GREP_SNIPPET_PAD))
-          const snippetEnd = snapSliceEnd(text, Math.min(text.length, matchEnd + CONCEPT_GREP_SNIPPET_PAD))
-          matches.push({
-            line: lineNumber,
-            charStart: matchStart,
-            charEnd: matchEnd,
-            snippet: `${snippetStart > 0 ? '…' : ''}${text.slice(snippetStart, snippetEnd)}${snippetEnd < text.length ? '…' : ''}`,
-          })
-        }
-        // Zero-width match: advance past the same position so exec() moves on.
-        if (matchLength === 0) regex.lastIndex = match.index + 1
-      }
-      lineStart = lineEnd + 1
-    }
-    return { id: doc.id, baseId: doc.baseId, title: doc.title, totalMatches, matches }
+  grepDocument(id: string, pattern: string, maxMatches?: number, ignoreCase = true) {
+    return this.documents.grepDocument(id, pattern, maxMatches, ignoreCase)
   }
 
   // ── statistics ────────────────────────────────────────────────────────────
@@ -3386,103 +3474,60 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     // An unknown base must be an explicit error: filtering would answer with a
     // plausible-looking zero summary that hides the caller's mistake.
-    if (baseId !== undefined && store.getBase(baseId) === undefined) {
+    const selected = baseId !== undefined ? store.getBase(baseId) : undefined
+    if (baseId !== undefined && selected === undefined) {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
     }
-    const bases = baseId !== undefined ? store.listBases().filter(base => base.id === baseId) : store.listBases()
-    const documents = bases.flatMap(base => store.listDocuments(base.id))
-    const charCount = documents.reduce((sum, doc) => sum + doc.charCount, 0)
-    const tokenCount = documents.reduce((sum, doc) => sum + (doc.tokenCount ?? 0), 0)
+    const bases = selected ? [selected] : store.listBases()
+    let documentCount = 0, storedDocCount = 0, charCount = 0, tokenCount = 0
+    for (const base of bases) {
+      const totals = store.catalog.summary(base.id)
+      documentCount += totals.documentCount
+      storedDocCount += totals.storedDocCount
+      charCount += totals.charCount
+      tokenCount += totals.tokenCount
+    }
     const chunkStats = store.chunkStats(bases.map(base => base.id))
     // Staleness: an embedded chunk is stale when it was produced by a different
     // embedding source than the base's currently resolved configuration.
     let staleChunkCount = 0
-    let hasCurrentKey = false
-    for (const base of bases) {
-      const key = embeddingKey(this.getConfigFor(base.id))
-      if (key === undefined) continue
-      hasCurrentKey = true
+    if (chunkStats.embeddingModelCounts.length) {
+      const configured = new Map<string, string | undefined>()
       for (const entry of chunkStats.embeddingModelCounts) {
-        if (entry.baseId === base.id && entry.model !== key) staleChunkCount += entry.count
+        if (!configured.has(entry.baseId)) configured.set(entry.baseId, embeddingKey(this.getConfigFor(entry.baseId)))
+        const key = configured.get(entry.baseId)
+        if (key !== undefined && entry.model !== key) staleChunkCount += entry.count
       }
     }
     return {
       ...(baseId !== undefined ? { baseId } : {}),
-      documentCount: documents.length,
-      storedDocCount: documents.reduce((sum, doc) => sum + (doc.rawFilePath !== undefined ? 1 : 0), 0),
+      documentCount,
+      storedDocCount,
       chunkCount: chunkStats.count,
       charCount,
       tokenCount,
       embedded: chunkStats.embedded,
       ...(chunkStats.dimensions !== undefined ? { embeddingDimensions: chunkStats.dimensions } : {}),
-      ...(hasCurrentKey && staleChunkCount > 0 ? { staleEmbeddings: true, staleChunkCount } : {}),
+      ...(staleChunkCount > 0 ? { staleEmbeddings: true, staleChunkCount } : {}),
     }
   }
 
   // ── retrieval ─────────────────────────────────────────────────────────────
 
   async search(request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
-    return this.searchEngine.search(request, execution)
+    const signal = execution.signal ? AbortSignal.any([this.shutdown.signal, execution.signal]) : this.shutdown.signal
+    return this.searchEngine.search(request, { ...execution, signal })
   }
 
   // ── internal ──────────────────────────────────────────────────────────────
 
-  /**
-   * How many parse+ingest tasks may run concurrently per base (Cherry Studio:
-   * 5, on a per-base queue). Local-model inference no longer constrains this:
-   * it runs in a dedicated worker thread (see embed.ts), exactly like Cherry's
-   * own-worker embedding service.
-   */
-  private static readonly INGEST_CONCURRENCY = 5
-
-  private ingestConcurrency(): number {
-    return KnowledgeService.INGEST_CONCURRENCY
-  }
-
-  /** Queue one parse+ingest task behind a per-base worker pool (Cherry's job queue). */
-  private enqueueIngest(baseId: string, task: () => Promise<void>): void {
-    let entry = this.ingestQueues.get(baseId)
-    if (entry === undefined) {
-      entry = { pending: [], running: 0 }
-      this.ingestQueues.set(baseId, entry)
-    }
-    entry.pending.push(task)
-    this.pumpIngestQueue(baseId)
-  }
-
-  private pumpIngestQueue(baseId: string): void {
-    const entry = this.ingestQueues.get(baseId)
-    if (entry === undefined) return
-    const concurrency = this.ingestConcurrency()
-    while (entry.running < concurrency && entry.pending.length > 0) {
-      const task = entry.pending.shift()
-      if (task === undefined) break
-      entry.running += 1
-      // Swallow the finally chain's rejection: a task that throws (e.g. an
-      // unexpected store error) would otherwise become an unhandledRejection
-      // and kill the whole DSH process.
-      void task().finally(() => {
-        entry.running -= 1
-        this.pumpIngestQueue(baseId)
-      }).catch((error: unknown) => {
-        this.ctx.logger.warn(`knowledge: ingest task failed: ${error instanceof Error ? error.message : String(error)}`)
-      })
-    }
-    if (entry.running === 0 && entry.pending.length === 0) this.ingestQueues.delete(baseId)
-  }
-
   /** Serialize a read-then-write section per base (dedup check + first persist). */
   private withBaseWriteLock<T>(baseId: string, fn: () => Promise<T>): Promise<T> {
-    const prev = this.baseWriteChains.get(baseId) ?? Promise.resolve()
-    const run = prev.then(fn, fn)
-    this.baseWriteChains.set(baseId, run)
-    const cleanup = () => { if (this.baseWriteChains.get(baseId) === run) this.baseWriteChains.delete(baseId) }
-    void run.then(cleanup, cleanup)
-    return run
+    return this.baseWrites.run(baseId, fn)
   }
 
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {
-    const duplicate = this.requireStore().listDocuments(baseId).find(doc => doc.id !== exceptId && doc.contentHash === hash)
+    const duplicate = this.requireStore().catalog.duplicate(baseId, hash, exceptId)
     if (duplicate) throw new Error(`duplicate document: "${duplicate.title}" already contains identical content`)
   }
 
@@ -3490,19 +3535,25 @@ export class KnowledgeService extends Service {
    * Resolve once every queued/active ingest task has settled (all bases).
    * Pipeline/test helper — the HTTP surface never needs it because the client
    * polls /indexing-status. Throws when the tasks do not drain in time.
-   * The initial 25ms tick lets a fire-and-forget task (e.g. the in-place
-   * backfill after a model change) reach its first indexing entry before the
-   * first busy() probe, avoiding a false "idle".
+   * Detached jobs are tracked from scheduling, including backfills that have
+   * not yet populated the indexing map.
    */
   async waitForIdle(timeoutMs = 15000): Promise<void> {
     const deadline = Date.now() + timeoutMs
-    await new Promise(resolve => setTimeout(resolve, 25))
-    const busy = (): boolean =>
-      this.indexing.size > 0
-      || [...this.ingestQueues.values()].some(entry => entry.running > 0 || entry.pending.length > 0)
-    while (busy()) {
-      if (Date.now() > deadline) throw new Error('knowledge: ingest tasks did not settle in time')
-      await new Promise(resolve => setTimeout(resolve, 25))
+    while (this.ingest.busy || this.background.busy || this.indexing.size > 0) {
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) throw new Error('knowledge: ingest tasks did not settle in time')
+      if (!this.ingest.busy && !this.background.busy) {
+        await new Promise(resolve => setTimeout(resolve, Math.min(remaining, 25)))
+        continue
+      }
+      let timer: NodeJS.Timeout | undefined
+      try {
+        await Promise.race([
+          Promise.all([this.ingest.drain(), this.background.drain()]),
+          new Promise(resolve => { timer = setTimeout(resolve, remaining) }),
+        ])
+      } finally { clearTimeout(timer) }
     }
   }
 
@@ -3524,9 +3575,12 @@ export class KnowledgeService extends Service {
     sourcePath?: string
     /** Pre-created placeholder id (already stored, shown while embedding). */
     placeholderId?: string
+    /** Lets a restore distinguish its own interrupted write from a user edit. */
+    onInitialWrite?(doc: KnowledgeDocument): void
   }, signal?: AbortSignal): Promise<KnowledgeDocument> {
+    signal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal
+    signal.throwIfAborted()
     const store = this.requireStore()
-    const config = this.getConfigFor(input.baseId)
     const contentHash = sha256(input.text)
     // Dedup check + first persist run under the per-base write lock: concurrent
     // imports of identical content must not both pass the check (Cherry guards
@@ -3536,9 +3590,7 @@ export class KnowledgeService extends Service {
       // Cherry's deleting-guard: a base deleted while a queued import waited
       // must not accept new rows; a placeholder row deleted by the user before
       // its queued task ran must not be recreated.
-      if (store.getBase(input.baseId) === undefined) {
-        throw new Error('knowledge base no longer exists (deleted while indexing)')
-      }
+      this.assertDestination(input.baseId, input.parentDirectoryId)
       if (input.placeholderId !== undefined && store.getDocument(input.placeholderId) === undefined) {
         throw new Error('document no longer exists (deleted while indexing)')
       }
@@ -3560,6 +3612,7 @@ export class KnowledgeService extends Service {
         baseId: input.baseId,
         title: input.title,
         sourceType: input.sourceType,
+        ...(prior?.sourceDetached ? { sourceDetached: true } : {}),
         ...(input.processed !== undefined ? { processing: input.processed.processing } : {}),
         ...(input.fileName !== undefined ? { fileName: input.fileName } : {}),
         ...(input.mimeType !== undefined ? { mimeType: input.mimeType } : {}),
@@ -3580,49 +3633,51 @@ export class KnowledgeService extends Service {
       try {
         signal?.throwIfAborted()
         await store.putDocument(halfDoc)
+        input.onInitialWrite?.(halfDoc)
       } catch (error) {
         if (snapshot !== undefined && store.getDocument(docId)?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
         throw error
       }
       return halfDoc
     })
+    signal.throwIfAborted()
     this.indexingFailures.delete(half.id)
-    // Chunking (regular or semantic) happens inside buildChunks; passing no
-    // pieces lets the configured semanticChunk path run.
-    const pieces = this.processingChunks(input.processed, config)
-    const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, (batch, replace) => store.stageDocumentGeneration(half, batch, replace), signal, half.processing?.revision)
-    signal?.throwIfAborted()
-    // A delete that landed mid-embedding must not resurrect the row nor write
-    // chunks under a deleted base (Cherry's deleting-guard).
-    if (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined) {
-      // A delete landed mid-embedding: the row is gone, so any batch that had
-      // already passed its liveness check must not survive as orphan chunks
-      // that keep matching the retrieval lanes.
-      await store.deleteChunks(half.id).catch(() => {})
-      this.indexing.delete(half.id)
-      return half
+    // Text imports, restores and startup resumes have no outer upload task.
+    // Give those jobs a cancellable owner and release it on every exit, even
+    // if SQLite publication or its metadata acknowledgement fails.
+    const owner = this.indexing.has(half.id) ? undefined : new AbortController()
+    if (owner) {
+      this.indexing.set(half.id, { baseId: half.baseId, title: half.title, phase: 'embedding', total: 0, progress: 0, controller: owner })
+      signal = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal
     }
-    if (embeddingError !== undefined) {
-      try {
+    try {
+      signal?.throwIfAborted()
+      // A queued import may have waited for an embedding provider update.
+      // Resolve the destination only after the initial write acquired the lock.
+      const config = this.getConfigFor(input.baseId)
+      const pieces = this.processingChunks(input.processed, config)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, (batch, replace) => store.stageDocumentGeneration(half, batch, replace), signal, half.processing?.revision)
+      signal?.throwIfAborted()
+      if (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined) {
+        await store.deleteChunks(half.id).catch(() => {})
+        return half
+      }
+      if (embeddingError !== undefined) {
         return await this.saveEmbeddingCheckpoint(half, chunks, embeddingError, embeddingErrorCode)
-      } finally { this.indexing.delete(half.id) }
+      }
+      // Drop the resumable marker only when publishing a complete index.
+      const { incomplete: _resumableMarker, ...completed } = half
+      const document: KnowledgeDocument = {
+        ...completed,
+        ...completedChunkState(chunks.length),
+        updatedAt: Date.now(),
+      }
+      await store.commitDocumentGeneration(document, chunks)
+      await this.touchBase(input.baseId)
+      return document
+    } finally {
+      if (owner && this.indexing.get(half.id)?.controller === owner) this.indexing.delete(half.id)
     }
-    // `half` carries the crash-resumable `incomplete` marker written before
-    // embedding. The completing write must drop it: leaving it set made startup
-    // recovery treat every imported document as an interrupted import, so a
-    // default restart re-indexed the whole library — and with auto-resume off,
-    // re-marked it failed on every start. `reindexDocument` clears it the same
-    // way.
-    const { incomplete: _resumableMarker, ...completed } = half
-    const document: KnowledgeDocument = {
-      ...completed,
-      ...completedChunkState(chunks.length),
-      updatedAt: Date.now(),
-    }
-    await store.commitDocumentGeneration(document, chunks)
-    this.indexing.delete(half.id)
-    await this.touchBase(input.baseId)
-    return document
   }
 
   private async saveEmbeddingCheckpoint(doc: KnowledgeDocument, chunks: KnowledgeChunk[], message: string, code: KnowledgeDocument['errorCode']): Promise<KnowledgeDocument> {
@@ -3687,6 +3742,7 @@ export class KnowledgeService extends Service {
           }
           merged = mergeSemanticSegments(segments, vectors, config.chunkSize, config.semanticChunkThreshold)
         } catch (error) {
+          signal?.throwIfAborted()
           this.ctx.logger.warn(`knowledge: semantic chunking embedding failed, using regular chunker: ${error instanceof Error ? error.message : String(error)}`)
         }
       }
@@ -3896,6 +3952,7 @@ export class KnowledgeService extends Service {
       try {
         return await this.embedTextsOnce(config, texts, signal)
       } catch (error) {
+        signal?.throwIfAborted()
         // A provider input-count cap is handled by the caller, which retries
         // the same slice with a smaller batch; OOM is handled inside the local
         // batch fallback. Retrying either unchanged would only repeat it.
@@ -3904,13 +3961,17 @@ export class KnowledgeService extends Service {
         const delay = Math.min(EMBED_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), EMBED_RETRY_MAX_DELAY_MS)
         attempt += 1
         this.ctx.logger.warn(`knowledge: embedding attempt ${attempt - 1}/${EMBED_MAX_ATTEMPTS} failed, retrying in ${delay}ms: ${error instanceof Error ? error.message : String(error)}`)
-        await new Promise(resolve => setTimeout(resolve, delay))
+        await sleep(delay, undefined, { signal })
       }
     }
   }
 
   /** Bump the base's updatedAt so the data view's "更新于" stays meaningful. */
-  private async touchBase(baseId: string): Promise<void> {
+  private touchBase(baseId: string): Promise<void> {
+    return this.withBaseWriteLock(baseId, () => this.touchBaseUnlocked(baseId))
+  }
+
+  private async touchBaseUnlocked(baseId: string): Promise<void> {
     const store = this.requireStore()
     const base = store.getBase(baseId)
     if (base !== undefined) await store.putBase({ ...base, updatedAt: Date.now() })
@@ -3932,87 +3993,8 @@ export class KnowledgeService extends Service {
 
 // ── helpers ─────────────────────────────────────────────────────────────────
 
-/** Stable identifier for the embedding source, used to detect model changes. */
-function embeddingKey(config: KnowledgeConfig): string | undefined {
-  if (config.embeddingProvider === 'none') return undefined
-  // `embedTexts` falls back to the default local model when the field is empty;
-  // mirror that so the key matches what actually produced the vectors.
-  const model = config.embeddingModel.trim() === '' && config.embeddingProvider === 'local'
-    ? DEFAULT_LOCAL_MODEL
-    : config.embeddingModel.trim()
-  if (model === '') return undefined
-  return `${config.embeddingProvider}:${model}`
-}
-
-function safeIndexingErrorMessage(message: string): string {
-  // Status polling must remain useful without copying document text or a
-  // potentially huge provider payload into the API response.
-  const normalized = message.replace(/[\r\n]+/g, ' ')
-  return normalized.slice(0, snapSliceEnd(normalized, 300))
-}
-
-/** Bounded list of a base's top-level sources (directory roots / files / URLs /
- *  text nodes), for the detail header. Nested children are covered by their
- *  root, so only `parentDirectoryId === undefined` items are listed. */
-function baseSourceLines(documents: KnowledgeDocument[]): BaseSourceInfo[] {
-  const MAX = 4
-  const lines: BaseSourceInfo[] = []
-  for (const doc of documents) {
-    if (doc.parentDirectoryId !== undefined) continue
-    let kind: DocumentSourceType
-    let text: string
-    if (doc.sourceType === 'directory') {
-      kind = 'directory'
-      text = doc.sourcePath ?? doc.title
-    } else if (doc.sourceType === 'url') {
-      kind = 'url'
-      text = doc.url ?? doc.title
-    } else if (doc.sourceType === 'file') {
-      kind = 'file'
-      text = doc.sourcePath ?? doc.fileName ?? doc.title
-    } else {
-      kind = 'text'
-      text = 'node'
-    }
-    lines.push({
-      sourceId: doc.id,
-      kind,
-      text,
-      ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-      ...(doc.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: doc.syncIntervalMinutes } : {}),
-      ...(doc.lastDirectorySync !== undefined ? { lastDirectorySync: doc.lastDirectorySync } : {}),
-    })
-    if (lines.length >= MAX) break
-  }
-  return lines
-}
-
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
-}
-
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
-  const latin = text.length - cjk
-  return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
-}
-
-function reconstructFromChunks(chunks: KnowledgeChunk[]): string {
-  return chunks
-    .slice()
-    .sort((a, b) => a.index - b.index)
-    .map(chunk => chunk.text)
-    .join('\n\n')
-}
-
-/**
- * Clamp a caller-supplied `rawTextLimit` to `[0, MAX_RAW_TEXT_LIMIT]`.
- * `undefined` and non-finite values mean "no cap" (the caller did not ask for
- * one); anything else is truncated and bounded. Exported for tests.
- */
-export function clampRawTextLimit(limit: number | undefined): number | undefined {
-  if (limit === undefined || !Number.isFinite(limit)) return undefined
-  return Math.min(MAX_RAW_TEXT_LIMIT, Math.max(0, Math.trunc(limit)))
 }
 
 /** Drop empty-string config fields so a base only stores real overrides. */

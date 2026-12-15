@@ -2,15 +2,19 @@ import { clampInt } from './bounds.js'
 import { composeContextWindow } from './context.js'
 import type { RankedHit } from './retrieval.js'
 import type { Store } from './store.js'
-import type { KnowledgeChunk, SearchHit } from './types.js'
+import type { KnowledgeChunk, KnowledgeDocument, SearchHit } from './types.js'
 
-export function searchHitOf(store: Store, chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchHit | undefined {
+/** A candidate carries the canonical text that was ranked. Only attach the
+ * current title once the live document and chunk are verified together. */
+export type SearchCandidate = Omit<SearchHit, 'documentTitle'>
+export type DocumentCheck = (document: KnowledgeDocument) => boolean
+
+export function searchHitOf(chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchCandidate | undefined {
   if (chunk === undefined) return undefined
   return {
     chunkId: chunk.id,
     docId: chunk.docId,
     baseId: chunk.baseId,
-    documentTitle: store.getDocument(chunk.docId)?.title ?? chunk.docId,
     ...(chunk.heading !== undefined ? { heading: chunk.heading } : {}),
     index: chunk.index,
     text: chunk.text,
@@ -26,11 +30,12 @@ export function searchHitOf(store: Store, chunk: KnowledgeChunk | undefined, hit
  * document ranges through one storage operation. */
 export function attachContextWindows(
   store: Store,
-  hits: readonly SearchHit[],
+  hits: readonly SearchCandidate[],
   focus: string,
   radius: number,
   maxTokens: number,
-  reserveTokens?: (hit: SearchHit) => number,
+  matchesDocument?: DocumentCheck,
+  reserveTokens?: (title: string) => number,
 ): SearchHit[] {
   if (hits.length === 0) return []
   const safeRadius = clampInt(radius, 0, 10, 0)
@@ -39,47 +44,72 @@ export function attachContextWindows(
     fromIdx: Math.max(0, hit.index - safeRadius),
     toIdx: hit.index + safeRadius,
   })))
-  const loaded = store.listChunksByIndexRanges(ranges)
+  const loaded = store.listChunksByIndexRanges(ranges, false)
   const byDoc = new Map<string, KnowledgeChunk[]>()
+  const anchors = new Map<string, KnowledgeChunk>()
   for (const chunk of loaded) {
+    anchors.set(chunk.id, chunk)
     const list = byDoc.get(chunk.docId) ?? []
     list.push(chunk)
     byDoc.set(chunk.docId, list)
   }
-  return hits.map(hit => {
-    const anchor: KnowledgeChunk = {
-      id: hit.chunkId,
-      docId: hit.docId,
-      baseId: hit.baseId,
-      index: hit.index,
-      text: hit.text,
-      ...(hit.sourceSpans !== undefined ? { sourceSpans: hit.sourceSpans } : {}),
-      ...(hit.processingRevision !== undefined ? { processingRevision: hit.processingRevision } : {}),
-      ...(hit.heading !== undefined ? { heading: hit.heading } : {}),
+  const documents = new Map<string, KnowledgeDocument>()
+  for (const [docId, chunks] of byDoc) {
+    const document = store.getDocument(docId)
+    if (document && store.getBase(document.baseId) && (!matchesDocument || matchesDocument(document))) {
+      documents.set(docId, document)
+      if (chunks.length > 1) chunks.sort((a, b) => a.index - b.index)
     }
-    const neighbours = byDoc.get(hit.docId) ?? [anchor]
-    const document = store.getDocument(hit.docId)
+  }
+  return hits.flatMap(hit => {
+    // A scan or reranker may have yielded. Check the live anchor against
+    // full hit.text, never a cropped contextWindow excerpt. Also cover
+    // legacy rows without a processing revision and in-place replacements.
+    const document = documents.get(hit.docId)
+    const anchor = anchors.get(hit.chunkId)
+    if (!anchor || document?.baseId !== hit.baseId || anchor.docId !== hit.docId
+      || anchor.baseId !== hit.baseId || anchor.index !== hit.index || anchor.text !== hit.text
+      || anchor.heading !== hit.heading || anchor.processingRevision !== hit.processingRevision
+      || (document.processing && document.processing.revision !== hit.processingRevision)) return []
+    const neighbours = nearbyChunks(byDoc.get(hit.docId)!, anchor.index, safeRadius)
     const contextWindow = composeContextWindow(neighbours, anchor, {
       before: safeRadius,
       after: safeRadius,
-      maxTokens: Math.max(1, maxTokens - (reserveTokens?.(hit) ?? 0)),
+      maxTokens: Math.max(1, maxTokens - (reserveTokens?.(document.title) ?? 0)),
       focus,
-      documentChunkCount: document?.chunkCount,
+      documentChunkCount: document.chunkCount,
     })
     const legacy = safeRadius > 0
       ? neighbours
-        .filter(chunk => chunk.id !== anchor.id && chunk.index >= anchor.index - safeRadius && chunk.index <= anchor.index + safeRadius)
-        .sort((a, b) => a.index - b.index)
+        .filter(chunk => chunk.baseId === anchor.baseId && chunk.processingRevision === anchor.processingRevision
+          && chunk.id !== anchor.id && chunk.index >= anchor.index - safeRadius && chunk.index <= anchor.index + safeRadius)
         .map(chunk => `${chunk.heading !== undefined ? `[${chunk.heading}] ` : ''}${chunk.text}`)
         .join('\n\n')
       : ''
-    const { siblingContext: _oldSibling, contextWindow: _oldWindow, ...base } = hit
+    const { siblingContext: _oldSibling, contextWindow: _oldWindow, sourceSpans: _oldSpans, ...base } = hit
     return {
       ...base,
+      ...(anchor.sourceSpans !== undefined ? { sourceSpans: anchor.sourceSpans } : {}),
+      documentTitle: document.title,
       contextWindow,
       ...(legacy.length > 0 ? { siblingContext: legacy } : {}),
     }
   })
+}
+
+/** A single long source can supply hundreds of candidate anchors. Avoid
+ * scanning all the merged ranges again for every hit in that document. */
+function nearbyChunks(chunks: KnowledgeChunk[], index: number, radius: number): KnowledgeChunk[] {
+  if (chunks.length <= radius * 2 + 1) return chunks
+  let start = 0
+  let end = chunks.length
+  while (start < end) {
+    const mid = (start + end) >>> 1
+    if (chunks[mid].index < index - radius) start = mid + 1
+    else end = mid
+  }
+  while (end < chunks.length && chunks[end].index <= index + radius) end++
+  return chunks.slice(start, end)
 }
 
 function mergeChunkRanges(

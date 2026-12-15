@@ -25,7 +25,8 @@ export function nextBaseScope(
     const rest = allIds.filter(id => id !== toggledId)
     return rest.length === 0 ? null : rest
   }
-  const selected = current.filter(id => allIds.includes(id))
+  const available = new Set(allIds)
+  const selected = current.filter(id => available.has(id))
   if (selected.includes(toggledId)) {
     const rest = selected.filter(id => id !== toggledId)
     return rest.length === 0 ? null : rest
