@@ -17,22 +17,19 @@
 
 **简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.0.md)
 
+把本地文件夹、网页和笔记接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。默认在本机用 SQLite 检索，无需模型密钥。需要语义搜索时，可按库选择本地模型、Ollama 或 OpenAI 兼容服务。
+
+<img width="1000" alt="DSH 知识库的资料管理与预览面板" src="https://github.com/user-attachments/assets/8fab3aed-709e-4a59-87fa-c1a52c29c11e" />
+
 </div>
 
-把本地文件夹、网页和笔记接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。默认在本机用 SQLite 检索，无需模型密钥。需要语义搜索时，可按库选择本地模型、Ollama 或 OpenAI 兼容服务。
+---
 
 > 对比两版采购手册。哪一版改了审批额度？把新旧条款和各自的例外情况一起列出来。
 
 - **持续同步**　跟踪目录变更，原地刷新网页。更新失败时，上一版文档仍可检索。
 - **查到原文**　结合中英文关键词、完整型号和向量检索。扫描件可用本地 OCR，复杂表格和公式可选 [MinerU](./docs/mineru-self-hosted.md)。
 - **限定范围**　按对话选择知识库。15 个工具支持检索、续读、核对来源和管理资料。
-
-<details>
-<summary>查看知识库面板</summary>
-
-<img width="1000" alt="DSH 知识库的资料管理与预览面板" src="https://github.com/user-attachments/assets/8fab3aed-709e-4a59-87fa-c1a52c29c11e" />
-
-</details>
 
 ## 性能实测
 
