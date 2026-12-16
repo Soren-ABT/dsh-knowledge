@@ -251,10 +251,10 @@ export async function runResearch(service: KnowledgeService, input: {
     // pages, with a smaller budget for the long tail of follow-up hits.
     const crop = clipRange(hit.text, focus, expand ? 1200 : sources.size < 12 ? 420 : 180)
     const ranges = existing?.ranges ?? []
-    if (existing && !expand && ranges.some(r => r.start <= crop.start && crop.end <= r.end)) {
+    if (existing && ranges.some(r => r.start <= crop.start && crop.end <= r.end)) {
       // The timeline describes this query even if it added no evidence.
       existing.excerpt = crop.text
-      return
+      return expand ? existing.id : undefined
     }
     // Retain earlier evidence under its original handle. Join adjacent
     // ranges only, so a gap never becomes a quotable sentence.
@@ -529,13 +529,22 @@ export async function runResearch(service: KnowledgeService, input: {
       const focus = text(args.focus, 200) ?? question
       input.progress?.('Reading ' + shortTitle(source.hit.documentTitle))
       const chunk = index >= 0 ? service.chunkAtIndex(source.hit.docId, index) : undefined
+      const previous = chunk && [...sources.values()].find(entry => entry.hit.chunkId === chunk.id)
       const id = chunk && chunk.index === index && add({ ...chunk, chunkId: chunk.id,
         documentTitle: source.hit.documentTitle, score: 0 }, source.current, focus, true)
       const read = id && sources.get(id)
-      log('read', focus, read ? `${shortTitle(read.hit.documentTitle)} · passage ${index + 1}` : 'Passage unavailable.',
+      // Bring the requested text to the end of the evidence list without
+      // repeating it or changing its handle. Checkpoints retain map order.
+      if (read) {
+        sources.delete(read.id)
+        sources.set(read.id, read)
+      }
+      const unchanged = read && read === previous
+      const suffix = unchanged ? ' · already in evidence' : ''
+      log('read', focus, read ? `${shortTitle(read.hit.documentTitle)} · passage ${index + 1}${suffix}` : 'Passage unavailable.',
         read ? [passage(read)] : [])
       invalidDecisions = 0
-      steps.push(`Read ${source.id} at offset ${offset} — ${id || 'unavailable'}`)
+      steps.push(`Read ${source.id} at offset ${offset} — ${id || 'unavailable'}${suffix}`)
       feedback = undefined
     }
   }

@@ -1382,6 +1382,26 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.findings.length).toBe(amount === '123' ? 1 : 0)
   })
 
+  it('brings a reread passage to the end of the evidence without changing handles or duplicating text', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'Records' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    for (const title of ['First', 'Second', 'Third'])
+      await knowledge.addTextDocument({ baseId: base.id, title, content: 'Correction notice for ' + title })
+    await knowledge.waitForIdle()
+    const seen: ResearchTurn[] = []
+    await runResearch(knowledge, { question: 'Find notices', baseIds: [base.id], signal, maxSteps: 4 }, async turn => {
+      seen.push(turn)
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'Correction notice', plan: ['Find records'] } }
+      if (turn.remaining > 1) return { name: 'read_source', args: { source: 'S1' } }
+      return { name: 'finish_research', args: { findings: [], gaps: ['No dates'] } }
+    })
+    expect(seen[1]!.evidence.map(row => row.source)).toEqual(['S1', 'S2', 'S3'])
+    expect(seen[3]!.evidence.map(row => row.source)).toEqual(['S2', 'S3', 'S1'])
+    expect(seen[3]!.evidence.at(-1)).toEqual(seen[1]!.evidence[0])
+    expect(seen[3]!.history.join(' ')).toContain('already in evidence')
+  })
+
   it('expands a long passage and retains both ends after a second search on the same chunk', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'archive', config: { smartChunk: false, chunkSize: 8000, chunkSeparator: '||' } })
