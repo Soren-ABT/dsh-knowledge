@@ -24,6 +24,11 @@ export const researchCheckpoint = z.object({
   // further reads can add a neighbouring chunk before the final review.
   })).max(12 * 6 + (16 - 4 - 1)),
   feedback: z.string().max(1200).optional(),
+  matchedQuotes: z.array(z.object({
+    position: z.number().int().min(1).max(8),
+    source: z.string().regex(/^S[1-9]\d?$/),
+    quote: z.string().min(1).max(600),
+  })).max(8).optional(),
   rejectedQuery: z.string().max(500).optional(),
   retrievalGap: z.boolean(),
   invalidDecisions: z.number().int().min(0).max(16),

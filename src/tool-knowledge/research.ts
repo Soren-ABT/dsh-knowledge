@@ -58,6 +58,7 @@ export interface ResearchTurn {
   remaining: number
   searchesRemaining?: number
   feedback?: string
+  matchedQuotes?: ResearchCheckpoint['matchedQuotes']
 }
 
 export class ResearchOutputLimit extends Error {}
@@ -297,6 +298,13 @@ export async function runResearch(service: KnowledgeService, input: {
   }
 
   let feedback = resume?.feedback
+  // Each planner call is stateless. For corrections carry only the literal
+  // excerpts that matched, never an unverified claim or the draft answer.
+  // These are hints. A new finish must pass both checks again.
+  let matchedQuotes = resume?.matchedQuotes?.filter(({ source, quote }) => {
+    const item = sources.get(source)
+    return item?.ranges.some(({ start, end }) => item.hit.text.slice(start, end).includes(quote))
+  })
   let rejectedQuery = resume?.rejectedQuery
   let retrievalGap = resume?.retrievalGap ?? false
   let invalidDecisions = resume?.invalidDecisions ?? 0
@@ -307,6 +315,7 @@ export async function runResearch(service: KnowledgeService, input: {
     // step, but replay can never buy additional calls or reset the deadline.
     input.checkpoint?.save({
       step: step + 1, plan, steps, seen: [...seen], feedback, rejectedQuery, retrievalGap, invalidDecisions, retriedLimit,
+      ...(matchedQuotes?.length && { matchedQuotes }),
       sources: [...sources.values()].map(source => ({
         id: source.id, documentId: source.hit.docId, stamp: source.stamp!, chunkId: source.hit.chunkId,
         index: source.hit.index, excerpt: source.excerpt, ranges: source.ranges,
@@ -314,6 +323,7 @@ export async function runResearch(service: KnowledgeService, input: {
     })
     const turn: ResearchTurn = {
       question, plan, history: steps, remaining: limit - step, searchesRemaining: 12 - seen.size, feedback,
+      ...(matchedQuotes?.length && { matchedQuotes }),
       evidence: [...sources.values()].flatMap(({ id, hit, ranges }) => ranges.map(({ start, end }) => ({
         source: id, title: shortTitle(hit.documentTitle), index: hit.index,
         text: (start ? '…' : '') + hit.text.slice(start, end) + (end < hit.text.length ? '…' : ''),
@@ -399,6 +409,7 @@ export async function runResearch(service: KnowledgeService, input: {
         continue
       }
       const findings: ResearchFinding[] = []
+      const matched: NonNullable<ResearchTurn['matchedQuotes']> = []
       const rejected: number[] = []
       const corrections: string[] = []
       for (const [index, value] of args.findings.entries()) {
@@ -419,12 +430,14 @@ export async function runResearch(service: KnowledgeService, input: {
           continue
         }
         findings.push(row)
+        matched.push({ position: index + 1, source: row.source, quote: row.quote })
       }
       if (rejected.length) {
         // Tell a small planner which entries need work. Repeating an invalid
         // finish for the whole step budget cannot supply any new evidence.
+        matchedQuotes = matched
         feedback = 'Could not verify findings at positions ' + rejected.join(', ') +
-          ' (counting from 1). Keep valid findings. ' + corrections.join('. ') +
+          ' (counting from 1). ' + (matched.length ? 'Resubmit relevant matchedQuotes with claims. ' : '') + corrections.join('. ') +
           '. Preserve punctuation, each full quantity and units. Report a gap if unresolved.'
         if (step < limit - 1 && invalidDecisions < 3) continue
         if (!findings.length) return stopped('No proposed quotation could be verified against the retrieved passages.')
@@ -461,6 +474,7 @@ export async function runResearch(service: KnowledgeService, input: {
       const supported = refs.length > 0 && !/[\[(]\s*S\s*\d/i.test(remainder)
         && refs.every(ref => findings.some(row => row.source === ref))
       if (answer && !gaps.length && !supported) {
+        matchedQuotes = matched
         feedback = 'Cite your answer using [S1] style references to sources in your verified findings.'
         if (step < limit - 1) continue
         gaps.push('The summary did not reference the verified findings.')

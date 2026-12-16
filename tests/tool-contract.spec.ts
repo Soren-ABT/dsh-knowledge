@@ -15,6 +15,7 @@ import type { SessionUser } from '../src/knowledge/auth/session.js'
 import { indexHandler } from '../src/tool-knowledge/index-host.js'
 import { modelDecisions, render as renderResearch } from '../src/tool-knowledge/research-tool.js'
 import { runResearch, type ResearchReport, type ResearchTurn } from '../src/tool-knowledge/research.js'
+import { researchCheckpoint, type ResearchCheckpoint } from '../src/tool-knowledge/research-checkpoint.js'
 import { ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
@@ -1142,6 +1143,29 @@ describe('model-facing knowledge tool contracts', () => {
     expect(records[2]?.feedback).toContain('check ' + correct + ' for that exact text')
     expect(records[2]?.feedback).not.toContain(quote)
     expect(report.findings[0]?.source).toBe(correct)
+  })
+
+  it('keeps only matched text for a stateless correction and validates the new submission independently', async () => {
+    const snapshots: ResearchCheckpoint[] = []
+    const quote = 'needle invoice policy'
+    const proposal = [
+      { source: 'S1', claim: 'Speculation', quote: 'not in the file' },
+      { source: 'S1', claim: 'An interpretation', quote },
+    ]
+    const report = await runResearch(harness.knowledge, {
+      question: 'invoice', signal, baseIds: [harness.primaryBase.id],
+      checkpoint: { deadline: 0, save: state => { snapshots.push(researchCheckpoint.parse(state)) } },
+    }, async turn => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+      if (!turn.feedback) return { name: 'finish_research', args: { findings: proposal, gaps: [] } }
+      expect(turn.matchedQuotes).toEqual([{ position: 2, source: 'S1', quote }])
+      expect(JSON.stringify(turn)).not.toMatch(/Speculation|not in the file|An interpretation/)
+      return { name: 'finish_research', args: { findings: [], gaps: ['The policy does not establish this.'] } }
+    })
+    expect(snapshots.at(-1)?.matchedQuotes).toEqual([{ position: 2, source: 'S1', quote }])
+    expect(report.findings).toEqual([])
+    expect(renderResearch(report)).toContain('If the requested relationship is missing')
+    expect(renderResearch(report)).not.toContain('Begin with the direct answer')
   })
 
   it('points to invalid quotes and retains only verified findings after two unsuccessful corrections', async () => {
