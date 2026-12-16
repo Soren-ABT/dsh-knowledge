@@ -20,6 +20,8 @@ async function researchApi() {
     await build({
       stdin: {
         contents: "export {parseOriginalSourceUrl} from './src/knowledge/citations.ts';" +
+          "export {ResearchScheduler} from './src/tool-knowledge/research-scheduler.ts';" +
+          "export {researchCheckpoint} from './src/tool-knowledge/research-checkpoint.ts';" +
           "export {runResearch} from './src/tool-knowledge/research.ts';" +
           "export {modelDecisions, render, answerFindings} from './src/tool-knowledge/research-tool.ts';" +
           "export {knowledgeSkill} from './src/tool-knowledge/knowledge-skill.ts';",
@@ -74,13 +76,18 @@ async function synthesize(config, question, report, api) {
 }
 
 async function run({ id, question }, library, api, config, log) {
-  const { service, base } = library
+  const { service, base, scheduler } = library
   const start = performance.now()
   const timeline = []
+  const calls = []
   const decision = api.modelDecisions(planner(config), { provider: 'private-router', model: config.model })
   const time = () => Math.round(performance.now() - start)
   const report = await api.runResearch(service, {
-    question, agentId: 'test-' + id, baseIds: [base.id], maxSteps: 16, signal: AbortSignal.timeout(300000),
+    question, agentId: 'test-' + id, baseIds: [base.id], maxSteps: 16, signal: service.serviceSignal,
+    // Reuse the indexer's per-call watchdog and validate each checkpoint.
+    // The trial is deliberately stateless across cases and has no ledger.
+    schedule: (signal, request) => scheduler.request(signal, request, sample => calls.push(sample)),
+    checkpoint: { deadline: 0, save: state => api.researchCheckpoint.parse(state) },
     progress(_preview, step) {
       if (!step) return
       timeline.push({ at: time(), ...step })
@@ -94,7 +101,7 @@ async function run({ id, question }, library, api, config, log) {
     try { checks.push(await checkSource(library, api, finding)) }
     catch (error) { checks.push({ source: finding.source, failed: error.name }) }
   }
-  const record = { id, question, report: { ...report, findings }, timeline, checks, researchMs, viewerMs: time() - researchMs }
+  const record = { id, question, report: { ...report, findings }, timeline, calls, checks, researchMs, viewerMs: time() - researchMs }
   await log({ ...record, stage: 'research' })
   if (report.status === 'unavailable') return { id, stage: 'unavailable' }
   const answer = await synthesize(config, question, report, api)
@@ -117,12 +124,13 @@ await withLibrary(resolve(root), async ({ service, base, cases, mode, home }) =>
   // No member of the scoring inventory is passed to research or synthesis.
   const prompts = new Map(cases.map(({ id, question }) => [id, { id, question }]))
   if (ids.some(id => !prompts.has(id))) throw Error('Unknown question ID')
-  await log({ stage: 'start', mode, model: config.model, ids })
+  const scheduler = new api.ResearchScheduler(1)
+  await log({ stage: 'start', mode, model: config.model, ids, schedule: 'per-call' })
   let consecutiveFailures = 0
   for (const id of ids) {
     console.error(id, 'start')
     try {
-      const result = await run(prompts.get(id), { service, base, home }, api, config, log)
+      const result = await run(prompts.get(id), { service, base, home, scheduler }, api, config, log)
       await log(result)
       consecutiveFailures = result.stage === 'unavailable' ? consecutiveFailures + 1 : 0
     } catch (error) {
