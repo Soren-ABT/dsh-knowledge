@@ -2,6 +2,8 @@
 
 [Handoff and diagrams](README.md) · [Architecture guide](architecture.pdf)
 
+Track current demo and release work in the [master checklist](MASTER-CHECKLIST.md). The [grounding benchmark](../../benchmarks/grounding/README.md) covers the first 150 development questions. Keep the later 50 Wikipedia and 15 mixed-source questions separate.
+
 [Qualification procedures by ID](ACCEPTANCE.md) · [Starter](starter/README.md) · [Assignment for Sol](SOL.md)
 
 These checkboxes track full acceptance. See [implementation and evidence](IMPLEMENTATION.md) for code already present and [the operator guide](../../deploy/README.md) for startup. Record the responsible component, tested revision, configuration, result and evidence for each completed item. Keep simulated tests separate from lab hardware and real tenant results. Use synthetic or approved test documents. Publish only sanitized evidence.

@@ -12,6 +12,10 @@ D00 has its own demo gate. Use a single owner and isolated demo data for that ca
 - Use a deterministic clock and stubbed providers for contract tests. For hardware runs record the actual model revision, precision, driver, GPU count, RAM allocation, prompt and output lengths. Hold context and sampling settings fixed. Measure queue delay separately from time to first token.
 - For every fault below, repeat after restoration and record whether recovery happened automatically or required operator action. A successful retry does not erase the failed attempt.
 
+### Research and drive qualification
+
+Use the [master checklist](MASTER-CHECKLIST.md) and [grounding benchmark](../../benchmarks/grounding/README.md). Run the 150 development questions first. Freeze separate prompt and scoring files for the 50 Wikipedia and 15 mixed-source holdouts before inference. Require the correct publication, supporting passage and visible highlight for each cited fact. A defensible interpretation backed by material from each requested work can pass without matching the wording of the reference interpretation.
+
 ### Reproducible three-source fixture
 
 | Document | Sentence |
