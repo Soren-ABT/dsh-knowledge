@@ -1083,6 +1083,22 @@ describe('model-facing knowledge tool contracts', () => {
     expect(JSON.stringify(report)).not.toContain('not supported')
   })
 
+  it('preserves a causal sentence in a verified contiguous quotation even if findings arrive in reverse order', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'Workshop' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const start = 'The attendant entered the room.'
+    const cause = 'She pressed the switch.'
+    const end = 'The lights came on.'
+    await knowledge.addTextDocument({ baseId: base.id, title: 'Room', content: [start, cause, end].join(' ') })
+    await knowledge.waitForIdle()
+    const report = await runResearch(knowledge, { question: 'Why did the lights come on?', signal, baseIds: [base.id] },
+      async turn => !turn.plan.length ? { name: 'search_library', args: { query: 'lights', plan: ['Cause'] } } :
+        { name: 'finish_research', args: { gaps: [], findings: [end, start].map(quote => ({ source: 'S1', claim: 'Event', quote })) } })
+    expect(report.findings.map(row => row.quote)).toEqual([cause + ' ' + end, start])
+    expect(report.findings[0]?.citation).toContain('> ' + cause + ' ' + end)
+  })
+
   it('keeps table headings with verified rows without widening the citation or repeating headers', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'Capacity' })

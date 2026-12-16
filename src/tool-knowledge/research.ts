@@ -8,6 +8,7 @@ import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
 import { citationOf, clipRange } from './render.js'
 import type { ResearchCheckpoint } from './research-checkpoint.js'
+import { connectedQuote } from './research-prose.js'
 
 export interface ResearchFinding {
   claim: string
@@ -141,6 +142,13 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
     quote, citation: citation
       ? '[' + citation.label + '](' + withExcerpt(citation.href, range) + ')\n' + quote.split('\n').map(line => '> ' + line).join('\n')
       : citationOf({ ...hit, text: quote }) }
+}
+
+async function verifiedWindow(service: KnowledgeService, row: ResearchFinding, signal: AbortSignal) {
+  const window = await untilAbort(service.getCitationText(row.documentId, {
+    chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
+  }), signal).catch(() => undefined)
+  return !!window?.focus && !window.approximate
 }
 
 /** Validate the model's request before asking for approval. Recheck at
@@ -379,12 +387,10 @@ export async function runResearch(service: KnowledgeService, input: {
         if (!row) { rejected.push(index + 1); continue }
         // A stored passage may omit dividers or split an amount. Verify
         // every proposed quotation against the source used by the viewer.
-        const window = await untilAbort(service.getCitationText(row.documentId, {
-          chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
-        }), signal).catch(() => undefined)
+        const window = await verifiedWindow(service, row, signal)
         await recheck()
         if (signal.aborted) return stopped('Research time limit reached.')
-        if (!window?.focus || window.approximate) { rejected.push(index + 1); continue }
+        if (!window) { rejected.push(index + 1); continue }
         findings.push(row)
       }
       if (rejected.length) {
@@ -397,6 +403,21 @@ export async function runResearch(service: KnowledgeService, input: {
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
       }
       if (retrievalGap) gaps.push('A search or ranking method was unavailable. Results may be incomplete.')
+      // A causal sentence can fall between two individually correct quotes.
+      // Preserve the original if the longer excerpt cannot be reverified.
+      const selected = findings.slice()
+      for (const [i, row] of selected.entries()) {
+        const related = selected.filter(item => item !== row && item.source === row.source)
+        if (!related.length || row.tableHeading) continue
+        const source = sources.get(row.source)!
+        const quote = connectedQuote(source.hit.text, source.ranges, row.quote, related.map(other => other.quote))
+        const extended = quote && finding({ ...row, quote }, sources, service)
+        if (!extended) continue
+        const valid = await verifiedWindow(service, extended, signal)
+        await recheck()
+        if (signal.aborted) return stopped('Research time limit reached.')
+        if (valid) findings[i] = extended
+      }
       // Canonicalize complete groups first. Reject unparsed source handles
       // even if the same answer also contains a well-formed citation.
       const refs: string[] = []
