@@ -10993,6 +10993,7 @@ export class KnowledgeService extends Service {
       return { ...summary,
         canImportPath: this.canImportPathFor(user, summary.id),
         canUploadFiles: writable && !config?.sharepoint,
+        ...(config?.sharepoint?.delegated && { managedByOneDrive: true }),
         canSyncDrive: sync && writable && !!config?.sharepoint && !config.sharepoint.delegated,
       }
     }

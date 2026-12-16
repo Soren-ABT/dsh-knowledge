@@ -350,6 +350,24 @@ describe('bound directory rescan (#84)', () => {
     expect(doc.body.textContent).not.toMatch(/embeddingModelMissingHint|localModelNotReadyTitle/)
   })
 
+  it('shows the folder sync route instead of unsupported delegated library commands', async () => {
+    Object.assign(page.window.panelApi, {
+      getConfig: async () => ({ hfEndpoint: '', embeddingProvider: 'none', embeddingModel: '' }),
+      listBases: async () => [{ id: 'b', name: 'Demo', managedByOneDrive: true, documentCount: 1, charCount: 10 }],
+      listDocuments: async () => [], stats: async () => ({ documentCount: 1, embedded: false, charCount: 10, chunkCount: 1 }),
+      getIndexingStatus: async () => [],
+    })
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('oneDriveSync'))
+    expect(doc.body.textContent).not.toContain('rebuildBase')
+    expect(doc.querySelector('button[aria-label="settings"]')).toBeNull()
+    expect(doc.body.textContent).toContain('recallTest')
+  })
+
   it.each([[false, 'none'], [false, 'keep'], [false, 'local'], [true, 'local'], [false, 'openai'], [true, 'openai'], [false, 'ollama'], [false, 'openai', true], [false, 'openai', 'cancel']])('offers model migration alongside normal base controls (stale=%s, %s, reset=%s)', async (staleEmbeddings, kind, reset) => {
     doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
     await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())

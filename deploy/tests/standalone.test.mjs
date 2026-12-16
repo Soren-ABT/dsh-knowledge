@@ -59,6 +59,18 @@ test('Standalone server persists data through a restart and rejects a second wri
     assert.equal((await fetch(first.origin + '/knowledge/portal.js')).status, 200)
     assert.equal((await fetch(first.origin + '/healthz')).status, 200)
     await assert.rejects(first.service.setConfig({ researchPlacement: 'harness' }), /indexing server/)
+    const configUrl = first.origin + '/knowledge/config'
+    assert.equal((await (await fetch(configUrl)).json()).value.researchIndexerOnly, true)
+    const updated = await fetch(configUrl, {
+      method: 'PUT',
+      headers: {
+        origin: first.origin,
+        'x-dsh-knowledge-management': '1',
+        'content-type': 'application/json',
+      },
+      body: '{"topK":4}',
+    })
+    assert.equal((await updated.json()).value.researchIndexerOnly, true)
     const created = await first.service.createBase({ name: 'independent KB' })
     await first.service.addTextDocument({
       baseId: created.id,

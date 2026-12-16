@@ -157,6 +157,7 @@ export interface BaseSummary {
   readonly canImportPath?: boolean
   readonly canUploadFiles?: boolean
   readonly canSyncDrive?: boolean
+  readonly managedByOneDrive?: boolean
   id: string
   name: string
   description: string

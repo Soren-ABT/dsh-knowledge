@@ -823,7 +823,8 @@ async function dispatchRoute(
     if (method === 'PUT') {
       const checked = configOverridesSchema.safeParse(body)
       if (!checked.success) throw new InvalidRequestError('Invalid setting: ' + checked.error.issues[0]?.path.join('.'))
-      return service.setConfig(checked.data)
+      await service.setConfig(checked.data)
+      return configFor(service, user)
     }
     return undefined
   }
@@ -1890,9 +1891,11 @@ function writeJson(res: ServerResponse, status: number, payload: unknown): void 
 /** Readers get retrieval settings, never provider credentials or storage
  *  paths. Administrators (and trusted local installs) get the full config. */
 export type ReaderKnowledgeConfig = ReturnType<typeof readerConfig>
-function configFor(service: KnowledgeService, user: SessionUser): KnowledgeConfig | ReaderKnowledgeConfig {
+function configFor(service: KnowledgeService, user: SessionUser): (KnowledgeConfig | ReaderKnowledgeConfig) & { researchIndexerOnly?: boolean } {
   const config = service.getConfig()
-  if (authModeOf(service) === 'none' || user.permissions.includes('settings')) return config
+  if (authModeOf(service) === 'none' || user.permissions.includes('settings')) {
+    return process.env.DSH_KNOWLEDGE_INDEXER_ONLY === '1' ? { ...config, researchIndexerOnly: true } : config
+  }
   return readerConfig(config)
 }
 

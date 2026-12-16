@@ -201,6 +201,37 @@ describe('durable standalone research', () => {
     yield { type: 'finish', reason: { kind: 'tool-calls' } }
   }
 
+  it.runIf(process.platform !== 'win32')('closes changed library selections without inference or a credit', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-research-scope-'))
+    const path = join(dir, 'index.sock')
+    const decisions: ResearchTurn[] = []
+    const { ctx, knowledge } = await profile(join(dir, 'db.sqlite'), fakeDomain(), async function* (opts) {
+      decisions.push(turnOf(opts))
+      yield* response(turnOf(opts))
+    })
+    const stop = await serveIndex(path, indexHandler(ctx))
+    const client = new IndexClient(path, origin)
+    try {
+      const a = await knowledge.createBase({ name: 'A' })
+      const b = await knowledge.createBase({ name: 'B' })
+      await knowledge.addTextDocument({ baseId: a.id, title: 'Rules', content: 'needle invoice policy' })
+      await knowledge.waitForIdle()
+      await knowledge.setEnabledBaseIds([a.id, b.id])
+      await client.watch('selection', 'message', 'rpc', vi.fn(), ticket(knowledge))
+      const report = await client.execute({ question: 'Invoice policy?' }, 'selection', AbortSignal.timeout(5000),
+        async () => { await knowledge.setEnabledBaseIds([a.id]); return true }, undefined, vi.fn())
+      expect(report.status).toBe('unavailable')
+      expect(decisions).toHaveLength(0)
+      expect((await knowledge.usageOverview()).research.completed).toBe(0)
+    } finally {
+      client.dispose()
+      await stop()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.runIf(process.platform !== 'win32')('continues after a socket disconnect, replays after the cursor and records a single credit', async () => {
     enable()
     const dir = await mkdtemp(join(tmpdir(), 'kb-durable-link-'))

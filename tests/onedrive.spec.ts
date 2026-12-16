@@ -170,6 +170,7 @@ it('indexes one confirmed folder, reconciles revisions, and withholds content fr
   const m = microsoft()
   m.state.retryPageOnce = true
   const { baseId, challenge } = await connect(f)
+  expect((await f.value('/bases')).find((b: {id:string}) => b.id === baseId)).toMatchObject({managedByOneDrive:true})
   expect(m.tokens).toHaveLength(1)
   expect(createHash('sha256').update(m.tokens[0]!.get('code_verifier')!).digest('base64url')).toBe(challenge)
   expect(m.tokens[0]!.get('code')).toBe('fixture-code')

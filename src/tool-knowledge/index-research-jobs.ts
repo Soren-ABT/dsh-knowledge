@@ -117,6 +117,9 @@ export class IndexResearchJobs {
           save('closed')
           return
         }
+        // Do not silently narrow a previously approved selection. Otherwise
+        // delivery can reject a report that has already consumed a credit.
+        await this.requireSelection(input, payload.bases, signal)
         const pending: ResearchProgress[] = []
         if (!payload.events.length) pending.push({ preview: 'Planning on the indexing server…' })
         let recheck: (() => Promise<void>) | undefined
@@ -134,7 +137,9 @@ export class IndexResearchJobs {
             },
           },
         }, decide)
+        if (report.status === 'complete') await this.requireSelection(input, payload.bases, signal)
         await recheck?.()
+        if (Date.now() >= entry.deadline) throw new Error('Research deadline expired.')
         signal.throwIfAborted()
         payload.events.push(...pending)
         payload.report = report.status === 'complete' ? { ...report, usageRecorded: true } : report
@@ -196,6 +201,19 @@ export class IndexResearchJobs {
         }
       }
     } finally { commands.abort() }
+  }
+
+  private async requireSelection(input: Input, bases: string[], signal: AbortSignal) {
+    for (const id of bases) {
+      if (!await this.service.canAccessBase(input.reader.user, id, signal, true)) {
+        throw new Error('Approved library is unavailable.')
+      }
+    }
+    signal.throwIfAborted()
+    if (!this.service.isEnabled() || this.service.resolveInvocationScope(bases).enabled.length !== bases.length
+      || bases.some(id => !this.service.baseEligibleForReaderTools(id))) {
+      throw new Error('Approved library selection changed.')
+    }
   }
 
   private async canReplay(input: Input, payload: ResearchJournalPayload, signal: AbortSignal) {

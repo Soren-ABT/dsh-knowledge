@@ -823,6 +823,7 @@ export interface BaseSummary {
   readonly canImportPath?: boolean
   readonly canUploadFiles?: boolean
   readonly canSyncDrive?: boolean
+  readonly managedByOneDrive?: boolean
   readonly id: string
   readonly name: string
   readonly description: string

@@ -1516,6 +1516,7 @@ function KnowledgeWorkspace(props: {
 
   const selectedBase = bases.find(b => b.id === selectedBaseId) ?? null
   const canManage = auth.canConfigure
+  const canConfigureBase = canManage && !selectedBase?.managedByOneDrive
   // A permission change can leave an earlier reader response in view.
   const settingsConfig = canManage && globalConfig && 'hfEndpoint' in globalConfig ? globalConfig : null
   // Readers only receive pause state through a selected base. Once that
@@ -1527,7 +1528,7 @@ function KnowledgeWorkspace(props: {
   const ownsBase = (base: BaseSummary): boolean => !!auth.user && !base.config?.shared && base.config?.ownerId === auth.user.id
   const canUpload = !processingPaused && selectedBase?.canUploadFiles === true
   const canImportPath = !processingPaused && selectedBase?.canImportPath === true
-  const canBindPath = canManage && !selectedBase?.config?.sharepoint && (auth.mode !== 'ad' || canSync)
+  const canBindPath = canConfigureBase && !selectedBase?.config?.sharepoint && (auth.mode !== 'ad' || canSync)
   const canRescan = !processingPaused && canSync && (selectedBase?.canImportPath ?? canManage)
   const urlHours = selectedBase?.config?.urlRefreshHours ?? (globalConfig && 'urlRefreshHours' in globalConfig ? globalConfig.urlRefreshHours : undefined)
   const hasScheduledSources = hasScheduledUpdates(documents, urlHours)
@@ -1627,7 +1628,7 @@ function KnowledgeWorkspace(props: {
     { key: 'create-group', label: t('newGroup'), onSelect: () => setDialog({ kind: 'createGroup', forBaseId: base.id }) },
     { key: 'sep' },
     { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteBase', base }) },
-  ] satisfies MenuEntry[]).filter(entry => canManage || (ownsBase(base) && (entry.key === 'rename' || entry.key === 'delete')))
+  ] satisfies MenuEntry[]).filter(entry => !(base.managedByOneDrive && entry.key === 'export') && (canManage || (ownsBase(base) && (entry.key === 'rename' || entry.key === 'delete'))))
 
   const groupRowMenu = (group: string): MenuEntry[] => [
     { key: 'rename', label: t('rename'), onSelect: () => setDialog({ kind: 'renameGroup', group }) },
@@ -1735,7 +1736,7 @@ function KnowledgeWorkspace(props: {
     ]
     return entries.filter(entry => {
       if (entry.key === 'preview' || entry.key === 'chunks') return true
-      if (processingPaused && ['reindex', 'reparse', 'rechunk', 'refresh-url'].includes(entry.key)) return false
+      if ((processingPaused || selectedBase?.managedByOneDrive) && ['reindex', 'reparse', 'rechunk', 'refresh-url'].includes(entry.key)) return false
       if (entry.key === 'reindex' || entry.key === 'reparse') return canManage && canReindexSource(doc)
       return canManage
     })
@@ -1899,7 +1900,7 @@ function KnowledgeWorkspace(props: {
                 </span>
                 <span style={style.actionsRow}>
                   {stats?.encoderIssue && <span role="status" style={{ fontSize: 12 }}>{t(stats.encoderIssue === 'changed' ? 'encoderChanged' : 'encoderUnverified')}</span>}
-                  {canManage && (stats?.documentCount ?? selectedBase.documentCount) > 0 && (
+                  {canConfigureBase && (stats?.documentCount ?? selectedBase.documentCount) > 0 && (
                     <button
                       className="kb-row"
                       style={{ ...style.ghostButton, ...(stats?.staleEmbeddings ? { color: C.danger } : {}) }}
@@ -1929,7 +1930,7 @@ function KnowledgeWorkspace(props: {
                   >
                     <IconFlask size={14} />{t('recallTest')}
                   </button>
-                  {canManage && <button
+                  {canConfigureBase && <button
                     className="kb-iconbtn"
                     style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoftText() } : {}) }}
                     title={t('settings')}
@@ -1941,6 +1942,9 @@ function KnowledgeWorkspace(props: {
                 </span>
               </div>
 
+              {selectedBase.managedByOneDrive && <span style={{ color: C.muted, fontSize: 12 }}>
+                {t('oneDriveFolder')} → {t('oneDriveSync')}
+              </span>}
               {selectedBase.config?.sharepoint !== undefined && (() => {
                 const sp = selectedBase.config.sharepoint
                 const last = sp.lastSync
@@ -2051,7 +2055,7 @@ function KnowledgeWorkspace(props: {
                     </div>
                   )}
 
-                  {canManage && stats !== null && stats.documentCount > 0 && !stats.embedded
+                  {canConfigureBase && stats !== null && stats.documentCount > 0 && !stats.embedded
                     && globalConfig !== null
                     && (selectedBase.config?.embeddingProvider ?? globalConfig.embeddingProvider) === 'none' && (
                       <div style={{ ...style.warningHint, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
@@ -2092,9 +2096,9 @@ function KnowledgeWorkspace(props: {
                           {overBulkLimit && <span role="alert" style={{ color: C.danger }}> {t('bulkLimit').replace('{count}', MAX_BULK_ROOTS.toLocaleString())}</span>}
                         </span>
                         <span style={style.actionsRow}>
-                          <button style={style.button} disabled={busy || overBulkLimit || processingPaused} onClick={() => void bulkReindex()}>
+                          {canConfigureBase && <button style={style.button} disabled={busy || overBulkLimit || processingPaused} onClick={() => void bulkReindex()}>
                             <IconRefresh size={13} />{t('bulkReindex')}
-                          </button>
+                          </button>}
                           <button
                             className="kb-danger-primary" style={style.primaryDanger}
                             disabled={busy || overBulkLimit}
@@ -2367,7 +2371,7 @@ function KnowledgeWorkspace(props: {
           )}
         </main>
 
-        {ragOpen && settingsConfig !== null && selectedBase !== null && (
+        {ragOpen && canConfigureBase && settingsConfig !== null && selectedBase !== null && (
           <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
             <RagConfigPanel
               key={selectedBase.id}
