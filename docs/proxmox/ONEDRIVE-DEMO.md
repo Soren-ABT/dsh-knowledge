@@ -53,3 +53,7 @@ The owner makes all OneDrive edits in the Microsoft UI. The adapter never writes
 **Report separately.** A OneDrive pass demonstrates delegated access, processing, retrieval, updates and citation behavior on that account type. D16 stays open for SharePoint site permissions, library enumeration, application grants, group inheritance, revocations, delta recovery and organizational policy. Record the actual sign-in type, sync method, observed counts, timings, misses and limitations. Score the live demo only with real OneDrive evidence. For fixtures use the status “local only” and keep D00 open.
 
 **First return to review.** Deliver the smallest patch with an injectable delegated reader, folder-bound traversal and reconciliation tests, plus the exact rerun commands. Include a short checklist for the owner to sign in through the browser. Continue independent D01–D04 work if live consent is unavailable.
+
+## Embeddings after a lexical trial
+
+If the operator enables embeddings after importing the folder, sign in as the owner and select **OneDrive folder → Sync folder**. This rechecks the approved files and fills missing vectors while access is current. Unattended library rebuilds are disabled for delegated content.

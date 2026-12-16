@@ -2198,7 +2198,7 @@ export class KnowledgeService extends Service {
     }
     const config = this.getConfigFor(record.baseId)
     // A write-ahead plan may have survived a crash before its settings did.
-    if (record.plan?.mode === 'backfill' && !hasEncoder(config)) {
+    if (record.plan?.mode === 'backfill' && (!hasEncoder(config) || this.isDelegatedOneDriveBase(record.baseId))) {
       await this.forgetResumeJob(record.jobId)
       return false
     }
@@ -2925,7 +2925,9 @@ export class KnowledgeService extends Service {
       const before = resolveConfigFor(this.baseConfig, current, base.config)
       const after = resolveConfigFor(this.baseConfig, next, base.config)
       checkLayout(after, overrides)
-      if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
+      // Delegated content requires an active folder authorization. Sync
+      // rechecks the drive and repairs missing vectors in the owner's session.
+      if (this.checkEmbeddingModelChange(base, before, after) && !base.config?.sharepoint?.delegated) backfill.push(base.id)
     }
     const previous = this.getConfig()
     const proposed = resolveConfig(this.baseConfig, next)

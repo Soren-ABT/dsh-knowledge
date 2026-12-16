@@ -37,11 +37,14 @@ The local portal test uses a DOM fixture. The installer tests use a substitute D
 
 ## Local review log
 
+An additional Chromium trial logged two synthetic employees in and out in the same browser. The shared gateway routed both to their assigned fixture backends. This covers the browser and routing path. It leaves the signed-in Harness and directory checks open.
+
 | Starting candidate | Independent functional findings | Repairs in the following candidate |
 | --- | ---: | --- |
 | `61eb3bc` | 10 | Renew chat delegation after transient errors, pass the public Harness authority, apply acknowledged drains immediately, budget inline images, clean up deleted libraries, cancel paused OneDrive removal, repair missing originals, store declined jobs atomically, validate restore inventory and allow slow worker startup |
 | `bc03f96` | 3 | Revalidate the approved selection before inference and credit, expose indexer-only placement to admins, and suppress unsupported OneDrive commands |
 | `fd3aa8c` | 2 | Present interactive first-run setup and navigate through the gateway on account changes. Tie workspace expiry to the actual KB session |
+| `870ebcc` | 1 | Keep delegated embedding repair in the authorized folder sync and avoid scheduling an unsupported unattended rebuild |
 
 The standalone page also reuses the existing indexed text and original viewers. A Linux Chromium trial searched a synthetic PDF, opened the matching indexed text, switched to the rendered original and closed back to the search results. The isolated CLI trial installed the bridge package into a disposable 0.2.2-rc.5 web profile and reached the authentication boundary. The local development SDK links point at rc.4. The staged runtime uses a separate rc.5 lock and was exercised outside the checkout. A signed-in, end-to-end employee Harness trial is still required.
 

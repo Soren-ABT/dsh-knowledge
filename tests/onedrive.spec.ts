@@ -94,6 +94,10 @@ function microsoft() {
   const downloads: string[] = []
   vi.stubGlobal('fetch', async (input: URL | Request | string, init?: RequestInit) => {
     const url = new URL(String(input))
+    if (url.origin === 'https://embed.invalid') {
+      const { input } = JSON.parse(String(init?.body)) as { input: string[] }
+      return Response.json({ data: input.map(() => ({ embedding: [1, 0] })) })
+    }
     if (url.origin === 'https://login.microsoftonline.com') {
       tokens.push(new URLSearchParams(String(init?.body)))
       return Response.json({ access_token: 'fixture-token', token_type: 'Bearer', expires_in: 3600, scope: state.grantedScope })
@@ -296,4 +300,24 @@ it('repairs a missing delegated original without changing the document ID', asyn
   expect(await store.raw!.digest!(restored)).toBe(createHash('sha256').update(m.state.text).digest('hex'))
   expect(await f.value('/onedrive/sync', {})).toMatchObject({ unchanged: 1 })
   expect(m.downloads).toHaveLength(2)
+})
+
+
+it('backfills delegated vectors only through the authorized folder sync', async () => {
+  const f = await fixture()
+  const m = microsoft()
+  const { baseId } = await connect(f)
+  await f.value('/onedrive/sync', {})
+  await f.service.waitForIdle()
+  const reindex = vi.spyOn(f.service, 'reindexDocument')
+  try {
+    await f.service.setConfig({ embeddingProvider: 'openai', embeddingBaseUrl: 'https://embed.invalid', embeddingModel: 'mock' })
+    await f.service.waitForIdle()
+    expect(reindex).not.toHaveBeenCalled()
+    expect(m.downloads).toHaveLength(1)
+    expect(await f.value('/onedrive/sync', {})).toMatchObject({ failed: 0 })
+    const { store } = f.service as unknown as { store: import('../src/knowledge/store.js').Store }
+    expect(store.listChunks(baseId)[0]?.embedding).toEqual([1, 0])
+    expect(m.downloads).toHaveLength(2)
+  } finally { reindex.mockRestore() }
 })
