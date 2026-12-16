@@ -2,6 +2,8 @@
 
 **Planning document • 15 December 2026 • dsh-knowledge 0.9.21 at [7d51a9f](https://github.com/averyjohnkucan-arch/dsh-knowledge/tree/7d51a9f6ba9460c07f896c19e19c39f6c3f4f4b2)**
 
+**For the implementation engineer** · [Sol assignment](SOL.md) · [Design and contracts](DESIGN.md) · [Runnable scaffold](starter/README.md) · [Qualification matrix](ACCEPTANCE.md) · [Code and review standards](REVIEW.md) · [Authoring baseline](BASELINE.md)
+
 [Development checklist](TODO.md) · [Eight-page architecture guide](architecture.pdf) · [Full-size overview](overview.png)
 
 The goal is to develop on a laptop, test three independently managed Ubuntu servers on one Proxmox host, then add physical inference machines without moving the knowledge base or reconfiguring every client. The diagrams show the target. This handoff ships no installer, service or production settings.
@@ -71,5 +73,7 @@ The private router tracks the loaded model revision, context and tool limits, vi
 For removal, stop new assignments, let streams finish, unregister and release the hardware. On an abrupt loss, show the interrupted turn and offer a safe retry. Keep authoritative chat and job state outside inference so a cold cache only affects performance. Additional workers increase aggregate capacity. They do not make a single answer faster by default or make the KB and web servers redundant.
 
 ## 6. What to deliver next
+
+The first engineering task is D01–D04. Run the focused checks in the [starter guide](starter/README.md), then extend the real split-profile test with route ownership and failure recovery evidence. The lab and tenant requirements remain open. Return the resulting patch for independent review.
 
 Use the [development checklist](TODO.md) in order. Start with a reproducible lab and record evidence for each milestone. Compare native engine operation under systemd against container operation with the same GPU, driver, weights, context and prompts. Choose the default after measuring. Keep Windows Server and cluster orchestration deferred. No production rollout follows from this planning change.
