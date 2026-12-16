@@ -325,7 +325,7 @@ test('Two readers, gateway login, real mTLS retrieval and indexer research use o
 
 test('deleting a durable base collects only that library’s external cache', async (t) => {
   const home = await temporary(t)
-  const config = { home, port: 0, knowledge: { authMode: 'none' } }
+  const config = { home, port: 0, knowledge: { authMode: 'none', originalCacheMiB: 1 } }
   const dir = (id) => join(home, 'cache', 'kb-originals', createHash('sha256').update(id).digest('hex'))
   const first = await start(config)
   let removed, retained
