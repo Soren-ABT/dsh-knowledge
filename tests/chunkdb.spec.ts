@@ -60,6 +60,7 @@ describe('ChunkDatabase lexical lane', () => {
       const raw = (db as unknown as { db: DatabaseSync }).db
       raw.exec("UPDATE passage_count_base SET n=500000 WHERE base_id='b'")
       expect((await db.lexical('When’s the soonest Orchid can start?', ['b'], 1)).hits[0]?.id).toBe('plan')
+      expect((await db.lexical('I’m asking when Orchid can start', ['b'], 1)).hits[0]?.id).toBe('plan')
       expect((await db.lexical('Orchid', ['b'], 1, { timing: true })).hits[0]?.id).toBe('plan')
       const linked = await db.lexical('cobalt permit Orchid', ['b'], 4)
       expect(linked.hits.slice(0, 2).map(hit => hit.id).sort()).toEqual(['approval', 'plan'])

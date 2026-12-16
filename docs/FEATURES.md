@@ -1176,7 +1176,9 @@ terms if they already supply at least ten eligible passages (or the
 requested limit when smaller). Otherwise it retains the broader search.
 Numeric and mixed-script queries keep their trigram candidates. Scores
 also consider other query words in the same sentence within 140 characters
-of a distinctive word. Timing questions favor nearby dates and intervals.
+of a distinctive word. A matching heading helps distinguish the subject
+of a document from a passing reference. Timing questions favor dates tied
+to milestones and intervals tied to other events over incidental dates.
 This step runs before the final result limit and considers up to 160
 candidates, or the requested number if higher. A passage can occupy only
 one slot. The model receives general guidance to look up missing conditions

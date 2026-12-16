@@ -24,7 +24,7 @@ import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-
 import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { normalizeBm25, searchTextOf } from './retrieval.js'
-import { asksForTime, nearbyEvidence } from './keyword-evidence.js'
+import { asksForTime, nearbyEvidence, stripQuestionSuffixes } from './keyword-evidence.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -131,7 +131,8 @@ function extractFtsTokens(query: string): string[] {
 function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string[] } {
   const trigrams: string[] = []
   const words: string[] = []
-  for (const token of extractFtsTokens(query.replace(/(\p{L})['’](?:s|re|ve|ll|d|m|t)\b/giu, '$1'))) {
+  const cleaned = stripQuestionSuffixes(query)
+  for (const token of extractFtsTokens(cleaned)) {
     const chars = [...token]
     let cursor = 0
     while (cursor < chars.length) {
@@ -154,7 +155,7 @@ function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string
   // Use the same script boundaries for both filters, including e.g. IN报销条款.
   // In a question, "I" is usually a pronoun. Preserve short identifiers
   // in titles such as "Appendix I", and leave all-short searches alone.
-  const firstPerson = /\b(?:am|can|could|did|do|have|how|may|might|must|should|shall|was|will|would|if|when|where|why|that)\s+i\b|^\s*i\s+\p{L}/iu.test(query)
+  const firstPerson = /\b(?:am|can|could|did|do|have|how|may|might|must|should|shall|was|will|would|if|when|where|why|that)\s+i\b|^\s*i\s+\p{L}/iu.test(cleaned)
   const shortTerms = [...new Set(words.filter(word => [...word].length < 3 &&
     !(firstPerson && /^[iI]$/.test(word)) && !isShortFunctionWord(word)))]
   return { matchTerms: distinct.slice(0, MAX_MATCH_TERMS), shortTerms }
@@ -2140,7 +2141,9 @@ export class ChunkDatabase implements RetrievalLane {
       for (const row of rows) {
         if (row.word_score == null) continue
         const proximity = nearbyEvidence(row.text, rare, keywords, timing)
-        row.word_score -= 2 * 4.6 * proximity
+        const heading = row.context?.toLowerCase().match(/[\p{L}\p{M}\p{N}_]+/gu)
+        const subject = heading?.some(term => rare.has(term))
+        row.word_score -= 4.6 * (2 * proximity + (subject ? 1 : 0))
         row.fts_score = Math.min(row.fts_score, 1.5 * row.word_score)
       }
       rows.sort((a, b) => a.fts_score - b.fts_score)

@@ -55,6 +55,28 @@ evidence does not count. Record failures and restart the ten-case run after
 any change. Separately check that a query about Asterix still finds the
 comic and a restricted search never brings back excluded evidence.
 
+#### Lab run on 16 December 2026
+
+The final ten ordinary Qwen4 35B A3B chats each led with May 16, 2026.
+All three required links appeared inline in every answer. Each link
+resolved to the expected mixed-library document, chunk, revision and
+page. The text and original-view endpoints returned exact selections
+and page boxes for all three reference quotes. The checks used the
+Harness session API. Browser clicks remain a separate UI check.
+
+During those chats the import counter advanced from about 10,400 to
+11,543 of 50,261 files. Median end-to-end time was 92.7 seconds under
+indexing load, with a range of 50.7 to 161.6 seconds. Repeat after
+the remaining vectors are published to measure full hybrid performance.
+
+A separate SQLite fixture covered all 50,255 articles and six PDFs,
+with 2,938,337 passages. For each of the ten questions, both the raw
+query and the cleaned chat query ranked the opening rule first and
+handover second. A follow-up for the clearance returned the effective
+date in the first two hits. The comic, botany, film and cell biology
+controls kept the six project PDFs out of the first twelve hits. This
+exercise measured lexical retrieval only. It did not run inference.
+
 ### Restart with a renumbered disk
 
 Start a flat import and add a small directory tree on a supported Linux

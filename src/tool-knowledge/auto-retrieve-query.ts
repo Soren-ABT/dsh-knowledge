@@ -1,4 +1,5 @@
 import { snapSliceEnd, snapSliceStart } from '../knowledge/text-safety.js'
+import { stripQuestionSuffixes } from '../knowledge/keyword-evidence.js'
 
 /** How many prior user messages the short-follow-up query planner may consult. */
 export const AUTO_RETRIEVE_CONTEXT_TURNS = 2
@@ -216,7 +217,7 @@ function isRepetitiveRun(run: string): boolean {
  *  the query implausibly strict. */
 export function cleanRetrieveQuery(text: string): string {
   const parts: string[] = []
-  for (const segment of text.match(querySegments) ?? []) {
+  for (const segment of stripQuestionSuffixes(text).match(querySegments) ?? []) {
     if (segment.length === 0) continue
     if (/^[a-z0-9]+$/i.test(segment)) {
       const lower = segment.toLowerCase()
