@@ -81,16 +81,25 @@ export function knowledgeUsage(knowledge: KnowledgeService): string {
   return ensureWellFormed(
     acknowledge
     + (manual ? 'Automatic retrieval is off for this profile. Call knowledge_search for internal evidence. ' : '')
-    + 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
+    + knowledgeInstructions(names),
+  )
+}
+
+// The split bridge assembles its system prompt before it has a reader.
+// Share the citation contract without advertising anyone's catalog.
+export function knowledgeInstructions(names?: string): string {
+  return 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
     + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
     + 'After an ordinary knowledge answer, offer deep research for one research credit unless declined. One completed investigation counts as one credit, with no charge or limit. '
     + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer or claim credits were used. '
     + 'If a gap remains, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
-    + 'Selected internal knowledge bases: ' + names + '. '
+    + (names ? 'Selected internal knowledge bases: ' + names + '. ' : 'Use only the libraries available to the signed-in reader. ')
     + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
     + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
     + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
     + 'When using library evidence, quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
+    + 'Even for a paraphrase or a passing reference to the library, copy the supplied Markdown link onto that same line. A Sources footer alone is insufficient. '
+    + 'If Knowledge is unavailable, apologize and say the knowledge system is having technical difficulties. Do not describe this as an empty search, invent evidence or silently use the web. '
     + 'If no relevant passage is available, cite other permitted sources normally. Never attribute automatic instructions to the user or discuss internal citation syntax. '
     + CITATION_GUIDANCE + ' '
     + 'Start the final reply with the direct answer, or say what is unknown. Explain briefly below. Give the conclusion only once, without a heading. Ignore request timestamps and time zones unless relevant to the question. '
@@ -99,8 +108,7 @@ export function knowledgeUsage(knowledge: KnowledgeService): string {
     + 'Use fenced code blocks for code and tables for comparisons. '
     + 'Exception: when the user asks for help producing, editing, converting or formatting a file/dataset rather than a factual '
     + 'question, use the matching skill or tool instead of searching the knowledge bases. If no file path or attachment is given, '
-    + 'ask for it directly instead of scanning unrelated workspace folders.',
-  )
+    + 'ask for it directly instead of scanning unrelated workspace folders.'
 }
 
 export function registerToolAccess(ctx: Context): void {

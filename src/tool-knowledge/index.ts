@@ -7,7 +7,9 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
-import { registerIndexHost } from './index-host.js'
+import { registerBridge } from '../bridge.js'
+import { splitChatReaderRequired } from '../knowledge/auth/chat-reader.js'
+import { indexHandler, registerIndexHost } from './index-host.js'
 import { registerActivity } from './research-activity.js'
 import { registerChatCitations } from './chat-citations.js'
 import { registerToolAccess } from './tool-access.js'
@@ -30,6 +32,14 @@ export const inject = ['knowledge', 'tools', 'systemPrompt']
 
 export function apply(ctx: Context): void {
   registerIndexHost(ctx)
+  // Signed-in deployments share one model surface. Keep the standalone
+  // operator tools for trusted legacy profiles without reader delegation.
+  if (splitChatReaderRequired() || process.env.DSH_KNOWLEDGE_GROUNDED === '1') {
+    const origin = ctx.knowledge.citationOrigin()
+    if (!origin) throw new Error('A public Knowledge origin is required for reader chat.')
+    registerBridge(ctx, indexHandler(ctx), origin)
+    return
+  }
   registerToolAccess(ctx)
   registerChatCitations(ctx)
   registerActivity(ctx)

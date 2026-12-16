@@ -201,6 +201,46 @@ describe('durable standalone research', () => {
     yield { type: 'finish', reason: { kind: 'tool-calls' } }
   }
 
+  it.runIf(process.platform !== 'win32')('delivers identical reader evidence over in-process and split channels', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-channel-parity-'))
+    const path = join(dir, 'index.sock')
+    const { ctx, knowledge } = await profile(join(dir, 'db.sqlite'), fakeDomain(), async function* () {})
+    const handler = indexHandler(ctx)
+    const stop = await serveIndex(path, handler)
+    const local = new IndexClient(handler, origin)
+    const remote = new IndexClient(path, origin)
+    try {
+      await knowledge.setConfig({ autoRetrieve: true, autoRetrieveMode: 'every' })
+      const base = await knowledge.createBase({ name: 'Demo library' })
+      for (const title of ['Travel', 'Landscape', 'Archive']) {
+        await knowledge.addTextDocument({ baseId: base.id, title, content: title + ' expenses and office records.' })
+      }
+      const doc = await knowledge.addFileDocument({ baseId: base.id, fileName: 'Commissioning.txt',
+        contentBase64: Buffer.from('The Aster site may open three calendar days after handover.').toString('base64') })
+      await knowledge.waitForIdle()
+      const signal = AbortSignal.timeout(8000)
+      const run = async (client: IndexClient, session: string) => {
+        await client.watch(session, 'message', undefined, vi.fn(), ticket(knowledge))
+        const context = await client.request(session, signal, { kind: 'context', text: 'Aster site may open three calendar days after handover' })
+        const search = await client.request(session, signal, { kind: 'search', query: 'Aster site' })
+        const read = await client.request(session, signal, { kind: 'read', documentId: doc.id, index: 0 })
+        return { context: context?.content, search, read }
+      }
+      const result = await run(local, 'local')
+      expect(result.search).toContain('Commissioning.txt')
+      expect(result.read).toContain('three calendar days')
+      expect(JSON.stringify(result.context)).toContain('Aster')
+      expect(await run(remote, 'remote')).toEqual(result)
+    } finally {
+      local.dispose()
+      remote.dispose()
+      await stop()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it.runIf(process.platform !== 'win32')('closes changed library selections without inference or a credit', async () => {
     enable()
     const dir = await mkdtemp(join(tmpdir(), 'kb-research-scope-'))

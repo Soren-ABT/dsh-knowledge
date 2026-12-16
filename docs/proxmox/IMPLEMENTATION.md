@@ -1,5 +1,7 @@
 # Deployment implementation record
 
+[Four-guest lab handoff and citation checks](LAB-HANDOFF.md)
+
 This branch is a candidate for isolated testing. Each row lists runnable work and separate evidence still required by the [acceptance matrix](ACCEPTANCE.md). The [operator guide](../../deploy/README.md) covers installation. The earlier [baseline](BASELINE.md) records a different revision.
 
 | Cases | Implemented, with local evidence | Still open |

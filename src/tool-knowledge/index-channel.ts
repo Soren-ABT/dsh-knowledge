@@ -1,6 +1,7 @@
 import { createConnection, createServer, type Socket } from 'node:net'
 import { lstat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
+import { duplexPair, type Duplex } from 'node:stream'
 import { once } from 'node:events'
 import { connect as connectTLS } from 'node:tls'
 import { isIP } from 'node:net'
@@ -23,7 +24,7 @@ export async function privatePath(path: string) {
 const limit = 2 * 1024 * 1024
 // Keep consuming the socket while the peer is waiting for inference. A
 // suspended async iterator would observe a disconnect only on the next read.
-export function channel(socket: Socket) {
+export function channel(socket: Duplex) {
   const end = new AbortController()
   const queue: { value: object; bytes: number }[] = []
   let buffered = 0
@@ -35,7 +36,7 @@ export function channel(socket: Socket) {
     reader = undefined
   }
   socket.on('error', close).once('close', close).once('end', close)
-  socket.setTimeout(510_000, () => socket.destroy())
+  if ('setTimeout' in socket) (socket as Socket).setTimeout(510_000, () => socket.destroy())
   socket.setEncoding('utf8')
   socket.on('data', (data: string) => {
     pending += data
@@ -104,8 +105,21 @@ async function networkConnection(endpoint: string) {
   })
 }
 
-export async function exchange<T>(path: string, signal: AbortSignal, work: (connection: Channel) => Promise<T>): Promise<T> {
+export type IndexEndpoint = string | ((connection: Channel) => Promise<void>)
+
+export async function exchange<T>(path: IndexEndpoint, signal: AbortSignal, work: (connection: Channel) => Promise<T>): Promise<T> {
   signal.throwIfAborted()
+  // A combined reader uses the same frame limits, authorization, and request
+  // handler as a remote reader, with no listener or OS-specific socket path.
+  if (typeof path === 'function') {
+    const [client, server] = duplexPair()
+    const peer = channel(client)
+    void path(channel(server)).catch(() => {
+      if (server.writable) server.write('{"kind":"error"}\n')
+    }).finally(() => server.end())
+    try { return await untilAbort(work(peer), signal) }
+    finally { client.destroy(); server.destroy() }
+  }
   const remote = path.startsWith('tls://')
   if (!remote) await privatePath(path)
   const socket = remote ? await networkConnection(path) : createConnection(path)

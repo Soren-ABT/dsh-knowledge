@@ -17,7 +17,9 @@ try {
     ],
     ['Clearance', 'The Cedar clearance takes effect on May 16, 2026.'],
   ])
-    await instance.service.addTextDocument({ baseId: base.id, title, content })
+    await instance.service.addFileDocument({
+      baseId: base.id, fileName: title + '.txt', contentBase64: Buffer.from(content).toString('base64'),
+    })
   console.log('Temporary local demo, no external services:', instance.origin)
 } catch (error) {
   await instance.close()

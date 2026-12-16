@@ -1,5 +1,7 @@
 # Proxmox deployment handoff
 
+[Live lab notes and test procedure](LAB-HANDOFF.md)
+
 **Planning document • 15 December 2026 • dsh-knowledge 0.9.21 at [7d51a9f](https://github.com/averyjohnkucan-arch/dsh-knowledge/tree/7d51a9f6ba9460c07f896c19e19c39f6c3f4f4b2)**
 
 **First demo priority** · [D00 OneDrive adapter and live demo script](ONEDRIVE-DEMO.md). Start locally with an isolated, owner-approved folder before the Proxmox lab. D16 still requires separate SharePoint Online evidence.

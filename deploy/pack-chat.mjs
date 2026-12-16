@@ -5,6 +5,8 @@ import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { join, resolve } from 'node:path'
 process.chdir(fileURLToPath(new URL('..', import.meta.url)))
+const toolsVersion = process.argv[2] ?? '0.2.2-rc.5'
+if (!['0.2.2-rc.5', '0.3.0-rc.2'].includes(toolsVersion)) throw Error('Expected a tested Harness tools version')
 const root = resolve('deploy/dist/chat')
 await mkdir(root, { recursive: true })
 const temp = await mkdtemp(join(root, 'source-'))
@@ -28,7 +30,7 @@ try {
       './cordis.patch.yml': './cordis.patch.yml',
       './package.json': './package.json',
     },
-    peerDependencies: { ...peerDependencies, '@deepseek-ai/dsh-tools': '0.2.2-rc.5' },
+    peerDependencies: { ...peerDependencies, '@deepseek-ai/dsh-tools': toolsVersion },
   }
   await Promise.all(
     ['lib/bridge.js', 'lib/client.js', 'lib/index.js', 'LICENSE'].map((path) =>
