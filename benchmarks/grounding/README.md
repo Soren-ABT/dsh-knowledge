@@ -25,7 +25,7 @@ node_modules/.bin/vitest run benchmarks/grounding/reference.test.mjs
 python3 -B -m unittest discover -s benchmarks/grounding
 ```
 
-The default run uses lexical search. To measure hybrid retrieval, set `KB_GROUNDING_MODEL_CACHE` to the local model cache containing `onnx-community/Qwen3-Embedding-0.6B-ONNX`. The test copies the local model to the disposable profile and rejects a missing retrieval lane. Use a new output name and repeat the word check for each run.
+The default run uses lexical search with reranking disabled. To measure hybrid retrieval, set `KB_GROUNDING_MODEL_CACHE` to a local model cache containing `onnx-community/Qwen3-Embedding-0.6B-ONNX` and `Xenova/bge-reranker-base`. The test copies both into a disposable profile, disables startup downloads and checks the retrieval lanes and reranker before the first question. Keep any later degradation in the trial record. Use a new output name and repeat the word check for each run.
 
 Keep the report and both sidecars together. The `.expected.json` inventory records required documents and locators. The `.progress.jsonl` journal records all retrieval attempts, including query text and returned contexts. The word check rejects missing or substituted rows, wrong pages, clipped quotations, extra words and disjoint spans. Repeated citations must pass on every use.
 

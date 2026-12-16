@@ -9,7 +9,7 @@ import { norm, citationSpan } from './reference.mjs'
 
 const root = resolve(process.argv[2])
 const output = resolve(process.argv[3])
-await withLibrary(root, async ({ service, docs, cases, home, mode, model }) => {
+await withLibrary(root, async ({ service, docs, cases, home, mode, model, reranker }) => {
   const inventory = cases.map(({ id, question, sources }) => ({
     id, question, sources: sources.map(({ file, page, locator }) => ({ file, page, locator })),
   }))
@@ -60,6 +60,8 @@ await withLibrary(root, async ({ service, docs, cases, home, mode, model }) => {
     const result = await service.search({ query, topK: 8, mode })
     if (!result.retrieval?.lexical.succeeded || (model && !result.retrieval.vector.succeeded))
       throw Error('Incomplete search coverage for ' + mode + ': ' + JSON.stringify(result.retrieval))
+    if (model && ((!result.rerank && result.hits.length > 1) || ['skipped', 'degraded'].includes(result.rerank?.status)))
+      throw Error('Reranking unavailable during hybrid evaluation')
     return result
   }
   const rows = []
@@ -104,7 +106,7 @@ await withLibrary(root, async ({ service, docs, cases, home, mode, model }) => {
     await appendFile(partial, JSON.stringify({ ...row, searches }) + '\n')
     rows.push(row)
   }
-  await writeFile(output, JSON.stringify({ complete: true, mode, model, rows }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
+  await writeFile(output, JSON.stringify({ complete: true, mode, model, reranker, rows }, null, 2) + '\n', { flag: 'wx', mode: 0o600 })
   for (const group of 'AOPCGD') {
     const questions = rows.filter(r => r.id[0] === group)
     console.log(group, { cases: questions.length,

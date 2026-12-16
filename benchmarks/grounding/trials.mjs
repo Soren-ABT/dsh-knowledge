@@ -120,12 +120,12 @@ if (!root || !output || !ids.length || new Set(ids).size !== ids.length ||
 const api = await researchApi()
 await writeFile(output, '', { flag: 'wx', mode: 0o600 })
 const log = record => appendFile(output, JSON.stringify(record) + '\n')
-await withLibrary(resolve(root), async ({ service, base, cases, mode, home }) => {
+await withLibrary(resolve(root), async ({ service, base, cases, mode, home, model: encoder, reranker }) => {
   // No member of the scoring inventory is passed to research or synthesis.
   const prompts = new Map(cases.map(({ id, question }) => [id, { id, question }]))
   if (ids.some(id => !prompts.has(id))) throw Error('Unknown question ID')
   const scheduler = new api.ResearchScheduler(1)
-  await log({ stage: 'start', mode, model: config.model, ids, schedule: 'per-call' })
+  await log({ stage: 'start', mode, encoder, reranker, model: config.model, ids, schedule: 'per-call' })
   let consecutiveFailures = 0
   for (const id of ids) {
     console.error(id, 'start')

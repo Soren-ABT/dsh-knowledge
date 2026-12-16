@@ -12,20 +12,26 @@ export async function withLibrary(root, run) {
   const modelCache = process.env.KB_GROUNDING_MODEL_CACHE
   const mode = modelCache ? 'hybrid' : 'lexical'
   const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
+  const reranker = 'Xenova/bge-reranker-base'
   const home = await mkdtemp(join(tmpdir(), 'kb-evidence-'))
   process.env.DSH_HOME = home
   process.env.DSH_KNOWLEDGE_IDLE_OCR = '0'
+  process.env.DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS = '1'
   const ctx = new Context()
   ctx.provide('webServer', { register: () => () => {}, getOrigin: () => 'http://127.0.0.1:3097' })
   ctx.provide('storageDomain', { open: async () => fakeDomain() })
   let fiber
   try {
     if (modelCache) {
-      await cp(join(modelCache, model), join(home, 'cache/dsh-knowledge/local-models', model), { recursive: true })
+      // A fresh profile may otherwise start trials while the default local
+      // reranker is still installing, changing retrieval partway through.
+      await Promise.all([model, reranker].map(id => cp(join(modelCache, id),
+        join(home, 'cache/dsh-knowledge/local-models', id), { recursive: true, preserveTimestamps: true })))
     }
     const cases = await buildCases(root, home)
     fiber = await ctx.plugin(KnowledgeService, {
       embeddingProvider: modelCache ? 'local' : 'none', embeddingModel: modelCache ? model : '',
+      rerankModel: modelCache ? 'local:' + reranker : '',
       localEmbeddingDevice: 'cpu', chunkStorePath: join(home, 'store.sqlite'), documentProcessorProvider: 'builtin',
       searchMode: mode, chunkSize: 1000, chunkOverlap: 120, smartChunk: true, chunkSeparator: '\n\n',
       imageCaptionProvider: 'off', semanticChunk: false, siblingChunks: 1,
@@ -40,7 +46,13 @@ export async function withLibrary(root, run) {
     const docs = service.listDocuments(base.id).filter(doc => doc.chunkCount)
     console.error('Indexed documents', docs.length, 'passages', docs.reduce((n,d) => n + d.chunkCount, 0))
     if (docs.length !== 96 + pdfs.size) throw Error('Incomplete fixture import')
-    return await run({ service, docs, cases, base, home, mode, model: modelCache ? model : null })
+    if (modelCache) {
+      const probe = await service.search({ query: 'public access', baseIds: [base.id], topK: 6, mode }, { focus: false })
+      if (!probe.retrieval?.lexical.succeeded || !probe.retrieval.vector.succeeded || !probe.rerank?.applied)
+        throw Error('Hybrid preflight failed. Check the local encoder and reranker. ' + (probe.rerank?.error?.code ?? ''))
+    }
+    return await run({ service, docs, cases, base, home, mode, model: modelCache ? model : null,
+      reranker: modelCache ? reranker : null })
   } finally {
     await fiber?.dispose()
     await rm(home, { recursive: true, force: true })
