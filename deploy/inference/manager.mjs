@@ -181,11 +181,24 @@ export async function startManager(config) {
         clearTimeout(heartbeatTimer);
         await heartbeatTask;
         for (const worker of workers.values()) worker.drain();
-        if (registered) await sync('heartbeat').catch(() => {});
+        // A draining manager is still live. Keep its leases valid until the
+        // last response completes or the configured grace period ends.
         const closed = new Promise(resolve => server.close(resolve));
         const deadline = performance.now() + settings.drainTimeoutMs;
-        while ([...workers.values()].some(worker => worker.active.size) && performance.now() < deadline) await delay(25);
+        let nextBeat = 0;
+        let beat;
+        do {
+          if (!beat && performance.now() >= nextBeat) {
+            nextBeat = performance.now() + minHeartbeat;
+            beat = sync(registered ? 'heartbeat' : 'register')
+              .then(() => { registered = true; }, () => { registered = false; })
+              .finally(() => { beat = undefined; });
+          }
+          if (![...workers.values()].some(worker => worker.active.size)) break;
+          await delay(25);
+        } while (performance.now() < deadline);
         for (const worker of workers.values()) worker.cycle.abort();
+        await beat;
         await Promise.allSettled(processes);
         await Promise.allSettled([...workers.values()].map(worker => worker.profileChange));
         if (registered) await sync('unregister').catch(() => {});

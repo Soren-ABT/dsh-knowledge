@@ -150,3 +150,14 @@ test('acknowledged drain immediately routes the next turn to a ready replica', a
   assert.equal((await app.adminAction('first', 'resume')).status, 200);
   assert.equal((await app.state('first')).state, 'ready');
 });
+
+test('manager shutdown preserves streams beyond the heartbeat expiry through the drain grace period', async t => {
+  const app = await fixture(t, { limits: { heartbeatTimeoutMs: 250 } });
+  const manager = await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const op = await firstEvent(await app.request('reader', 'hold'));
+  const done = manager.close();
+  assert.match(await op.end(), /\[DONE\]/);
+  await done;
+  assert.equal((await app.state('first')).state, 'unavailable');
+});

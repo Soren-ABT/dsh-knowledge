@@ -45,6 +45,7 @@ An additional Chromium trial logged two synthetic employees in and out in the sa
 | `bc03f96` | 3 | Revalidate the approved selection before inference and credit, expose indexer-only placement to admins, and suppress unsupported OneDrive commands |
 | `fd3aa8c` | 2 | Present interactive first-run setup and navigate through the gateway on account changes. Tie workspace expiry to the actual KB session |
 | `870ebcc` | 1 | Keep delegated embedding repair in the authorized folder sync and avoid scheduling an unsupported unattended rebuild |
+| `59897ed` | 2 | Keep draining workers registered until responses finish, and enforce smaller original cache limits at startup and on hits |
 
 The standalone page also reuses the existing indexed text and original viewers. A Linux Chromium trial searched a synthetic PDF, opened the matching indexed text, switched to the rendered original and closed back to the search results. The isolated CLI trial installed the bridge package into a disposable 0.2.2-rc.5 web profile and reached the authentication boundary. The local development SDK links point at rc.4. The staged runtime uses a separate rc.5 lock and was exercised outside the checkout. A signed-in, end-to-end employee Harness trial is still required.
 

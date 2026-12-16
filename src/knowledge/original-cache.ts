@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { openStoredOriginal } from './original-stream.js'
 
 const hash = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex')
+type CachedFile = { path: string; name: string; size: number; stamp: number }
 type Key = { base: string; item: string; revision: string; digest: string; bytes: number }
 
 /**
@@ -31,6 +32,33 @@ export class OriginalCache {
     return this.exclusive(base, dir => rm(dir, { recursive: true, force: true }))
   }
 
+  // Run before admitting reads so a smaller operator budget also applies
+  // to cold libraries. This directory contains only recoverable originals.
+  async reconcile(cap: number): Promise<void> {
+    if (!Number.isSafeInteger(cap) || cap < 0) throw new Error('Invalid cache size.')
+    const folders = await readdir(this.root, { withFileTypes: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return []
+    })
+    for (const entry of folders) {
+      if (!entry.isDirectory() || !/^[a-f0-9]{64}$/.test(entry.name)) continue
+      const dir = join(this.root, entry.name)
+      if (!cap) await rm(dir, { force: true, recursive: true })
+      else await this.trim(await this.inventory(dir), cap)
+    }
+  }
+
+  private async trim(files: CachedFile[], cap: number) {
+    let used = files.reduce((sum, file) => sum + file.size, 0)
+    let remove = 0
+    while (used > cap && remove < files.length) {
+      const file = files[remove++]!
+      await unlink(file.path)
+      used -= file.size
+    }
+    return files.slice(remove)
+  }
+
   async load(key: Key, cap: number, signal: AbortSignal, check: () => Promise<void>,
     fetch: () => Promise<Uint8Array>): Promise<Uint8Array> {
     signal.throwIfAborted()
@@ -39,7 +67,7 @@ export class OriginalCache {
       signal.throwIfAborted()
       await check()
       const name = hash(JSON.stringify([key.item, key.revision, key.digest]))
-      const files = await this.inventory(dir).catch(() => undefined)
+      const files = await this.inventory(dir).then(items => this.trim(items, cap)).catch(() => undefined)
       if (!files) return fetch()
       const hit = files.find(f => f.name === name)
       if (hit && hit.size === key.bytes) {
@@ -64,12 +92,9 @@ export class OriginalCache {
       await check()
       const temp = join(dir, randomUUID() + '.part')
       try {
-        let occupied = files.reduce((n, f) => n + f.size, 0)
-        for (const file of files) {
-          if (file.name !== name && occupied + bytes.length <= cap) continue
-          await unlink(file.path)
-          occupied -= file.size
-        }
+        // A corrupt copy is being replaced. Discount it before FIFO eviction.
+        for (const file of files) if (file.name === name) await unlink(file.path)
+        await this.trim(files.filter(file => file.name !== name), cap - bytes.length)
         await writeFile(temp, bytes, { flag: 'wx', mode: 0o600, signal })
         const stamp = Math.max(Date.now(), (files.at(-1)?.stamp ?? 0) + 1)
         await rename(temp, join(dir, stamp + '-' + name))

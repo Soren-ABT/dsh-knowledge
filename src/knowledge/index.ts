@@ -1542,6 +1542,11 @@ export class KnowledgeService extends Service {
         await opened.close()
         throw new Error(opened.startupGuard)
       }
+      if (opened.artifactRepository) {
+        await this.originalCache.reconcile((this.baseConfig.originalCacheMiB ?? 0) * 1024 * 1024).catch(() => {
+          this.ctx.logger.warn('knowledge: original cache could not be trimmed at startup')
+        })
+      }
       this.store = opened
     } catch (error) {
       // The durable backend exists but could not be opened or healed. Keep the
