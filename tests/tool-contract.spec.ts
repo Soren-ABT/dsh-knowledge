@@ -1198,6 +1198,24 @@ describe('model-facing knowledge tool contracts', () => {
     expect(renderResearch(report)).not.toContain('Begin with the direct answer')
   })
 
+  it('keeps provisional handles and guesses in the review, apart from evidence and service diagnostics', async () => {
+    const guess = 'S8 may prove the other office signed the invoice.'
+    const report = await runResearch(harness.knowledge, {
+      question: 'invoice', signal, baseIds: [harness.primaryBase.id], maxSteps: 3,
+    }, async turn => !turn.plan.length
+      ? { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+      : { name: 'finish_research', args: { gaps: [guess], findings: [
+        { source: 'S1', claim: 'Policy', quote: 'needle invoice policy' },
+        { source: 'S8', claim: 'Unverified', quote: 'an invented quotation' },
+      ] } })
+    expect(report.gaps[0]).toBe(guess)
+    expect(report.plannerGapCount).toBe(1)
+    const text = renderResearch(report)
+    expect(text).not.toMatch(/S8|other office|invented/)
+    expect(text).toContain('needle invoice policy')
+    expect(text).toContain('excluded because')
+  })
+
   it('points to invalid quotes and retains only verified findings after two unsuccessful corrections', async () => {
     const prompts: Array<string | undefined> = []
     const report = await runResearch(harness.knowledge, {

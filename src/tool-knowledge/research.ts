@@ -40,6 +40,8 @@ export interface ResearchReport {
   steps: string[]
   findings: ResearchFinding[]
   gaps: string[]
+  /** Initial entries supplied by the planner. Later entries are service diagnostics. */
+  plannerGapCount?: number
 }
 
 interface Source {
@@ -378,6 +380,7 @@ export async function runResearch(service: KnowledgeService, input: {
         feedback = 'Use gaps: [] when complete. Otherwise give at most six short strings of 320 characters each.'
         continue
       }
+      const plannerGapCount = gaps.length
       if (!Array.isArray(args.findings) || args.findings.length > 8) {
         feedback = 'Use a findings array with at most eight entries. Prioritize one verified passage for each required subject.'
         continue
@@ -472,6 +475,7 @@ export async function runResearch(service: KnowledgeService, input: {
       log('review', question, gaps.length ? gaps.join('\n') : answer || 'Evidence checked.')
       steps.push('Finished evidence review')
       return { status: gaps.length ? 'partial' : 'complete', plan, steps, findings, gaps,
+        ...(plannerGapCount && { plannerGapCount }),
         ...(answer && supported && !gaps.length ? { answer } : {}) }
     }
     if (step === limit - 1) break

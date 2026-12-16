@@ -58,6 +58,7 @@ const report = z.object({
     quote: z.string().max(600), tableHeading: z.string().max(400).optional(), citation: z.string().max(6000),
   })).max(8),
   gaps: z.array(z.string().max(1200)).max(10),
+  plannerGapCount: z.number().int().min(0).max(6).optional(),
 })
 
 export const researchJournalPayload = z.object({

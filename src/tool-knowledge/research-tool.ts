@@ -157,7 +157,10 @@ export function render(report: ResearchReport, origin?: string, includeUsage = t
     'Use only facts supported by these quotations. Cite each claim with the supplied source references. Keep the answer focused. Omit extra background, motives, causes and gaps unless needed and supported.',
     report.status === 'complete' ? 'Begin with the direct answer.' :
       'Answer only the parts established by the quotations. If the requested relationship is missing, say so. Never turn a near match or a search hypothesis into the answer.',
-    ...report.gaps.map(gap => `Unresolved — ${gap}`),
+    // Free-form review notes may contain guesses and provisional handles
+    // absent from the verified set. Retain those in the activity timeline.
+    ...(report.plannerGapCount ? ['Review flagged missing evidence. Check each requested part against the quoted text.'] : []),
+    ...report.gaps.slice(report.plannerGapCount ?? 0).map(gap => `Unresolved — ${gap}`),
   ]
   const truncated = 'Some details were omitted for length. Narrow the question for more evidence.'
   let remaining = SEARCH_RENDER_MAX_TOKENS - estimateContextTokens([...lines, truncated].join('\n\n'))
@@ -266,7 +269,7 @@ export function registerResearchTool(ctx: Context, bridge?: ResearchBridge): voi
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
         status: { type: 'string', required: true, enum: ['complete', 'partial', 'unavailable'] },
-        answer: { type: 'string' }, plan: strings, steps: strings, gaps: strings,
+        answer: { type: 'string' }, plan: strings, steps: strings, gaps: strings, plannerGapCount: { type: 'number' },
         elapsedMs: { type: 'number' }, usageRecorded: { type: 'boolean' },
         timeline: { type: 'array', items: { type: 'object', additionalProperties: false, properties: {
           placement: { type: 'string', enum: ['indexer', 'harness'] },
