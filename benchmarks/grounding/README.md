@@ -9,6 +9,8 @@ The development suite contains 150 questions. The local probe tests retrieval an
 | G01–G30 | 30 | Reconcile populations and compute ratios or changes across Census tables |
 | D01–D60 | 60 | Follow project numbers into other folders, use the signed rule, reject a draft and calculate dates, capacity or fees |
 
+**Edition correction for P14.** The original question names a Marmot. In the selected edition, the Dormouse takes the puppet's wrist and diagnoses donkey fever. Keep the original wording and the same passage for regression comparisons. Give credit for a supported diagnosis with an explicit qualification about the name. A different translation cannot be inferred from this edition. The first trial found the diagnosis and flagged the mismatch. Record its original partial status separately.
+
 ## Reproduce locally
 
 Use the repository's Node version and installed dependencies. The reference setup uses Python 3, ReportLab, the DejaVu fonts at the paths in [prepare.py](prepare.py) and Poppler's pdftotext. Run from the checkout root. Use a fresh directory outside every indexed folder.
