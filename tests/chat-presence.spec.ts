@@ -26,6 +26,21 @@ function fixture() {
 afterEach(() => { vi.useRealTimers() })
 
 describe('chat page lifetime', () => {
+  it('allows a delegated viewer to reconnect after a slow status poll', () => {
+    const { registry, watch, stop } = fixture()
+    const first = watch()
+    registry.observe(submit, 'alice', signal)
+    registry.begin(session, 'message', rpcId, stop, 'alice')
+    first.close()
+    vi.advanceTimersByTime(12_000)
+    const next = watch(page, 2)
+    vi.advanceTimersByTime(5000)
+    expect(stop).not.toHaveBeenCalled()
+    next.close()
+    vi.advanceTimersByTime(15_000)
+    expect(stop).toHaveBeenCalledOnce()
+    registry.dispose()
+  })
   it('matches delegated chat presence only for the verified reader', () => {
     const { registry, stop, watch } = fixture()
     const unrelated = watch(page, 1, 'bob')
@@ -184,6 +199,39 @@ describe('chat page lifetime', () => {
     expect(stop).not.toHaveBeenCalled()
     expect(vi.getTimerCount()).toBe(0)
   })
+})
+
+it('attributes eight minutes across restart, separates uncredited time and excludes missing usage from ratios', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kb-minutes-'))
+  const path = join(dir, 'chunks.db')
+  let db = new ChunkDatabase(path)
+  try {
+    const job = { id: 'first', owner: 'a', fingerprint: 'fp', deadline: 0 }
+    expect(db.admitResearchJob(job, '{}', 100, 'confirm')).toBe(true)
+    db.recordResearchCall(job.id, { queueMs: 20_000, inferenceMs: 150_000, inputTokens: 600, outputTokens: 200 })
+    db.close()
+    db = new ChunkDatabase(path)
+    expect(db.admitResearchJob(job, '{}', 5000, 'confirm')).toBe(false)
+    expect(db.saveResearchJob(job.id, '{}', 480_100, 'complete')).toBe(true)
+    expect(db.saveResearchJob(job.id, '{}', 500_100, 'complete')).toBe(false)
+    expect(db.researchTotals()[0]).toMatchObject({ elapsedMs: 480000, minutesPerCredit: 8, minutesPerToken: 0.01 })
+    db.admitResearchJob({ ...job, id: 'second' }, '{}', 100, 'confirm')
+    db.recordResearchCall('second', { queueMs: 5000, inferenceMs: 3000 })
+    db.saveResearchJob('second', '{}', 60100, 'partial')
+    db.admitResearchJob({ ...job, id: 'third', owner: 'b' }, '{}', 300, 'confirm')
+    db.saveResearchJob('third', '{}', 500, 'cancelled')
+    db.admitResearchJob({ ...job, id: 'declined', owner: 'c' }, '{}', 800, 'decline')
+    db.recordResearch('old-credit', 'a', 10)
+    db.pruneResearchJobs(100_000_000)
+    expect(db.researchTotals()).toMatchObject([
+      { userId: 'a', elapsedMs: 540000, minutesPerCredit: 8, minutesPerToken: 0.01,
+        completed: 1, partial: 1, queueMs: 25000, inferenceMs: 153000, meteredCalls: 1, calls: 2 },
+      { userId: 'b', elapsedMs: 200, cancelled: 1, minutesPerCredit: null, minutesPerToken: null, inputTokens: null },
+    ])
+  } finally {
+    db.close()
+    await rm(dir, { recursive: true, force: true })
+  }
 })
 
 it('persists one completion per run without billing a replay or creating an account for anonymous chat', async () => {

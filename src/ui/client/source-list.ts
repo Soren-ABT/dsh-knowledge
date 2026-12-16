@@ -1,3 +1,5 @@
+import { isRetrieved, legacyFooters } from './legacy-footers.js'
+
 // Saved answers can have clickable claims but plain "[filename] — …" entries.
 // Reuse an unambiguous link from this same answer only. Never construct a
 // destination from model output or change the stored conversation.
@@ -10,7 +12,107 @@ interface Decoration {
 
 export function sourceLists(parse: (href: string) => { href: string; chunkId?: string; docId: string } | undefined) {
   const owned = new Map<HTMLLIElement, Decoration>()
+  const legacy = legacyFooters(parse)
   const markers = new Map<Text, { before: string; after: string }>()
+  const disclosures = new Map<Element, { button: HTMLButtonElement; title: HTMLElement; dispose: () => void }>()
+  let nextList = 0
+  const grouped = new Set<HTMLElement>()
+
+  // DSH owns both React trees. Link their disclosure states in place
+  // without moving the original nodes or changing the conversation log.
+  function groupReferenceKeys() {
+    const active = new Set<HTMLElement>()
+    for (const flow of document.querySelectorAll('[data-chat-flow]')) {
+      let prior: HTMLElement | undefined
+      for (const row of flow.querySelectorAll<HTMLElement>('[data-chat-flow-kind][data-chat-turn]')) {
+        if (row.closest('[data-chat-flow]') !== flow) continue
+        const source = row.dataset.chatFlowKind === 'context' && row.querySelector('[data-context-source]')
+        if (source && source.textContent?.trim() === 'dsh-knowledge' && prior?.dataset.chatTurn === row.dataset.chatTurn) {
+          const tool = prior?.querySelector('[data-tool^="knowledge_"]')
+          if (tool && (tool.querySelector('[aria-expanded]') || tool.getAttribute('data-tool') === 'knowledge_research')) {
+            const open = tool.hasAttribute('data-expanded') || !!tool.querySelector('[data-open], [aria-expanded="true"]')
+            row.dataset.kbReferenceRow = open ? 'open' : 'folded'
+            active.add(row)
+            grouped.add(row)
+          }
+        }
+        prior = row
+      }
+    }
+    for (const row of grouped) if (!active.has(row)) {
+      delete row.dataset.kbReferenceRow
+      grouped.delete(row)
+    }
+  }
+
+  // Keep the original nodes in the Markdown tree so incremental rendering,
+  // quote resolution and saved conversations all keep their link targets.
+  function refreshDisclosures() {
+    // Streaming can replace just the list. Restore its old heading before
+    // the replacement snapshots visibility for its own cleanup.
+    for (const [list, state] of disclosures) {
+      if (list.isConnected && state.title.nextElementSibling === list) continue
+      state.dispose()
+      disclosures.delete(list)
+    }
+    const active = new Set<Element>()
+    for (const list of document.querySelectorAll<HTMLElement>('ul,ol')) {
+      const title = list.previousElementSibling
+      if (!(title instanceof HTMLElement) || !title.matches('p,h1,h2,h3,h4,h5,h6')) continue
+      if (!isRetrieved(title.textContent ?? '')) continue
+      const rows = Array.from(list.children)
+      if (!rows.length || !rows.every(row => {
+        const link = row.querySelector<HTMLAnchorElement>('a[href*="/knowledge/documents/"][href*="chunk="]')
+        return row.matches('li') && link && parse(link.href)?.chunkId
+      })) continue
+      let item = disclosures.get(list)
+      if (item && item.button.nextElementSibling !== title) {
+        item.dispose()
+        item = undefined
+      }
+      if (!item) {
+        const button = document.createElement('button')
+        button.type = 'button'
+        button.className = 'kb-retrieved-toggle'
+        const headingHidden = title.hidden
+        const listHidden = list.hidden
+        const id = list.id
+        if (!id) {
+          let candidate: string
+          do { candidate = 'kb-retrieved-' + ++nextList }
+          while (document.getElementById(candidate))
+          list.id = candidate
+        }
+        button.setAttribute('aria-controls', list.id)
+        const show = (open: boolean) => {
+          list.hidden = !open
+          button.setAttribute('aria-expanded', String(open))
+        }
+        button.onclick = () => show(list.hidden)
+        title.before(button)
+        title.hidden = true
+        show(false)
+        item = { title, button, dispose() {
+          button.remove()
+          title.hidden = headingHidden
+          list.hidden = listHidden
+          if (!id) list.removeAttribute('id')
+        } }
+        disclosures.set(list, item)
+      }
+      active.add(list)
+    }
+    for (const [list, item] of disclosures) if (!active.has(list)) {
+      item.dispose()
+      disclosures.delete(list)
+    }
+    legacy.refresh()
+    for (const [list, { title, button }] of disclosures) {
+      const count = list.querySelectorAll(':scope > li:not([hidden])').length
+      const text = title.textContent?.trim() + ' (' + count + ')'
+      if (button.textContent !== text) button.textContent = text
+    }
+  }
 
   // A few saved local answers have an unmatched Markdown closing marker
   // between the filename and the quote. Adjust the display only.
@@ -43,6 +145,8 @@ export function sourceLists(parse: (href: string) => { href: string; chunkId?: s
   }
 
   function refresh() {
+    groupReferenceKeys()
+    refreshDisclosures()
     cleanMarkers()
     const keep = new Set<HTMLLIElement>()
     for (const list of document.querySelectorAll('ul,ol')) {
@@ -91,6 +195,11 @@ export function sourceLists(parse: (href: string) => { href: string; chunkId?: s
   }
 
   return { refresh, dispose() {
+    legacy.dispose()
+    for (const row of grouped) delete row.dataset.kbReferenceRow
+    grouped.clear()
+    for (const item of disclosures.values()) item.dispose()
+    disclosures.clear()
     for (const item of owned.keys()) restore(item)
     for (const [node, value] of markers) if (node.data === value.after) node.data = value.before
     markers.clear()

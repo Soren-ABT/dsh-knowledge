@@ -9,7 +9,7 @@ import { request as https } from 'node:https'
 import { randomBytes, createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { configure, select, profile } from '../infrastructure.mjs'
-import { start, firstRunNotice } from '../server.mjs'
+import { start, firstRunNotice, warmRetrieval } from '../server.mjs'
 import { listen } from '../net.mjs'
 import { startGateway, workspaceMap } from '../web.mjs'
 import { IndexClient } from '../../lib/bridge.js'
@@ -364,4 +364,20 @@ test('first-run setup is visible only at the local operator terminal', async () 
   message = ''
   firstRunNotice({ ...local, bootstrapSetupToken: () => undefined }, { write, isTTY: true })
   assert.equal(message, '')
+})
+
+test('startup warms only enabled local encoders through the unmetered path', async () => {
+  const calls = []
+  const service = {
+    isEnabled: () => true,
+    resolveInvocationScope: () => ({ enabled: [{ id: 'remote' }, { id: 'local' }] }),
+    getConfigFor: id => ({ embeddingProvider: id === 'remote' ? 'openai' : 'local' }),
+    async warmRetrieval(id, signal) {
+      calls.push([id, signal.aborted])
+      return { total: 15, retrieval: { vector: { succeeded: true } } }
+    },
+  }
+  await warmRetrieval(service)
+  await warmRetrieval({ ...service, isEnabled: () => false })
+  assert.deepEqual(calls, [['local', false]])
 })

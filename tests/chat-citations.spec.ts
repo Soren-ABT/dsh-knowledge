@@ -38,6 +38,16 @@ async function run(messages: unknown[], response: string, passages?: string[], p
 }
 
 describe('shared chat citations', () => {
+  it('outputs one source list when the model copies the interface subheadings', async () => {
+    const history = [question, ...read(0, 'knowledge_search'), ...read(1, 'knowledge_search')]
+    const { streamed } = await run(history,
+      'Signed [K1].\n**Sources**\n**Cited**\n- [K1]\n**Also retrieved**\n- [K2]\n\nA separate qualification.')
+    expect(streamed.match(/Also retrieved/g)).toHaveLength(1)
+    expect(streamed.match(/\*\*Cited\*\*/g)).toHaveLength(1)
+    expect(streamed).toContain('A separate qualification.')
+    expect(streamed).toContain('**Also retrieved**\n\n- ' + link(1))
+    expect(streamed.split('**Also retrieved**')[0]).not.toContain(files[1])
+  })
   it('links supplied evidence without deleting the model’s surrounding reply', async () => {
     const fact = 'The Aster site handover was signed on May 10, 2026.'
     const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Handover.txt]',
@@ -462,6 +472,8 @@ describe('shared chat citations', () => {
   it('keeps source-only responses and external editions with the same title', async () => {
     const turns = [question, ...read(3, 'knowledge_search', [0, 1].map(link).join('\n'))]
     const { streamed } = await run(turns, 'Sources:\n- [K1]')
+    const saved = await run(turns, '**Sources**\n\n**Cited**\n\n- [K1]\n\n**Also retrieved**\n\n- [K2]')
+    expect(saved.streamed).toBe('**Sources**\n\n**Also retrieved**\n\n- ' + link(0) + '\n- ' + link(1))
     expect(streamed).toBe('**Sources**\n\n**Cited**\n\n- ' + link(0) + '\n\n**Also retrieved**\n\n- ' + link(1))
     const external = '[Handover.txt](https://example.org/Handover.txt)'
     expect((await run(turns, 'Signed [K1].\nSources:\n- ' + external)).streamed).toContain(external)

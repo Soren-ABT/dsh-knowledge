@@ -1,11 +1,13 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { CITATION_GUIDANCE } from './render.js'
+import { knowledgeSkill } from './knowledge-skill.js'
 import { ensureWellFormed } from '../knowledge/text-safety.js'
 
 /** Tools that only read/derive state and are safe without a browser session. */
 const READ_ONLY_KNOWLEDGE_TOOLS = new Set([
   'knowledge_search',
+  'knowledge_math',
   'knowledge_research',
   'knowledge_list_bases',
   'knowledge_list_documents',
@@ -87,10 +89,11 @@ export function knowledgeUsage(knowledge: KnowledgeService): string {
 
 // The split bridge assembles its system prompt before it has a reader.
 // Share the citation contract without advertising anyone's catalog.
-export const lookupGuidance = 'Projects and sites can be filed anywhere. Search all available libraries unless the user specifies a library. '
-  + 'Start with the distinctive name, then search for the relevant condition or event. Check that the passage refers to the same subject, not a similar spelling. '
-  + 'A rule alone cannot establish an outcome. Use knowledge_search separately for any missing prerequisites and dates before answering or declaring them unknown. '
-  + 'Distinguish the earliest permitted date from actual or current status.'
+export const lookupGuidance = 'Search all available libraries unless the user specifies a library. '
+  + 'Use knowledge_search separately for any missing prerequisites and dates.\n' + knowledgeSkill
+
+export const researchOffer = 'After an ordinary library answer, ask once whether the user wants a more thorough investigation for one research credit. '
+  + 'When requested or accepted, use knowledge_research first with the original question. It asks for confirmation. Do not repeat the offer after research or a decline.'
 
 export function knowledgeInstructions(names?: string): string {
   return 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '

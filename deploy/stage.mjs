@@ -36,7 +36,7 @@ for (const file of [
     'infrastructure',
     'foreground',
   ].map((f) => 'deploy/' + f + '.mjs'),
-  ...['router', 'manager', 'http', 'engine', 'pool', 'weights'].map(
+  ...['router', 'manager', 'http', 'engine', 'pool', 'weights', 'gpu-handoff'].map(
     (f) => 'deploy/inference/' + f + '.mjs',
   ),
 ]) {

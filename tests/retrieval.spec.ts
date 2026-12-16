@@ -7,9 +7,21 @@ import {
   rank,
   rankWithLanes,
   reciprocalRankFusion,
+  referenceMatcher,
   tokenize,
 } from '../src/knowledge/retrieval.js'
 import { normalize } from '../src/knowledge/embed.js'
+
+it('keeps complete reference numbers distinct from similar codes and free text', () => {
+  const matches = referenceMatcher('XR-472')!
+  const chunk = { id: 'a', baseId: 'b', docId: 'c', index: 2, text: '' }
+  expect(matches({ ...chunk, text: 'See (xr-472).' })).toBe(true)
+  expect(matches({ ...chunk, context: 'XR-472.pdf' })).toBe(true)
+  for (const text of ['XR-4721', 'ZXR-472', 'XR-472-1', 'XR-472/3', 'XR-472B', 'XR-472_5', 'Y-472'])
+    expect(matches({ ...chunk, text })).toBe(false)
+  for (const value of ['2026-01-11', 'find XR-472', 'March', 'Release 3', 'A + 32'])
+    expect(referenceMatcher(value)).toBeUndefined()
+})
 
 describe('tokenize', () => {
   it('tokenizes latin words and CJK bigrams', () => {

@@ -1,3 +1,4 @@
+import { MAX_RESEARCH_EVENTS } from './research-limits.js'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { lstat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
@@ -46,7 +47,7 @@ export function channel(socket: Duplex) {
         const raw = pending.slice(0, at)
         pending = pending.slice(at + 1)
         const bytes = Buffer.byteLength(raw)
-        if (bytes > limit || buffered + bytes > 2 * limit || queue.length >= 128) throw new Error()
+        if (bytes > limit || buffered + bytes > 2 * limit || queue.length >= MAX_RESEARCH_EVENTS + 4) throw new Error()
         const value = JSON.parse(raw)
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error()
         if (reader) {

@@ -4,6 +4,21 @@ import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { exchange, serveIndex } from '../src/tool-knowledge/index-channel.js'
+import { MAX_RESEARCH_EVENTS } from '../src/tool-knowledge/research-limits.js'
+
+it('can replay a full research journal in one burst', async () => {
+  await exchange(async server => {
+    await server.read()
+    server.send({ kind: 'attached' })
+    for (let seq = 1; seq <= MAX_RESEARCH_EVENTS; seq++) server.send({ kind: 'progress', seq })
+    server.send({ kind: 'result' })
+  }, AbortSignal.timeout(3000), async client => {
+    client.send({ kind: 'research' })
+    expect(await client.read()).toEqual({ kind: 'attached' })
+    for (let seq = 1; seq <= MAX_RESEARCH_EVENTS; seq++) expect(await client.read()).toEqual({ kind: 'progress', seq })
+    expect(await client.read()).toEqual({ kind: 'result' })
+  })
+})
 
 describe.runIf(process.platform !== 'win32')('private index connection', () => {
   it('reclaims a crashed listener without replacing a live server or regular file', async () => {

@@ -53,7 +53,7 @@ export async function startGateway(input) {
   async function current(req) {
     let cookie = workspaceCookie(req)
     if (!cookie) return
-    const prompt = req.url?.split('?')[0] === '/api/session/prompt'
+    const prompt = ['/api/session/prompt', '/api/session/prompt/research-reader'].includes(req.url?.split('?')[0])
     if (prompt) {
       const delegation = req.headers.cookie
         ?.split(/;\s*/)

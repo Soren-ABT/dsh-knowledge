@@ -1,11 +1,13 @@
 import { embeddingKey, EmbeddingChangedError, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
 import { clampInt } from './bounds.js'
+import { preferNeighbors } from './folder-rank.js'
 import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
 import { assertSearchScope } from './search-scope.js'
+import { cosineFloat32, magnitude } from './vector-cache.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, mmrTarget, normalizeBm25, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { maximalMarginalRelevance, mmrTarget, normalizeBm25, rankWithLanes, reciprocalRankFusion, referenceMatcher, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
 import { SearchReranker, type ResultPolicy } from './search-rerank.js'
 import type { Store } from './store.js'
@@ -18,6 +20,10 @@ import type {
  * obtain lexical candidates without accidentally invoking a configured
  * reranker. */
 export interface SearchExecutionOptions {
+  /** Prefer a bounded evidence set for model-facing lookups. */
+  readonly focus?: boolean
+  /** Report only work counts, never document metadata. */
+  readonly onVectorScan?: (scanned: number) => void
   readonly timing?: boolean
   /** Agent-local omissions apply before reranking, context expansion and top-K. */
   readonly omitted?: ReadonlySet<string>
@@ -164,6 +170,17 @@ export class KnowledgeSearch {
     // Groups with different policies can still share an encoder. Share the
     // pending query vector within this call, including across concurrent tasks.
     const vectors = new Map<string, Promise<number[] | undefined>>()
+    let comparisons = 0
+    // Each encoder and query variant reports its own increasing scan count.
+    // Merge only the delta so concurrent lanes cannot move progress backwards.
+    const trackScan = () => {
+      let last = 0
+      return (count: number) => {
+        comparisons += Math.max(0, count - last)
+        last = Math.max(last, count)
+        execution.onVectorScan?.(comparisons)
+      }
+    }
     const tasks = [...groups.values()].flatMap(({ key, ids, encoder, mode }) => variants.map(variant => () => this.searchSingle({
       ...request, query: variant, queries: undefined, mode, topK: groupTopK,
       baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
@@ -173,7 +190,9 @@ export class KnowledgeSearch {
       const vector = vectors.get(id) ?? this.embedQuery(encoder, key, variant, execution.signal)
       vectors.set(id, vector)
       return vector
-    }, documentFilter, execution.signal, execution.deadlineAt, accepts, observed, execution.omitted)))
+    }, (execution.focus !== undefined || mode === 'auto')
+      ? { ...documentFilter, focus: true, globalVector: execution.focus === false, onVectorScan: execution.onVectorScan && trackScan() } : documentFilter,
+    execution.signal, execution.deadlineAt, accepts, observed, execution.omitted)))
     if (single) return report(await tasks[0]!())
     const results: SearchResult[] = []
     // Bound query/endpoint fan-out even with a large heterogeneous catalog.
@@ -234,9 +253,8 @@ export class KnowledgeSearch {
           : store.listBases().map(base => base.id)
       const poolSize = Math.min(Math.max(topK * 4, 20), LANE_CANDIDATE_CAP)
 
-      // Lexical retrieval is independent of the query embedding: start both at
-      // once so a slow embed never serialises the BM25 lane. Results and their
-      // order are identical; only the wall clock overlaps.
+      // Start lexical retrieval and query embedding together. A specific
+      // query may be resolved against the returned passage vectors directly.
       const wantLexical = requestedMode !== 'vector'
       const lexicalSoon = wantLexical
         ? lane.lexical(query, scope, poolSize, documentFilter, deadlineAt, signal)
@@ -265,7 +283,23 @@ export class KnowledgeSearch {
       if (useVector) {
         vectorAttempted = true
         try {
-          vec = await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt, signal)
+          const early = documentFilter?.focus && !documentFilter.globalVector && lexicalSoon ? await lexicalSoon : undefined
+          throwIfAborted(signal)
+          throwIfDeadline(deadlineAt)
+          const shortlist = early && 'hits' in early && early.hits.focused ? early.hits : undefined
+          if (shortlist) {
+            const needle = Float32Array.from(queryVector!)
+            const norm = magnitude(needle)
+            const hits = shortlist.hits.flatMap(hit => {
+              if (hit.embeddingModel !== key || hit.embedding?.length !== needle.length) return []
+              const score = cosineFloat32(needle, Float32Array.from(hit.embedding), norm)
+              return [{ ...hit, score }]
+            }).sort((a, b) => b.score - a.score)
+            vec = hits.length ? { total: hits.length, hits }
+              : await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt, signal)
+          } else {
+            vec = await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt, signal)
+          }
           vectorSucceeded = true
           vectorReturned = vec.hits.length
           total = Math.max(total, vec.total)
@@ -317,8 +351,11 @@ export class KnowledgeSearch {
         // nearby terms. Compare raw BM25 before normalization hides gaps.
         const peak = Math.max(0, ...lex.hits.map(hit => hit.wordScore ?? 0))
         const cutoff = Math.max(2, peak * 0.8)
-        const literalOrder = lex.hits.filter(hit => (hit.wordScore ?? 0) >= cutoff).map(hit => hit.id)
-        const literalWeight = literalOrder.length && literalOrder.length < lex.hits.length ? 1 : 0
+        const matchesId = referenceMatcher(query)
+        const literalOrder = lex.hits.filter(hit => matchesId ? matchesId(hit) : (hit.wordScore ?? 0) >= cutoff).map(hit => hit.id)
+        // When the entire lexical lane matches an ID, keep its extra vote.
+        // Otherwise a near miss at vector rank 1 beats an exact match at lexical rank 2.
+        const literalWeight = literalOrder.length && (matchesId || literalOrder.length < lex.hits.length) ? 1 : 0
         const fused = reciprocalRankFusion([vectorOrder, lexicalOrder, literalOrder], [vectorWeight, 1, literalWeight])
         const maxFused = (vectorWeight + 1 + literalWeight) / (RRF_K + 1)
         const vectorScores = new Map(vec.hits.map(hit => [hit.id, hit.score]))
@@ -509,7 +546,9 @@ export class KnowledgeSearch {
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
-    const applied = await this.reranker.apply(store, config, query, candidates, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt, resultPolicy)
+    const ordered = retrieval.effectiveMode === 'hybrid'
+      ? preferNeighbors(candidates, id => documentHeaderById(store, id)) : candidates
+    const applied = await this.reranker.apply(store, config, query, ordered, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt, resultPolicy)
 
     // Cherry's applyRelevanceThreshold: only 'relevance' scores are
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked

@@ -300,6 +300,9 @@ export interface Store {
   documentPageIds?(baseId: string, offset: number, limit: number): { totalItems: number; ids: string[] }
   getDocumentHeadersByIds?(ids: readonly string[]): DocumentHeader[]
   listDocumentHeaders?(baseId?: string): DocumentHeader[]
+  readonly citationWords?: ChunkDatabase['citationWords']
+  citationBatch?(after: string): DocumentHeader[]
+  citationSample?(id: string, page: number): string
   getDocumentHeader?(id: string): DocumentHeader | undefined
   vectorProgress(baseId: string, documentIds?: readonly string[]): { chunks: number; vectors: number }
   chunklessFileIds?(baseId: string): string[]
@@ -579,6 +582,9 @@ export async function openStore(
 }
 
 class DomainStore implements Store {
+  get citationWords() { return this.chunkDb.citationWords }
+  citationBatch(after: string) { return this.chunkDb.citationBatch(after) }
+  citationSample(id: string, page: number) { return this.chunkDb.citationSample(id, page) }
   firstOpen = false
   startupGuard?: string
   startupRecovery?: InterruptedImportRecovery

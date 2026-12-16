@@ -10,10 +10,19 @@ declare module '@deepseek-ai/cordis' {
 }
 
 /** Bind a cookie to the message created by the admitted Harness prompt RPC. */
-export function observeChatReader(ctx: Context, origin: string) {
+export function observeChatReader(ctx: Context, origin: string, renew?: (id: string, ticket: string) => void) {
   const credential = new AsyncLocalStorage<string>()
   const readers = new WeakMap<object, { session: string; token: string }>()
   ctx.on('connection/request', (request, _response, next) => {
+    if (renew && request.method === 'POST' && request.url === CHAT_PROMPT_PATH + '/research-reader') {
+      const session = request.headers['x-knowledge-session']
+      const ticket = promptReaderCookie(request.headers.cookie)
+      if (ticket && request.headers.origin === origin && typeof session === 'string' && /^[\w-]{1,160}$/.test(session)) {
+        renew(session, ticket)
+        _response.writeHead(204, { 'cache-control': 'no-store' }).end()
+      } else _response.writeHead(403).end()
+      return Promise.resolve()
+    }
     if (request.method !== 'POST' || request.url?.split('?')[0] !== CHAT_PROMPT_PATH || request.headers.origin !== origin) return next()
     const token = promptReaderCookie(request.headers.cookie)
     return token ? credential.run(token, next) : next()

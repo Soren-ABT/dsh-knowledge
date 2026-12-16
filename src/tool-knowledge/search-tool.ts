@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { assertSearchScope } from '../knowledge/search-scope.js'
+import { researchOffer } from './tool-access.js'
 import type { DeepResearchReport, SearchHit, SearchResult } from '../knowledge/types.js'
 import { CITATION_GUIDANCE, citationOf, renderKnowledgeSearchResult } from './render.js'
 import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
@@ -9,7 +10,7 @@ export function registerSearchTool(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
     name: 'knowledge_search',
-    description: 'Search the internal knowledge bases before using the web when the answer may be in them. '
+    description: researchOffer + ' Search the internal knowledge bases before using the web when the answer may be in them. '
       + 'Call knowledge_list_bases for current IDs. Pass baseIds to search a subset or omit to search all enabled, visible bases. '
       + 'The library can hold many bases, groups, documents and passages covering company policies, manuals, '
       + 'contracts and notes; assume the answer may be in it and search before answering. '
@@ -198,7 +199,7 @@ export function registerSearchTool(ctx: Context): void {
         ...(args.mode !== undefined ? { mode: args.mode } : {}),
         ...(Object.keys(filter).length > 0 ? { filter } : {}),
       }
-      const execution = { signal: exec.signal, omitted }
+      const execution = { signal: exec.signal, omitted, ...(args.mode === undefined && { focus: true }) }
       const value = deep
         ? await knowledge.deepResearch(request, execution)
         : await knowledge.search(request, execution)

@@ -2,6 +2,8 @@
 // Dedicated KB host. Uses the same durable domain, workers and routes as the
 // plugin, without launching a Harness, chat workspace or model installer.
 import { Context } from '@deepseek-ai/cordis'
+import { Worker, parentPort, workerData } from 'node:worker_threads'
+import { once } from 'node:events'
 import { pathToFileURL } from 'node:url'
 import { certificate, listen } from './net.mjs'
 import { configure, infrastructureView } from './infrastructure.mjs'
@@ -90,6 +92,13 @@ export async function start(input) {
   try {
     // OS-released writer lock also works after an unclean Windows exit.
     lock.exec('BEGIN IMMEDIATE')
+    // SQLite's startup integrity check is synchronous. A separate event
+    // loop can answer the private bridge even while that check runs.
+    let finishWarmup
+    if (process.env.KB_VECTOR_PREWARM === '1' && (config.socket || config.bridge)) {
+      finishWarmup = await warmupListener(config.socket, config.bridge)
+      teardown.push(finishWarmup)
+    }
     let handler,
       origin = config.publicOrigin
     const [html, js] = await Promise.all([asset('index.html'), asset('dist/portal.js')])
@@ -136,6 +145,8 @@ export async function start(input) {
     if (!handler || service.storageUnavailable) throw new Error('KB storage unavailable')
     if (service.getConfig().researchPlacement !== 'indexer')
       await service.setConfig({ researchPlacement: 'indexer' })
+    if (process.env.KB_VECTOR_PREWARM === '1') await warmRetrieval(service)
+    await finishWarmup?.()
     const account =
       config.publicOrigin?.startsWith('https://') && gatewayAccess(service, config.publicOrigin)
     const serve = (req, res) => {
@@ -200,6 +211,25 @@ export async function start(input) {
   }
 }
 
+// Finish local warmup before advertising readiness. Do not send probes to
+// external providers or touch disabled libraries. A missing encoder must
+// leave management and lexical search available for recovery.
+export async function warmRetrieval(service) {
+  if (!service.isEnabled()) return
+  for (const { id } of service.resolveInvocationScope().enabled) {
+    if (service.getConfigFor(id).embeddingProvider !== 'local') continue
+    const begin = Date.now()
+    try {
+      const result = await service.warmRetrieval(id, AbortSignal.timeout(600_000))
+      console.info('Vector cache warmup', JSON.stringify({
+        total: result.total, elapsedMs: Date.now() - begin, ready: !!result.retrieval?.vector?.succeeded,
+      }))
+    } catch (error) {
+      console.warn('Vector cache warmup failed', error.name)
+    }
+  }
+}
+
 // A standalone Cordis context has no terminal logger. Never send the setup
 // value to an unattended supervisor's log or to an HTTP endpoint.
 export function firstRunNotice(service, terminal) {
@@ -213,7 +243,39 @@ export function firstRunNotice(service, terminal) {
     )
 }
 
-if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+export async function warmupListener(socket, bridge) {
+  const worker = new Worker(new URL(import.meta.url), {
+    workerData: { kind: 'knowledge-warmup', socket, bridge }, execArgv: [],
+  })
+  const stopped = new Promise(resolve => worker.once('exit', resolve))
+  let closing
+  const close = () => closing ??= (async () => {
+    worker.postMessage('close')
+    await stopped
+  })()
+  try {
+    await once(worker, 'message')
+    worker.on('error', () => console.warn('Knowledge warmup listener stopped early.'))
+    return close
+  } catch (error) {
+    await worker.terminate()
+    throw error
+  }
+}
+
+if (parentPort && workerData?.kind === 'knowledge-warmup') {
+  const warming = async channel => {
+    await channel.read()
+    channel.send({ kind: 'warming' })
+  }
+  const close = []
+  if (workerData.socket) close.push(await serveIndex(workerData.socket, warming))
+  if (workerData.bridge) close.push((await privateServer(workerData.bridge, warming)).close)
+  parentPort.postMessage('ready')
+  await once(parentPort, 'message')
+  await Promise.all(close.map(stop => stop()))
+  parentPort.close()
+} else if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   process.umask(0o077)
   const file = process.argv[2] ?? process.env.KB_CONFIG
   if (!file) throw new Error('Usage: node deploy/server.mjs /path/to/kb.json')

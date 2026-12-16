@@ -1,8 +1,46 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { join } from 'node:path';
+import { claimForOcr } from '../gpu-handoff.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { localOrigin } from '../http.mjs';
 import { fixture, firstEvent, head, post, until } from './harness.mjs';
+
+test('a shared GPU drains its current stream, yields to OCR and rejoins after OCR releases it', async t => {
+  const app = await fixture(t, { secondProfile: 'large' });
+  const lock = join(app.folder, 'device.sqlite');
+  app.firstConfig.workers[0].ocrLockPath = lock;
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const held = await firstEvent(await app.request('reader', 'hold'));
+  const claim = claimForOcr(lock, AbortSignal.timeout(8000));
+  await until(async () => (await app.state('first'))?.state === 'draining');
+  assert.match(await held.end(), /\[DONE\]/);
+  const release = await claim;
+  try {
+    await app.register(app.secondConfig);
+    await app.waitReady('second');
+    assert.equal((await app.state('first')).state, 'draining');
+    assert.match(await (await app.request('other')).text(), /\[DONE\]/);
+    await assert.rejects(claimForOcr(lock, AbortSignal.timeout(120)), /aborted/);
+  } finally { release(); }
+  await app.waitReady('first');
+});
+
+test('research waits behind a compatible busy engine but unavailable capacity still expires', async t => {
+  const app = await fixture(t, { limits: { queueTimeoutMs: 150 } });
+  const headers = { 'x-inference-priority': 'background', 'x-inference-capabilities': 'research' };
+  assert.equal((await app.request('planner', 'complete', { headers })).status, 503);
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const held = await firstEvent(await app.request('reader', 'hold'));
+  const queued = app.request('planner', 'complete', { headers });
+  assert.match(await held.end(), /\[DONE\]/);
+  const answer = await queued;
+  assert.equal(answer.status, 200);
+  assert.ok(Number(answer.headers.get('x-inference-queue-ms')) > 150);
+  assert.match(await answer.text(), /\[DONE\]/);
+});
 
 test('concurrent physical-device replicas, compatible fallback, pinned wait and private media', async t => {
   const app = await fixture(t);

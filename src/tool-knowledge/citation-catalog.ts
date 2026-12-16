@@ -62,10 +62,14 @@ export class CitationCatalog {
   private firstLine = true
   private waitingForBreak = false
   private bibliography = false
+  private copiedGroup = false
+  private copiedReference = false
   private readonly citedClaims = new Set<string>()
   private fence = ''
   private hasBody = false
-  get hasReferences(): boolean { return this.used.size > 0 }
+  get hasReferences(): boolean {
+    return this.used.size > 0 || (!this.hasBody && this.copiedReference && this.sources.length > 0)
+  }
   private blockquote = ''
 
   constructor(turn: readonly Message[], private readonly origin: string, private readonly read?: PassageReader, private readonly linkQuotes = false) {
@@ -364,8 +368,16 @@ export class CitationCatalog {
   }
 
   private resolveText(line: string, restore = (text: string) => text): string {
+    // Models sometimes replay the UI footer from an earlier turn. A row
+    // copied under these headings is not an inline claim. In particular its
+    // numbers are not evidence that this turn cited the same documents.
+    if (/^(?:#{1,6}\s+)?(?:\*\*)?(?:cited|also retrieved|已引用|另检索到)(?:\s*\(\d+\))?[:：]?(?:\*\*)?[:：]?$/i.test(line.trim())) {
+      this.bibliography = this.copiedGroup = true
+      return ''
+    }
     if (/^(?:#{1,6}\s+)?(?:\*\*)?(?:sources|citations|references|参考资料|来源|引用)[:：]?(?:\*\*)?[:：]?$/i.test(line.trim())) {
       this.bibliography = true
+      this.copiedGroup = false
       return ''
     }
     // Formatting instructions sometimes appear as labels. Strip just
@@ -377,6 +389,10 @@ export class CitationCatalog {
     if (heading || this.bibliography) {
       const row = line.slice(heading?.[0].length ?? 0).trim().replace(/^(?:[-+*]|\d+[.)])\s+/, '')
       if (!row || /^---+$/.test(row)) return ''
+      if (this.copiedGroup && /^(?:\[[KS]\d+\][,;\s]*)+$/i.test(row)) {
+        this.copiedReference = true
+        return ''
+      }
       const reference = /^\[([^\]\n]+)\](.*)$/.exec(row)
       if (reference) {
         const label = reference[1]!.replace(/,?\s+p\.\s*\d+$/i, '')
@@ -395,7 +411,8 @@ export class CitationCatalog {
           const note = rest.replace(/^[—–]\s+/, '').replace(/\s*\(\[source:[^\]]+\]\)$/, '')
           const only = matches.length === 1 ? matches[0] : undefined
           if (only && (!note || note === only.href || /^https?:\/\/(?:\.{3}|…)\/\S+(?: \(p\. \d+\))?$/iu.test(note))) {
-            this.used.set(only.href, only)
+            if (!this.copiedGroup) this.used.set(only.href, only)
+            else this.copiedReference = true
             return ''
           }
           if (only && this.citedClaims.has(only.href + '\n' + restore(note).replace(/[.]$/, ''))) return ''
@@ -408,6 +425,7 @@ export class CitationCatalog {
         }
       }
       this.bibliography = !!reference
+      if (!reference) this.copiedGroup = false
     }
     if (!this.hasBody) line = line.replace(/^\s*\*\*(?:(?:Direct |Final )?answer):(?:\*\*\s*|\s+(?=[^\n]*\*\*))/i,
       prefix => prefix.trimEnd().endsWith('**') ? '' : '**')

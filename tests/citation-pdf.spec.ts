@@ -124,6 +124,16 @@ describe('citation PDF matching', () => {
     expect(match('42 123', true)).toHaveLength(2)
   })
 
+  it('maps the complete census row to its printed columns without merging separate quantities', () => {
+    const lines = ['County', '39,576,757', '52', '-1'].map((text, i) => ({ text, x: 5 + i * 70, y: 20, w: 40, h: 11 }))
+    const page = { width: 300, height: 600, text: lines.map(line => line.text).join('\n'), lines }
+    const match = (quote: string) => matchCitation(page, quote, { explicit: true })
+    expect(match(page.text).boxes).toHaveLength(4)
+    expect(match('52\n-1').boxes).toHaveLength(2)
+    expect(match('52\n1').boxes).toHaveLength(0)
+    expect(match('39,576,757 52').boxes).toHaveLength(0)
+  })
+
   it('keeps the sign attached across separate currency and fraction boxes', () => {
     const text = 'Total − $ . 50'
     const lines = text.split(' ').map((text, i) => ({ text, x: 5 + i * 15, y: 10, w: 10, h: 10 }))

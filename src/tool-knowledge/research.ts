@@ -16,6 +16,7 @@ export interface ResearchFinding {
   documentId: string
   chunkId: string
   quote: string
+  tableHeading?: string
   citation: string
 }
 
@@ -60,7 +61,8 @@ export interface ResearchTurn {
 
 export class ResearchOutputLimit extends Error {}
 
-export type Decide = (turn: ResearchTurn, signal: AbortSignal) => Promise<{ name: string; args: unknown } | undefined>
+type Meter = (sample: import('../knowledge/research-journal.js').InferenceUsage) => void
+export type Decide = (turn: ResearchTurn, signal: AbortSignal, onOutput?: (characters: number) => void, usage?: Meter) => Promise<{ name: string; args: unknown } | undefined>
 
 function text(value: unknown, limit: number): string | undefined {
   if (typeof value !== 'string' || !value.trim() || value.length > limit) return undefined
@@ -96,6 +98,29 @@ function quoteRange(service: KnowledgeService, hit: SearchHit, quote: string) {
   return range
 }
 
+/** PDF extraction can return one cell per line. A verified row alone can
+ * lose its units and column meanings on the way to the answering model.
+ * Carry only the prefix already visible to the planner from this same table.
+ * The heading stays separate from the verbatim, clickable row. */
+function tableHeading(source: Source, quote: string, offset: number): string | undefined {
+  const cells = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
+  const number = /^[+\-−]?\d[\d,.]*%?$/
+  const row = cells(quote)
+  if (row.length < 2 || !/\p{L}/u.test(row[0]!) || !row.slice(1).every(cell => number.test(cell))) return
+  const visible = source.ranges.find(r => r.start === 0)
+  if (!visible || visible.end < offset + quote.length) return
+  const lines = cells(source.hit.text.slice(0, Math.min(visible.end, 1600)))
+  const first = lines.findIndex(line => number.test(line))
+  if (first < 3) return
+  // Require two consecutive records with the same number of numeric cells.
+  const sameShape = (i: number) => /\p{L}/u.test(lines[i - 1] ?? '') &&
+    row.slice(1).every((_, n) => number.test(lines[i + n] ?? ''))
+  if (!sameShape(first) || !sameShape(first + row.length)) return
+  const header = lines.slice(0, first - 1).join(' ')
+  if (header.length > 400 || header.length >= offset) return
+  return header
+}
+
 function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
   if (!object(value)) return undefined
   const claim = text(value.claim, 600)
@@ -110,7 +135,9 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
   const quote = hit.text.slice(range.start, range.end)
   if (!source.ranges.some(r => r.start <= range.start && range.end <= r.end)) return undefined
   const citation = service.citationFor(hit)
+  const heading = tableHeading(source, quote, range.start)
   return { claim, source: source.id, baseId: hit.baseId, documentId: hit.docId, chunkId: hit.chunkId,
+    ...(heading && { tableHeading: heading }),
     quote, citation: citation
       ? '[' + citation.label + '](' + withExcerpt(citation.href, range) + ')\n' + quote.split('\n').map(line => '> ' + line).join('\n')
       : citationOf({ ...hit, text: quote }) }
@@ -140,14 +167,19 @@ export async function runResearch(service: KnowledgeService, input: {
   checkpoint?: { deadline: number; state?: ResearchCheckpoint; save(state: ResearchCheckpoint): void }
   retainDeliveryCheck?: (check: () => Promise<void>) => void
   progress?: (preview: string, step?: ResearchStep) => void
+  activity?: (preview: string) => void
+  schedule?: <T>(signal: AbortSignal, call: (active: AbortSignal, usage: Meter) => Promise<T>) => Promise<T>
   presence?: { decide<T>(signal: AbortSignal, call: (active: AbortSignal) => Promise<T>): Promise<T> }
 }, decide?: Decide): Promise<ResearchReport> {
   const { question, limit, scope, bases } = researchRequest(service, input)
   const lifetime = AbortSignal.any([input.signal, service.serviceSignal])
   lifetime.throwIfAborted()
   const resume = input.checkpoint?.state
-  const budget = input.checkpoint ? Math.max(0, input.checkpoint.deadline - Date.now()) : 300_000
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(Math.min(300_000, budget))])
+  // Older journal entries keep the deadline under which they were approved.
+  // New durable jobs bound each scheduled call instead of charging queue time.
+  const scheduled = input.checkpoint?.deadline === 0 && input.schedule
+  const budget = input.checkpoint?.deadline ? Math.max(0, input.checkpoint.deadline - Date.now()) : 300_000
+  const signal = scheduled ? lifetime : AbortSignal.any([lifetime, AbortSignal.timeout(Math.min(300_000, budget))])
   if (budget <= 0 || (resume && resume.step > limit)) throw new Error('Research deadline expired.')
   const steps = [...(resume?.steps ?? [])]
   const plan = [...(resume?.plan ?? [])]
@@ -217,7 +249,7 @@ export async function runResearch(service: KnowledgeService, input: {
     // Early results on a scanned page often mention the query in a header
     // and give the actual condition much further down. Keep more of these
     // pages, with a smaller budget for the long tail of follow-up hits.
-    const crop = clipRange(hit.text, focus, expand ? 1200 : sources.size < 12 ? 650 : 320)
+    const crop = clipRange(hit.text, focus, expand ? 1200 : sources.size < 12 ? 420 : 180)
     const ranges = existing?.ranges ?? []
     if (existing && !expand && ranges.some(r => r.start <= crop.start && crop.end <= r.end)) {
       // The timeline describes this query even if it added no evidence.
@@ -263,36 +295,64 @@ export async function runResearch(service: KnowledgeService, input: {
     }
     if (feedback) log('retry', rejectedQuery ?? 'Check the previous request', feedback)
     rejectedQuery = undefined
-    input.progress?.(!plan.length ? 'Planning the search…'
-      : turn.evidence.length ? `Checking ${turn.evidence.length} passages for missing facts…` : 'Looking for another source…')
+    const phase = !plan.length ? 'Planning the search'
+      : turn.evidence.length ? `Checking ${turn.evidence.length} passages for missing facts` : 'Looking for another source'
+    input.progress?.(phase + '…')
+    let lastUpdate = Date.now()
+    const activity = input.activity ?? input.progress
+    const status = (message: string) => {
+      if (signal.aborted || Date.now() - lastUpdate < 2500) return
+      lastUpdate = Date.now()
+      activity?.(message)
+    }
+    let generated = 0
+    const onOutput = (n: number) => {
+      generated = n
+      status(phase + ' · ' + n.toLocaleString('en') + ' characters generated')
+    }
     let action
+    const requestedAt = Date.now()
+    let queued = Boolean(input.schedule)
+    const waiting = setInterval(() => {
+      // A viewer disconnect or journal failure can throw from progress.
+      // The awaited decision/checkpoint path owns any terminal failure.
+      try {
+        if (!generated) status(phase + (queued ? ' · queued for the model · ' : ' · waiting for the model · ') + Math.floor((Date.now() - requestedAt) / 1000) + 's')
+      } catch { clearInterval(waiting) }
+    }, 3000)
+    waiting.unref()
     try {
       signal.throwIfAborted()
       // Presence may invoke the callback again after a disconnect. Check
       // the captured publications immediately before every model request.
-      const request = (active: AbortSignal) => {
+      const request = (active: AbortSignal, usage?: Meter) => {
+        queued = false
         check()
-        if (!input.reader) return decide(turn, active)
+        if (!input.reader) return decide(turn, active, onOutput, usage)
         return recheck().then(() => {
           active.throwIfAborted()
           check()
-          return decide(turn, active)
+          return decide(turn, active, onOutput, usage)
         })
       }
-      action = await untilAbort(input.presence ? input.presence.decide(signal, request) : request(signal), signal)
+      const dispatch = input.schedule ?? input.presence?.decide.bind(input.presence)
+      action = await untilAbort(dispatch ? dispatch(signal, request) : request(signal), signal)
     } catch (error) {
       await recheck()
-      if (error instanceof ResearchOutputLimit && !retriedLimit && !signal.aborted && turn.remaining > 1) {
+      if ((error instanceof ResearchOutputLimit || sources.size > 0) && !retriedLimit && !signal.aborted &&
+          turn.remaining > 1 && (!input.checkpoint?.deadline || input.checkpoint.deadline - Date.now() > 5_000)) {
         retriedLimit = true
-        feedback = 'The previous step reached its output limit. Retry with one concise tool call.'
+        feedback = error instanceof ResearchOutputLimit
+          ? 'The previous step reached its output limit. Retry with one concise tool call.'
+          : 'The model did not complete the previous action. Use the collected passages. Finish with verified findings and any essential gaps in one tool call.'
         continue
       }
       return stopped(signal.aborted ? 'Research time limit reached.' : 'The selected model could not complete the research step.')
-    }
+    } finally { clearInterval(waiting) }
     await recheck()
     feedback = !plan.length
-      ? 'Call search_library with two top-level keys, query (a string) and plan (an array of strings).'
-      : 'Choose one valid action. Finish with exact, unique quotes from the supplied excerpts.'
+      ? 'Return ONE search_library call. Include query (a string) and plan (an array of strings). Put extra searches in followUps in that same call.'
+      : 'Return exactly one supplied tool call with JSON arguments. Keep extra searches in followUps in that call.'
     if (++invalidDecisions > 2 && (!action || !object(action.args))) {
       return stopped('The chat model did not return a valid tool call. Try a model with tool support or run separate ordinary searches.')
     }
@@ -300,11 +360,23 @@ export async function runResearch(service: KnowledgeService, input: {
     const { name, args } = action
     if (name === 'finish_research' && plan.length) {
       const gaps = strings(args.gaps, 6)
-      if (!gaps || !Array.isArray(args.findings) || args.findings.length > 8 || (!args.findings.length && !gaps.length)) continue
+      if (!gaps) {
+        feedback = 'Use gaps: [] when complete. Otherwise give at most six short strings of 320 characters each.'
+        continue
+      }
+      if (!Array.isArray(args.findings) || args.findings.length > 8) {
+        feedback = 'Use a findings array with at most eight entries. Prioritize one verified passage for each required subject.'
+        continue
+      }
+      if (!args.findings.length && !gaps.length) {
+        feedback = 'A report needs a verified finding or a specific missing fact in gaps.'
+        continue
+      }
       const findings: ResearchFinding[] = []
-      for (const value of args.findings) {
+      const rejected: number[] = []
+      for (const [index, value] of args.findings.entries()) {
         const row = finding(value, sources, service)
-        if (!row) continue
+        if (!row) { rejected.push(index + 1); continue }
         // A stored passage may omit dividers or split an amount. Verify
         // every proposed quotation against the source used by the viewer.
         const window = await untilAbort(service.getCitationText(row.documentId, {
@@ -312,12 +384,16 @@ export async function runResearch(service: KnowledgeService, input: {
         }), signal).catch(() => undefined)
         await recheck()
         if (signal.aborted) return stopped('Research time limit reached.')
-        if (!window?.focus || window.approximate) continue
+        if (!window?.focus || window.approximate) { rejected.push(index + 1); continue }
         findings.push(row)
       }
-      if (findings.length !== args.findings.length) {
-        feedback = 'A quote was absent, ambiguous or cut a quantity. Copy a longer unique excerpt exactly or report a gap.'
-        if (step < limit - 1 || !findings.length) continue
+      if (rejected.length) {
+        // Tell a small planner which entries need work. Repeating an invalid
+        // finish for the whole step budget cannot supply any new evidence.
+        feedback = 'Could not verify findings at positions ' + rejected.join(', ') +
+          ' (counting from 1). Keep valid findings. Copy a unique, continuous excerpt exactly, including the full quantity and units, or report a gap.'
+        if (step < limit - 1 && invalidDecisions < 3) continue
+        if (!findings.length) return stopped('No proposed quotation could be verified against the retrieved passages.')
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
       }
       if (retrievalGap) gaps.push('A search or ranking method was unavailable. Results may be incomplete.')
@@ -353,7 +429,9 @@ export async function runResearch(service: KnowledgeService, input: {
     if (name === 'search_library') {
       const query = text(args.query, 500)
       const extra = args.followUps === undefined ? [] : strings(args.followUps, 2)
-      if (!query || !extra || (!plan.length && extra.length)) {
+      if (!query || !extra) {
+        feedback = !query ? 'Supply one nonempty query string up to 500 characters.'
+          : 'followUps must be an array of at most two additional query strings, each up to 320 characters.'
         if (!plan.length && invalidDecisions >= 3) return stopped('The chat model could not create a search plan. Try separate ordinary searches.')
         continue
       }
@@ -367,16 +445,29 @@ export async function runResearch(service: KnowledgeService, input: {
       }
       if (!plan.length) {
         const questions = strings(args.plan, 5)
-        if (!questions?.length) continue
+        if (!questions?.length) {
+          feedback = 'The first search needs a plan of one to five short questions, each up to 320 characters.'
+          continue
+        }
         plan.push(...questions)
         log('plan', question, questions.map((item, i) => `${i + 1}. ${item}`).join('\n'))
       }
       invalidDecisions = 0
       input.progress?.(queries.map(q => `Searching “${q}”`).join(' · '))
+      lastUpdate = Date.now()
+      const scans = new Map<string, number>()
       const searches = await Promise.allSettled(queries.map(async query => {
         seen.add(query)
         const guards = new Map<string, () => boolean>()
-        const result = await untilAbort(search({ query, baseIds: bases, topK: 4 }, {
+        // Research always compares the query to the full authorized vector
+        // scope, independently of any lexical matches.
+        const result = await untilAbort(search({ query, baseIds: bases, topK: 6, mode: 'hybrid' }, {
+          focus: false,
+          onVectorScan: count => {
+            scans.set(query, count)
+            const checked = [...scans.values()].reduce((n, value) => n + value, 0)
+            status(`Searching “${query}” · ${checked.toLocaleString('en')} vector comparisons across ${queries.length === 1 ? 'this search' : 'these searches'}`)
+          },
           ...(input.reader && { freshPermissions: true, rerank: 'skip' as const }),
           signal, omitted: service.omittedFor(input.agentId),
           accepts: id => {
@@ -429,7 +520,11 @@ export async function runResearch(service: KnowledgeService, input: {
     } else if (name === 'read_source') {
       const source = sources.get(text(args.source, 12) ?? '')
       const offset = args.offset ?? 0
-      if (!source || typeof offset !== 'number' || !Number.isInteger(offset) || Math.abs(offset) > 2) continue
+      if (!source || typeof offset !== 'number' || !Number.isInteger(offset) || Math.abs(offset) > 2) {
+        feedback = !source ? 'Use the exact source handle from the returned evidence, such as S1.'
+          : 'Use an integer offset from -2 to 2. Zero expands this passage, 1 reads the next passage.'
+        continue
+      }
       const index = source.hit.index + offset
       const focus = text(args.focus, 200) ?? question
       input.progress?.('Reading ' + shortTitle(source.hit.documentTitle))

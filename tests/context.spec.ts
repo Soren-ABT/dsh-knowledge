@@ -355,10 +355,12 @@ describe('context protocol boundary', () => {
       absWorkingDir: fileURLToPath(new URL('../', import.meta.url)),
       entryPoints: ['src/tool-knowledge/index.ts'],
       platform: 'node', format: 'esm', packages: 'external',
+      loader: { '.md': 'text', '.py': 'text' },
       bundle: true, write: false, metafile: true,
     })
     const inputs = Object.keys(metafile.inputs)
     expect(inputs).toContain('src/knowledge/context-protocol.ts')
+    expect(inputs).toContain('skills/knowledge-research/SKILL.md?raw')
     expect(inputs).not.toContain('src/knowledge/context.ts')
     expect(inputs).not.toContain('src/knowledge/index.ts')
     expect(inputs).not.toContain('src/knowledge/search.ts')

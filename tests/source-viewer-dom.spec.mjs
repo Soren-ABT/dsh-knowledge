@@ -62,6 +62,101 @@ function browser(api, width = () => 524, origin = 'http://localhost/') {
 }
 
 describe('continuous source viewer', () => {
+  it('keeps the initial context visible but nests subsequent keys under their own tool', async () => {
+    const { window, doc, close } = browser(() => ({}))
+    try {
+      const line = turn => `<section data-chat-turn="${turn}" data-chat-flow-kind="context"><span data-context-source>dsh-knowledge</span></section>`
+      doc.body.insertAdjacentHTML('beforeend', `<div data-chat-flow>
+        ${line(1)}
+        <div data-chat-turn="1" data-chat-flow-kind="tool-call"><div data-tool="knowledge_search"><button aria-expanded="false"></button></div></div>
+        ${line(1)}${line(2)}
+      </div>`)
+      window.setup()
+      const rows = [...doc.querySelectorAll('section')]
+      expect(rows.map(r => r.dataset.kbReferenceRow)).toEqual([undefined, 'folded', undefined])
+      doc.querySelector('[data-tool] button').setAttribute('aria-expanded', 'true')
+      await vi.waitFor(() => expect(rows[1].dataset.kbReferenceRow).toBe('open'))
+    } finally { close() }
+  })
+
+  it('opens the page for an immediate OCR busy response and keeps it mounted during retry', async () => {
+    const page = { kind: 'scan', page: 1, pageCount: 2, width: 600, height: 900,
+      revision: 'r1', imageUrl: 'page-image', boxes: [{ x: .1, y: .42, w: .3, h: .03 }] }
+    const { window, doc, close } = browser(() => page)
+    const ok = window.fetch
+    let resolve
+    const late = new Promise(done => { resolve = done })
+    let attempts = 0
+    let navigations = 0
+    window.fetch = async url => {
+      if (!String(url).includes('quote=')) { navigations++; return ok(url) }
+      if (attempts++) return late
+      return { status: 429, ok: false, json: async () => ({ ok: false, error: { code: 'ocr_busy' } }) }
+    }
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=hello#page=2')
+      const button = () => [...doc.querySelectorAll('button')].find(el => el.textContent === 'Retry highlight')
+      await vi.waitFor(() => expect(button()).toBeTruthy())
+      const image = doc.querySelector('[data-kb-page="1"] img')
+      expect(image).toBeTruthy()
+      button().click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Locating passage'))
+      expect(image.isConnected).toBe(true)
+      resolve(await ok('/'))
+      await vi.waitFor(() => expect(button()).toBeFalsy())
+      expect(navigations).toBe(1)
+      expect(image.isConnected).toBe(true)
+    } finally { close() }
+  })
+
+  it.each([429, 403])('keeps an authorized scan only for retryable OCR errors (%i)', async status => {
+    let resolve
+    const late = new Promise(done => { resolve = done })
+    const page = { kind: 'scan', page: 1, pageCount: 2, width: 600, height: 900,
+      revision: 'r1', imageUrl: 'page-image', boxes: [] }
+    const { window, doc, close } = browser(() => page)
+    const ok = window.fetch
+    window.fetch = url => String(url).includes('quote=') ? late : ok(url)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=hello#page=2')
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Locating passage'))
+      const image = doc.querySelector('[data-kb-page="1"] img')
+      expect(image).toBeTruthy()
+      resolve({ status, ok: false, json: async () => ({ ok: false, error: {
+        code: status === 429 ? 'ocr_busy' : 'forbidden', message: 'Unavailable',
+      } }) })
+      await vi.waitFor(() => expect(doc.body.textContent).not.toContain('Locating passage'))
+      expect(doc.querySelector('.kb-original-box')).toBeNull()
+      if (status === 429) {
+        expect(doc.body.textContent).toContain('Retry highlight')
+        expect(image.isConnected).toBe(true)
+      } else {
+        expect(doc.body.textContent).not.toContain('Retry highlight')
+        expect(image.isConnected).toBe(false)
+      }
+    } finally { close() }
+  })
+
+  it('shows a revision-bound page before slow OCR and keeps the image while adding highlights', async () => {
+    let resolve
+    const late = new Promise(done => { resolve = done })
+    const page = { kind: 'scan', page: 1, pageCount: 2, width: 600, height: 900, imageUrl: 'page-image',
+      revision: 'r1', boxes: [{ x: .1, y: .42, w: .3, h: .03 }] }
+    const { window, doc, close } = browser(url => url.searchParams.has('quote') ? late : page)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=hello#page=2')
+      const image = () => doc.querySelector('[data-kb-page="1"] img')
+      await vi.waitFor(() => expect(image()).toBeTruthy())
+      const first = image()
+      Object.defineProperties(first, { naturalWidth: { value: 600 }, naturalHeight: { value: 900 } })
+      first.dispatchEvent(new window.Event('load'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Locating passage'))
+      expect(doc.querySelector('.kb-original-box')).toBeNull()
+      resolve(page)
+      await vi.waitFor(() => expect(doc.querySelector('.kb-original-box')?.style.top).toBe('42%'))
+      expect(image()).toBe(first)
+    } finally { close() }
+  })
   it.each([
     ['en', 'Original document', 'Page 2 of 3', 'Page 2 of Plan', 'Return to citation', 'Extracted text', 'Retry page'],
     ['zh', '原始文档', '第 2 页，共 3 页', '《Plan》第 2 页', '返回引用位置', '提取的文本', '重试此页'],
@@ -346,6 +441,61 @@ describe('continuous source viewer', () => {
     } finally { window.close() }
   })
 
+  it('unifies adjacent legacy footers, retains distinct pages and leaves prose untouched', async () => {
+    const { window, doc } = browser(() => ({}))
+    try {
+      const answer = doc.createElement('div')
+      const item = n => '<li><a href="/knowledge/documents/d/raw?inline=1&chunk=c' + n + '#page=' + n + '">Record ' + n + '</a></li>'
+      const footer = (cited, other) => '<p>Cited</p><ul>' + cited + '</ul><p>Also retrieved</p><ul>' + other + '</ul>'
+      answer.innerHTML = footer(item(1) + item(2), item(3)) + '<p>Sources</p>' + footer(item(1), item(2) + item(4))
+      const before = answer.innerHTML
+      doc.body.append(answer)
+      window.setup()
+      const buttons = () => answer.querySelectorAll('.kb-retrieved-toggle:not([hidden])')
+      expect(buttons()).toHaveLength(1)
+      expect(buttons()[0].textContent).toBe('Also retrieved (2)')
+      expect(answer.querySelectorAll('ul')[2].querySelectorAll('li')).toHaveLength(2)
+      buttons()[0].click()
+      const visible = () => [...answer.querySelectorAll('li')].filter(li => !li.closest('[hidden]'))
+      expect(visible().map(li => li.querySelector('a').textContent).sort()).toEqual(['Record 1','Record 2','Record 3','Record 4'])
+      const original = answer.querySelector('li')
+      const note = doc.createTextNode(' This qualification matters.')
+      original.append(note)
+      await vi.waitFor(() => expect(buttons()).toHaveLength(2))
+      expect(original.closest('[hidden]')).toBeNull()
+      note.remove()
+      await vi.waitFor(() => expect(buttons()).toHaveLength(1))
+      window.cleanup()
+      expect(answer.innerHTML).toBe(before)
+    } finally { window.close() }
+  })
+
+  it('preserves each passage and revision across differently capitalized saved footers', () => {
+    const { window, doc } = browser(() => ({}))
+    try {
+      const answer = doc.createElement('div')
+      const item = (rev, detail = '') =>
+        '<li><a href="/knowledge/documents/d/raw?inline=1&chunk=c1&processingRevision=' + rev + detail + '#page=1">Record</a></li>'
+      const footer = (title, links) => '<p>Cited</p><ul>' + links + '</ul><p>' + title + '</p><ul>' + item('other') + '</ul>'
+      answer.innerHTML = footer('ALSO RETRIEVED', item('r1', '&excerpt=precise') + item('r1', '&quote=second')) +
+        '<p>Sources</p>' + footer('Also retrieved', item('r1') + item('r2'))
+      const initial = answer.innerHTML
+      doc.body.append(answer)
+      window.setup()
+      const buttons = answer.querySelectorAll('.kb-retrieved-toggle')
+      expect(buttons).toHaveLength(2)
+      expect(window.getComputedStyle(buttons[0]).display).toBe('none')
+      expect(buttons[1].textContent).toBe('Also retrieved (1)')
+      const urls = [...answer.querySelectorAll('li')].filter(li => !li.closest('[hidden]'))
+        .map(li => new URL(li.querySelector('a').href).searchParams)
+      expect(urls.map(u => [u.get('processingRevision'), u.get('excerpt'), u.get('quote')])).toEqual([
+        ['r2', null, null], ['r1', 'precise', null], ['r1', null, 'second'],
+      ])
+      window.cleanup()
+      expect(answer.innerHTML).toBe(initial)
+    } finally { window.close() }
+  })
+
   it('recovers a saved quote after the filename for inline and Cited links, without changing history', async () => {
     const { window, doc } = browser(() => ({}))
     try {
@@ -359,6 +509,14 @@ describe('continuous source viewer', () => {
       doc.body.append(answer)
       window.setup()
       expect(answer.innerText ?? answer.textContent).not.toContain('**:')
+      const button = answer.querySelector('.kb-retrieved-toggle')
+      expect(button.textContent).toBe('Also retrieved (1)')
+      expect(button.getAttribute('aria-expanded')).toBe('false')
+      expect(answer.querySelectorAll('ul')[1].hidden).toBe(false)
+      expect(answer.querySelectorAll('ul')[2].hidden).toBe(true)
+      button.click()
+      expect(answer.querySelectorAll('ul')[2].hidden).toBe(false)
+      expect(button.getAttribute('aria-expanded')).toBe('true')
       const links = answer.querySelectorAll('a')
       expect(links).toHaveLength(6)
       for (const [i, anchor] of links.entries()) {

@@ -8,6 +8,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { ChatView } from './ChatView.js'
+import { installReaderLayout } from './reader-layout.js'
 import { ResearchConfirmation, selectCredit } from './ResearchConfirmation.js'
 import { ResearchRow } from './ResearchRow.js'
 import { KnowledgeApi } from './api.js'
@@ -43,6 +44,7 @@ export function apply(ctx: Context): void {
   const t = locale?.bind(NS)
   installKnowledgeSource(ctx, t)
   installWorkingCollapse(ctx, t)
+  if (typeof document !== 'undefined') ctx.effect(installReaderLayout, 'knowledge: reader composer')
   if (!slots || !t) return
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()

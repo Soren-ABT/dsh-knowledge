@@ -13,7 +13,7 @@ import { exchange, serveIndex } from '../src/tool-knowledge/index-channel.js'
 import { chatReaderCookie, promptReaderCookie } from '../src/knowledge/auth/chat-reader.js'
 import type { SessionUser } from '../src/knowledge/auth/session.js'
 import { indexHandler } from '../src/tool-knowledge/index-host.js'
-import { modelDecisions } from '../src/tool-knowledge/research-tool.js'
+import { modelDecisions, render as renderResearch } from '../src/tool-knowledge/research-tool.js'
 import { runResearch, type ResearchReport, type ResearchTurn } from '../src/tool-knowledge/research.js'
 import { ToolCallId, type GenerateOptions } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
@@ -201,6 +201,170 @@ describe('durable standalone research', () => {
     yield { type: 'finish', reason: { kind: 'tool-calls' } }
   }
 
+  it('shows the current operation before it finishes, then cancels the right job during reconnect', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-stop-'))
+    let modelSignal: AbortSignal | undefined
+    const { ctx, knowledge } = await profile(join(dir, 'db.sqlite'), fakeDomain(), async function* (opts) {
+      modelSignal = opts.signal
+      await new Promise<void>(resolve => opts.signal!.addEventListener('abort', () => resolve(), { once: true }))
+      yield* response(turnOf(opts))
+    })
+    const handle = indexHandler(ctx)
+    const client = new IndexClient(handle, origin)
+    try {
+      const base = await knowledge.createBase({ name: 'Demo' })
+      await knowledge.addTextDocument({ baseId: base.id, title: 'Record', content: 'needle invoice policy' })
+      await knowledge.waitForIdle()
+      const cancel = new AbortController()
+      const progress = vi.fn()
+      const session = 'transient-disconnect'
+      await client.watch(session, 'original', 'rpc-one', vi.fn(), ticket(knowledge))
+      const run = client.execute({ question: 'Invoice policy?' }, session, cancel.signal, async () => true, undefined, progress)
+      void run.catch(() => undefined)
+      await vi.waitFor(() => {
+        expect(progress.mock.calls.map(([preview]) => preview)).toContain('Planning the search…')
+        expect(modelSignal).toBeDefined()
+      })
+      // Both the watch and the research subscriber close. The durable job
+      // must outlive that disconnect, but not a subsequent explicit Stop.
+      client.end(session)
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(modelSignal!.aborted).toBe(false)
+      cancel.abort()
+      await expect(run).rejects.toThrow()
+      await vi.waitFor(() => expect(modelSignal!.aborted).toBe(true))
+      expect((await knowledge.usageOverview()).research.completed).toBe(0)
+    } finally {
+      client.dispose()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('shares the model between three investigations without blocking ordinary retrieval or charging twice', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-parallel-'))
+    const requests: string[] = []
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    let active = 0
+    let peak = 0
+    const { ctx, knowledge } = await profile(join(dir, 'db.sqlite'), fakeDomain(), async function* (opts) {
+      const state = turnOf(opts)
+      requests.push(state.question)
+      peak = Math.max(peak, ++active)
+      try {
+        await gate
+        yield* response(state)
+      } finally { active-- }
+    })
+    const client = new IndexClient(indexHandler(ctx), origin)
+    const signal = AbortSignal.timeout(10000)
+    const questions = ['Find the invoice policy', 'Is there a policy?', 'Which invoice rule applies?']
+    try {
+      const base = await knowledge.createBase({ name: 'Records' })
+      await knowledge.addTextDocument({ baseId: base.id, title: 'Policy', content: 'needle invoice policy' })
+      await knowledge.waitForIdle()
+      const token = ticket(knowledge)
+      const started = vi.fn()
+      const jobs = questions.map(async (question, i) => {
+        const session = 'parallel-research-' + i
+        await client.watch(session, 'question-' + i, undefined, vi.fn(), token)
+        return client.execute({ question }, session, signal, async () => true, undefined,
+          preview => { if (preview === 'Planning the search…') started() })
+      })
+      const done = Promise.all(jobs)
+      void done.catch(() => undefined)
+      await vi.waitFor(() => expect(started).toHaveBeenCalledTimes(3))
+      await client.watch('foreground', 'ordinary-request', undefined, vi.fn(), token)
+      expect(await client.request('foreground', signal, { kind: 'search', query: 'needle' })).toContain('invoice policy')
+      expect(requests).toHaveLength(1)
+      release()
+      expect((await done).map(r => r.status)).toEqual(['complete', 'complete', 'complete'])
+      expect(peak).toBe(1)
+      expect(new Set(requests.slice(0, 3))).toEqual(new Set(questions))
+      expect((await knowledge.usageOverview()).research).toMatchObject({
+        completed: 3, work: [{ userId: 'alice', calls: 6, completed: 3, minutesPerToken: null }],
+      })
+    } finally {
+      release()
+      client.dispose()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('gives the planner a finish-only recovery after a broken follow-up call with usable evidence', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-planner-recovery-'))
+    const actions: string[][] = []
+    const { ctx, knowledge } = await profile(join(dir, 'db.sqlite'), fakeDomain(), async function* (opts) {
+      actions.push(opts.tools!.map(tool => tool.name))
+      if (actions.length === 2) throw new Error('Expected one planner action')
+      yield* response(turnOf(opts))
+    })
+    const client = new IndexClient(indexHandler(ctx), origin)
+    try {
+      const base = await knowledge.createBase({ name: 'Records' })
+      await knowledge.addTextDocument({ baseId: base.id, title: 'Policy', content: 'needle invoice policy' })
+      await knowledge.waitForIdle()
+      await client.watch('recover-final', 'question', undefined, vi.fn(), ticket(knowledge))
+      const result = await client.execute({ question: 'Invoice policy?' }, 'recover-final', AbortSignal.timeout(5000),
+        async () => true, undefined, vi.fn())
+      expect(actions[2]).toEqual(['finish_research'])
+      expect(result).toMatchObject({ status: 'complete', findings: [{ quote: 'needle invoice policy' }] })
+      expect((await knowledge.usageOverview()).research.completed).toBe(1)
+    } finally {
+      client.dispose()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps all 72 hits through twelve durable searches and an expanded passage', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-full-search-'))
+    let widest = 0
+    let excerpt = 0
+    const { ctx, knowledge } = await profile(join(dir, 'db.sqlite'), fakeDomain(), async function* (opts) {
+      const state = turnOf(opts)
+      const n = 12 - state.searchesRemaining!
+      widest = Math.max(widest, state.evidence.length)
+      excerpt = Math.max(excerpt, ...state.evidence.map(e => e.text.length))
+      const action = n < 12
+        ? { name: 'search_library', args: { query: 'recordgroup' + n + 'x', ...(!n && { plan: ['Locate a record'] }) } }
+        : !state.history.some(item => item.startsWith('Read '))
+          ? { name: 'read_source', args: { source: 'S1', offset: 0 } }
+          : { name: 'finish_research', args: { gaps: [], findings: [{
+            source: 'S1', claim: 'Record found', quote: 'recordgroup0x was archived.',
+          }] } }
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', name: action.name,
+        id: ToolCallId('fixture'), arguments: JSON.stringify(action.args) } }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+    })
+    const client = new IndexClient(indexHandler(ctx), origin)
+    try {
+      const base = await knowledge.createBase({ name: 'Records', config: { chunkSize: 6000, smartChunk: false } })
+      for (let n = 0; n < 72; n++) {
+        await knowledge.addTextDocument({ baseId: base.id, title: 'Entry ' + n,
+          content: 'recordgroup' + Math.floor(n / 6) + 'x was archived. Item ' + n + '. ' + 'Background text. '.repeat(160) })
+      }
+      await knowledge.waitForIdle()
+      await client.watch('many', 'request', undefined, vi.fn(), ticket(knowledge))
+      const report = await client.execute({ question: 'Find records' }, 'many', AbortSignal.timeout(15000),
+        async () => true, undefined, vi.fn())
+      expect(widest).toBe(72)
+      expect(excerpt).toBeGreaterThan(2400)
+      expect(report.status).toBe('complete')
+      expect((await knowledge.usageOverview()).research.completed).toBe(1)
+    } finally {
+      client.dispose()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  }, 20000)
+
   it.runIf(process.platform !== 'win32')('delivers identical reader evidence over in-process and split channels', async () => {
     enable()
     const dir = await mkdtemp(join(tmpdir(), 'kb-channel-parity-'))
@@ -344,7 +508,9 @@ describe('durable standalone research', () => {
       const old = knowledge.getDocumentHeader(document.id)
       await (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store.putDocument({ ...old, title: 'Replaced' })
       const cleared = await client.execute({ question: 'Invoice policy?', baseId: base.id }, session, signal, confirm, undefined, vi.fn())
-      expect(cleared).toMatchObject({ status: 'unavailable', findings: [], gaps: [expect.stringContaining('access changed')] })
+      expect(cleared).toMatchObject({ status: 'unavailable', usageRecorded: true, findings: [], gaps: [expect.stringContaining('access changed')] })
+      expect(cleared.elapsedMs).toBe(replay.elapsedMs)
+      expect(replay.elapsedMs).toBeGreaterThan(0)
       expect(decisions).toHaveLength(2)
       expect((await knowledge.usageOverview()).research).toMatchObject({ completed: 1, uniqueUsers: 1 })
       const declined = { question: 'Declined turn', baseId: base.id }
@@ -381,7 +547,7 @@ describe('durable standalone research', () => {
     }
   })
 
-  it.runIf(process.platform !== 'win32')('resumes the last SQLite checkpoint with a fresh reader after restart and does not refund the interrupted step', async () => {
+  it.runIf(process.platform !== 'win32').each(['stop', 'resume', 'renew'])('honors %s on the last SQLite checkpoint after restart', async mode => {
     enable()
     const dir = await mkdtemp(join(tmpdir(), 'kb-durable-resume-'))
     const path = join(dir, 'index.sock')
@@ -404,21 +570,31 @@ describe('durable standalone research', () => {
     const stop = await serveIndex(path, indexHandler(saved.ctx))
     const client = new IndexClient(path, origin)
     let baseId!: string
+    let stopId: string | undefined
+    let live: Promise<ResearchReport> | undefined
+    const approval = vi.fn(async () => true)
+    const progress = vi.fn()
     try {
       const base = await saved.knowledge.createBase({ name: 'Journaled sources' })
       baseId = base.id
       await saved.knowledge.addTextDocument({ baseId, title: 'Notice', content: 'needle invoice policy' })
       await saved.knowledge.waitForIdle()
       const run = await client.watch('same-session', 'same-message', 'same-prompt', vi.fn(), ticket(saved.knowledge))
-      await exchange(path, signal, async peer => {
+      if (mode === 'renew') {
+        live = client.execute({ question: 'Invoice policy?', baseId }, 'same-session', signal, approval, undefined, progress)
+        void live.catch(() => undefined)
+        await vi.waitFor(() => expect(decisions).toHaveLength(2))
+      } else await exchange(path, signal, async peer => {
         peer.send({ kind: 'research', session: 'same-session', run, question: 'Invoice policy?', baseIds: [baseId] })
-        expect(await peer.read()).toMatchObject({ kind: 'approve' })
+        const ack = await peer.read()
+        expect(ack).toMatchObject({ kind: 'approve' })
+        stopId = ack.stopId
         peer.send({ kind: 'confirm' })
         await vi.waitFor(() => expect(decisions).toHaveLength(2))
       })
       expect((await saved.knowledge.usageOverview()).research.completed).toBe(0)
     } finally {
-      client.dispose()
+      if (!live) client.dispose()
       await stop()
       await saved.ctx.fiber.dispose()
     }
@@ -430,10 +606,36 @@ describe('durable standalone research', () => {
     const stopRestored = await serveIndex(path, indexHandler(restored.ctx))
     const reconnected = new IndexClient(path, origin)
     try {
+      if (mode === 'stop') {
+        const stopJob = (session: string) => exchange(path, signal, async peer => {
+          peer.send({ kind: 'stopResearch', session, stopId })
+          return (await peer.read()).kind
+        })
+        expect(await stopJob('different-session')).toBe('unknown')
+        expect(await stopJob('same-session')).toBe('stopped')
+        expect(await stopJob('same-session')).toBe('stopped')
+      }
+      if (live) {
+        await vi.waitFor(() => expect(progress.mock.calls.some(([s]) => s.startsWith('Sign in to Knowledge'))).toBe(true),
+          { timeout: 3000 })
+        client.renew('same-session', ticket(restored.knowledge))
+        expect(await live).toMatchObject({ status: 'complete', usageRecorded: true })
+        expect(approval).toHaveBeenCalledTimes(1)
+        expect(decisions).toHaveLength(3)
+        expect((await restored.knowledge.usageOverview()).research.completed).toBe(1)
+        return
+      }
       await reconnected.watch('same-session', 'same-message', 'same-prompt', vi.fn(), ticket(restored.knowledge))
-      const approval = vi.fn(async () => true)
       const restoredReport = await reconnected.execute({ question: 'Invoice policy?', baseId },
-        'same-session', signal, approval, undefined, vi.fn())
+        'same-session', signal, approval, undefined, progress)
+      if (mode === 'stop') {
+        expect(progress.mock.calls.some(([, item]) => item?.kind === 'search')).toBe(true)
+        expect(restoredReport).toMatchObject({ status: 'unavailable', gaps: [expect.stringContaining('cancelled')] })
+        expect(approval).not.toHaveBeenCalled()
+        expect(decisions).toHaveLength(2)
+        expect((await restored.knowledge.usageOverview()).research).toMatchObject({ completed: 0, work: [{ cancelled: 1 }] })
+        return
+      }
       expect(restoredReport).toMatchObject({ status: 'complete', usageRecorded: true })
       expect(approval).not.toHaveBeenCalled()
       expect(decisions).toHaveLength(3)
@@ -441,6 +643,7 @@ describe('durable standalone research', () => {
       expect(decisions[2]!.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'needle invoice policy' })]))
       expect((await restored.knowledge.usageOverview()).research.completed).toBe(1)
     } finally {
+      client.dispose()
       reconnected.dispose()
       await stopRestored()
       await restored.ctx.fiber.dispose()
@@ -880,6 +1083,48 @@ describe('model-facing knowledge tool contracts', () => {
     expect(JSON.stringify(report)).not.toContain('not supported')
   })
 
+  it('keeps table headings with verified rows without widening the citation or repeating headers', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'Capacity' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const header = 'SITE\nTOTAL CAPACITY\nSTAFF SEATS'
+    const rows = ['North Hall\n120\n3', 'South Hall\n92\n4']
+    await knowledge.addTextDocument({ baseId: base.id, title: 'Seating', content: [header, ...rows].join('\n') })
+    await knowledge.waitForIdle()
+    const report = await runResearch(knowledge, { question: 'Hall capacity', signal, baseIds: [base.id] }, async turn =>
+      !turn.plan.length ? { name: 'search_library', args: { query: 'Hall', plan: ['Capacity'] } } :
+        { name: 'finish_research', args: { gaps: [], findings: rows.map(quote => ({ source: 'S1', claim: 'Count', quote })) } })
+    expect(report.findings.map(row => row.quote)).toEqual(rows)
+    expect(report.findings.map(row => row.tableHeading)).toEqual(rows.map(() => 'SITE TOTAL CAPACITY STAFF SEATS'))
+    const rendered = renderResearch(report)
+    expect(rendered.match(/STAFF SEATS/g)).toHaveLength(1)
+    expect(rendered.match(/^\[S\d+\]/gm)).toEqual(['[S1]', '[S2]'])
+    expect(report.findings.map(row => row.source)).toEqual(['S1', 'S1'])
+    expect(rendered).not.toContain('Finished evidence review')
+    expect(rendered).toContain('> North Hall\n> 120\n> 3')
+    expect(renderResearch(report, undefined, false)).not.toContain('credit')
+  })
+
+  it('points to invalid quotes and retains only verified findings after two unsuccessful corrections', async () => {
+    const prompts: Array<string | undefined> = []
+    const report = await runResearch(harness.knowledge, {
+      question: 'invoice', signal, baseIds: [harness.primaryBase.id],
+    }, async turn => {
+      prompts.push(turn.feedback)
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+      return { name: 'finish_research', args: { findings: [
+        { source: 'S1', claim: 'Policy', quote: 'needle invoice policy' },
+        { source: 'S1', claim: 'Invalid', quote: 'a sentence made up for the test' },
+      ], gaps: [], answer: 'Unverified conclusion [S1]' } }
+    })
+    expect(prompts).toHaveLength(4)
+    expect(prompts.slice(2).every(text => text?.includes('positions 2 '))).toBe(true)
+    expect(report.status).toBe('partial')
+    expect(report.answer).toBeUndefined()
+    expect(report.findings.map(f => f.claim)).toEqual(['Policy'])
+    expect(report.gaps.join(' ')).toContain('excluded')
+  })
+
   it('allows sixteen decisions, identifies repeated searches and keeps the last decision for review', async () => {
     const remaining: number[] = []
     const retries: string[] = []
@@ -963,6 +1208,47 @@ describe('model-facing knowledge tool contracts', () => {
       yield { type: 'finish', reason: { kind: 'tool-calls' } }
     } }, route)
     expect(await multi(turn, signal)).toBeUndefined()
+  })
+
+  it('recovers from an invalid opening action using one bounded search with independent subjects', async () => {
+    const turns: ResearchTurn[] = []
+    const report = await runResearch(harness.knowledge, {
+      question: 'invoice and policy', baseIds: [harness.primaryBase.id], signal,
+    }, async turn => {
+      turns.push(turn)
+      if (turns.length === 1) return undefined
+      if (!turn.plan.length) return { name: 'search_library', args: {
+        query: 'invoice', followUps: ['policy', 'needle'], plan: ['Find the invoice', 'Check the policy'],
+      } }
+      return { name: 'finish_research', args: {
+        findings: [{ source: 'S1', claim: 'Policy', quote: 'needle invoice policy' }], gaps: [],
+      } }
+    })
+    expect(turns[1]?.feedback).toContain('ONE search_library')
+    expect(turns[1]?.searchesRemaining).toBe(12)
+    expect(turns[2]?.searchesRemaining).toBe(9)
+    expect(report.findings).toHaveLength(1)
+  })
+
+  it('explains rejected action fields without sending unverified values back to the planner', async () => {
+    const feedback: string[] = []
+    const actions = [
+      { name: 'search_library', args: { query: 'invoice', plan: ['Find the invoice'] } },
+      { name: 'read_source', args: { source: 'S50' } },
+      { name: 'read_source', args: { source: 'S1', offset: '1' } },
+      { name: 'search_library', args: { query: 'policy', followUps: ['a', 'b', 'c'] } },
+      { name: 'finish_research', args: { gaps: ['x'.repeat(321)], findings: [] } },
+      { name: 'finish_research', args: { gaps: [], findings: Array(9).fill({}) } },
+      { name: 'finish_research', args: { gaps: ['Incomplete evidence'], findings: [] } },
+    ]
+    await runResearch(harness.knowledge, { question: 'invoice', baseIds: [harness.primaryBase.id], signal },
+      async turn => {
+        if (turn.feedback) feedback.push(turn.feedback)
+        return actions.shift()
+      })
+    expect(feedback).toEqual(['exact source handle', 'integer offset', 'at most two', 'six short strings', 'eight entries']
+      .map(fragment => expect.stringContaining(fragment)))
+    expect(feedback.join(' ')).not.toContain('S50')
   })
 
   it('links the entire short verified quote even when it equals the search excerpt', async () => {

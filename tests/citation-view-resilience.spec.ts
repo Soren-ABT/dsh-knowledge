@@ -46,6 +46,9 @@ vi.mock('../src/knowledge/citation-ocr.js', async importOriginal => {
   const actual = await importOriginal<typeof import('../src/knowledge/citation-ocr.js')>()
   return {
     ...actual,
+    CitationOcrRuntime: class extends actual.CitationOcrRuntime {
+      override async available() { return true }
+    },
     ocrPageWords: async (_png: Uint8Array, quotedText = '', _languages?: readonly string[], signal?: AbortSignal) => {
       if (ocrState.hold && signal) { ocrState.hold.start(signal); await ocrState.hold.wait }
       ocrState.calls.push(quotedText)
@@ -155,6 +158,60 @@ async function serviceFixture(externalOriginals = false): Promise<{ knowledge: K
 }
 
 describe('citation view resilience', () => {
+  it.each(['storage', 'page', 'text'])('yields background recognition immediately on foreground %s', async kind => {
+    const { knowledge, docId } = await serviceFixture()
+    const state = knowledge as unknown as {
+      backfillCitationPage(): Promise<void>
+      citationBackfill: { active: AbortController }
+      trackStorage(work: () => Promise<void>): Promise<void>
+      store: Store
+    }
+    let start!: (signal: AbortSignal) => void
+    const started = new Promise<AbortSignal>(resolve => { start = resolve })
+    let finish!: () => void
+    ocrState.hold = { start, wait: new Promise<void>(resolve => { finish = resolve }) }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    try {
+      const background = state.backfillCitationPage()
+      const worker = await started
+      expect(worker.aborted).toBe(false)
+      const backgroundRequest = state.citationBackfill.active.signal
+      const foreground = kind === 'storage' ? state.trackStorage(async () => { expect(backgroundRequest.aborted).toBe(true) }) :
+        kind === 'page' ? knowledge.getDocumentPageImage(docId, 0) : knowledge.getCitationText(docId, {})
+      expect(backgroundRequest.aborted).toBe(true)
+      // The shared work releases its last lease on the next microtask.
+      await background
+      expect(worker.aborted).toBe(true)
+      finish()
+      await foreground
+      expect(state.store.citationWords?.generation(docId)?.nextPage).toBe(0)
+    } finally { finish(); clock.mockRestore(); ocrState.hold = undefined }
+  })
+
+  it('recognizes scans while idle and reuses stored words when a citation opens', async () => {
+    const { knowledge, docId } = await serviceFixture()
+    const state = knowledge as unknown as {
+      backfillCitationPage(): Promise<void>
+      citationOcr: Map<string, unknown>
+      store: Store
+    }
+    ocrState.calls.length = 0
+    ocrState.page = { width: 120, height: 120, words: [
+      { text: 'ALPHAUNIQUE', line: 1, x: .1, y: .5, w: .12, h: .04 },
+      { text: 'alpha', line: 1, x: .3, y: .5, w: .12, h: .04 },
+    ] }
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 61_000)
+    try {
+      await state.backfillCitationPage()
+      expect(ocrState.calls).toHaveLength(1)
+      expect(state.store.citationWords?.generation(docId)?.nextPage).toBe(-1)
+      state.citationOcr.clear()
+      const view = await knowledge.getCitationView(docId, undefined, 0, 'ALPHAUNIQUE alpha')
+      expect(view.source).toBe('ocr')
+      expect(view.boxes.length).toBeGreaterThan(0)
+      expect(ocrState.calls).toHaveLength(1)
+    } finally { clock.mockRestore(); ocrState.page = undefined }
+  })
   it('offers indexed text when a tracked non-PDF original goes offline', async () => {
     const { knowledge, docId } = await serviceFixture(true)
     const baseId = knowledge.getDocument(docId).baseId
@@ -556,6 +613,7 @@ describe('citation view resilience', () => {
   })
   it('re-runs OCR when a later quote selects a different script set', async () => {
     const { knowledge, docId } = await serviceFixture()
+    const revision = (await knowledge.getCitationView(docId, undefined, 0)).revision!
     const original = knowledge.getDocumentPageImage.bind(knowledge)
     knowledge.getDocumentPageImage = async () => ({ width: 100, height: 100, png: new Uint8Array([1]), pageCount: 1 })
     const internals = knowledge as unknown as {
@@ -565,19 +623,20 @@ describe('citation view resilience', () => {
     ocrState.calls.length = 0
     try {
       // The first recognition fills the page cache for the English script set.
-      await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
-      await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
+      await internals.ocrCitationBoxes(docId, 0, revision, 'plain english citation')
+      await internals.ocrCitationBoxes(docId, 0, revision, 'plain english citation')
       expect(ocrState.calls).toHaveLength(1)
       const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000)
       try {
-        await internals.ocrCitationBoxes(docId, 0, 'revision', 'plain english citation')
-        expect(ocrState.calls).toHaveLength(2)
+        await internals.ocrCitationBoxes(docId, 0, revision, 'plain english citation')
+        // The memory entry has expired, but the persisted words survive.
+        expect(ocrState.calls).toHaveLength(1)
       } finally { clock.mockRestore() }
       // The CJK quote requests eng+chi_sim. The old page-keyed cache reused the
       // English-only result and never recognized the CJK glyphs.
-      await internals.ocrCitationBoxes(docId, 0, 'revision', '这是中文测试内容')
-      expect(ocrState.calls).toHaveLength(3)
-      expect(ocrState.calls[2]).toContain('中文测试')
+      await internals.ocrCitationBoxes(docId, 0, revision, '这是中文测试内容')
+      expect(ocrState.calls).toHaveLength(2)
+      expect(ocrState.calls[1]).toContain('中文测试')
     } finally {
       knowledge.getDocumentPageImage = original
       ocrState.page = undefined

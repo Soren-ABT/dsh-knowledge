@@ -1,3 +1,4 @@
+import { MAX_RESEARCH_EVENTS } from './research-limits.js'
 import { randomBytes } from 'node:crypto'
 import { documentPage, libraryPage, readerCatalog } from './catalog.js'
 import { chatReaderPattern, splitChatReaderRequired, verifyChatReader, type ChatReader } from '../knowledge/auth/chat-reader.js'
@@ -22,8 +23,10 @@ const session = z.object({ session: id })
 const turn = session.extend({ run: z.string().regex(/^[a-f0-9]{64}$/) })
 const request = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('health') }),
+  session.extend({ kind: z.literal('stopResearch'), stopId: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.object({ kind: z.literal('usage'), origin: z.string().max(512) }),
-  session.extend({ kind: z.literal('watch'), origin: z.string().max(512), message: id, rpc: id.optional(), reader: z.string().regex(chatReaderPattern).optional() }),
+  session.extend({ kind: z.literal('watch'), origin: z.string().max(512), message: id, rpc: id.optional(), reader: z.string().regex(chatReaderPattern).optional(),
+    resumeJob: z.string().regex(/^[a-f0-9]{64}$/).optional() }),
   turn.extend({ kind: z.literal('context'), lifetime: z.string().uuid().optional(), delivered: z.boolean().optional(), text: z.string().max(16000) }),
   turn.extend({ kind: z.literal('bases'), baseId: id.optional(), ...page }),
   turn.extend({ kind: z.literal('documents'), baseId: id, ...page }),
@@ -31,7 +34,8 @@ const request = z.discriminatedUnion('kind', [
     topK: z.number().int().min(1).max(8).optional() }),
   turn.extend({ kind: z.literal('read'), documentId: id, index: z.number().int().nonnegative().max(10000000) }),
   turn.extend({ kind: z.literal('research'), question: z.string().trim().min(1).max(2000), baseIds: scope,
-    maxSteps: z.number().int().min(3).max(16).optional(), after: z.number().int().min(0).max(128).optional() }),
+    activity: z.boolean().optional(),
+    maxSteps: z.number().int().min(3).max(16).optional(), after: z.number().int().min(0).max(MAX_RESEARCH_EVENTS).optional() }),
 ])
 type Request = z.infer<typeof request>
 
@@ -59,7 +63,8 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   if (readDocument && (!bases.includes(readDocument.baseId) || !accepts(readDocument.id))) return 'No matching passages.'
   const search = reader ? service.searchAuthorized.bind(service, reader) : service.search.bind(service)
   const result = req.kind === 'search'
-    ? await search({ query, baseIds: bases, topK: req.topK ?? 8 }, {
+    ? await search({ query, baseIds: bases, topK: req.topK ?? 4 }, {
+      focus: true,
       ...(reader && { freshPermissions: true, rerank: 'skip' as const }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]),
       deadlineAt: Date.now() + SEARCH_TIMEOUT_MS, accepts, omitted,
@@ -76,7 +81,8 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   for (const hit of hits) {
     if (!guards.get(hit.docId)?.() || !visible.has(hit.baseId) || omitted.has(hit.chunkId) ||
         !(allowed ? allowed.has(hit.docId) : service.documentVisibleToService(hit.docId))) continue
-    lines.push(portableEvidence(sourceLabel(hit), hit.text, clipRange(hit.text, query, 480), service.citationFor(hit)))
+    const budget = req.kind === 'read' ? 480 : lines.length < 2 ? 320 : 150
+    lines.push(portableEvidence(sourceLabel(hit), hit.text, clipRange(hit.text, query, budget), service.citationFor(hit)))
   }
   const { warning, unavailable } = result ? searchNotices(result) : { warning: '', unavailable: false }
   return warning + (lines.length ? CITATION_GUIDANCE + '\n\n' + lines.join('\n\n')
@@ -121,6 +127,9 @@ export function indexHandler(ctx: Context) {
     const req = request.parse(await untilAbort(connection.read(), AbortSignal.any([signal, AbortSignal.timeout(5000)])))
     await untilAbort(service.whenReady(), signal)
     if (req.kind === 'health') return connection.send({ kind: 'health', version: 1 })
+    if (req.kind === 'stopResearch') {
+      return connection.send({ kind: await durable.cancel(req.session, req.stopId) })
+    }
     const send = (value: unknown) => connection.send({ kind: 'result', value })
     if (req.kind === 'usage') {
       if (req.origin !== service.citationOrigin()) throw new Error('Public origins must match.')
@@ -139,7 +148,11 @@ export function indexHandler(ctx: Context) {
         presence.begin(req.session, req.message, req.rpc, () => {
           if (!connection.signal.aborted) connection.send({ kind: 'cancel' })
         }, reader?.user.id)
-        watchers.set(req.session, { run, presenceRun: presence.currentRun(req.session), signal, reader })
+        const presenceRun = presence.currentRun(req.session)
+        if (req.resumeJob && (!reader || !presenceRun || !durable.canResume(req.resumeJob, presenceRun, reader))) {
+          return connection.send({ kind: 'error' })
+        }
+        watchers.set(req.session, { run, presenceRun, signal, reader })
         connection.send({ kind: 'watching', run, sharedHardware })
         for (;;) {
           const frame = await untilAbort(connection.read(), signal)

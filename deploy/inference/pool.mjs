@@ -191,7 +191,7 @@ export class Pool {
     for (const lease of worker.reservations.values()) lease.controller.abort(new HttpError(503, reason));
   }
 
-  candidates(job, now) {
+  candidates(job, now, includeBusy = false) {
     const { request } = job;
     const fallback = request.policy === 'fallback' && !request.revision && now >= job.fallbackAt
       ? (this.config.fallbacks.get(request.model) ?? []).filter(model => !request.allowedFallbacks || request.allowedFallbacks.includes(model)) : [];
@@ -208,7 +208,8 @@ export class Pool {
         const reserved = [...worker.reservations.values()];
         const active = Math.max(worker.active, reserved.length);
         const used = Math.max(worker.activeTokens, reserved.reduce((sum, lease) => sum + lease.tokens, 0));
-        if (active >= worker.slots || tokens > worker.contextTokens || tokens + used > worker.kvTokens) continue;
+        if (tokens > worker.contextTokens || tokens > worker.kvTokens) continue;
+        if (!includeBusy && (active >= worker.slots || tokens + used > worker.kvTokens)) continue;
         options.push({ worker, tokens, tier, load: active / worker.slots });
       }
     }
@@ -251,7 +252,12 @@ export class Pool {
       if (!manager.expired && manager.expiresAt <= now) this.expire(manager, 'worker_heartbeat_expired');
     }
     for (const job of [...this.queued]) {
-      if (job.expires <= now) this.remove(job, new HttpError(503, 'queue_timeout'));
+      if (job.expires > now) continue;
+      // A planner action may wait behind a long interactive response. Extend
+      // only for a compatible, healthy fleet and keep ordinary timeouts intact.
+      if (job.request.priority === 'background' && this.config.backgroundSlots > 0 && this.candidates(job, now, true)) {
+        job.expires = now + this.config.queueTimeoutMs;
+      } else this.remove(job, new HttpError(503, 'queue_timeout'));
     }
     while (this.queued.length) {
       const oldest = new Set();

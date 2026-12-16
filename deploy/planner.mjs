@@ -18,10 +18,15 @@ export function serviceOrigin(value) {
   return url
 }
 
-export async function jsonRequest(url, options, data) {
+export async function jsonRequest(url, options, data, onOutput, onUsage) {
   return new Promise((resolve, reject) => {
     const send = url.protocol === 'https:' ? secure : plain
     const req = send(url, options, (res) => {
+      const queueMs = queueDelay(res)
+      if (queueMs !== undefined) onUsage?.({ queueMs })
+      if (onOutput && res.statusCode === 200 && /^text\/event-stream\b/i.test(res.headers['content-type'] ?? '')) {
+        return readAction(res, onOutput).then(resolve, reject)
+      }
       const chunks = []
       let bytes = 0
       res.on('error', reject)
@@ -40,8 +45,75 @@ export async function jsonRequest(url, options, data) {
       })
     })
     req.on('error', reject)
+    if (onUsage) {
+      const sent = performance.now()
+      req.on('information', info => {
+        if (info.statusCode === 102) onUsage({ queued: true, queueMs: Math.round(performance.now() - sent) })
+      })
+    }
     req.end(data)
   })
+}
+
+function queueDelay(res) {
+  const delay = Number(res.headers?.['x-inference-queue-ms'])
+  return Number.isSafeInteger(delay) && delay >= 0 ? delay : undefined
+}
+
+// Consume just the structured action. Only a count leaves the stream while
+// the model is generating. No private model text goes into activity records.
+export async function readAction(res, onOutput) {
+  const decoder = new TextDecoder()
+  let pending = '', name = '', args = '', finish, ended = false, size = 0, count = 0, usage
+  let invalid
+  for await (const bytes of res) {
+    size += bytes.length
+    if (size > 8 * 1024 * 1024) throw Error('Planner stream exceeds the response limit')
+    pending += decoder.decode(bytes, { stream: true })
+    let end
+    while ((end = pending.indexOf('\n')) >= 0) {
+      const line = pending.slice(0, end).trim()
+      pending = pending.slice(end + 1)
+      if (!line.startsWith('data:')) continue
+      if (ended) throw Error('Unexpected planner data')
+      const data = line.slice(5).trim()
+      if (data === '[DONE]') { ended = true; continue }
+      const frame = JSON.parse(data)
+      // OpenAI-compatible engines can put the counters in a separate final
+      // frame with an empty choices array.
+      if (frame.usage) usage = frame.usage
+      const choice = frame.choices?.[0]
+      if (!choice) continue
+      const delta = choice.delta ?? {}
+      const text = delta.reasoning_content ?? delta.reasoning ?? delta.content
+      if (typeof text === 'string') count += text.length
+      for (const call of delta.tool_calls ?? []) {
+        if (call.index !== 0 || typeof (call.function?.arguments ?? '') !== 'string') {
+          // Some engines emit several calls despite parallel_tool_calls=false.
+          // Consume the bounded stream for usage, but never execute a prefix.
+          invalid = call.index > 0 ? 'multiple calls' : 'malformed call'
+        }
+        if (invalid) continue
+        name += call.function?.name ?? ''
+        const fragment = call.function?.arguments ?? ''
+        args += fragment
+        count += fragment.length
+        if (args.length > 48_000 || name.length > 128) throw Error('Planner action too long')
+      }
+      if (count) onOutput(count)
+      if (choice.finish_reason) finish = choice.finish_reason
+    }
+  }
+  if (invalid) {
+    const error = new Error('Expected one planner action')
+    error.code = 'INVALID_PLANNER_ACTION'
+    error.reason = invalid
+    error.usage = usage
+    throw error
+  }
+  if (!ended || (pending + decoder.decode()).trim() || !['tool_calls', 'stop', 'length'].includes(finish))
+    throw Error('Incomplete planner response')
+  return { queueMs: queueDelay(res), usage, choices: [{ finish_reason: finish, message: { tool_calls: [{ function: { name, arguments: args } }] } }] }
 }
 
 export function planner(config) {
@@ -56,7 +128,8 @@ export function planner(config) {
       if (!secret) throw new Error('Empty router credential')
       const body = JSON.stringify({
         model: config.model,
-        stream: false,
+        stream: Boolean(options.onOutput),
+        ...(options.onOutput && options.onUsage && { stream_options: { include_usage: true } }),
         max_tokens: options.maxTokens,
         messages: [
           { role: 'system', content: options.system },
@@ -70,6 +143,7 @@ export function planner(config) {
           function: { name, description, parameters },
         })),
         tool_choice: 'required',
+        parallel_tool_calls: false,
       })
       const result = await jsonRequest(
         endpoint,
@@ -84,10 +158,30 @@ export function planner(config) {
             'x-inference-capabilities': 'research',
             'x-inference-policy': 'pinned',
             'x-inference-priority': 'background',
+            ...(options.onUsage && { 'x-inference-queue-progress': '1' }),
           },
         },
         body,
-      )
+        options.onOutput,
+        options.onUsage,
+      ).catch(error => {
+        if (!options.signal?.aborted && error.code === 'INVALID_PLANNER_ACTION') {
+          console.warn('Knowledge planner discarded ' + error.reason)
+          return { usage: error.usage, choices: [] }
+        }
+        // Record a bounded protocol diagnosis only, never the request, tool
+        // arguments, source text or the model's private reasoning.
+        if (!options.signal?.aborted) {
+          const known = ['Expected one planner action', 'Incomplete planner response', 'Unexpected planner data',
+            'Planner action too long', 'Planner stream exceeds the response limit']
+          console.warn('Knowledge planner request failed', known.includes(error.message) ? error.message :
+            error instanceof SyntaxError ? 'invalid frame' : 'transport or endpoint error')
+        }
+        throw error
+      })
+      options.onUsage?.({
+        inputTokens: result?.usage?.prompt_tokens, outputTokens: result?.usage?.completion_tokens,
+      })
       const choice = result?.choices?.[0]
       const calls = choice?.message?.tool_calls
       if (choice?.finish_reason === 'length') {
@@ -98,8 +192,12 @@ export function planner(config) {
         calls?.length !== 1 ||
         !options.tools.some((t) => t.name === calls[0]?.function?.name) ||
         typeof calls[0].function.arguments !== 'string'
-      )
-        throw new Error('Expected a single research action')
+      ) {
+        // Use the same invalid-decision path as the in-process planner.
+        // It sends corrective feedback and bounds retries, even on step 1.
+        yield { type: 'finish', reason: { kind: 'stop' } }
+        return
+      }
       yield {
         type: 'block-end',
         index: 0,

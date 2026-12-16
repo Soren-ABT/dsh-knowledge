@@ -174,7 +174,9 @@ export class ChatPresence {
         this.end(session)
         turn.auxiliary.abort()
         turn.cancel()
-      }, turn.grace ?? 3_000)
+      // A delegated browser can wait for both the proxy and the indexer
+      // while renewing its long poll. Explicit Stop bypasses this timer.
+      }, turn.grace ?? (turn.readerId === undefined ? 3_000 : 15_000))
       turn.timer.unref()
     }
   }

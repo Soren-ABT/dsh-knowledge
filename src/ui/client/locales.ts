@@ -40,6 +40,8 @@ export type KnowledgeKey =
   | 'viewerNoDocument'
   | 'viewerInvalidPage'
   | 'viewerLoadingOriginal'
+  | 'viewerLocating'
+  | 'viewerRetryHighlight'
   | 'viewerRetryOriginal'
   | 'viewerBack'
   | 'viewerOpenFile'
@@ -252,6 +254,7 @@ export type KnowledgeKey =
   | 'usageService'
   | 'usageReadOnly'
   | 'usageResearch' | 'usageResearchers' | 'usageUnknownResearch' | 'usageResearchHint' | 'usageLastResearch'
+  | 'workMinutes' | 'workCredit' | 'workToken' | 'workQueue' | 'workBusy' | 'workCalls' | 'workInput' | 'workOutput' | 'workOutcomes' | 'workRate' | 'workHint'
   | 'usage' | 'usageHint' | 'usageUsers' | 'usageSearches' | 'usageTokens' | 'usageStorageGb' | 'usageAvgLatency'
   | 'usageUser' | 'usageLastSeen' | 'usageStorageShare' | 'usageActivityByUser' | 'usageDailySearches'
   | 'usageEmpty' | 'usageLoading' | 'usageLoadFailed' | 'usageNoSearches' | 'usageNoStorage' | 'usageOther' | 'usageQuotaScope'
@@ -640,6 +643,8 @@ export const zh: Record<KnowledgeKey, string> = {
   viewerNoDocument: '引用中没有文档。',
   viewerInvalidPage: '页码无效，请输入正整数。',
   viewerLoadingOriginal: '正在加载原文…',
+  viewerLocating: '正在定位引文…',
+  viewerRetryHighlight: '重试定位引文',
   viewerRetryOriginal: '重试加载原文',
   viewerBack: '返回原文',
   viewerOpenFile: '打开文件',
@@ -976,7 +981,10 @@ export const zh: Record<KnowledgeKey, string> = {
   usageReadOnly: '只读',
   usage: '用量', usageHint: '按用户汇总的搜索计量与存储估算（仅管理员可见）。',
   usageResearch: '深度研究次数', usageResearchers: '研究用户数', usageUnknownResearch: '未关联用户的研究',
-  usageLastResearch: '最近完成时间', usageResearchHint: '每次完成的深度研究计为一次。未完成或取消的研究不计入统计。没有费用或次数限制。',
+  usageLastResearch: '最近完成时间', usageResearchHint: '只有已完成的深度研究才计入点数。',
+  workMinutes: '总分钟数', workCredit: '分钟/点数', workToken: '分钟/词元', workQueue: '排队分钟', workBusy: '估计推理分钟',
+  workCalls: '已计量/调用', workInput: '输入词元', workOutput: '输出词元', workOutcomes: '完成/部分/取消/失败', workRate: '输出词元/秒',
+  workHint: '索引服务器自确认到结束的时间包含部分和取消的研究。每点时间只计算已完成的计时研究。词元比率只使用计量完整的研究。推理时间扣除已知等待时间，并非硬件利用率。',
   usageUsers: '用户', usageSearches: '搜索次数', usageTokens: '令牌数', usageStorageGb: '存储 (GB)', usageAvgLatency: '平均延迟',
   usageUser: '用户', usageLastSeen: '最近活跃', usageStorageShare: '存储占用', usageActivityByUser: '按用户搜索 / 令牌',
   usageDailySearches: '每日搜索（近 30 天）', usageEmpty: '暂无用量记录。', usageLoading: '正在加载用量…',
@@ -1377,6 +1385,8 @@ export const en: Record<KnowledgeKey, string> = {
   viewerNoDocument: 'The citation did not include a document.',
   viewerInvalidPage: 'Invalid page number. Use a positive whole number.',
   viewerLoadingOriginal: 'Loading original page…',
+  viewerLocating: 'Locating passage…',
+  viewerRetryHighlight: 'Retry highlight',
   viewerRetryOriginal: 'Retry original',
   viewerBack: 'Back to original',
   viewerOpenFile: 'Open file',
@@ -1713,7 +1723,10 @@ export const en: Record<KnowledgeKey, string> = {
   usageReadOnly: 'Read only',
   usage: 'Usage', usageHint: 'Search metering and estimated storage per user. Visible to administrators only.',
   usageResearch: 'Deep research runs', usageResearchers: 'Research users', usageUnknownResearch: 'Unattributed runs',
-  usageLastResearch: 'Last completed', usageResearchHint: 'Each completed investigation counts as one research credit. Partial and canceled runs are excluded. There are no charges or limits.',
+  usageLastResearch: 'Last completed', usageResearchHint: 'Each completed investigation uses one credit. Partial and canceled runs use none.',
+  workMinutes: 'Total min', workCredit: 'Min/credit', workToken: 'Min/token', workQueue: 'Queued min', workBusy: 'Est. inference min',
+  workCalls: 'Metered/calls', workInput: 'Input tokens', workOutput: 'Output tokens', workOutcomes: 'Complete / partial / canceled / failed', workRate: 'Output tokens/s',
+  workHint: 'Timed index jobs include all work from confirmation to finish. Minutes per credit use completed jobs only. Token rates use fully metered jobs. Inference time excludes known queue delays and estimates GPU time.',
   usageUsers: 'Users', usageSearches: 'Searches', usageTokens: 'Tokens', usageStorageGb: 'Storage (GB)', usageAvgLatency: 'Avg latency',
   usageUser: 'User', usageLastSeen: 'Last seen', usageStorageShare: 'Storage share', usageActivityByUser: 'Searches / tokens by user',
   usageDailySearches: 'Daily searches (last 30 days)', usageEmpty: 'No usage recorded yet.', usageLoading: 'Loading usage…',

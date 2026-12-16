@@ -5,6 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import type { Config } from '../src/knowledge/config.js'
@@ -124,6 +125,61 @@ afterEach(() => {
 })
 
 describe('auto retrieval through the real SQLite lane', () => {
+  it('scores a local shortlist for chat, with a full semantic lane for research and vocabulary gaps', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Records', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.invalid', embeddingModel: 'fixture',
+        searchMode: 'lexical',
+      } })
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
+      const target = await service.addTextDocument({ baseId: base.id, title: 'Contract', content: 'Cypress permit granted.' })
+      await service.waitForIdle()
+      const other = await service.addTextDocument({ baseId: base.id, title: 'Resolution', content: 'The authorization has passed.' })
+      await service.waitForIdle()
+      const db = new DatabaseSync(join(process.env.DSH_HOME!, 'chunks.sqlite'))
+      try { db.exec('UPDATE passage_count_base SET n=500000') } finally { db.close() }
+      const req = { baseId: base.id, query: 'Cypress permit', topK: 5 }
+      const normal = await service.search({ ...req, mode: 'auto' })
+      expect(normal.hits.map(hit => hit.docId)).toEqual([target.id])
+      expect(normal.hits[0]?.vectorScore).toBeCloseTo(1)
+      const semantic = await service.search({ ...req, query: 'synonymous concept', mode: 'auto' })
+      expect(semantic.hits.map(hit => hit.docId)).toContain(other.id)
+      const global = await service.deepResearch(req)
+      expect(global.retrieval?.vector.succeeded).toBe(true)
+      expect(global.hits.map(hit => hit.docId)).toContain(other.id)
+      const lexical = await service.deepResearch({ ...req, mode: 'lexical' })
+      expect(lexical.retrieval?.vector.attempted).toBe(false)
+    } finally { await close() }
+  })
+
+  it('keeps an exact record set together when many unrelated records are closer in vector space', async () => {
+    const { service, close } = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    try {
+      const base = await service.createBase({ name: 'Permits', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.invalid', embeddingModel: 'fixture',
+      } })
+      for (let i = 0; i < 25; i++) {
+        await service.addTextDocument({ baseId: base.id, title: 'Decision ' + i, content: 'PX-' + (400 + i) + ' granted.' })
+      }
+      await service.waitForIdle()
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [0, 1] }] }))
+      for (const label of ['Handover', 'Directory', 'Signed terms']) {
+        await service.addTextDocument({ baseId: base.id, title: label, content: label + ' for PX-347.' })
+      }
+      await service.waitForIdle()
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+      const result = await service.search({ query: 'PX-347', baseId: base.id, mode: 'hybrid', topK: 4 })
+      expect(result.hits.slice(0, 3).map(hit => hit.documentTitle).sort()).toEqual(['Directory', 'Handover', 'Signed terms'])
+      expect(result.hits[3]?.vectorScore).toBeCloseTo(1)
+    } finally {
+      vi.unstubAllGlobals()
+      await close()
+    }
+  })
+
   it('retains a distinctive whole word during vector backfill despite dual-lane substring hits', async () => {
     const { service, close } = await mountService()
     const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))

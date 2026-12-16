@@ -6,6 +6,7 @@
  * @module dsh-knowledge/knowledge/ovis
  */
 import { keepNativeOwner, nativeState } from './native-scope.js'
+import { claimForOcr } from '../../deploy/inference/gpu-handoff.mjs'
 import { CudaDevice } from './cuda-device.js'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { mkdtempSync, rmSync, statSync } from 'node:fs'
@@ -351,6 +352,13 @@ type ActivityListener = (active: boolean, allocation: OcrAllocation) => void | P
 // the previous mount's child. Requests from a single mount keep a warm model.
 const gpuSlot = new Capacity(1)
 let gpuEngine: { owner: OvisWorkers; identity: string; release(): Promise<void> } | undefined
+let releaseSharedDevice: (() => void) | undefined
+function releaseIfCold() {
+  if (!gpuEngine && releaseSharedDevice) {
+    releaseSharedDevice()
+    releaseSharedDevice = undefined
+  }
+}
 const ocrListeners = new Set<ActivityListener>()
 let gpuActive = false
 let gpuAllocation: OcrAllocation = 'cold'
@@ -414,6 +422,11 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     signal.throwIfAborted()
     if (gpuEngine && (gpuEngine.owner !== ownerState || gpuEngine.identity !== identity)) await gpuEngine.release()
     signal.throwIfAborted()
+    const lock = process.env.DSH_KNOWLEDGE_OCR_GPU_LOCK
+    if (lock && !releaseSharedDevice) {
+      releaseSharedDevice = await claimForOcr(lock, signal)
+      signal.throwIfAborted()
+    }
     gpuEngine ??= { owner: ownerState, identity, release: keepNativeOwner(releaseResidentEngine) }
     // An alternating CUDA lane stops accepting work synchronously, then
     // finishes its last batch before the first OCR request is dispatched.
@@ -433,6 +446,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     unlock?.()
     if (releaseSlot) {
       if (gpuEngine?.owner === ownerState && !ownerState.worker && !ownerState.retiringOcr.size) gpuEngine = undefined
+      releaseIfCold()
       // A native-only child can stay alive without occupying the GPU. Failed
       // loads and unconfirmed exits still need conservative scheduling.
       try { publishActivity(false, currentAllocation()) } finally { releaseSlot() }
@@ -467,6 +481,7 @@ async function releaseResidentEngine(): Promise<void> {
   await drainOcr()
   if (lease?.owner === ownerState && gpuEngine === lease && !ownerState.worker) {
     gpuEngine = undefined
+    releaseIfCold()
     if (!gpuActive) publishActivity(false, 'cold')
   }
 }

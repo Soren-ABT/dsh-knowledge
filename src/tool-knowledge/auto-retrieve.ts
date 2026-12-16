@@ -303,7 +303,7 @@ export async function buildAutoRetrieveMessage(
     let exactCompound = /^\p{Script=Han}{4,}$/u.test(currentQuery) ? currentQuery : undefined
     try {
       searchResult = await awaitWithSignal(
-        search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto,
+        search(searchRequest, { focus: true, rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto,
           ...(asksForTime(request) && { timing: true }) }),
         executionSignal,
       )

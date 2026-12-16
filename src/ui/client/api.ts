@@ -482,7 +482,7 @@ export interface UsageOverviewTotals {
 }
 
 export interface UsageOverview {
-  research?: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }> }
+  research?: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }>; work?: import('../../knowledge/research-work.js').ResearchTotals[] }
   users: UsageOverviewUser[]
   totals: UsageOverviewTotals
 }

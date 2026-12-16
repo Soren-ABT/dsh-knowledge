@@ -19,10 +19,15 @@ function recordWriter(session: unknown): Records['appendPluginRecord'] | undefin
   // Only the runtime that created this session can append plugin records.
   for (const entry of [import.meta.resolve('@deepseek-ai/dsh-tools'), process.argv[1]]) {
     if (!entry) continue
-    try {
-      const records = createRequire(entry.startsWith('file:') ? entry : realpathSync(entry))('@deepseek-ai/dsh-session') as Records
-      if (session instanceof records.Session) return records.appendPluginRecord
-    } catch { /* Some hosts do not offer a standalone session module. */ }
+    // 0.3 moved the concrete class and the optional record API to the
+    // store. The definitions package still resolves but exports neither.
+    for (const name of ['@deepseek-ai/dsh-session-store', '@deepseek-ai/dsh-session']) {
+      try {
+        const records = createRequire(entry.startsWith('file:') ? entry : realpathSync(entry))(name) as Partial<Records>
+        if (typeof records.Session === 'function' && session instanceof records.Session &&
+            typeof records.appendPluginRecord === 'function') return records.appendPluginRecord
+      } catch { /* A host may have only one of the two packages. */ }
+    }
   }
 }
 
@@ -92,7 +97,7 @@ export function activityFor(session: unknown, callId: string) {
       if (report.gaps.length && !timeline.some(item => item.kind === 'review')) {
         timeline.push({ kind: 'review', request: 'Check for missing evidence', response: report.gaps.join('\n'), passages: [] })
       }
-      return { ...report, timeline, elapsedMs: started === undefined ? 0 : Math.max(0, Date.now() - started) }
+      return { ...report, timeline, elapsedMs: report.elapsedMs ?? (started === undefined ? 0 : Math.max(0, Date.now() - started)) }
     },
     end(report?: ResearchReport) {
       append?.(session, recordType, { ...common, started: started ?? Date.now(), ended: Date.now(), status: report?.status ?? 'stopped', timeline: [] })

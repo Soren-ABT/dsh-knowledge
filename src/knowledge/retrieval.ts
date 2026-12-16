@@ -108,6 +108,16 @@ export function normalizeBm25(raw: number): number {
 
 export const RRF_K = 60
 
+/** A complete reference number is stronger evidence than the same short
+ * prefix followed by a different number. Only use this for a lookup whose
+ * entire query is an identifier. Keep the semantic lane for related text. */
+export function referenceMatcher(query: string): ((chunk: KnowledgeChunk) => boolean) | undefined {
+  if (!/^\p{L}[\p{L}\p{N}]{0,15}[-/]\d{2,16}(?:[-/][\p{L}\p{N}]{1,16}){0,3}$/u.test(query)) return
+  const identifier = /[\p{L}\p{N}_]+(?:[-/][\p{L}\p{N}_]+)+/gu
+  const expected = query.toLowerCase()
+  return chunk => (searchTextOf(chunk).match(identifier) ?? []).some(value => value.toLowerCase() === expected)
+}
+
 /**
  * Reciprocal Rank Fusion over id-ranked lists; returns id → fused score.
  * `weights` (parallel to `rankedLists`, defaults to 1 for each) scales each

@@ -132,7 +132,12 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
     if (previous) {
       // Native extractors may split a single printed row into several runs.
       const overlap = Math.min(previous.y + previous.h, l.y + l.h) - Math.max(previous.y, l.y)
-      parts.push(overlap > Math.min(previous.h, l.h) / 2 ? ' ' : '\n')
+      // The built-in extractor puts each PDF table cell on a line. Keep
+      // that boundary between widely separated columns, even on the same
+      // baseline. Nearby numeric runs may instead be a grouped amount.
+      const gap = Math.max(l.x - previous.x - previous.w, previous.x - l.x - l.w)
+      const sameRow = overlap > Math.min(previous.h, l.h) / 2
+      parts.push(sameRow && gap <= 1.5 * Math.max(previous.h, l.h) ? ' ' : '\n')
     }
     parts.push(text)
     previous = l

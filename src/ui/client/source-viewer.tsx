@@ -22,6 +22,8 @@ const TAB_ID = 'dsh-knowledge-source'
 const ORIGINAL_TAB_ID = 'dsh-knowledge-original'
 
 export const SOURCE_CSS = `@keyframes kb-cite-pulse{0%,45%{background:#f5cb5588}100%{background:#f5cb5528}}
+[data-kb-reference-row="folded"]{display:none!important}
+[data-kb-reference-row="open"]{padding-inline-start:1.5em}
 .kb-cited{animation:kb-cite-pulse 1.8s ease-out;background:#f5cb5528;border-left:3px solid #ce9b13}
 mark.kb-cited{color:inherit;color:light-dark(MarkText,#fff)}
 .kb-md-block :is(h1,h2,h3,h4,h5,h6){font-weight:650;letter-spacing:-.015em;line-height:1.3;margin:1em 0 .4em}
@@ -49,6 +51,11 @@ a[href*="/knowledge/documents/"][href*="raw?"]:not([href*="chunk="]){display:inl
 a[href*="/knowledge/documents/"][href*="raw?"]:not([href*="chunk="]):hover{text-decoration:underline}
 a.kb-original-link{display:inline-block;padding:.08em .4em;margin:0 .18em;border:1px solid #2563eb44;border-radius:.4em;color:#1d4ed8;background:#2563eb12;font-size:.78em;line-height:1.5;text-decoration:none}
 a.kb-original-link:hover{text-decoration:underline}
+.kb-retrieved-toggle:not([hidden]){display:inline-flex;align-items:center;gap:8px;padding:4px 0;border:none;border-radius:4px;background:none;color:var(--dsw-alias-label-secondary,currentColor);font:500 var(--dsh-content-font-size-secondary,13px)/1.55 system-ui;cursor:pointer}
+.kb-retrieved-toggle:hover{color:var(--dsw-alias-label-primary,currentColor)}
+.kb-retrieved-toggle:before{content:"";width:6px;height:6px;border-right:1.5px solid;border-bottom:1.5px solid;transform:rotate(-45deg);margin:0 3px}
+.kb-retrieved-toggle[aria-expanded=true]:before{transform:rotate(45deg) translateY(-2px)}
+.kb-retrieved-toggle+[hidden],.kb-retrieved-toggle+[hidden]+[hidden]{display:none!important}
 .kb-setup-banner button{margin-top:8px;padding:3px 10px;border:1px solid #2563eb66;border-radius:6px;background:#2563eb;color:#fff;font:11px/1.6 system-ui,sans-serif;cursor:pointer}
 .kb-setup-banner button:disabled{opacity:.6;cursor:default}
 .kb-original-page{position:relative;margin:0 auto 14px;background:#fff;box-shadow:0 1px 4px #0002;overflow:hidden}
@@ -162,6 +169,7 @@ function parseTarget(href: string): CitationTarget | undefined {
 }
 
 class SupersededCitation extends Error {}
+class HighlightBusy extends Error {}
 
 function citationFailure(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
@@ -175,7 +183,8 @@ async function fetchJson<T>(path: string, signal?: AbortSignal): Promise<T> {
   })
   signal?.throwIfAborted()
   checkSession(response)
-  const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string; reason?: string } }
+  const body = await response.json() as { ok?: boolean; value?: T; error?: { message?: string; reason?: string; code?: string } }
+  if ((response.status === 429 || response.status === 503) && body.error?.code === 'ocr_busy') throw new HighlightBusy(body.error.message)
   if (response.status === 409 && body.error?.reason === 'superseded_citation') {
     throw new SupersededCitation()
   }
@@ -302,7 +311,7 @@ export function KnowledgeSource(props: SourceProps & { revision?: string; onRelo
   const [attempt, setAttempt] = useState(0)
   const target = useMemo(() => parseTarget(href), [href])
   const session = useViewerSession()
-  if (!session) return <p>{t('viewerLogin')}</p>
+  if (!session) return <p><a href="/knowledge/" target="_blank" rel="noreferrer">{t('viewerLogin')}</a></p>
   if (!target) return <p>{t('viewerNotDocument')}</p>
   return <TextDocument key={JSON.stringify([session, href, props.revision, attempt])}
     target={target} title={params?.title} revision={props.revision}
@@ -515,6 +524,7 @@ function TextDocument({ target, title, revision, reload }: {
 }
 
 interface CitationViewResponse {
+  locating?: boolean
   original?: CitationOriginal
   kind: 'pdf' | 'scan' | 'no-match' | 'unsupported' | 'original'
   page: number
@@ -618,7 +628,7 @@ export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactEleme
   const info = useTabInfo()
   const params = (info.tab.navigation.params ?? {}) as OriginalParams
   const session = useViewerSession()
-  if (!session) return <p>{t('viewerLogin')}</p>
+  if (!session) return <p><a href="/knowledge/" target="_blank" rel="noreferrer">{t('viewerLogin')}</a></p>
   return <CitationDocument key={JSON.stringify([session, params.href, params.page, params.chunkId])} params={params} />
 }
 
@@ -668,6 +678,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       .finally(() => { checkingSession.current = undefined })
   }
   const displayPageRef = useRef(0)
+  const retryPage = useRef<{ href?: string; page: CitationViewResponse } | undefined>(undefined)
   const pendingScroll = useRef<'citation' | 'reading' | undefined>(undefined)
   useEffect(() => {
     if (docId === undefined) { setError(new Error(t('viewerNoDocument'))); return }
@@ -683,25 +694,80 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
     if (target?.excerpt) query.set('excerpt', target.excerpt)
     if (target?.quote !== undefined) query.set('quote', target.quote)
     else if (target?.quoteHint) query.set('quoteHint', target.quoteHint)
-    setView(undefined)
-    setDisplayPageState(0)
-    displayPageRef.current = 0
-    setRatios({})
-    setPageWidth(0)
+    const prior = retryPage.current
+    retryPage.current = undefined
+    let first = prior && prior.href === params.href && prior.page.page === requestedPage ? prior.page : undefined
+    if (first) {
+      setView({ ...first, locating: true, retryable: false })
+    } else {
+      setView(undefined)
+      setDisplayPageState(0)
+      displayPageRef.current = 0
+      setRatios({})
+      setPageWidth(0)
+    }
     setError(undefined)
-    void fetchJson<CitationViewResponse>(`/knowledge/documents/${encodeURIComponent(docId)}/citation-view?${query.toString()}`, request.signal)
+    const endpoint = `/knowledge/documents/${encodeURIComponent(docId)}/citation-view?`
+    const preview = new AbortController()
+    const show = (next: CitationViewResponse) => {
+      setView(next)
+      if (first && first.page === next.page && first.revision === next.revision) {
+        if (anchor.current === 'citation') pendingScroll.current = 'citation'
+        return
+      }
+      displayPageRef.current = next.page
+      setDisplayPageState(next.page)
+      origin.current = 0
+      setMounted({ ...pageWindow(next.page, next.pageCount), origin: 0 })
+      pendingScroll.current = 'citation'
+    }
+    // Most text PDFs finish immediately. While a scan is being recognized,
+    // request only navigation metadata with the same publication and chunk.
+    // Never show speculative highlight boxes or let a late preview win.
+    let timer: number | undefined
+    let navigationRequest: Promise<CitationViewResponse> | undefined
+    const canPreview = chunkId && target?.processingRevision && requestedPage !== undefined &&
+      (target.quote || target.quoteHint || target.excerpt)
+    const navigate = () => {
+      const navigation = new URLSearchParams(query)
+      for (const key of ['quote', 'quoteHint', 'excerpt']) navigation.delete(key)
+      return navigationRequest ??= fetchJson<CitationViewResponse>(endpoint + navigation, preview.signal)
+    }
+    if (canPreview && !first) {
+      timer = window.setTimeout(() => {
+        void navigate().then(page => {
+          if (preview.signal.aborted || !page.imageUrl || !page.revision || page.page !== requestedPage) return
+          show({ ...page, boxes: NO_BOXES, reason: undefined, locating: true })
+          first = page
+        }).catch(() => { /* The full request owns error reporting. */ })
+      }, 175)
+    }
+    const stopPreview = () => { window.clearTimeout(timer); preview.abort() }
+    void fetchJson<CitationViewResponse>(endpoint + query, request.signal)
       .then(next => {
-        if (request.signal.aborted) return
-        setView(next)
-        displayPageRef.current = next.page
-        setDisplayPageState(next.page)
-        origin.current = 0
-        setMounted({ ...pageWindow(next.page, next.pageCount), origin: 0 })
-        pendingScroll.current = 'citation'
+        stopPreview()
+        if (!request.signal.aborted) show(next)
       })
-      .catch((failure: unknown) => { if (!request.signal.aborted) setError(citationFailure(failure)) })
-    return () => request.abort()
-  }, [docId, chunkId, requestedPage, target?.quote, target?.quoteHint, target?.excerpt, target?.invalidPage, reload, t])
+      .catch(async (failure: unknown) => {
+        window.clearTimeout(timer)
+        if (request.signal.aborted) return
+        if (canPreview && (failure instanceof HighlightBusy || (failure instanceof Error && failure.name === 'TimeoutError'))) {
+          // A warm PDF can reach a saturated OCR queue before the delayed
+          // preview begins. Request navigation once, or join it in flight.
+          try {
+            const page = first ?? await navigate()
+            if (request.signal.aborted) return
+            if (page.imageUrl && page.revision && page.page === requestedPage) {
+              show({ ...page, boxes: NO_BOXES, reason: undefined, locating: false, retryable: true })
+              return
+            }
+          } catch (error) { failure = error }
+        }
+        stopPreview()
+        if (!request.signal.aborted) setError(citationFailure(failure))
+      })
+    return () => { stopPreview(); request.abort() }
+  }, [docId, chunkId, requestedPage, target?.processingRevision, target?.quote, target?.quoteHint, target?.excerpt, target?.invalidPage, reload, t])
 
   const pageCount = Math.max(1, view?.pageCount ?? 0)
   const fallbackRatio = view !== undefined && view.width > 0 && view.height > 0 ? view.width / view.height : 1
@@ -881,6 +947,11 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
         <span style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{(params.title ?? t('viewerOriginal')).replace(/,\s*p\.\s*\d+$/i, '')}</span>
         <span style={{ opacity: .7 }}>{t('viewerPageOf').replace('{page}', String(displayPage + 1)).replace('{total}', String(Math.max(1, view.pageCount)))}</span>
         <button type="button" onClick={toCitation}>{t('viewerReturn')}</button>
+        {view.locating && <span role="status">{t('viewerLocating')}</span>}
+        {view.retryable && <button type="button" onClick={() => {
+          retryPage.current = { href: params.href, page: view }
+          retry()
+        }}>{t('viewerRetryHighlight')}</button>}
         <button type="button" onClick={() => setShowText(true)}>{t('viewerText')}</button>
         {target && view.publication && <a href={publishedOriginal(target, view.publication, displayPage)} target="_blank" rel="noreferrer" data-knowledge-source-external>{t('viewerOpenFile')}</a>}
       </div>
@@ -1077,7 +1148,8 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
       }
       ensureOriginalLinks()
       const observer = new MutationObserver(scheduleOriginalLinks)
-      observer.observe(document.body, { childList: true, characterData: true, attributes: true, attributeFilter: ['href', 'data-knowledge-source-external'], subtree: true })
+      observer.observe(document.body, { childList: true, characterData: true, attributes: true,
+        attributeFilter: ['href', 'data-knowledge-source-external', 'data-expanded', 'aria-expanded', 'data-open', 'data-chat-turn'], subtree: true })
 
       // First-run onboarding: show download/loading progress until every
       // required step reports ready, with one action that starts all missing

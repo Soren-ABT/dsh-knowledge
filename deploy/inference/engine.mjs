@@ -9,6 +9,7 @@ import { promisify } from 'node:util';
 import { bearer, disconnected, fail, identifier, integer, object } from './http.mjs';
 import { modelSpec } from './pool.mjs';
 import { artifactSpec } from './weights.mjs';
+import { ocrRequested, tryInference } from './gpu-handoff.mjs';
 
 const execute = promisify(execFile);
 
@@ -88,6 +89,11 @@ export class EngineWorker {
     this.owner = owner;
     this.id = config.id;
     this.devices = config.devices;
+    this.ocrLockPath = config.ocrLockPath;
+    if (this.ocrLockPath !== undefined && (!isAbsolute(this.ocrLockPath) || this.devices.length !== 1)) {
+      throw Error('OCR sharing requires one device and an absolute lock path');
+    }
+    this.yielding = false;
     this.port = config.port;
     this.asset = owner.asset;
     this.profile = owner.profiles.get(config.profile);
@@ -169,7 +175,7 @@ export class EngineWorker {
         signal.throwIfAborted();
         childExited.signal.throwIfAborted();
         readyAt = performance.now();
-        this.stateAs(this.paused ? 'draining' : 'ready');
+        this.stateAs(this.paused || this.yielding ? 'draining' : 'ready');
         await done;
       } finally {
         this.stateAs('starting');
@@ -184,6 +190,39 @@ export class EngineWorker {
     return readyAt !== undefined && performance.now() - readyAt >= this.owner.stableAfterMs;
   }
 
+  async runSharedCycle(profile, signal) {
+    if (!this.ocrLockPath) return this.runCycle(profile, signal);
+    let release;
+    while (!(release = tryInference(this.ocrLockPath))) {
+      if (this.state !== 'draining') {
+        this.yielding = true;
+        this.stateAs('draining');
+      }
+      await delay(200, undefined, { signal });
+    }
+    this.yielding = false;
+    this.stateAs('starting');
+    const timer = setInterval(() => {
+      if (signal.aborted || this.owner.stopping) return;
+      let requested = true;
+      try { requested = ocrRequested(this.ocrLockPath); } catch { /* Stop accepting work if the lock is inaccessible. */ }
+      if (!requested && !this.yielding) return;
+      if (!this.yielding) {
+        this.yielding = true;
+        this.stateAs('draining');
+      }
+      // The final stream must reach the user before terminating the engine.
+      if (!this.active.size) this.reset();
+    }, 100);
+    try { return await this.runCycle(profile, signal); }
+    finally {
+      clearInterval(timer);
+      // An unconfirmed engine exit retains the device until process exit.
+      if (this.engineCleanupFailed) this.retainedGpuLock = release;
+      else release();
+    }
+  }
+
   async supervise() {
     let retries = 0;
     while (!this.owner.stopping) {
@@ -192,7 +231,7 @@ export class EngineWorker {
       this.seenLeases.clear();
       this.stateAs('starting');
       let stable = false;
-      try { stable = await this.runCycle(this.profile, signal); } catch { /* The registry records the lifecycle without engine output. */ }
+      try { stable = await this.runSharedCycle(this.profile, signal); } catch { /* The registry records the lifecycle without engine output. */ }
       if (this.owner.stopping) break;
       if (this.engineCleanupFailed) {
         this.stateAs('failed');
@@ -228,6 +267,7 @@ export class EngineWorker {
 
   resume() {
     this.paused = false;
+    if (this.yielding) return;
     if (this.state === 'draining') this.stateAs('ready');
     else if (this.state === 'failed' && !this.engineCleanupFailed) this.reset();
   }
@@ -246,7 +286,7 @@ export class EngineWorker {
       this.reset();
       const warmDeadline = performance.now() + this.owner.stageTimeoutMs + this.owner.warmTimeoutMs + 1_000;
       while (this.state !== 'draining' && this.state !== 'failed' && performance.now() < warmDeadline) await delay(25, undefined, { signal });
-      if (this.state !== 'draining') throw Error('Candidate did not warm');
+      if (this.state !== 'draining' || this.yielding) throw Error('Candidate did not warm');
       await this.owner.saveProfile(this.id, profile.id);
       this.operation = { profile: profile.id, status: 'active' };
     } catch {

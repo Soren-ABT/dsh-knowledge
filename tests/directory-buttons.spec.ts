@@ -40,6 +40,7 @@ function clientEntry(globals: Record<string, unknown> = {}) {
   return load('index.tsx', {
     './api.js': { KnowledgeApi: class {} },
     './ChatView.js': { ChatView: () => null },
+    './reader-layout.js': { installReaderLayout: () => () => {} },
     './ResearchRow.js': { ResearchRow: () => null },
     './ResearchConfirmation.js': load('ResearchConfirmation.tsx', { react: {}, 'react/jsx-runtime': {}, '@deepseek-ai/dsh-client-ui-primitives': {} }),
     './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
@@ -419,6 +420,7 @@ describe('directory action injection (#42)', () => {
     const entry = load('index.tsx', {
       './api.js': { KnowledgeApi: class {} },
       './ChatView.js': { ChatView: () => null },
+      './reader-layout.js': { installReaderLayout: () => () => {} },
       './ResearchRow.js': { ResearchRow: () => null },
       './ResearchConfirmation.js': load('ResearchConfirmation.tsx', { react: {}, 'react/jsx-runtime': {}, '@deepseek-ai/dsh-client-ui-primitives': {} }),
       './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },

@@ -190,7 +190,15 @@ export async function startRouter(config) {
     let lease;
     let generation;
     try {
-      lease = await pool.acquire(input, signal);
+      // Only the internal planner opts in to 102 Processing. Keep the
+      // provider watchdog separate from waiting for a healthy busy worker.
+      const notify = input.priority === 'background' && req.headers['x-inference-queue-progress'] === '1'
+        ? () => { if (!res.destroyed && !res.headersSent) res.writeProcessing(); } : undefined;
+      const queuePulse = notify ? setInterval(notify, 3000) : undefined;
+      try {
+        lease = await pool.acquire(input, signal);
+        notify?.();
+      } finally { clearInterval(queuePulse); }
       const admitted = performance.now();
       sample.queueMs = lease.queueMs;
       const { worker } = lease;

@@ -71,6 +71,20 @@ describe('ChunkDatabase lexical lane', () => {
     } finally { db.close() }
   })
 
+  it('keeps a year-only answer alongside a dated event while removing incidental name matches', async () => {
+    const db = open()
+    try {
+      const rows = ['Magnolia was approved in 2018.', 'Magnolia was scheduled for May 4, 2021.',
+        ...Array.from({ length: 350 }, (_, n) => 'Magnolia · botanical collection ' + n)]
+      db.putChunks(rows.map((text, i) => ({ id: String(i), baseId: 'a', docId: 'item' + i, index: 0, text })))
+      const raw = (db as unknown as { db: DatabaseSync }).db
+      raw.exec("UPDATE passage_count_base SET n=500000 WHERE base_id='a'")
+      const result = await db.lexical('When was Magnolia approved?', ['a'], 5, { focus: true })
+      expect(result.focused).toBe(true)
+      expect(result.hits.map(hit => hit.id).sort()).toEqual(['0', '1'])
+    } finally { db.close() }
+  })
+
   it('keeps a rare term competitive with frequent terms in a single mixed library', async () => {
     const db = open()
     try {
@@ -204,6 +218,20 @@ describe('ChunkDatabase lexical lane', () => {
     const latin = await db.lexical('hello', ['b1'], 20)
     expect(latin.hits.map(hit => hit.id)).toContain('c1')
     db.close()
+  })
+
+  it('retrieves both named subjects while respecting explicit codes and standalone short names', async () => {
+    const db = open()
+    try {
+      db.putChunks(['Harbor permit', 'Oz permit', 'Harbor US permit'].map((text, index) =>
+        ({ id: String(index), docId: String(index), baseId: 'b', index: 0, text })))
+      for (const query of ["Harbor's permit", 'Harbor’s permit', 'Compare Harbor and Oz permit']) {
+        expect((await db.lexical(query, ['b'], 5)).hits.map(row => row.id)).toContain('0')
+      }
+      expect((await db.lexical('Compare Harbor and Oz permit', ['b'], 5)).hits.map(row => row.id)).toContain('1')
+      expect((await db.lexical('Oz permit', ['b'], 5)).hits.map(row => row.id)).toEqual(['1'])
+      expect((await db.lexical('Compare Harbor and Oz US permit', ['b'], 5)).hits.map(row => row.id)).toEqual(['2'])
+    } finally { db.close() }
   })
 
   it('keeps short codes and numbers beside unspaced CJK terms', async () => {

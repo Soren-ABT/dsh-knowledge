@@ -13,14 +13,16 @@ import { WalCheckpoint } from './wal-checkpoint.js'
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { createHash } from 'node:crypto'
 import { DatabaseSync, type StatementSync } from 'node:sqlite'
+import { CitationWordStore } from './citation-word-store.js'
 import { closeSync, mkdirSync, openSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { ResearchJournalEntry } from './research-journal.js'
+import type { ResearchCall, ResearchJournalEntry, ResearchOutcome } from './research-journal.js'
+import { installResearchWork, recordCall, researchTotals } from './research-work.js'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
 import { LexicalReader } from './lexical-reader.js'
-import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
+import { BestScores, cosineFloat32, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
 import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { normalizeBm25, searchTextOf } from './retrieval.js'
@@ -128,10 +130,11 @@ function extractFtsTokens(query: string): string[] {
 }
 
 /** Tokens a trigram index can MATCH: whole words (≥3 chars) and CJK trigram windows. */
-function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string[] } {
+function lexicalTerms(query: string) {
   const trigrams: string[] = []
   const words: string[] = []
-  const cleaned = stripQuestionSuffixes(query)
+  // A possessive suffix isn't a mandatory single-letter identifier.
+  const cleaned = stripQuestionSuffixes(query).replace(/(\p{L})['’]s\b/gu, '$1')
   for (const token of extractFtsTokens(cleaned)) {
     const chars = [...token]
     let cursor = 0
@@ -156,9 +159,17 @@ function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string
   // In a question, "I" is usually a pronoun. Preserve short identifiers
   // in titles such as "Appendix I", and leave all-short searches alone.
   const firstPerson = /\b(?:am|can|could|did|do|have|how|may|might|must|should|shall|was|will|would|if|when|where|why|that)\s+i\b|^\s*i\s+\p{L}/iu.test(cleaned)
-  const shortTerms = [...new Set(words.filter(word => [...word].length < 3 &&
+  const short = [...new Set(words.filter(word => [...word].length < 3 &&
     !(firstPerson && /^[iI]$/.test(word)) && !isShortFunctionWord(word)))]
-  return { matchTerms: distinct.slice(0, MAX_MATCH_TERMS), shortTerms }
+  // A short name in one title must not eliminate every other title in
+  // a comparison. Score it as a word. Keep codes, digits, mixed scripts
+  // and single-subject lookups as mandatory substring constraints.
+  const comparison = /\b(?:compare|versus|between|vs)\b/i.test(cleaned) ||
+    (cleaned.includes('?') && /(?:\band\b|,\s+(?:The\s+)?[A-Z])/u.test(cleaned))
+  const names = new Set(words.filter(word => /^[A-Z][a-z]+$/.test(word) && !QUESTION_WORDS.has(word.toLowerCase())))
+  const rankedNames = comparison && names.size >= 3 && distinct.length
+    ? short.filter(word => names.has(word)) : []
+  return { matchTerms: distinct.slice(0, MAX_MATCH_TERMS), shortTerms: short.filter(word => !rankedNames.includes(word)), rankedNames }
 }
 
 // In a ranked query, English function words must not become mandatory
@@ -238,23 +249,6 @@ function decodeEmbeddingFloat32(blob: Buffer | null | undefined): Float32Array |
   return new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
 }
 
-/** Cosine similarity between two equal-length float32 vectors (true cosine,
- *  correct for raw and unit-normalized vectors alike; NaN-safe). */
-function cosineFloat32(a: Float32Array, b: Float32Array, normA: number, normB = magnitude(b)): number {
-  if (a.length === 0 || a.length !== b.length) return 0
-  let dot = 0
-  let i = 0
-  for (; i + 7 < a.length; i += 8) {
-    dot = dot + a[i]! * b[i]! + a[i + 1]! * b[i + 1]! + a[i + 2]! * b[i + 2]! + a[i + 3]! * b[i + 3]!
-      + a[i + 4]! * b[i + 4]! + a[i + 5]! * b[i + 5]! + a[i + 6]! * b[i + 6]! + a[i + 7]! * b[i + 7]!
-  }
-  for (; i < a.length; i++) dot += a[i]! * b[i]!
-  const norm = normA * normB
-  if (norm === 0) return 0
-  const cosine = dot / norm
-  return Number.isFinite(cosine) ? Math.max(0, Math.min(1, cosine)) : 0
-}
-
 /**
  * Stable hash of the exact text fed to the embedding model — the dedup key for
  * vector reuse (Cherry's `embedding_text_hash` / decision A4). Two chunks with
@@ -280,10 +274,15 @@ export interface LaneResult {
   /** Size of the scanned candidate pool (the pre-limit corpus). */
   total: number
   hits: LaneHit[]
+  /** The reader found enough local evidence to rescore this shortlist. */
+  focused?: boolean
 }
 
 /** Document selection shared by lexical and vector candidate retrieval. */
 export interface RetrievalDocumentFilter {
+  readonly focus?: boolean
+  readonly globalVector?: boolean
+  readonly onVectorScan?: (scanned: number) => void
   readonly timing?: boolean
   /** A query vector is comparable only within its generating model. */
   readonly excludeChunkIds?: readonly string[]
@@ -349,6 +348,7 @@ const withheldGraphRow = "json_extract(payload, '$.sharePointWithheld') = 1"
 const graphDriveKey = "coalesce(json_extract(payload, '$.sharePointDriveId'), '')"
 
 export class ChunkDatabase implements RetrievalLane {
+  readonly citationWords: CitationWordStore
   private readonly db: DatabaseSync
   private readonly reader: LexicalReader
 
@@ -369,7 +369,7 @@ export class ChunkDatabase implements RetrievalLane {
   private static readonly DOCUMENT_CACHE_BYTES = 64 * 1024 * 1024
   private readonly documentWeights = new Map<string, number>()
   private documentBytes = 0
-  private static readonly VECTOR_CACHE_BYTES = Math.max(1, Math.min(Number(process.env.KB_VECTOR_CACHE_BYTES) || 1024 ** 3, 2 ** 34))
+  private static readonly VECTOR_CACHE_BYTES = Math.max(1, Math.min(Number(process.env.KB_VECTOR_CACHE_BYTES) || 1024 ** 3, 96 * 1024 ** 3))
   private static readonly VECTOR_CACHE_LIMIT = Number(process.env.KB_VECTOR_CACHE_LIMIT ?? 400_000)
   private documentCacheDataVersion: number | undefined
 
@@ -392,6 +392,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.db = new DatabaseSync(path)
     try {
       this.initialize()
+      this.citationWords = new CitationWordStore(this.db)
       if (path && path !== ':memory:') this.backgroundCheckpoint = new WalCheckpoint(path)
     } catch (error) {
       this.reader.close()
@@ -663,6 +664,11 @@ export class ChunkDatabase implements RetrievalLane {
       payload TEXT NOT NULL
     )`)
     this.db.exec("CREATE INDEX IF NOT EXISTS research_job_updated ON research_job(updated_at) WHERE payload != ''")
+    if (!this.db.prepare("SELECT 1 FROM pragma_table_info('research_job') WHERE name='stop_digest'").get()) {
+      this.db.exec('ALTER TABLE research_job ADD COLUMN stop_digest TEXT')
+    }
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS research_job_stop ON research_job(stop_digest) WHERE stop_digest IS NOT NULL')
+    installResearchWork(this.db)
     this.db.exec('CREATE TABLE IF NOT EXISTS usage_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0)')
     this.db.exec('CREATE INDEX IF NOT EXISTS usage_event_user ON usage_event(user_id, at)')
     this.db.exec('CREATE TABLE IF NOT EXISTS notification (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0)')
@@ -725,25 +731,44 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   researchJob(id: string): ResearchJournalEntry | undefined {
-    const row = this.db.prepare(`SELECT id, owner, fingerprint, deadline, updated_at AS updatedAt, finished, payload
+    const row = this.db.prepare(`SELECT id, owner, fingerprint, deadline, updated_at AS updatedAt, finished, payload,
+      stop_digest AS stopDigest, (SELECT started_at FROM research_work WHERE run_id=id) AS startedAt,
+      EXISTS(SELECT 1 FROM research_usage WHERE run_id=id) AS credited
       FROM research_job WHERE id = ?`).get(id) as (Omit<ResearchJournalEntry, 'finished'> & { finished: number }) | undefined
     return row && { ...row, finished: row.finished === 1 }
   }
 
-  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean {
-    if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
-    return this.db.prepare(`INSERT INTO research_job (id, owner, fingerprint, deadline, updated_at, payload, finished)
-      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-      .run(job.id, job.owner, job.fingerprint, job.deadline, now, payload, decision === 'confirm' ? 0 : 1).changes === 1
+  researchByStop(digest: string): ResearchJournalEntry | undefined {
+    const row = this.db.prepare('SELECT id FROM research_job WHERE stop_digest=?').get(digest)
+    return typeof row?.id === 'string' ? this.researchJob(row.id) : undefined
   }
 
-  saveResearchJob(id: string, payload: string, now: number, finish?: 'complete' | 'closed'): boolean {
+  bindResearchStop(id: string, digest: string) {
+    this.db.prepare('UPDATE research_job SET stop_digest=? WHERE id=? AND finished=0').run(digest, id)
+  }
+
+  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline' | 'stopDigest'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean {
+    if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
+    return this.db.prepare(`INSERT INTO research_job (id, owner, fingerprint, deadline, updated_at, payload, finished, stop_digest)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .run(job.id, job.owner, job.fingerprint, job.deadline, now, payload, decision === 'confirm' ? 0 : 1, job.stopDigest ?? null).changes === 1
+  }
+
+  researchTotals() { return researchTotals(this.db) }
+
+  recordResearchCall(id: string, call: ResearchCall) { recordCall(this.db, id, call) }
+
+  saveResearchJob(id: string, payload: string, now: number, finish?: ResearchOutcome): boolean {
     if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const result = this.db.prepare(`UPDATE research_job SET payload = ?, updated_at = ?, finished = ?
         WHERE id = ? AND finished = 0 RETURNING owner`).get(payload, now, finish ? 1 : 0, id) as { owner: string } | undefined
-      if (result && finish === 'complete') this.recordResearch(id, result.owner, now)
+      if (result && finish) {
+        if (finish === 'complete') this.recordResearch(id, result.owner, now)
+        this.db.prepare('UPDATE research_work SET ended_at=?, outcome=? WHERE run_id=? AND ended_at IS NULL')
+          .run(now, finish, id)
+      }
       this.db.exec('COMMIT')
       return result !== undefined
     } catch (error) {
@@ -1187,6 +1212,21 @@ export class ChunkDatabase implements RetrievalLane {
     const rows = this.db.prepare('SELECT id FROM document WHERE base_id = ? ORDER BY created_at, rowid LIMIT ? OFFSET ?')
       .all(baseId, limit, offset) as { id: string }[]
     return { totalItems: total.n, ids: rows.map(row => row.id) }
+  }
+
+  /** Advance the idle cursor in small batches using only the covering
+   * header index. No full document bodies or vector blobs are fetched. */
+  citationBatch(after: string): DocumentHeader[] {
+    const rows = this.db.prepare(`SELECT ${DOCUMENT_HEADER_SQL} AS header FROM document
+      INDEXED BY document_header_idx WHERE id > ? ORDER BY id LIMIT 256`).all(after)
+    return rows.map(row => decodeHeader(String(row.header)))
+  }
+
+  citationSample(id: string, page: number): string {
+    const row = this.db.prepare(`SELECT substr(text,1,1024) AS sample FROM chunk
+      WHERE doc_id=? AND EXISTS (SELECT 1 FROM json_each(source_spans) AS s
+      WHERE json_extract(s.value,'$.pageIndex')=?) LIMIT 1`).get(id, page)
+    return String(row?.sample ?? '')
   }
 
   getDocumentHeaderRow(id: string): DocumentHeader | undefined {
@@ -2034,7 +2074,7 @@ export class ChunkDatabase implements RetrievalLane {
       count.params = [...countParams, JSON.stringify(filter.excludeChunkIds), ...countParams]
     }
 
-    const { shortTerms, matchTerms } = lexicalTerms(query)
+    const { shortTerms, matchTerms, rankedNames } = lexicalTerms(query)
     if (!matchTerms.length) {
       // Cherry's bm25LikeSearch: nothing trigram-indexable (e.g. a bare
       // two-character CJK term) — a pure LIKE scan with one AND-ed filter per
@@ -2067,7 +2107,7 @@ export class ChunkDatabase implements RetrievalLane {
     }
     const matchQuery = matchTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
     const likeFilters = allPredicates(`(c.search_text LIKE ? ESCAPE '\\')`, shortTerms.length)
-    const terms = wordTerms(matchTerms)
+    const terms = wordTerms([...matchTerms, ...rankedNames])
     const words = terms.map(term => '"' + term + '"').join(' OR ')
     const timing = filter?.timing || asksForTime(query)
     const pool = words && limit > 0 && (timing || terms.length > 1) ? Math.max(160, limit) : limit
@@ -2137,20 +2177,47 @@ export class ChunkDatabase implements RetrievalLane {
     }, signal)
     const rare = new Set(rows[0]?.rare_terms?.split(' ') ?? [])
     const keywords = new Set(terms)
-    if (rare.size && (timing || keywords.size > 1)) {
+    const clues = new Map<ChunkRow, number>()
+    if (rare.size && (timing || keywords.size > 1 || filter?.focus)) {
       for (const row of rows) {
         if (row.word_score == null) continue
-        const proximity = nearbyEvidence(row.text, rare, keywords, timing)
+        let proximity = nearbyEvidence(row.text, rare, keywords, timing)
         const heading = row.context?.toLowerCase().match(/[\p{L}\p{M}\p{N}_]+/gu)
         const subject = heading?.some(term => rare.has(term))
+        // Prefer a named article's introduction to incidental mentions in
+        // relatives' biographies. Ignore filename disambiguators and IDs.
+        if (filter?.focus && row.context && subject) {
+          const name = row.context.split(' > ', 1)[0]!.toLowerCase()
+            .replace(/\.[a-z0-9]{1,8}$/, '').replace(/\s+[—–-]\s+\d+$/, '')
+          const parts = name.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []
+          if (parts.length && parts.every(term => keywords.has(term)) && (parts.length > 1 || keywords.size === 1)) {
+            const intro = row.idx <= 2 && row.text.trim().length > 70
+            proximity = Math.max(proximity, intro ? 5 : 2)
+          }
+        }
+        if (proximity) clues.set(row, proximity)
         row.word_score -= 4.6 * (2 * proximity + (subject ? 1 : 0))
         row.fts_score = Math.min(row.fts_score, 1.5 * row.word_score)
       }
       rows.sort((a, b) => a.fts_score - b.fts_score)
     }
-    const hits: LaneHit[] = rows.slice(0, limit).map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score),
+    // Filter on co-occurrence before scores saturate. A normalized BM25 of
+    // .98 versus .97 can hide a twofold difference in underlying evidence.
+    // Keep weaker linked facts, but do not fill vacant slots with incidental
+    // name matches. Preserve explicitly constrained codes and mixed scripts.
+    const useFocus = filter?.focus && total >= 50_000 && !shortTerms.length &&
+      matchTerms.every(t => /^\p{L}+$/u.test(t) && !UNSEGMENTED_SCRIPT.test(t))
+    const strongest = useFocus ? Math.max(0, ...clues.values()) : 0
+    const candidates = strongest > 0 ? rows.filter(row => {
+      const score = clues.get(row) ?? 0
+      // A full date for a different event must not exclude a direct match
+      // that only gives a year, or a prerequisite without a date.
+      return score * 2 >= strongest || (score > 0 && timing && nearbyEvidence(row.text, rare, keywords, false) > 0)
+    }) : useFocus && keywords.size === 1 && rare.size ? rows.filter(row => row.word_score != null) : rows
+    const hits: LaneHit[] = candidates.slice(0, limit).map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score),
       ...(row.word_score != null && { wordScore: -row.word_score }) }))
-    return { total, hits }
+    const focused = strongest > 0 || (useFocus && keywords.size === 1 && rare.size && hits.length >= limit)
+    return { total, hits, ...(focused && { focused: true }) }
   }
 
   async vector(embedding: readonly number[], baseIds: readonly string[], limit: number, filter?: RetrievalDocumentFilter, deadlineAt?: number, signal?: AbortSignal): Promise<LaneResult> {
@@ -2244,6 +2311,7 @@ export class ChunkDatabase implements RetrievalLane {
               total++
             }
             const id = segment.ids[i]!
+            if (filter?.onVectorScan && total && (total & 65535) === 0) filter.onVectorScan(total)
             if (candidates) candidates.offer(id, -hamming(signs, segment.signs!, i))
             else top.offer(id, cosineFloat32(query, segment.vectors![i]!, queryNorm, segment.norms![i]!))
           }

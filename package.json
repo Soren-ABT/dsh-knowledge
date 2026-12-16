@@ -57,6 +57,7 @@
     }
   },
   "files": [
+    "skills/knowledge-research/SKILL.md",
     "lib",
     "cordis.patch.yml",
     "dsh.plugin.json",

@@ -92,6 +92,7 @@ import * as authSession from './auth/session.js'
 import { citationReasons, MAX_CITATION_PAGE_INDEX, originalCitationFor, originalCitationPathFor, type OriginalSourceCitation } from './citations.js'
 import { downloadStreamCost } from './original-stream.js'
 import { Capacity, SharedResources, untilAbort } from './shared-work.js'
+import { CitationBackfill } from './citation-backfill.js'
 import { PdfViewBusyError, PdfViewWorkers, sharePdfBytes } from './pdf-view-workers.js'
 import { pruneBoundedCache } from './bounded-cache.js'
 import { readReferences, type ReadReference } from './read-references.js'
@@ -663,6 +664,10 @@ export class KnowledgeService extends Service {
   private readonly rebuildingBases = new Set<KnowledgeBase>()
   private readonly replacing = new Map<string, string>()
   private readonly indexing = new Map<string, IndexingTask>()
+  private startIndexingTask(id: string, task: IndexingTask) {
+    this.citationBackfill.foreground()
+    this.indexing.set(id, task)
+  }
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
    * list keeps showing the final percentage until the poll observes the
@@ -738,6 +743,7 @@ export class KnowledgeService extends Service {
   private readonly citationOcr = new Map<string, { at: number; page: OcrPage }>()
   private readonly citationRuntime = new CitationOcrRuntime()
   private readonly citationOcrPending = new SharedResources<OcrPage | undefined>()
+  private readonly citationBackfill = new CitationBackfill()
   private readonly citationScans = new Capacity(2, 8, () => new PdfViewBusyError())
   private readonly downloadSlots = new Capacity(4, 24, () => new AuthError(503, 'busy', 'All original downloads are busy. Retry shortly.'))
   private readonly downloadBytes = new Capacity(128 * 1024 * 1024)
@@ -1025,6 +1031,7 @@ export class KnowledgeService extends Service {
   }
 
   private async drainProcessing(): Promise<boolean> {
+    await this.citationBackfill.stop()
     for (const { model, jobId } of this.activeOllamaPulls()) this.cancelOllamaPull(model, jobId)
     // Admission is already closed. A transaction validating its stored vectors
     // must finish before its encoder is retired.
@@ -1244,6 +1251,7 @@ export class KnowledgeService extends Service {
   }
 
   beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
+    this.citationBackfill.foreground()
     // Remember turns already in progress when a pool binds or is replaced.
     if (!this.activeInteractiveAgents.size && this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.preemptForInteractive()
     this.activeInteractiveAgents.add(agentId)
@@ -1573,8 +1581,17 @@ export class KnowledgeService extends Service {
     }, 30_000)
     checkpointTimer.unref()
     this.ctx.effect(() => () => clearInterval(checkpointTimer), 'knowledge: checkpoint timer')
+    if (store?.citationWords && process.env.DSH_KNOWLEDGE_IDLE_OCR !== '0') {
+      const timer = setInterval(() => {
+        try { this.backfillCitationPage() }
+        catch { this.ctx.logger.warn('knowledge: idle citation scan deferred') }
+      }, 1500)
+      timer.unref()
+      this.ctx.effect(() => () => clearInterval(timer), 'knowledge: idle citation OCR')
+    }
     this.ctx.effect(() => async () => {
       this.shutdown.abort()
+      await this.citationBackfill.stop()
       this.chatPresence.dispose()
       for (const controller of this.processingControllers.values()) controller.abort()
       for (const active of this.indexing.values()) active.controller?.abort()
@@ -2510,7 +2527,7 @@ export class KnowledgeService extends Service {
       }
       this.deferredDocuments.delete(id)
       const controller = new AbortController()
-      this.indexing.set(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller })
+      this.startIndexingTask(id, { baseId: doc.baseId, title: doc.title, phase: 'parsing', total: 0, progress: 0, controller })
       reserved = true
       const staged = store.getStagedDocument(id)
       let candidate = staged ?? doc
@@ -3827,6 +3844,7 @@ export class KnowledgeService extends Service {
    * outside the publication lock. Pausing only drains active writes. */
   private async trackStorage<T>(work: () => Promise<T>): Promise<T> {
     this.shutdown.signal.throwIfAborted()
+    this.citationBackfill.foreground()
     const task = work()
     this.storageTasks.add(task)
     try { return await task } finally { this.storageTasks.delete(task) }
@@ -3960,7 +3978,7 @@ export class KnowledgeService extends Service {
     const delegated = this.isDelegatedOneDriveBase(input.baseId)
     const title = existing?.sourceHash && existing.title !== existing.fileName ? existing.title : input.name
     const mimeType = mimeTypeForFileName(input.name, input.mimeType)
-    this.indexing.set(documentId, { baseId: input.baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
+    this.startIndexingTask(documentId, { baseId: input.baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let candidatePath: string | undefined
     let placeholder = false
     try {
@@ -4488,7 +4506,7 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     }
-    this.indexing.set(docId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController, queued })
+    this.startIndexingTask(docId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller: taskController, queued })
     this.enqueueIngest(baseId, queued)
   }
 
@@ -4522,7 +4540,7 @@ export class KnowledgeService extends Service {
     const signal = AbortSignal.any([this.shutdown.signal, controller.signal, ...(session ? [session] : [])])
     if (this.replacing.has(previous.id)) throw new ConflictError('Another replacement of this document is in progress')
     this.replacing.set(previous.id, id)
-    this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
+    this.startIndexingTask(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     let rawFilePath: string | undefined
     try {
       // Do not retain a decoded buffer while waiting for admission or
@@ -6274,7 +6292,7 @@ export class KnowledgeService extends Service {
     if (existing) return existing
     if (this.indexing.has(id)) throw new Error(`"${title}" is still being indexed — try again when it finishes`)
     const controller = new AbortController()
-    this.indexing.set(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
+    this.startIndexingTask(id, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
     const task = work(AbortSignal.any([this.shutdown.signal, controller.signal])).finally(() => {
       this.indexing.delete(id)
       this.urlTasks.delete(id)
@@ -6444,7 +6462,7 @@ export class KnowledgeService extends Service {
     const controller = new AbortController()
     const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
     const ownsTask = !this.indexing.has(id)
-    if (ownsTask) this.indexing.set(id, { baseId, title: next.title, phase: 'embedding', total: chunks.length, progress: 0, controller })
+    if (ownsTask) this.startIndexingTask(id, { baseId, title: next.title, phase: 'embedding', total: chunks.length, progress: 0, controller })
     try {
       // A title edit must not restart an explicitly cancelled vector repair.
       // Keep the lexical index current until the user retries the repair.
@@ -6664,7 +6682,7 @@ export class KnowledgeService extends Service {
     // Reserve the slot before any await: two callers that pass the check above
     // before either sets `indexing` would otherwise reindex the same document
     // concurrently and race their generation commits.
-    this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
+    this.startIndexingTask(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
     this.reindexContext.getStore()?.started?.(id)
     let rebuilt: RebuiltSource
     // A strict rescan can read only the freshly verified named file. An
@@ -7371,7 +7389,7 @@ export class KnowledgeService extends Service {
     }
     const slots = this.reindexContext.getStore()?.slots ?? new Capacity(clampInt(this.getConfigFor(root.baseId).importConcurrency, 1, 8, 2))
     const budget: DirectorySyncBudget = { slots, files: 0, pendingFiles: 0, capReached: false }
-    this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'scanning', total: 0, progress: 0 })
+    this.startIndexingTask(root.id, { baseId: root.baseId, title: root.title, phase: 'scanning', total: 0, progress: 0 })
     try {
       const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource)
       items.push({
@@ -7917,7 +7935,7 @@ export class KnowledgeService extends Service {
           throw error
         }
       }, grant?.current)
-      this.indexing.set(documentId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
+      this.startIndexingTask(documentId, { baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: source.bytes, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal, grant })
       source.release()
       // Keep the durable staging copy until the parsed publication owns
@@ -9573,6 +9591,7 @@ export class KnowledgeService extends Service {
   async getCitationText(documentId: string, options: {
     page?: number; chunkId?: string; quote?: string; quoteHint?: string; excerpt?: string; quoteOnly?: boolean; before?: number; after?: number; revision?: string
   }): Promise<CitationTextWindow> {
+    this.citationBackfill.foreground()
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
     if (!doc) throw new NotFoundError('document not found')
@@ -9643,6 +9662,11 @@ export class KnowledgeService extends Service {
   }
 
   async getDocumentPageImage(documentId: string, pageIndex: number, expectedRevision?: string, signal?: AbortSignal): Promise<PdfPageImage | undefined> {
+    this.citationBackfill.foreground()
+    return this.renderCitationPage(documentId, pageIndex, expectedRevision, signal)
+  }
+
+  private async renderCitationPage(documentId: string, pageIndex: number, expectedRevision?: string, signal?: AbortSignal): Promise<PdfPageImage | undefined> {
     const document = documentHeaderById(this.requireStore(), documentId)
     if (document === undefined) return undefined
     const revision = this.citationHeaderRevision(document)
@@ -9715,6 +9739,7 @@ export class KnowledgeService extends Service {
     source?: 'text' | 'ocr'
     retryable?: boolean
   }> {
+    this.citationBackfill.foreground()
     const document = documentHeaderById(this.requireStore(), documentId)
     if (document === undefined) throw new Error(`document not found: ${documentId}`)
     const chunk = chunkId === undefined ? undefined : this.requireStore().getChunk(chunkId, false)
@@ -9871,10 +9896,48 @@ export class KnowledgeService extends Service {
     })
   }
 
-  /**
-   * OCR word boxes for a scanned page, view-time only. Reuses the page image
-   * cache; a page is recognized at most once per document revision.
-   */
+  /** Yield to chat and indexing. Native text pages usually need no word OCR.
+   * A failed background page is retried on the next sweep or citation click. */
+  private backfillCitationPage() {
+    if (this.shutdown.signal.aborted || this.processingGate.paused || !this.store) return
+    const store = this.store
+    const idle = () => !this.processingGate.paused && !this.exporting && !this.activeSearches.size && !this.activeInteractiveAgents.size &&
+      !this.indexing.size && !this.activePublications.size && !this.storageTasks.size &&
+      ![...this.jobs.values()].some(job => !job.done && !job.cancelled)
+    return this.citationBackfill.tick(store, idle,
+      id => this.isEnabled() && this.baseVisibleToService(id) && this.resolveInvocationScope().enabled.some(base => base.id === id),
+      async (doc, firstPage, signal, advance) => {
+        if (!this.documentVisibleToService(doc.id)) return
+        const revision = this.citationHeaderRevision(doc)
+        return this.withCitationPdf(doc.id, revision, signal, async raw => {
+          if (!raw || raw === 'count_failed' || raw.pageCount > MAX_CITATION_PAGE_INDEX + 1 ||
+              !validPageIndex(firstPage, raw.pageCount)) return
+          // Amortize a remote original read over a short burst. Commit each
+          // page separately so a foreground request can preempt immediately.
+          const until = performance.now() + 10_000
+          const end = Math.min(raw.pageCount, firstPage + 8)
+          for (let page = firstPage; page < end; page++) {
+            signal.throwIfAborted()
+            if (!idle() || !this.documentVisibleToService(doc.id)) return
+            // A corrupt page must not prevent later pages from being prepared.
+            const [native] = await readPdfPagesText(raw.bytes, [page], signal, this.pdfViewWorkers).catch(() => [])
+            signal.throwIfAborted()
+            this.assertCitationRevision(doc.id, revision)
+            if (!idle()) return
+            const sample = store.citationSample?.(doc.id, page) ?? ''
+            const plain = native?.text.replace(/\s+/gu, ' ').trim() ?? ''
+            // A scan can contain a native page number or a running header.
+            const nativeText = plain.length >= 80 && (!sample || plain.includes(sample.replace(/\s+/gu, ' ').trim().slice(0, 60)))
+            const failed = !nativeText && !await this.ocrCitationBoxes(doc.id, page, revision, sample || doc.title, signal)
+            // Avoid scheduling every scan for retry when the engine is offline.
+            if (failed && !await this.citationRuntime.available(signal)) return
+            if (!advance(raw.pageCount, failed) || performance.now() >= until) return
+          }
+        })
+      }, this.processingGate.signal)
+  }
+
+  /** Persist raw word positions, never a reader's quote or their selection. */
   private async ocrCitationBoxes(
     documentId: string,
     page: number,
@@ -9899,7 +9962,11 @@ export class KnowledgeService extends Service {
     }
     signal?.throwIfAborted()
     if (epoch.aborted) return undefined
-    const key = `${documentId}:${revision}:${page}:${languages.join('+')}`
+    this.assertCitationRevision(documentId, revision)
+    const store = this.requireStore().citationWords
+    const token = store?.generation(documentId)?.token
+    const language = languages.join('+')
+    const key = `${documentId}:${revision}:${page}:${language}:${token ?? ''}`
     const locate = (words: OcrPage) => {
       let ambiguous = false
       const boxes = matchOcrCitation(words, chunkText, evidence, () => { ambiguous = true })
@@ -9911,14 +9978,22 @@ export class KnowledgeService extends Service {
       cached.at = Date.now()
       return locate(cached.page)
     }
+    const saved = token && store?.read(documentId, token, page, language)
+    if (saved) {
+      this.citationOcr.set(key, { at: Date.now(), page: saved })
+      this.pruneCitationOcr()
+      return locate(saved)
+    }
     const pageResult = await this.citationOcrPending.run(key, signal, async owner => {
       const combined = AbortSignal.any([epoch, owner])
       try {
-        if (combined.aborted) return undefined
-        const image = await this.getDocumentPageImage(documentId, page, revision, combined)
+        if (combined.aborted || !await this.citationRuntime.available(combined)) return undefined
+        const image = await this.renderCitationPage(documentId, page, revision, combined)
         if (!image || combined.aborted) return undefined
         const ocr = await ocrPageWords(image.png, chunkText, languages, combined, this.citationRuntime)
         if (!ocr || combined.aborted) return undefined
+        this.assertCitationRevision(documentId, revision)
+        if (token && store && !store.save(documentId, token, page, language, ocr)) return undefined
         this.citationOcr.set(key, { at: Date.now(), page: ocr })
         this.pruneCitationOcr()
         return ocr
@@ -10239,6 +10314,7 @@ export class KnowledgeService extends Service {
   }
 
   private searchLifetime<T>(signal: AbortSignal | undefined, work: (combined: AbortSignal) => Promise<T>): Promise<T> {
+    this.citationBackfill.foreground()
     const combined = signal ? AbortSignal.any([this.shutdown.signal, signal]) : this.shutdown.signal
     combined.throwIfAborted()
     const task = work(combined)
@@ -10264,7 +10340,10 @@ export class KnowledgeService extends Service {
     const guards = new WeakMap<SearchHit, () => boolean>()
     const run = async (next: SearchRequest): Promise<SearchResult> => {
       const selected = new Map<string, () => boolean>()
-      const result = await this.searchAuthorized(user, next, { ...execution, accepts: id => {
+      // Respect explicit lane requests, but a base's chat default must not
+      // silently turn an ordinary deep search into lexical-only retrieval.
+      const search = next.mode || this.processingGate.paused ? next : { ...next, mode: 'hybrid' as const }
+      const result = await this.searchAuthorized(user, search, { ...execution, focus: false, accepts: id => {
         let guard = selected.get(id)
         if (!guard) { guard = this.documentReadGuard(id); selected.set(id, guard) }
         return guard() && (execution.accepts?.(id) ?? true)
@@ -10348,10 +10427,16 @@ export class KnowledgeService extends Service {
     execution: SearchExecutionOptions = {},
   ): Promise<SearchResult> {
     assertSearchScope(request.baseId, request.baseIds)
-    return this.searchLifetime(execution.signal, signal => this.meteredSearch(user, request, { ...execution, signal }))
+    return this.searchLifetime(execution.signal, signal => this.runSearch(user, request, { ...execution, signal }))
   }
 
-  private async meteredSearch(user: SessionUser | undefined, request: SearchRequest, execution: SearchExecutionOptions): Promise<SearchResult> {
+  /** Exercise the same authorized lanes as a service query without recording a user search. */
+  warmRetrieval(baseId: string, signal: AbortSignal): Promise<SearchResult> {
+    const request = { baseId, query: 'index readiness', mode: 'hybrid' as const, topK: 1 }
+    return this.searchLifetime(signal, active => this.runSearch(undefined, request, { signal: active, focus: false, rerank: 'skip' }, false))
+  }
+
+  private async runSearch(user: SessionUser | undefined, request: SearchRequest, execution: SearchExecutionOptions, metered = true): Promise<SearchResult> {
     const startedAt = Date.now()
     // Keep reading/searching available without reloading an inference process.
     if (this.processingGate.paused) {
@@ -10373,7 +10458,7 @@ export class KnowledgeService extends Service {
       lifetime.throwIfAborted()
       return result
     } finally {
-      this.store?.recordUsage(user?.id ?? 'service', 'search', Math.ceil(request.query.length / 4), Date.now() - startedAt)
+      if (metered) this.store?.recordUsage(user?.id ?? 'service', 'search', Math.ceil(request.query.length / 4), Date.now() - startedAt)
     }
   }
 
@@ -10649,7 +10734,7 @@ export class KnowledgeService extends Service {
 
   /** Storage estimates and search usage by account, without document contents. */
   async usageOverview(): Promise<{
-    research: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }> }
+    research: { completed: number; uniqueUsers: number; unattributed: number; users: Array<{ userId: string; runs: number; lastAt: number }>; work?: import('./research-work.js').ResearchTotals[] }
     users: Array<{ userId: string; disabled: boolean; storageLimitBytes?: number; searches: number; tokens: number; totalMs: number; avgMs: number; lastAt: number; storageBytes: number; bases: number; documents: number; chunks: number }>
     totals: { users: number; searches: number; tokens: number; totalMs: number; storageBytes: number; bases: number; documents: number; chunks: number }
   }> {
@@ -10708,12 +10793,14 @@ export class KnowledgeService extends Service {
       chunks: acc.chunks + user.chunks,
     }), { users: 0, searches: 0, tokens: 0, totalMs: 0, storageBytes: 0, bases: 0, documents: 0, chunks: 0 })
     const rows = store.researchUsage()
+    const work = store.researchJournal?.researchTotals()
     const participants = rows.flatMap(row => row.userId === null ? [] : [{ ...row, userId: row.userId }])
     return { users, totals, research: {
       completed: rows.reduce((total, row) => total + row.runs, 0),
       uniqueUsers: participants.length,
       unattributed: rows.find(row => row.userId === null)?.runs ?? 0,
       users: participants,
+      ...(work?.length && { work }),
     } }
   }
 
@@ -11369,7 +11456,7 @@ export class KnowledgeService extends Service {
     // deletion an owner to abort even when the import is parked before batch 1.
     if (signal === undefined) {
       const controller = new AbortController()
-      this.indexing.set(half.id, { baseId: input.baseId, title: input.title, phase: 'embedding', total: 0, progress: 0, controller })
+      this.startIndexingTask(half.id, { baseId: input.baseId, title: input.title, phase: 'embedding', total: 0, progress: 0, controller })
       signal = controller.signal
     }
     try {
@@ -11723,7 +11810,7 @@ export class KnowledgeService extends Service {
       this.progressLinger.delete(docId)
       const task: IndexingTask = { baseId, title, phase: 'embedding', total: chunks.length, progress: 0,
         controller: active?.controller, cpu: active?.cpu }
-      this.indexing.set(docId, task)
+      this.startIndexingTask(docId, task)
       let claimed = false
       try {
         if (preparingError) throw preparingError

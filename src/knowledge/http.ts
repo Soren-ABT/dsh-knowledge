@@ -155,6 +155,13 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     const user = authenticate(service, req)
     if (user === undefined) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
+    if (user.id === 'local-demo-reader') {
+      requireTrustedKnowledgeRequest(req)
+      if (!demoReaderEnabled(service) || (method !== 'GET' &&
+          !(method === 'POST' && segments.length === 1 && ['search', 'chat-view'].includes(segments[0]!)))) {
+        throw new AuthError(403, 'forbidden', 'Demo readers can only search and view sources.')
+      }
+    }
     const permission = requiredPermission(method, segments)
     if (permission !== undefined && !user.permissions.includes(permission)) {
       throw new AuthError(403, 'forbidden', `Your account lacks the "${permission}" permission`)
@@ -342,6 +349,11 @@ function isRawDownload(value: unknown): value is RawDownload {
   return typeof value === 'object' && value !== null && (value as RawDownload).rawDownload === true
 }
 
+function demoReaderEnabled(service: KnowledgeService): boolean {
+  return process.env.DSH_KNOWLEDGE_DEMO_READER === '1' && service.authMode === 'local'
+    && ['localhost', '127.0.0.1', '::1'].includes(service.managementBindHost ?? '')
+}
+
 /** Public authentication endpoints; every other route requires a principal. */
 async function handleAuth(
   service: KnowledgeService,
@@ -358,6 +370,24 @@ async function handleAuth(
     const session = sessionCookie(token, maxAgeSeconds, { secure })
     res.setHeader('set-cookie', chatReaders ? [session, chatReaderCookie(service.auth, token, secure)] : session)
   }
+  // Only the dedicated loopback demo profile offers an anonymous reader.
+  // Issue an ordinary short-lived read grant. Never reuse an admin identity.
+  if (method === 'POST' && segments.length === 2 && demoReaderEnabled(service) &&
+      (action === 'demo-reader' || (chatReaders && action === 'chat-reader'))) {
+    requireTrustedKnowledgeRequest(req)
+    if (!service.auth.authenticate(req)) {
+      const grant = service.auth.createSession({
+        id: 'local-demo-reader', name: 'Demo reader', kind: 'local', permissions: ['read'], groups: [],
+      }, 3600)
+      setSession(grant.token, grant.maxAgeSeconds)
+      res.writeHead(204, { 'cache-control': 'no-store' }).end()
+      return
+    }
+    if (action === 'demo-reader') {
+      res.writeHead(204, { 'cache-control': 'no-store' }).end()
+      return
+    }
+  }
   if (chatReaders && action === 'chat-reader' && method === 'POST' && segments.length === 2) {
     service.requirePermission(req, 'read')
     res.setHeader('set-cookie', chatReaderCookie(service.auth, tokenFromCookie(req.headers.cookie), requestIsSecure(req)))
@@ -365,7 +395,7 @@ async function handleAuth(
     return
   }
   if (action === 'status' && method === 'GET' && segments.length === 2) {
-    writeJson(res, 200, { ok: true, value: service.authStatus(req) })
+    writeJson(res, 200, { ok: true, value: { ...service.authStatus(req), ...(demoReaderEnabled(service) && { demoReader: true }) } })
     return
   }
   if (action === 'login' && method === 'POST' && segments.length === 2) {

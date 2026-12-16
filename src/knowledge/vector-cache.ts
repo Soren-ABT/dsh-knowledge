@@ -32,6 +32,23 @@ function encodeSigns(vector: Float32Array, bytes: Uint8Array, offset: number): v
   for (; i < vector.length; i++) if (vector[i]! > 0) bytes[offset]! |= 1 << (i & 7)
 }
 
+/** Cosine similarity between two equal-length float32 vectors (true cosine,
+ *  correct for raw and unit-normalized vectors alike; NaN-safe). */
+export function cosineFloat32(a: Float32Array, b: Float32Array, normA: number, normB = magnitude(b)): number {
+  if (a.length === 0 || a.length !== b.length) return 0
+  let dot = 0
+  let i = 0
+  for (; i + 7 < a.length; i += 8) {
+    dot = dot + a[i]! * b[i]! + a[i + 1]! * b[i + 1]! + a[i + 2]! * b[i + 2]! + a[i + 3]! * b[i + 3]!
+      + a[i + 4]! * b[i + 4]! + a[i + 5]! * b[i + 5]! + a[i + 6]! * b[i + 6]! + a[i + 7]! * b[i + 7]!
+  }
+  for (; i < a.length; i++) dot += a[i]! * b[i]!
+  const norm = normA * normB
+  if (norm === 0) return 0
+  const cosine = dot / norm
+  return Number.isFinite(cosine) ? Math.max(0, Math.min(1, cosine)) : 0
+}
+
 export function signBits(vector: Float32Array): Uint8Array {
   const signs = new Uint8Array(Math.ceil(vector.length / 8))
   encodeSigns(vector, signs, 0)

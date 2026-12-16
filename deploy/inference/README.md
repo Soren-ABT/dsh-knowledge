@@ -49,6 +49,14 @@ A profile operation returns HTTP 202 while it stages and verifies the artifact. 
 
 To remove a rig, drain each worker, wait for its active count to reach zero, and stop the manager normally. The manager can close via SIGINT or SIGTERM and unregister. Configure the service shutdown timeout longer than `drainTimeoutMs` plus process cleanup. Ensure the service supervisor also stops engine descendants if the manager is forcibly terminated. On Windows qualify service-wrapper process-tree shutdown separately. A crash can leave the exclusive manager and GPU lock files behind. Verify the previous manager and every engine descendant are stopped before clearing stale lock files. A lost manager expires at the router and any interrupted turn is reported to its caller. The router, the web entry and the KB writer remain separate failure domains. Deploying a second worker does not replicate those services.
 
+## Optional GPU handoff
+
+Keep at least one independent inference replica warm. To let an additional single-device worker yield to OCR, set its `ocrLockPath` and the OCR process's `DSH_KNOWLEDGE_OCR_GPU_LOCK` to the same local SQLite lock file. Both processes need the same writable directory, including the adjacent intent file. For containers use a local bind mount on the same physical host. Network file shares are unsuitable for this coordination.
+
+An OCR request marks intent. The manager stops taking new requests, finishes assigned streams and shuts down its engine before releasing the GPU. The router continues dispatching to compatible workers. After OCR unload, the manager reacquires the device and warms its engine before accepting work. Set `DSH_KNOWLEDGE_OCR_IDLE_MS` to a positive idle interval to enable automatic return. Zero deliberately keeps a resident OCR worker loaded. The default idle interval is 30 seconds.
+
+Set device identity and CPU and memory locality in the deployment, using the observed hardware topology. Check embedding memory separately before placing a second full model. This lock coordinates the OCR engine and the managed inference worker only. It does not move KV state across machines or divide a GPU into independent devices. The local fixture tests the handoff protocol with simulated engines. Physical GPU memory, NUMA affinity, throughput and thermal behavior require a hardware run.
+
 ## Local verification
 
 ```sh

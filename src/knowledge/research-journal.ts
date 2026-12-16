@@ -5,14 +5,36 @@ export interface ResearchJournalEntry {
   readonly owner: string
   readonly fingerprint: string
   readonly deadline: number
+  readonly startedAt?: number | null
+  readonly credited?: number
+  readonly stopDigest?: string | null
   readonly updatedAt: number
   readonly finished: boolean
   readonly payload: string
 }
 
+export interface InferenceUsage {
+  queued?: boolean
+  queueMs?: number
+  inputTokens?: number
+  outputTokens?: number
+}
+
+export interface ResearchCall extends InferenceUsage {
+  queueMs: number
+  inferenceMs: number | null
+  dispatched?: boolean
+}
+
+export type ResearchOutcome = 'complete' | 'partial' | 'unavailable' | 'cancelled'
+
 export interface ResearchJournal {
+  researchTotals(): import('./research-work.js').ResearchTotals[]
+  recordResearchCall(id: string, sample: ResearchCall): void
   researchJob(id: string): ResearchJournalEntry | undefined
-  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean
-  saveResearchJob(id: string, payload: string, now: number, finish?: 'complete' | 'closed'): boolean
+  researchByStop(digest: string): ResearchJournalEntry | undefined
+  bindResearchStop(id: string, digest: string): void
+  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline' | 'stopDigest'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean
+  saveResearchJob(id: string, payload: string, now: number, finish?: ResearchOutcome): boolean
   pruneResearchJobs(now: number): void
 }

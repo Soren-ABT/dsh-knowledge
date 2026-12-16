@@ -30,6 +30,8 @@ export function ChatView({ useSession, useInput }: Props) {
   const page = useRef('')
   const sequence = useRef(0)
   const active = running || !!submissions.length || sending
+  const visible = useRef<string | undefined>(undefined)
+  visible.current = active ? session : undefined
   useEffect(() => {
     let timer: number | undefined
     let pending: AbortController | undefined
@@ -54,6 +56,13 @@ export function ChatView({ useSession, useInput }: Props) {
       if (response?.status === 401 && response.headers?.get?.('x-knowledge-gateway') === '1') checkSession(response)
       unsupported = response?.status === 404
       if (response?.status === 204) {
+        // The existing scoped HttpOnly cookie goes directly to the bridge.
+        // Never copy credentials into chat state or the session log.
+        if (visible.current) void fetch('/api/session/prompt/research-reader', {
+          method: 'POST', credentials: 'same-origin', cache: 'no-store',
+          headers: { 'x-knowledge-session': visible.current },
+          signal: AbortSignal.timeout(10_000),
+        }).catch(() => undefined)
         failures = 0
         timer = window.setTimeout(refresh, 120_000)
       } else if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {

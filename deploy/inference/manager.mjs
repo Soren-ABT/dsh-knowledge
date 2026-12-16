@@ -162,6 +162,7 @@ export async function startManager(config) {
       if (action === 'drain') worker.drain();
       if (action === 'resume') worker.resume();
       if (action === 'profile') {
+        if (worker.yielding) fail(409, 'ocr_owns_device');
         const profile = profiles.get(body.profile);
         if (!profile || (worker.devices.length > 1 && profile.groupedDevices !== true)) fail(400, 'profile_not_approved_for_worker');
         worker.operation = { profile: profile.id, status: 'pending' };

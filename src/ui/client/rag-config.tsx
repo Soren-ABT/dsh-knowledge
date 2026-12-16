@@ -1397,7 +1397,7 @@ function usageSparkline(series: UsageTimeseriesPoint[], t: Translate): JSX.Eleme
  *  component) so it stays a pure projection of the two admin responses. */
 function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: Translate, onToggleUser: (userId: string, disabled: boolean) => void, busy: boolean, currentUserId?: string): JSX.Element {
   const research = overview.research
-  if (overview.users.length === 0 && !research?.completed) return <div style={style.empty}>{t('usageEmpty')}</div>
+  if (overview.users.length === 0 && !research?.completed && !research?.work?.length) return <div style={style.empty}>{t('usageEmpty')}</div>
   const avgMs = overview.totals.searches === 0 ? 0 : Math.round(overview.totals.totalMs / overview.totals.searches)
   const stats: Array<{ label: string; value: string }> = [
     ...(research ? [
@@ -1424,6 +1424,30 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
 
       {research && <div style={{ overflowX: 'auto', marginBottom: 14 }}>
         <p style={{ color: C.muted, fontSize: 12 }}>{t('usageResearchHint')}</p>
+        {research.work && research.work.length > 0 && <>
+          <p style={{ color: C.muted, fontSize: 12 }}>{t('workHint')}</p>
+          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, whiteSpace: 'nowrap', marginBottom: 12 }}>
+            <thead><tr>
+              <th scope="col" style={usageTableHead}>{t('usageUser')}</th>
+              {(['workMinutes', 'workOutcomes', 'workCredit', 'workQueue', 'workBusy', 'workCalls', 'workInput',
+                'workOutput', 'workToken', 'workRate'] as const).map(label =>
+                <th scope="col" key={label} style={usageTableHeadRight}>{t(label)}</th>)}
+            </tr></thead>
+            <tbody>{research.work.map(row => <tr key={row.userId}>
+              <td style={usageTableCell}>{row.userId}</td>
+              <td style={usageTableCellRight}>{(row.elapsedMs / 60000).toFixed(2)}</td>
+              <td style={usageTableCellRight}>{[row.completed, row.partial, row.cancelled, row.unavailable].join(' / ')}</td>
+              <td style={usageTableCellRight}>{row.minutesPerCredit?.toFixed(2) ?? '—'}</td>
+              <td style={usageTableCellRight}>{(row.queueMs / 60000).toFixed(2)}</td>
+              <td style={usageTableCellRight}>{row.inferenceMs == null ? '—' : (row.inferenceMs / 60000).toFixed(2)}</td>
+              <td style={usageTableCellRight}>{row.meteredCalls} / {row.calls}</td>
+              <td style={usageTableCellRight}>{row.inputTokens?.toLocaleString() ?? '—'}</td>
+              <td style={usageTableCellRight}>{row.outputTokens?.toLocaleString() ?? '—'}</td>
+              <td style={usageTableCellRight}>{row.minutesPerToken?.toPrecision(3) ?? '—'}</td>
+              <td style={usageTableCellRight}>{row.tokensPerSecond?.toFixed(2) ?? '—'}</td>
+            </tr>)}</tbody>
+          </table>
+        </>}
         {research.users.length > 0 && <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead><tr>
             <th scope="col" style={usageTableHead}>{t('usageUser')}</th>

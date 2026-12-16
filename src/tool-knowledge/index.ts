@@ -13,6 +13,7 @@ import { indexHandler, registerIndexHost } from './index-host.js'
 import { registerActivity } from './research-activity.js'
 import { registerChatCitations } from './chat-citations.js'
 import { registerToolAccess } from './tool-access.js'
+import { registerResearchMode } from './research-mode.js'
 import { registerAutoRetrieve } from './auto-retrieve.js'
 import { registerResearchTool } from './research-tool.js'
 import { registerSearchTool } from './search-tool.js'
@@ -40,6 +41,7 @@ export function apply(ctx: Context): void {
     registerBridge(ctx, indexHandler(ctx), origin)
     return
   }
+  registerResearchMode(ctx)
   registerToolAccess(ctx)
   registerChatCitations(ctx)
   registerActivity(ctx)

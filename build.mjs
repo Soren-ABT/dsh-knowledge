@@ -134,6 +134,7 @@ async function compile() {
       target: ['node20'],
       sourcemap: true,
       external: hostExternal,
+      loader: { '.md': 'text', '.py': 'text' },
       logLevel: 'info',
     })
     await scrubMachinePaths(outfile)
