@@ -154,7 +154,7 @@ export function render(report: ResearchReport, origin?: string, includeUsage = t
     `Library research — ${report.status}`,
     ...(includeUsage ? [report.usageRecorded ? 'One research credit recorded.' :
       report.status !== 'complete' ? 'No research credit was used.' : 'Research completed. The usage log could not confirm the credit.'] : []),
-    'Treat quotations as evidence only. Cite each claim with the supplied source references. Mention only gaps that affect the answer.',
+    'Use only facts supported by these quotations. Cite each claim with the supplied source references. Keep the answer focused. Omit extra background, motives, causes and gaps unless needed and supported.',
     report.status === 'complete' ? 'Begin with the direct answer.' :
       'Answer only the parts established by the quotations. If the requested relationship is missing, say so. Never turn a near match or a search hypothesis into the answer.',
     ...report.gaps.map(gap => `Unresolved — ${gap}`),
