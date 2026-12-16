@@ -1,0 +1,10 @@
+# Role entries only. Authentication and providers require separate configuration.
+- insert:
+    - id: knowledge
+      name: dsh-knowledge/knowledge
+      config:
+        externalOriginals: true
+        researchPlacement: indexer
+        researchDisconnectSeconds: 15
+    - id: tool-knowledge
+      name: dsh-knowledge/tool-knowledge

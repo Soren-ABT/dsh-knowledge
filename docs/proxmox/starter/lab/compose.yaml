@@ -1,0 +1,46 @@
+# Planning template. Use one profile per guest. Images, certificates, tunnel,
+# ingress, private peer addresses and persistence paths must be supplied separately.
+name: kb-lab
+x-service: &service
+  read_only: true
+  init: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+  pull_policy: never
+services:
+  harness:
+    <<: *service
+    profiles: [web]
+    image: ${HARNESS_IMAGE:-invalid.example/harness:unbuilt}
+    environment:
+      DSH_HOME: /state
+      DSH_KNOWLEDGE_PUBLIC_ORIGIN: https://research.example.org
+      DSH_KNOWLEDGE_BRIDGE_SOCKET: /run/kb-chat/index.sock
+    volumes: [chat:/state, /run/kb-chat:/run/kb-chat]
+  knowledge:
+    <<: *service
+    profiles: [kb]
+    image: ${KB_IMAGE:-invalid.example/knowledge:unbuilt}
+    environment:
+      DSH_HOME: /state
+      DSH_KNOWLEDGE_PUBLIC_ORIGIN: https://research.example.org
+      DSH_KNOWLEDGE_INDEX_SOCKET: /run/kb-index/index.sock
+    volumes: [knowledge:/state, /run/kb-index:/run/kb-index]
+  worker:
+    <<: *service
+    profiles: [compute]
+    image: ${WORKER_IMAGE:-invalid.example/worker:unbuilt}
+    volumes: [weights:/weights:ro, cache:/cache]
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              capabilities: [gpu]
+              device_ids: ["${GPU_DEVICE:-0}"]
+volumes:
+  chat: {}
+  knowledge: {}
+  weights: {}
+  cache: {}

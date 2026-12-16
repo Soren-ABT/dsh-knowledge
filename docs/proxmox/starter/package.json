@@ -1,0 +1,10 @@
+{
+  "name": "kb-deployment-reference",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24.9" },
+  "scripts": {
+    "test": "node --test tests/*.check.ts",
+    "typecheck": "tsc -p tsconfig.json"
+  }
+}

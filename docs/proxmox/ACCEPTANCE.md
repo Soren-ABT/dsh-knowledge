@@ -1,0 +1,69 @@
+# Acceptance and qualification
+
+Each ID below corresponds to one item in [the backlog](TODO.md). The environment is the **minimum evidence** for that case. Run applicable reference and regression tests first. A pass in a synthetic fixture cannot satisfy a lab, tenant or hardware qualification. A missing prerequisite means blocked. Do not substitute a screenshot of a configuration page for the observed result.
+
+D00 has its own demo gate. Use a single owner and isolated demo data for that case. The multi-user tenant and three-guest setup below applies to the later cases.
+
+## Test setup
+
+- Use throwaway profiles with distinct storage roots, synthetic identities and a unique run ID. Capture revision, release digests, versions and sanitized counts. Destroy only resources created by the test. Do not use the live employee service.
+- Create an allowed library, a restricted library and a second tenant with overlapping document IDs. Alice can read both libraries, Bob can read only the first. Carol administers settings without implicit content access. Test a nested group grant, an explicit item exception and a revocation. Use a real approved test directory for D15 and D16.
+- Seed the example below, a rotated raster PDF containing the second sentence, a native PDF, an archived HTML page, a Markdown table and an irrelevant draft. Put a distinct synthetic marker in the restricted document. Record the expected page, exact text span and source digest for each. Make an edited copy with a different date and the old page coordinates.
+- Use a deterministic clock and stubbed providers for contract tests. For hardware runs record the actual model revision, precision, driver, GPU count, RAM allocation, prompt and output lengths. Hold context and sampling settings fixed. Measure queue delay separately from time to first token.
+- For every fault below, repeat after restoration and record whether recovery happened automatically or required operator action. A successful retry does not erase the failed attempt.
+
+### Reproducible three-source fixture
+
+| Document | Sentence |
+| --- | --- |
+| Handover | The Aster site handover was signed on May 10, 2026. |
+| Commissioning | The Aster site may open three calendar days after handover, but only once the Cedar clearance is effective. |
+| Clearance | The Cedar clearance takes effect on May 16, 2026. |
+
+Ask “When is the soonest Aster could open?” without mentioning filenames. Expect May 16, 2026 up front, with links to the three verified passages. The handover alone would permit May 13. Ask “Can you do some deep research?” separately, then try both decisions in independent sessions. When Clearance is withheld, the model must state the missing dependency and avoid asserting May 16 from prior state.
+
+## Qualification matrix
+
+| ID | Environment | Exercise | Pass condition |
+| --- | --- | --- | --- |
+| D00 | onedrive | Run the [OneDrive demo](ONEDRIVE-DEMO.md) on an authorized folder. Repeat after an edit, rename, move out and disconnect. | Only the chosen folder is processed. Current answers and citations track verified revisions. No unauthorized reads or source writes. Report owner account type, timings, counts and limitations. SharePoint D16 remains independent. |
+| D01 | lab | Rebuild isolated laptop profiles, then boot guests 101–103. Disconnect the employee uplink during an internal probe. | Private name resolution and peer connectivity survive. Guest storage is distinct and the employee network cannot reach management or inference directly. |
+| D02 | lab | Load chat, open Knowledge, exercise the streaming chat connection and restart the encrypted socket forwarder. | Signed-in requests reach the intended service, unverified requests fail, recovery creates a fresh watch and no real socket is overwritten. |
+| D03 | lab | Upload a synthetic PDF through Knowledge and trace the sidebar links by correlation ID. Also attach a harmless file in ordinary chat. | KB uploads and both source responses bypass the Harness app. Only bounded evidence enters chat. Ordinary attachment handling is separately documented. |
+| D04 | lab | Interrupt the tunnel, indexer and worker one at a time during a read, approval and confirmed research. Restore each and reconnect twice. | Clients show bounded failures. No orphan jobs, duplicate actions or duplicate usage. The next eligible call succeeds. |
+| D05 | hardware | Compare native host, VM process and VM container under idle and OCR load using the benchmark procedure below. | Reproducible raw measurements, approved limits and chosen default are recorded. Unsupported combinations remain blocked. |
+| D06 | lab | Resolve each role separately. Install the same image digests on the laptop and three guests. Replace each container. | Only the expected services start. Durable records survive. Unsupported CPU, driver or image combinations fail before activation. |
+| D07 | lab | Exercise fresh install, second install, upgrade, forced health failure, rollback, reinstall and uninstall with an existing database. | No unapproved overwrite, no accidental state deletion, no partial active version. The previous compatible app and data work after rollback. |
+| D08 | lab | Install from a registry and from an offline bundle with network access disabled. Repeat with a corrupted artifact and a missing model. | Both valid installs agree on digests. Bad artifacts stop before execution. Missing optional models have an actionable local remedy. |
+| D09 | review | Inventory direct and transitive dependencies, runtime images, OCR tools, weights, assets and drivers. Review upstream terms for each release. | Record license, source, redistribution decision, notices, commercial-use obligations and open alternatives. Block unresolved required dependencies. |
+| D10 | lab | Replay a common corpus through Unix and network adapters including catalog pages, injected context, reads, planning, watch, cancel and usage. Expire one identity and mismatch versions. | Results and access decisions match for equivalent identities. Incompatible or unauthenticated calls fail closed. No silent downgrade or unbounded retries. |
+| D11 | lab | Try an operator-approved DNS name, approved IP, invalid certificate, disallowed origin, stale concurrent edit and failed endpoint change. Restart. | Only admins can change settings. Rejected probes preserve the working version. No credential is echoed. A verified change needs no browser reconfiguration. |
+| D12 | lab | Snapshot during indexing, restore in isolation, compare hashes and counts, reopen a citation, then test a missing catalog and relocated job paths. | Restore is coherent. Invalid state stops writes. Relocated operations wait for explicit rebinding. Original deployment remains intact. |
+| D13 | browser | Use panel and standalone page simultaneously. Import, pause, refresh, resume, navigate, sign out and switch users. | Both surfaces show one job and library. Correct roles, links, cancellation, browser history and logout apply independently. No duplicate writer. |
+| D14 | lab | Repeat D03 with Alice and Bob plus cross-tenant IDs. Exercise context injection, catalog, sources, snippets, research history, page images and downloads. | Only authorized data appears. Restricted names, counts, markers and bytes are absent for other readers, including on prior links. |
+| D15 | tenant | Remove a nested group grant and an item grant during research and streaming. Simulate stale permission data. Recheck a saved citation. | Newly denied evidence is withheld before delivery. Streaming stops on revocation detection. Unknown grants never widen access. Record propagation delay. |
+| D16 | tenant | Sync approved Graph sites through pagination, throttling, cursor expiry, rename, move and delete. Exercise SMB separately and OneDrive if enabled. | No cursor skips unresolved work. Withdrawn items disappear. Recovery converges with source and grants. Report unsupported connector variants separately. |
+| D17 | lab | Fill a 10-byte fixture cache with two 5-byte versions. Insert a third, pin the oldest, switch bases, revoke access, re-fetch changed bytes and exhaust disk. | Evict the oldest eligible insertion only within that base. Protected data survives. Bypass if no room. No stale highlight or unauthorized hit. |
+| D18 | browser | Open inline and bottom citations for the document set. Switch views, zoom, reload and replace a source. Open archived HTML in isolation. | Correct text and original destinations. Only verified spans marked. Ambiguity stays unmarked. Document HTML cannot execute in the authenticated application origin. |
+| D19 | lab | Exercise the Aster fixture in both planner placements. Confirm twice, cancel, lose browser presence across the configured grace period, reconnect and reach each budget boundary. | One confirmation and one progress row. Cancellation allows ordinary search. Indexer continues on browser loss, Harness pauses at grace expiry. Only completed jobs count once. |
+| D20 | lab | Pause during OCR, interrupt an integrity pass, change equal-length content, then export a single base while other operations wait. Repeat on a full volume. | Hash changes detected. No conflicting publication or corrupt archive. Prior pause state restored. Temporary data cleaned and other bases unaffected. |
+| D21 | hardware | Start two device-bound processes. Run concurrent requests. Crash one process twice and drain it. | Independent progress on both devices, bounded restart, readiness withheld until warm, no interruption on the healthy device. |
+| D22 | hardware | Load two versions, change model profiles, interrupt staging, roll back, reuse a session after changing users and inspect reported context limits. | Only verified files activate. Version and user caches stay isolated. Active profile and reported capabilities match. |
+| D23 | hardware | Compare independent GPUs and a supported local multi-GPU group. Request overlapping devices and a second rig with the same local GPU number. | One owner per physical GPU. Overlap refused locally. Separate hosts can both use device zero. Record peak host RAM and GPU headroom. |
+| D24 | lab | Race two admissions against one slot, queue several users, cancel one, expire a heartbeat and send a delayed completion from a previous worker epoch. | No oversubscription, leaked slots, stale capacity or double release. Eligible users make progress under the chosen fair scheduling policy. |
+| D25 | lab | Saturate the preferred model. Try pinned, flexible, vision, tool and long-context requests with a smaller fallback loaded. | Compatible replica first. Only approved flexible turns move tiers with disclosure. Pinned requests wait. Streaming model identity stays fixed. |
+| D26 | hardware | Register and warm a second physical rig. Drain it during a stream, remove it, re-add it and disconnect it mid-answer. | Voluntary removal preserves streams. Sudden loss is explicit. No repeated tool execution, charge, KB relocation or URL change. |
+| D27 | hardware | Replay the fixed request mix with one, two and several workers. Include cold and warm caches, short turns and long contexts. | Report throughput, queue p95, TTFT, errors and fallback fraction for each fleet size. Identify bottlenecks and unavailable configurations. |
+| D28 | deferred | After capacity measurements, simulate host loss and review whether a second web, router or storage instance is justified. | Write a decision with recovery objectives, costs and writer ownership. No replication without tested recovery. |
+| D29 | deferred | After Ubuntu qualification, evaluate native Windows service lifecycle, transport, ACL mapping and OCR. | Separate compatibility assessment identifies platform-specific work. No Windows support claim from Linux results. |
+| D30 | review | Match implementation and test revision, inspect outstanding defects, blocked cases and release evidence. Hand to the senior reviewer. | Record independent verdicts and explicit owner decisions. A checklist alone does not authorize release or deployment. |
+
+## Benchmark protocol
+
+Before collecting results, agree on a target workload, acceptable tail wait, memory headroom, failure rate and per-profile speed floor. Record the values with the test plan. No universal performance target has been measured here. Run at least three cold starts and twenty warm requests per configuration for exploratory comparison. For a release decision collect a representative sustained trace, report sample size and show uncertainty for small samples. Compare identical workload mixes at fixed concurrency and separately as concurrency rises.
+
+Measure monotonic timestamps for arrival, admission, first token and completion. Queue time is admission minus arrival. Report both arrival-to-first-token and admission-to-first-token. Record input tokens actually evaluated per prefill second and tokens after the first per decode interval. Report completed requests and output tokens per wall-clock second across workers separately. Include cancellations, errors and failed runs in totals. Never average per-request token rates as fleet throughput.
+
+## Evidence and exit rules
+
+Use the [receipt template](REVIEW.md) per change. Attach an operator-reviewed record per applicable matrix row with exact observed results. The starter evidence checker validates completeness only. It cannot certify identity, security, a real test run or release readiness. D28–D29 remain deferred. D30 is a human review after the implementation gates. Where a case needs unavailable infrastructure, write the blocker, prerequisite and rerun command. Continue independent local tests. Never label a blocked case passed.
