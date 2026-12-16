@@ -25,17 +25,11 @@ export async function* citeChat(options: GenerateOptions, stream: AsyncIterable<
   origin?: string, read?: PassageReader, grounded = false): AsyncIterable<StreamChunk> {
   const turn = currentTurn(options)
   if (!origin || !turn.length || options.purpose !== undefined) { yield* stream; return }
-  const citations = new CitationCatalog(turn, origin, read)
+  const citations = new CitationCatalog(turn, origin, read, grounded)
+  if (!citations.size) { yield* stream; return }
   const requests = new Map(turn.flatMap(m => m.role === 'assistant' ? m.content.flatMap(b =>
     b.type === 'tool-call' ? [[b.id, b.name] as const] : []) : []))
-  const results = turn.flatMap(m => m.role === 'tool' && requests.get(m.toolCallId)?.startsWith('knowledge_') ? [textOf(m)] : [])
-  const failed = results.some(text => /^(?:I'm sorry, the knowledge system is having technical difficulties|Search unavailable\.)/m.test(text)
-    || text.startsWith('Library research — unavailable') && text.includes('knowledge system is having technical difficulties'))
-  const signIn = results.some(text => text.startsWith('Open Knowledge and sign in again'))
-  const searched = [...requests.values()].some(name => name === 'knowledge_search' || name === 'knowledge_read_document')
-  const checked = grounded && (citations.size > 0 || searched || failed || signIn)
-  if (!citations.size && !checked) { yield* stream; return }
-  const noEvidence = "I couldn't verify that from the available library passages."
+  const explicit = turn.some(m => m.role === 'tool' && requests.get(m.toolCallId)?.startsWith('knowledge_'))
   const blocks = new Map<number, { raw: string; rendered: string }>()
   let answer = ''
   let calls = false
@@ -45,9 +39,6 @@ export async function* citeChat(options: GenerateOptions, stream: AsyncIterable<
       const block = blocks.get(chunk.index) ?? { raw: '', rendered: '' }
       blocks.set(chunk.index, block)
       block.raw += chunk.text
-      // Hold only the visible answer until its links have been checked.
-      // Tool calls and progress keep streaming normally.
-      if (checked) continue
       const text = citations.push(chunk.text)
       block.rendered += text
       if (text) yield { ...chunk, text }
@@ -60,16 +51,6 @@ export async function* citeChat(options: GenerateOptions, stream: AsyncIterable<
         const block = blocks.get(chunk.index)
         blocks.delete(chunk.index)
         const content = chunk.block.text
-        if (checked) {
-          const cited = citations.grounded(citations.push(content, true))
-          const notice = signIn ? 'Open Knowledge and sign in again to use the library.'
-            : failed ? "I'm sorry, the knowledge system is having technical difficulties. Please try again shortly." : ''
-          const text = [cited, notice].filter(Boolean).join('\n\n') || noEvidence
-          if (block) yield { type: 'text-delta', index: chunk.index, text }
-          answer += text
-          yield { ...chunk, block: { ...chunk.block, text } }
-          continue
-        }
         const raw = block?.raw ?? ''
         const suffix = content.startsWith(raw) ? content.slice(raw.length) : ''
         const tail = citations.push(suffix, true)
@@ -81,7 +62,10 @@ export async function* citeChat(options: GenerateOptions, stream: AsyncIterable<
       }
     }
     if (chunk.type === 'finish' && chunk.reason.kind === 'stop' && (answer || citations.hasReferences) && !calls) {
-      const text = citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!)))
+      // Background retrieval alone does not turn ordinary conversation
+      // into a library answer. Explicit tool results still get a full list.
+      const text = explicit || citations.hasReferences
+        ? citations.footer(answer, /[\u3400-\u9fff]/.test(textOf(turn[0]!))) : ''
       if (text) {
         yield { type: 'block-start', index, blockType: 'text' }
         yield { type: 'text-delta', index, text }

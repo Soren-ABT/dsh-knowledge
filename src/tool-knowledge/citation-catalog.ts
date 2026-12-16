@@ -21,7 +21,6 @@ export class CitationCatalog {
   private readonly used = new Map<string, Source>()
   private readonly researchHandles = new Map<string, number | null>()
   private readonly findingGroups = new Map<Source, Source[]>()
-  private readonly accepted = new Map<string, Source>()
   private pending = ''
   private firstLine = true
   private waitingForBreak = false
@@ -32,7 +31,7 @@ export class CitationCatalog {
   get hasReferences(): boolean { return this.used.size > 0 }
   private blockquote = ''
 
-  constructor(turn: readonly Message[], private readonly origin: string, private readonly read?: PassageReader) {
+  constructor(turn: readonly Message[], private readonly origin: string, private readonly read?: PassageReader, private readonly linkQuotes = false) {
     const calls = new Map(turn.flatMap(m => m.role !== 'assistant' ? [] : m.content.flatMap(b =>
       b.type === 'tool-call' ? [[b.id, b.name] as const] : [])))
     for (const entry of turn) {
@@ -243,7 +242,21 @@ export class CitationCatalog {
         take = this.pending.lastIndexOf(' ', 640) + 1
         if (take < 320) take = 640
       }
-      const resolved = this.resolve(this.pending.slice(0, take))
+      const raw = this.pending.slice(0, take)
+      let resolved = this.resolve(raw)
+      // A unique literal blockquote can link to its exact span even if the
+      // model omitted a handle. Preserve all prose and unmatched quotes.
+      if (this.linkQuotes && !this.fence && /^ {0,3}>/.test(raw) && !resolved.includes('/knowledge/documents/')) {
+        const evidence = [...this.sources, ...this.crops]
+        const quote = raw.trim().slice(1).trim()
+        if (quote.length >= 12 && quote.length <= 602 && evidence.length) {
+          const hit = preciseSource(evidence, evidence[0]!, raw, '', new Set(evidence.map(s => s.doc)))
+          if (hit.quoted) {
+            this.used.set(hit.href, hit)
+            resolved = resolved.trimEnd() + ' ' + markdown(hit) + (raw.endsWith('\n') ? '\n' : '')
+          }
+        }
+      }
       // Only suppress a repeated claim when the same words were already
       // rendered beside the same source. A footer link cannot replace text.
       if (!this.fence) {
@@ -505,43 +518,6 @@ export class CitationCatalog {
     // evidence row. A dropped duplicate handle can leave a closing **.
     return clean.replace(/^(\s*(?:(?:[-+*>]|\d+[.)])\s+)?)(?:\*\*)?(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\))\s*(?:\*\*)?\s*[:：—–-]\s*(?:\*\*)?\s*("[^"\n]+"|“[^”\n]+”)[ \t]*$/m,
       '$1$3 $2')
-  }
-
-  // Only display a sourced assertion when it has an inline reference
-  // resolved from the current evidence. A quote must also match its text.
-  grounded(text: string) {
-    const evidence = [...this.sources, ...this.crops]
-    const kept: string[] = []
-    const quotes: string[] = []
-    const displayed = new Map<string, Source>()
-    for (const line of text.split('\n')) {
-      const refs = [...line.matchAll(link)]
-      const body = line.replace(link, '').trim()
-      if (!body || !/\p{L}|\p{N}/u.test(body)) continue
-      const matches = refs.map(m => this.used.get(m[2]!))
-      if (matches.some(s => !s)) continue
-      if (/^>/.test(body)) {
-        const quote = body.slice(1).trim().replace(/[—–-]\s*$/, '').trim()
-        if (quote.length < 12 || quote.length > 602 || matches.length > 1) continue
-        const pool = matches.length ? evidence.filter(s => s.doc === matches[0]!.doc) : evidence
-        const sample = pool[0]
-        if (!sample) continue
-        const hit = preciseSource(pool, sample, '> ' + quote, '', new Set(pool.map(s => s.doc)))
-        if (!hit.quoted) continue
-        quotes.push('> ' + quote + ' ' + markdown(hit))
-        displayed.set(hit.href, hit)
-      } else if (matches.length) {
-        if (body.match(quotation) && !matches.some(s => s?.quoted)) continue
-        kept.push(line.trim())
-        for (const source of matches) if (source) displayed.set(source.href, source)
-      }
-    }
-    // Each block ends independently. Preserve links already admitted by
-    // earlier blocks and discard citations on rejected lines.
-    for (const [href, source] of displayed) this.accepted.set(href, source)
-    this.used.clear()
-    for (const [href, source] of this.accepted) this.used.set(href, source)
-    return [...kept, ...quotes].join('\n\n')
   }
 
   footer(answer: string, chinese: boolean): string {

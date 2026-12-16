@@ -32,7 +32,12 @@ describe('signed-in chat bridge', () => {
   it('uses the configured chat temperature without altering the selected provider', async () => {
     vi.stubEnv('DSH_KNOWLEDGE_GROUNDED', '1')
     vi.stubEnv('DSH_KNOWLEDGE_CHAT_TEMPERATURE', '0.6')
-    expect(await harness().request()).toEqual({ provider: 'local', temperature: 0.6 })
+    const profile = harness()
+    expect(await profile.request()).toEqual({ provider: 'local', temperature: 0.6 })
+    const { text } = (await profile.prompt()).sections[0]!
+    expect(text).toContain('casual conversation')
+    expect(text).toContain('knowledge_list_bases')
+    expect(text).toContain('knowledge_search')
   })
 
   it('retains citation instructions without requesting a service catalog', async () => {
@@ -52,7 +57,7 @@ describe('signed-in chat bridge', () => {
     const { turn } = harness()
     const { messages } = await turn()
     expect(messages[1].source.kind).toBe('dsh-knowledge')
-    expect(messages[1].content[0].text).toContain("I'm sorry, the knowledge system is having technical difficulties")
+    expect(messages[1].content[0].text).toContain('technical difficulties')
     expect((await turn()).messages).toHaveLength(1)
   })
 

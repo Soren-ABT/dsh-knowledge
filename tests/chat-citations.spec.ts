@@ -38,7 +38,7 @@ async function run(messages: unknown[], response: string, passages?: string[], p
 }
 
 describe('shared chat citations', () => {
-  it('checks inline evidence before streaming and does not promote adjacent facts', async () => {
+  it('links supplied evidence without deleting the model’s surrounding reply', async () => {
     const fact = 'The Aster site handover was signed on May 10, 2026.'
     const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Handover.txt]',
       fact, { start: 0, end: fact.length }, { href: href(0), label: files[0] })
@@ -48,22 +48,30 @@ describe('shared chat citations', () => {
     const reply = 'Signed on May 10. [K1]\n\nAn unsupported assertion.\n\n> ' + fact
     const { streamed } = await run(messages, reply, undefined, 'split', true)
     expect(streamed).toContain('Signed on May 10. [Handover.txt](')
-    expect(streamed).not.toContain('unsupported')
+    expect(streamed).toContain('An unsupported assertion.')
     expect(streamed.match(/excerpt=0-\d+/g)).toHaveLength(2)
     const unknown = await run(messages, '> Signed in July. [K1]', undefined, 'split', true)
-    expect(unknown.streamed).toContain("couldn't verify")
-    expect(unknown.streamed).not.toContain('July')
-    expect(unknown.streamed).toContain('Also retrieved')
+    expect(unknown.streamed).toContain('Signed in July.')
+    expect(unknown.streamed).not.toContain('excerpt=')
     const empty = await run([question, ...read(1, 'knowledge_search', 'No matching passages.')],
-      'Invented.', undefined, 'split', true)
-    expect(empty.streamed).toContain("couldn't verify")
-    expect(empty.streamed).not.toContain('Invented')
+      'Could you clarify the site name?', undefined, 'split', true)
+    expect(empty.streamed).toBe('Could you clarify the site name?')
     const failed = await run([question, ...read(1, 'knowledge_search', 'Search unavailable.')],
       'No results.', undefined, 'split', true)
-    expect(failed.streamed).toContain("I'm sorry, the knowledge system is having technical difficulties")
+    expect(failed.streamed).toBe('No results.')
     const lead = await run(messages, '> ' + fact + ' [K1]\n\nSigned May 10. [K1]', undefined, 'split', true)
-    expect(lead.streamed).toMatch(/^Signed May 10/)
+    expect(lead.streamed).toContain('Signed May 10.')
     expect(lead.streamed).toContain('> ' + fact)
+  })
+
+  it.each(['combined', 'split'])('leaves casual replies alone despite an unrelated context hit on %s', async provider => {
+    const background = { role: 'user', source: { kind: 'dsh-knowledge' }, content: [{ type: 'text', text: link(0) }] }
+    for (const prompt of ['hii', 'penis']) {
+      const messages = [user(prompt), background]
+      const response = 'Hey! What would you like to know?'
+      expect((await run(messages, response, undefined, provider, true)).streamed).toBe(response)
+      expect((await run(messages, 'See [K1].', undefined, provider, true)).streamed).toContain('**Sources**')
+    }
   })
 
   it.each(['combined', 'split'])('preserves handle order across source annotations on %s', async provider => {

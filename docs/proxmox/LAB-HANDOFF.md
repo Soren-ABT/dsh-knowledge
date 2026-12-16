@@ -32,7 +32,7 @@ With grounded mode, set `DSH_KNOWLEDGE_CHAT_TEMPERATURE=0.6` to reproduce this l
 5. Verify a separate research turn offers Confirm and Cancel once. Cancel must permit ordinary lookup. Only run a credit-consuming test after confirmation. Check research progress, the final evidence and the recorded count.
 6. Compare the same file-backed fixture over both channels with `node_modules/.bin/vitest run tests/tool-contract.spec.ts tests/bridge-prompt.spec.ts tests/chat-citations.spec.ts tests/source-viewer-dom.spec.mjs`. Compare evidence and rendered links separately from model wording.
 
-Grounded chat holds visible answer blocks for citation checks. The model chooses its inline references. The renderer checks source identity, resolves exact blockquotes when unique, removes uncited lines on evidence turns and groups cited and other retrieved documents. This does not establish that every possible paraphrase follows from its reference. A footer is a retrieval record. Neither the presence of a file nor a matching word proves a claim.
+Grounded chat prompts the model to cite factual answers. The renderer resolves inline references and retains uncited text. A background match alone does not append a bibliography. When the model uses a reference or calls a library tool, the footer groups cited and other retrieved documents. This does not establish that every possible paraphrase follows from its reference. A footer is a retrieval record. Neither the presence of a file nor a matching word proves a claim.
 
 ## Pending work
 
