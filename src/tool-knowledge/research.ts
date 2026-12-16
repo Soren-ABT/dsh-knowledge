@@ -8,6 +8,7 @@ import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
 import { citationOf, clipRange } from './render.js'
 import type { ResearchCheckpoint } from './research-checkpoint.js'
+import { incompleteTableSource, tableHeading } from './research-table.js'
 import { connectedQuote } from './research-prose.js'
 
 export interface ResearchFinding {
@@ -98,29 +99,6 @@ function quoteRange(service: KnowledgeService, hit: SearchHit, quote: string) {
   const range = locateCitationText(text, text, () => [], target)
   if (!range || foldCitationWhitespace(text.slice(range.start, range.end)) !== foldCitationWhitespace(target)) return undefined
   return range
-}
-
-/** PDF extraction can return one cell per line. A verified row alone can
- * lose its units and column meanings on the way to the answering model.
- * Carry only the prefix already visible to the planner from this same table.
- * The heading stays separate from the verbatim, clickable row. */
-function tableHeading(source: Source, quote: string, offset: number): string | undefined {
-  const cells = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
-  const number = /^[+\-−]?\d[\d,.]*%?$/
-  const row = cells(quote)
-  if (row.length < 2 || !/\p{L}/u.test(row[0]!) || !row.slice(1).every(cell => number.test(cell))) return
-  const visible = source.ranges.find(r => r.start === 0)
-  if (!visible || visible.end < offset + quote.length) return
-  const lines = cells(source.hit.text.slice(0, Math.min(visible.end, 1600)))
-  const first = lines.findIndex(line => number.test(line))
-  if (first < 3) return
-  // Require two consecutive records with the same number of numeric cells.
-  const sameShape = (i: number) => /\p{L}/u.test(lines[i - 1] ?? '') &&
-    row.slice(1).every((_, n) => number.test(lines[i + n] ?? ''))
-  if (!sameShape(first) || !sameShape(first + row.length)) return
-  const header = lines.slice(0, first - 1).join(' ')
-  if (header.length > 400 || header.length >= offset) return
-  return header
 }
 
 function finding(value: unknown, sources: Map<string, Source>, service: KnowledgeService): ResearchFinding | undefined {
@@ -442,6 +420,14 @@ export async function runResearch(service: KnowledgeService, input: {
         if (step < limit - 1 && invalidDecisions < 3) continue
         if (!findings.length) return stopped('No proposed quotation could be verified against the retrieved passages.')
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
+      }
+      const incomplete = !gaps.length && incompleteTableSource(findings, sources)
+      if (incomplete) {
+        matchedQuotes = matched
+        feedback = 'A claim about ' + incomplete + ' mentions a table row missing from its quotes. ' +
+          'Include a separate finding for each required row, even with the same source handle. Reuse relevant matchedQuotes.'
+        if (step < limit - 1 && invalidDecisions < 3) continue
+        gaps.push('A table comparison could not be verified for every named row.')
       }
       if (retrievalGap) gaps.push('A search or ranking method was unavailable. Results may be incomplete.')
       // A causal sentence can fall between two individually correct quotes.

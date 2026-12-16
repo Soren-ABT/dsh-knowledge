@@ -1122,6 +1122,36 @@ describe('model-facing knowledge tool contracts', () => {
     expect(renderResearch(report, undefined, false)).not.toContain('credit')
   })
 
+  it('requests a missing table row from the planner before handing off a comparison', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'Equipment' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    const rows = ['East Hall\n5,420', 'West Hall\n4,995']
+    const claim = 'East Hall has 5,420 lights and West Hall has 4,995 lights.'
+    const content = ['HALL', 'NUMBER OF LIGHTS', ...rows].join('\n')
+    await knowledge.addTextDocument({ baseId: base.id, title: 'Lights', content })
+    await knowledge.waitForIdle()
+    for (const mode of ['separate', 'contiguous', 'uncorrected']) {
+      const turns: ResearchTurn[] = []
+      const report = await runResearch(knowledge, { question: 'Compare lights', signal, baseIds: [base.id] }, async turn => {
+        turns.push(turn)
+        if (!turn.plan.length) return { name: 'search_library', args: { query: 'lights', plan: ['lights'] } }
+        const selected = mode === 'contiguous' ? [rows.join('\n')] : turn.feedback && mode === 'separate' ? rows : rows.slice(0, 1)
+        return { name: 'finish_research', args: { gaps: [], findings: selected.map(quote => ({ source: 'S1', claim, quote })) } }
+      })
+      if (mode !== 'contiguous') expect(turns[2]?.feedback).toContain('table row')
+      expect(turns).toHaveLength(mode === 'contiguous' ? 2 : mode === 'separate' ? 3 : 4)
+      if (mode === 'uncorrected') {
+        expect(report.status).toBe('partial')
+        expect(report.gaps.join(' ')).toContain('every named row')
+      } else {
+        expect(report.gaps).toEqual([])
+        expect(report.findings[0]?.tableHeading).toBe('HALL NUMBER OF LIGHTS')
+        expect(renderResearch(report)).toContain('> West Hall\n> 4,995')
+      }
+    }
+  })
+
   it('suggests a unique visible handle on a mismatch but requires the planner to confirm the corrected source', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'Memos' })
