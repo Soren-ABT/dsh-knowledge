@@ -29,6 +29,7 @@ import type { AuthMode, KnowledgeBase, KnowledgeDocument } from './types.js'
 export const SOURCE_GRANT_MS = 60_000
 
 export interface AclDeps {
+  delegatedFile?(user: SessionUser | undefined, row: KnowledgeDocument, signal?: AbortSignal): Promise<boolean>
   store: () => Store
   /** Deployment auth mode; ACL probes only run for `ad`. */
   authMode: () => AuthMode
@@ -208,12 +209,30 @@ export class AccessController {
   /** Only accept rows from an authoritative store snapshot. Reusing them
    * avoids loading every full document again for AD prefiltering. */
   async allowedRows(user: SessionUser | undefined, rows: readonly KnowledgeDocument[], signal?: AbortSignal, fresh = false): Promise<Set<string>> {
-    if (this.deps.authMode() !== 'ad') {
-      const store = this.deps.store()
-      return new Set(rows.filter(doc => !graphPublicationPending(store.getBase(doc.baseId), doc)).map(doc => doc.id))
+    const store = this.deps.store()
+    const delegated: KnowledgeDocument[] = []
+    rows = rows.filter(row => {
+      const base = store.getBase(row.baseId)
+      if (graphPublicationPending(base, row)) return false
+      if (!base?.config?.sharepoint?.delegated) return true
+      delegated.push(row)
+      return false
+    })
+    const delegatedIds = new Set<string>()
+    const check = this.deps.delegatedFile
+    if (check && delegated.length) {
+      const queue = delegated.values()
+      await Promise.all(Array.from({ length: Math.min(6, delegated.length) }, async () => {
+        for (const row of queue) {
+          signal?.throwIfAborted()
+          if (await check(user, row, signal)) delegatedIds.add(row.id)
+        }
+      }))
     }
+    if (this.deps.authMode() !== 'ad') return new Set([...delegatedIds, ...rows.map(doc => doc.id)])
     signal?.throwIfAborted()
     const allowed = new DocumentGrants()
+    for (const id of delegatedIds) allowed.add(id)
     const probes = new Map<string, { ids: string[]; probe: Probe }>()
     for (const doc of rows) {
       const id = doc.id

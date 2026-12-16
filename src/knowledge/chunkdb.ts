@@ -17,6 +17,7 @@ import { closeSync, mkdirSync, openSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import type { ResearchJournalEntry } from './research-journal.js'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
 import { LexicalReader } from './lexical-reader.js'
 import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
@@ -603,6 +604,12 @@ export class ChunkDatabase implements RetrievalLane {
     this.db.exec('CREATE TABLE IF NOT EXISTS chunk_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     this.db.exec('CREATE TABLE IF NOT EXISTS research_usage (run_id TEXT PRIMARY KEY NOT NULL, user_id TEXT, at INTEGER NOT NULL)')
     this.db.exec('CREATE INDEX IF NOT EXISTS research_usage_user ON research_usage(user_id, at)')
+    this.db.exec(`CREATE TABLE IF NOT EXISTS research_job (
+      id TEXT PRIMARY KEY NOT NULL, owner TEXT NOT NULL, fingerprint TEXT NOT NULL,
+      deadline INTEGER NOT NULL, updated_at INTEGER NOT NULL, finished INTEGER NOT NULL DEFAULT 0,
+      payload TEXT NOT NULL
+    )`)
+    this.db.exec("CREATE INDEX IF NOT EXISTS research_job_updated ON research_job(updated_at) WHERE payload != ''")
     this.db.exec('CREATE TABLE IF NOT EXISTS usage_event (user_id TEXT NOT NULL, kind TEXT NOT NULL, at INTEGER NOT NULL, tokens INTEGER NOT NULL DEFAULT 0, ms INTEGER NOT NULL DEFAULT 0)')
     this.db.exec('CREATE INDEX IF NOT EXISTS usage_event_user ON usage_event(user_id, at)')
     this.db.exec('CREATE TABLE IF NOT EXISTS notification (id TEXT PRIMARY KEY, user_id TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, read INTEGER NOT NULL DEFAULT 0)')
@@ -662,6 +669,41 @@ export class ChunkDatabase implements RetrievalLane {
   recordResearch(runId: string, userId: string | null, at: number): void {
     this.db.prepare('INSERT INTO research_usage (run_id, user_id, at) VALUES (?, ?, ?) ON CONFLICT(run_id) DO NOTHING')
       .run(runId, userId, at)
+  }
+
+  researchJob(id: string): ResearchJournalEntry | undefined {
+    const row = this.db.prepare(`SELECT id, owner, fingerprint, deadline, updated_at AS updatedAt, finished, payload
+      FROM research_job WHERE id = ?`).get(id) as (Omit<ResearchJournalEntry, 'finished'> & { finished: number }) | undefined
+    return row && { ...row, finished: row.finished === 1 }
+  }
+
+  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number): boolean {
+    if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
+    return this.db.prepare(`INSERT INTO research_job (id, owner, fingerprint, deadline, updated_at, payload)
+      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .run(job.id, job.owner, job.fingerprint, job.deadline, now, payload).changes === 1
+  }
+
+  saveResearchJob(id: string, payload: string, now: number, finish?: 'complete' | 'closed'): boolean {
+    if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = this.db.prepare(`UPDATE research_job SET payload = ?, updated_at = ?, finished = ?
+        WHERE id = ? AND finished = 0 RETURNING owner`).get(payload, now, finish ? 1 : 0, id) as { owner: string } | undefined
+      if (result && finish === 'complete') this.recordResearch(id, result.owner, now)
+      this.db.exec('COMMIT')
+      return result !== undefined
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  pruneResearchJobs(now: number): void {
+    // Keep the approval key after removing retained evidence so an old client
+    // replay cannot start a second investigation.
+    this.db.prepare(`UPDATE research_job SET payload = '', finished = 1
+      WHERE updated_at < ? AND payload != ''`).run(now - 86_400_000)
   }
 
   researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }> {

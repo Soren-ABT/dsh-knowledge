@@ -24,6 +24,7 @@ export interface SearchExecutionOptions {
   /** Pause keeps search available without starting an inference worker. */
   readonly lexicalOnly?: boolean
   /** Revalidate the exact publication authorized before asynchronous work. */
+  readonly freshPermissions?: boolean
   readonly accepts?: (documentId: string) => boolean
   readonly signal?: AbortSignal
   /** Absolute deadline for synchronous retrieval lanes. Internal callers use

@@ -28,7 +28,7 @@ export function sha256Bytes(bytes: Uint8Array): string {
 export function accessPolicy(base: KnowledgeBase | undefined): string | undefined {
   if (!base) return undefined
   const config = base.config
-  return JSON.stringify([base.id, config?.ownerId, config?.shared, config?.smb, config?.sharepoint?.driveId, config?.sharepoint?.target, config?.sharepoint?.reconciliation])
+  return JSON.stringify([base.id, config?.ownerId, config?.shared, config?.smb, config?.sharepoint?.driveId, config?.sharepoint?.target, config?.sharepoint?.reconciliation, config?.sharepoint?.delegated])
 }
 
 /** ID reuse is intentional for a new revision of a Graph item. A prior

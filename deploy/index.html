@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Knowledge</title>
+    <style>
+      :root {
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+      #root > main {
+        margin: 12vh auto;
+        max-width: 36rem;
+        padding: 2rem;
+      }
+      #root > main button {
+        background: #245ccd;
+        color: white;
+        border: 0;
+        border-radius: 7px;
+        padding: 9px 16px;
+        cursor: pointer;
+        margin-right: 18px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --dsw-alias-bg-base: #15171a;
+          --dsw-alias-bg-layer-1: #1c1f23;
+          --dsw-alias-bg-layer-2: #25282e;
+          --dsw-alias-bg-overlay: #202329;
+          --dsw-alias-label-primary: #f4f5f6;
+          --dsw-alias-border-l2: #464b56;
+          --dsw-alias-border-l3: #646a74;
+          --dsw-alias-brand-primary: #84abff;
+          --dsw-alias-state-success-primary: #39bc8b;
+          --dsw-alias-state-error-primary: #ff7c83;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/knowledge/portal.js"></script>
+  </body>
+</html>

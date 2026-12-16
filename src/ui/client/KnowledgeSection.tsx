@@ -18,6 +18,7 @@ import { watchLocalModel, KnowledgeApi, KnowledgeApiError, OperationUnconfirmed,
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import { NotificationInbox } from './NotificationInbox.js'
+import { OneDriveControls } from './OneDriveControls.js'
 import { BasePipelinePanel } from './BasePipelinePanel.js'
 import type {
   AuthStatus,
@@ -122,7 +123,28 @@ export function SidebarKnowledgeAction(props: {
   store: KnowledgePanelStore
   t: Translate
   wide: boolean
+  api?: KnowledgeApi
 }): JSX.Element {
+  const [reader, setReader] = useState('')
+  useEffect(() => {
+    const api = props.api
+    if (!api) return
+    let generation = 0
+    const refresh = () => {
+      const id = ++generation
+      void api.authStatus().then(status => {
+        if (generation === id) setReader(status.signedIn && status.mode !== 'none' ? status.user?.name ?? '' : '')
+      }).catch(() => { if (generation === id) setReader('') })
+    }
+    const unwatch = watchSession(change => {
+      generation++
+      setReader('')
+      if (change === 'refresh') refresh()
+    })
+    refresh()
+    window.addEventListener('focus', refresh)
+    return () => { generation++; unwatch(); window.removeEventListener('focus', refresh) }
+  }, [props.api])
   const open = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
   useLayoutEffect(() => { document.dispatchEvent(new Event('knowledge-setup-mount')) }, [props.wide])
   return (
@@ -143,6 +165,8 @@ export function SidebarKnowledgeAction(props: {
       >
         <IconBook size={props.wide ? 16 : 18} />
         {props.wide ? <span>{props.t('nav')}</span> : null}
+        {props.wide && reader && <span title={reader} style={{ marginInlineStart: 'auto', minWidth: 0,
+          overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: 12, color: C.muted }}>{reader}</span>}
       </button>
     </div>
   )
@@ -1778,6 +1802,7 @@ function KnowledgeWorkspace(props: {
           {canManage && <button style={style.newBaseButton} onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
             <IconPlus />{t('newGroup')}
           </button>}
+          {auth.mode !== 'none' && <OneDriveControls api={api} t={t} paused={processingPaused} refresh={refreshBases} select={selectBase} />}
           {filteredBases.length === 0 && (!hasGroups || filterText !== '')
             ? <div style={style.empty}>{t('noBases')}</div>
             : !hasGroups && filterText === ''

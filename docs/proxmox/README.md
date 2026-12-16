@@ -8,7 +8,7 @@
 
 [Development checklist](TODO.md) · [Eight-page architecture guide](architecture.pdf) · [Full-size overview](overview.png)
 
-The goal is to develop on a laptop, test three independently managed Ubuntu servers on one Proxmox host, then add physical inference machines without moving the knowledge base or reconfiguring every client. The diagrams show the target. This handoff ships no installer, service or production settings.
+The goal is to develop on a laptop, test three independently managed Ubuntu servers on one Proxmox host, then add physical inference machines without moving the knowledge base or reconfiguring every client. The diagrams show the target. The [implementation record](IMPLEMENTATION.md) and [operator guide](../../deploy/README.md) cover the service and installer added after this design.
 
 **Next, test the split deployment with one browser, two DSH profiles and an existing model provider.** Reproduce the current split deployment across two isolated guests. Confirm where a KB upload, a search and a citation actually go. Do this before replacing the bridge or adding GPU scheduling. Record the two-guest result separately from earlier tests on one machine.
 
@@ -78,4 +78,4 @@ For removal, stop new assignments, let streams finish, unregister and release th
 
 Start with D00, then take D01–D04 as the first infrastructure assignment. Run the focused checks in the [starter guide](starter/README.md), then extend the real split-profile test with route ownership and failure recovery evidence. The lab and tenant requirements remain open. Return the resulting patch for independent review.
 
-Use the [development checklist](TODO.md) in order. Record demo, lab and tenant evidence separately. Compare native engine operation under systemd against container operation with the same GPU, driver, weights, context and prompts. Choose the default after measuring. Keep Windows Server and cluster orchestration deferred. No production rollout follows from this planning change.
+Use the [development checklist](TODO.md) in order. Record demo, lab and tenant evidence separately. Compare native engine operation under systemd against container operation with the same GPU, driver, weights, context and prompts. Choose the default after measuring. Native Windows and Linux are required targets. Cluster orchestration remains deferred. No production rollout follows from this planning change.

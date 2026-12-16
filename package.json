@@ -198,6 +198,9 @@
     "docs/verification.md"
   ],
   "scripts": {
+    "build:server": "node build.mjs && node deploy/build.mjs",
+    "start:server": "node deploy/server.mjs",
+    "test:server": "node --test deploy/tests/*.test.mjs deploy/inference/test/*.test.mjs deploy/packaging/test/*.test.mjs",
     "build": "node scripts/build-if-source.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
@@ -242,6 +245,7 @@
     "jszip": "^3.10.1",
     "mammoth": "^1.8.0",
     "mupdf": "^1.28.0",
+    "oauth4webapi": "3.8.9",
     "onnxruntime-node": "1.30.0",
     "pdf-parse": "^1.1.1",
     "pdfjs-dist": "^4.10.38",
@@ -263,6 +267,7 @@
     "@deepseek-ai/dsh-llm": "link:../dsh/packages/llm/llm",
     "@deepseek-ai/dsh-storage": "link:../dsh/packages/storage/storage",
     "@deepseek-ai/dsh-storage-domain": "link:../dsh/packages/storage/storage-domain",
+    "@deepseek-ai/dsh-storage-json": "link:../dsh/packages/storage/storage-json",
     "@deepseek-ai/dsh-system-prompt": "link:../dsh/packages/core/system-prompt",
     "@deepseek-ai/dsh-tool-executor-native": "link:../dsh/packages/core/tool-executor-native",
     "@deepseek-ai/dsh-tools": "link:../dsh/packages/core/tools",

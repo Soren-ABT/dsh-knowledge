@@ -70,7 +70,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.log(demo ? 'OneDrive demo gate' : 'Deployment gate (D00 separate)')
     console.log('Missing or non-passing evidence:', gap.join(', ') || 'none')
     console.log(
-      'Completeness only. Verify observations and artifacts manually. D28 and D29 are deferred.',
+      'Completeness only. Verify observations and artifacts manually. D28 is deferred.',
     )
     if (gap.length) process.exitCode = 1
   }

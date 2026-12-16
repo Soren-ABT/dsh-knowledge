@@ -1,0 +1,11 @@
+{
+  "publicOrigin": "https://research.example.org",
+  "host": "0.0.0.0",
+  "port": 8443,
+  "tls": {"certFile": "/etc/dsh/tls/web.pem","keyFile": "/run/secrets/web.key"},
+  "infrastructureFile": "/etc/dsh/infrastructure.json",
+  "workspaces": {
+    "employee-01": "https://chat01.internal.example:9443",
+    "employee-02": "https://chat02.internal.example:9443"
+  }
+}

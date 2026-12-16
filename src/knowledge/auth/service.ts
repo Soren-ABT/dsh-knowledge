@@ -23,6 +23,7 @@ import {
   type Permission,
   type SessionUser,
 } from './session.js'
+import { ChatReaderRegistry } from './chat-reader.js'
 import { MockAdBackend, SambaAdBackend, type AdBackend } from './ad.js'
 import { hashPassword, validatePassword, verifyPassword } from './local.js'
 import { EMPTY_POLICY, loadPolicy, permissionsFor, policyGroups, type GroupPolicy } from './policy.js'
@@ -78,6 +79,7 @@ export class AuthError extends Error {
 }
 
 export class AuthService {
+  readonly chatReaders = new ChatReaderRegistry()
   private readonly legacyIds = new Map<string, string>()
   private readonly retiring = new Set<Promise<void>>()
   private readonly sessions = new SessionRegistry(({ user }) => {
@@ -200,7 +202,11 @@ export class AuthService {
 
   requestSignal(req: { headers: { cookie?: string } }): AbortSignal | undefined {
     if (this.mode() === 'none') return undefined
-    return this.sessions.get(tokenFromCookie(req.headers.cookie))?.lifetime.signal
+    return this.tokenSignal(tokenFromCookie(req.headers.cookie))
+  }
+
+  tokenSignal(token: string | undefined): AbortSignal | undefined {
+    return this.sessions.get(token)?.lifetime.signal
   }
 
   activeUser(id: string): SessionUser | undefined {

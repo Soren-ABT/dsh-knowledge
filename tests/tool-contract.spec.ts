@@ -9,7 +9,9 @@ import { join } from 'node:path'
 import { fakeDomain } from './helpers/memory-kv-table.js'
 import { parseOriginalSourceUrl } from '../src/knowledge/citations.js'
 import { IndexClient } from '../src/bridge.js'
-import { serveIndex } from '../src/tool-knowledge/index-channel.js'
+import { exchange, serveIndex } from '../src/tool-knowledge/index-channel.js'
+import { chatReaderCookie, promptReaderCookie } from '../src/knowledge/auth/chat-reader.js'
+import type { SessionUser } from '../src/knowledge/auth/session.js'
 import { indexHandler } from '../src/tool-knowledge/index-host.js'
 import { modelDecisions } from '../src/tool-knowledge/research-tool.js'
 import { runResearch, type ResearchReport, type ResearchTurn } from '../src/tool-knowledge/research.js'
@@ -146,6 +148,223 @@ function expectToolError(result: ToolExecutionResult, pattern: RegExp): void {
   expect(result.isError).toBe(true)
   expect(resultText(result)).toMatch(pattern)
 }
+
+describe('durable standalone research', () => {
+  const origin = 'https://durable-kb.example'
+  const reader: SessionUser = { id: 'alice', name: 'Alice', kind: 'local', groups: [], permissions: ['read'] }
+
+  async function profile(file: string, domain: ReturnType<typeof fakeDomain>, stream: (opts: GenerateOptions) => AsyncIterable<unknown>) {
+    const ctx = new Context()
+    ctx.provide('webServer', fakeWebServer())
+    ctx.provide('storageDomain', { open: async () => domain })
+    ctx.provide('llm', { stream } as never)
+    await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, authMode: 'local', chunkStorePath: file })
+    const knowledge = ctx.get('knowledge') as KnowledgeService
+    await knowledge.whenReady()
+    return { ctx, knowledge }
+  }
+
+  function enable() {
+    vi.stubEnv('DSH_KNOWLEDGE_REQUIRE_READER', '1')
+    vi.stubEnv('DSH_KNOWLEDGE_INDEXER_ONLY', '1')
+    vi.stubEnv('DSH_KNOWLEDGE_PUBLIC_ORIGIN', origin)
+    vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_PROVIDER', 'fixture')
+    vi.stubEnv('DSH_KNOWLEDGE_RESEARCH_MODEL', 'fixture')
+    onTestFinished(() => { vi.unstubAllEnvs() })
+  }
+
+  function ticket(service: KnowledgeService) {
+    const session = service.auth.createSession(reader, 600)
+    const credential = promptReaderCookie(chatReaderCookie(service.auth, session.token, true))
+    if (!credential) throw new Error('No chat delegation')
+    return credential
+  }
+
+  function turnOf(opts: GenerateOptions): ResearchTurn {
+    return JSON.parse((opts.messages[0]!.content[0] as { text: string }).text) as ResearchTurn
+  }
+
+  function action(turn: ResearchTurn) {
+    return !turn.plan.length
+      ? { name: 'search_library', args: { query: 'needle invoice policy', plan: ['Find the rule'] } }
+      : { name: 'finish_research', args: { gaps: [], findings: [{
+        source: turn.evidence.find(hit => hit.text.includes('needle invoice policy'))?.source,
+        claim: 'Invoice policy was found.', quote: 'needle invoice policy',
+      }] } }
+  }
+
+  async function *response(turn: ResearchTurn) {
+    const step = action(turn)
+    yield { type: 'block-end', index: 0, block: {
+      type: 'tool-call', name: step.name, id: ToolCallId('fixture'), arguments: JSON.stringify(step.args),
+    } }
+    yield { type: 'finish', reason: { kind: 'tool-calls' } }
+  }
+
+  it.runIf(process.platform !== 'win32')('continues after a socket disconnect, replays after the cursor and records a single credit', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-durable-link-'))
+    const path = join(dir, 'index.sock')
+    const signal = AbortSignal.timeout(10000)
+    const decisions: ResearchTurn[] = []
+    let releaseDecision!: () => void
+    const gate = new Promise<void>(resolve => { releaseDecision = resolve })
+    const { ctx, knowledge } = await profile(join(dir, 'data.sqlite'), fakeDomain(), async function* (opts) {
+      const turn = turnOf(opts)
+      decisions.push(turn)
+      if (decisions.length === 2) await gate
+      if (decisions.length === 3) {
+        await new Promise<void>(resolve => {
+          if (opts.signal?.aborted) resolve()
+          else opts.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return
+      }
+      yield* response(turn)
+    })
+    const handle = indexHandler(ctx)
+    let dropped = false
+    const stop = await serveIndex(path, channel => handle({
+      ...channel,
+      send(packet) {
+        channel.send(packet)
+        if (!dropped && (packet as { seq?: number }).seq === 1) {
+          dropped = true
+          throw new Error('Fixture disconnected the first subscription.')
+        }
+      },
+    }))
+    const client = new IndexClient(path, origin)
+    try {
+      const base = await knowledge.createBase({ name: 'Research' })
+      const document = await knowledge.addTextDocument({ baseId: base.id, title: 'Manual', content: 'needle invoice policy' })
+      await knowledge.waitForIdle()
+      const session = 'durable-session'
+      const run = await client.watch(session, 'message', 'request-1', vi.fn(), ticket(knowledge))
+      const request = { kind: 'research', session, run, question: 'Invoice policy?', baseIds: [base.id] }
+      const progress = vi.fn()
+      const firstApproval = vi.fn(async () => true)
+      const pending = client.execute({ question: 'Invoice policy?', baseId: base.id },
+        session, signal, firstApproval, undefined, progress)
+      void pending.catch(() => undefined)
+      await vi.waitFor(() => {
+        expect(dropped).toBe(true)
+        expect(decisions).toHaveLength(2)
+      })
+      releaseDecision()
+      expect(await pending).toMatchObject({ status: 'complete', usageRecorded: true })
+      expect(firstApproval).toHaveBeenCalledTimes(1)
+      expect(progress.mock.calls.filter(([preview]) => preview === 'Planning on the indexing server…')).toHaveLength(1)
+      const cursor = 1
+      await exchange(path, signal, async peer => {
+        peer.send({ ...request, after: cursor })
+        expect(await peer.read()).toMatchObject({ kind: 'attached' })
+        let packet = await peer.read()
+        expect(packet.seq).toBe(cursor + 1)
+        while (packet.kind === 'progress') packet = await peer.read()
+        expect(packet).toMatchObject({ kind: 'result', value: { status: 'complete', usageRecorded: true } })
+      })
+      const confirm = vi.fn(async () => true)
+      const replay = await client.execute({ question: 'Invoice policy?', baseId: base.id }, session, signal, confirm, undefined, vi.fn())
+      expect(replay).toMatchObject({ status: 'complete', usageRecorded: true })
+      expect(confirm).not.toHaveBeenCalled()
+      const conflict = await client.execute({ question: 'Different question', baseId: base.id }, session, signal, confirm, undefined, vi.fn())
+      expect(conflict).toMatchObject({ status: 'unavailable' })
+      const old = knowledge.getDocumentHeader(document.id)
+      await (knowledge as unknown as { store: import('../src/knowledge/store.js').Store }).store.putDocument({ ...old, title: 'Replaced' })
+      const cleared = await client.execute({ question: 'Invoice policy?', baseId: base.id }, session, signal, confirm, undefined, vi.fn())
+      expect(cleared).toMatchObject({ status: 'unavailable', findings: [], gaps: [expect.stringContaining('access changed')] })
+      expect(decisions).toHaveLength(2)
+      expect((await knowledge.usageOverview()).research).toMatchObject({ completed: 1, uniqueUsers: 1 })
+      const cancel = new AbortController()
+      await client.watch('stop-session', 'message', 'request-2', vi.fn(), ticket(knowledge))
+      const interrupted = client.execute({ question: 'Stop this investigation?', baseId: base.id },
+        'stop-session', cancel.signal, firstApproval, undefined, vi.fn())
+      void interrupted.catch(() => undefined)
+      await vi.waitFor(() => expect(decisions).toHaveLength(3))
+      cancel.abort()
+      await expect(interrupted).rejects.toThrow()
+      const stopped = await client.execute({ question: 'Stop this investigation?', baseId: base.id },
+        'stop-session', signal, confirm, undefined, vi.fn())
+      expect(stopped).toMatchObject({ status: 'unavailable', gaps: [expect.stringContaining('cancelled')] })
+      expect((await knowledge.usageOverview()).research.completed).toBe(1)
+
+    } finally {
+      releaseDecision()
+      client.dispose()
+      await stop()
+      await ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.runIf(process.platform !== 'win32')('resumes the last SQLite checkpoint with a fresh reader after restart and does not refund the interrupted step', async () => {
+    enable()
+    const dir = await mkdtemp(join(tmpdir(), 'kb-durable-resume-'))
+    const path = join(dir, 'index.sock')
+    const file = join(dir, 'data.sqlite')
+    const domain = fakeDomain()
+    const signal = AbortSignal.timeout(10000)
+    const decisions: ResearchTurn[] = []
+    const saved = await profile(file, domain, async function* (opts) {
+      const turn = turnOf(opts)
+      decisions.push(turn)
+      if (decisions.length === 2) {
+        await new Promise<void>(resolve => {
+          if (opts.signal?.aborted) resolve()
+          else opts.signal?.addEventListener('abort', () => resolve(), { once: true })
+        })
+        return
+      }
+      yield* response(turn)
+    })
+    const stop = await serveIndex(path, indexHandler(saved.ctx))
+    const client = new IndexClient(path, origin)
+    let baseId!: string
+    try {
+      const base = await saved.knowledge.createBase({ name: 'Journaled sources' })
+      baseId = base.id
+      await saved.knowledge.addTextDocument({ baseId, title: 'Notice', content: 'needle invoice policy' })
+      await saved.knowledge.waitForIdle()
+      const run = await client.watch('same-session', 'same-message', 'same-prompt', vi.fn(), ticket(saved.knowledge))
+      await exchange(path, signal, async peer => {
+        peer.send({ kind: 'research', session: 'same-session', run, question: 'Invoice policy?', baseIds: [baseId] })
+        expect(await peer.read()).toMatchObject({ kind: 'approve' })
+        peer.send({ kind: 'confirm' })
+        await vi.waitFor(() => expect(decisions).toHaveLength(2))
+      })
+      expect((await saved.knowledge.usageOverview()).research.completed).toBe(0)
+    } finally {
+      client.dispose()
+      await stop()
+      await saved.ctx.fiber.dispose()
+    }
+    const restored = await profile(file, domain, async function* (opts) {
+      const turn = turnOf(opts)
+      decisions.push(turn)
+      yield* response(turn)
+    })
+    const stopRestored = await serveIndex(path, indexHandler(restored.ctx))
+    const reconnected = new IndexClient(path, origin)
+    try {
+      await reconnected.watch('same-session', 'same-message', 'same-prompt', vi.fn(), ticket(restored.knowledge))
+      const approval = vi.fn(async () => true)
+      const restoredReport = await reconnected.execute({ question: 'Invoice policy?', baseId },
+        'same-session', signal, approval, undefined, vi.fn())
+      expect(restoredReport).toMatchObject({ status: 'complete', usageRecorded: true })
+      expect(approval).not.toHaveBeenCalled()
+      expect(decisions).toHaveLength(3)
+      expect(decisions[2]).toMatchObject({ remaining: 14, searchesRemaining: 11, plan: ['Find the rule'] })
+      expect(decisions[2]!.evidence).toEqual(expect.arrayContaining([expect.objectContaining({ text: 'needle invoice policy' })]))
+      expect((await restored.knowledge.usageOverview()).research.completed).toBe(1)
+    } finally {
+      reconnected.dispose()
+      await stopRestored()
+      await restored.ctx.fiber.dispose()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+})
 
 describe('model-facing knowledge tool contracts', () => {
   let harness: Harness

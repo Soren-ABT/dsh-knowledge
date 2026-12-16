@@ -40,3 +40,7 @@ export function apply(ctx: Context): void {
   registerPruneTool(ctx)
   registerAutoRetrieve(ctx)
 }
+
+// Headless server uses exactly the same tool handlers as the DSH indexing role.
+export { indexHandler } from './index-host.js'
+export { serveIndex, channel } from './index-channel.js'

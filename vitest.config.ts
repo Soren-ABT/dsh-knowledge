@@ -1,7 +1,9 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 
 export default defineConfig({
   test: {
+    // Standalone service tests use node:test against the built package.
+    exclude: [...configDefaults.exclude, 'deploy/**'],
     // Pinned explicitly, and the reason matters: this suite loads native addons
     // (mupdf, pdfjs-dist, onnxruntime via the OCR worker, @napi-rs/canvas) and the
     // `threads` pool was measured to crash the whole run with an access violation

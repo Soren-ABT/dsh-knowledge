@@ -26,6 +26,21 @@ function fixture() {
 afterEach(() => { vi.useRealTimers() })
 
 describe('chat page lifetime', () => {
+  it('matches delegated chat presence only for the verified reader', () => {
+    const { registry, stop, watch } = fixture()
+    const unrelated = watch(page, 1, 'bob')
+    registry.begin(session, 'message', rpcId, stop, 'alice')
+    registry.observe(submit, 'bob', signal)
+    unrelated.close()
+    vi.advanceTimersByTime(3000)
+    expect(stop).not.toHaveBeenCalled()
+    const owner = watch('owned-page')
+    registry.observe({ ...submit, page: 'owned-page' }, 'alice', signal)
+    expect(registry.research(session, 1)?.userId()).toBe('alice')
+    owner.close()
+    registry.dispose()
+  })
+
   it('waits for the last page, allows a refresh and ignores delayed connections', () => {
     const { registry, begin, stop, watch } = fixture()
     const tab = watch()

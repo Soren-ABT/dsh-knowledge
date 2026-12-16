@@ -11,9 +11,9 @@ test('Every backlog item has an ordered test procedure and explicit environment'
   assert.equal(rows.length, 31)
   assert.deepEqual(
     rows.filter((r) => r.environment === 'deferred').map((r) => r.id),
-    ['D28', 'D29'],
+    ['D28'],
   )
-  assert.equal(missing(rows, sha, []).length, 28)
+  assert.equal(missing(rows, sha, []).length, 29)
   assert.throws(() => cases(matrix.replace('| D16 |', '| D17 |'), tasks))
   assert.throws(() => cases(matrix, tasks.replace('D04', 'D05')))
 })
@@ -27,7 +27,7 @@ test('Cached, simulated, incomplete or duplicate evidence cannot qualify a lab c
     artifact: 'fixture',
     environment: 'lab',
   }
-  assert.equal(missing(rows, sha, [one]).length, 27)
+  assert.equal(missing(rows, sha, [one]).length, 28)
   for (const patch of [
     { revision: 'b'.repeat(40) },
     { environment: 'fixture' },
@@ -35,7 +35,7 @@ test('Cached, simulated, incomplete or duplicate evidence cannot qualify a lab c
     { reviewer: ' ' },
     { artifact: '' },
   ]) {
-    assert.equal(missing(rows, sha, [{ ...one, ...patch }]).length, 28)
+    assert.equal(missing(rows, sha, [{ ...one, ...patch }]).length, 29)
   }
   assert.throws(() => missing(rows, sha, [one, one]))
   assert.throws(() => missing(rows, sha, [{ ...one, id: 'D99' }]))

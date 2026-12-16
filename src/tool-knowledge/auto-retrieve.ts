@@ -3,6 +3,7 @@ import type { OriginalSourceCitation } from '../knowledge/citations.js'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { estimateContextTokens, serializeContextWindow } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
+import type { SessionUser } from '../knowledge/auth/session.js'
 import {
   AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, containsStrictIdentifier, matchesPassage, findNamedBase,
   planAutoRetrieveQueries, retrievalIntent,
@@ -42,14 +43,14 @@ export function registerAutoRetrieve(ctx: Context): void {
 // Both deployment modes remember the same bounded, cleaned search terms
 // so a short follow-up can refer to the previous subject.
 export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRetrieveAgent,
-  text: string, signal: AbortSignal, portable = false): Promise<AutoRetrieveBackground | undefined> {
+  text: string, signal: AbortSignal, portable = false, reader?: SessionUser): Promise<AutoRetrieveBackground | undefined> {
   if (knowledge.storageUnavailable) return
   const config = knowledge.getConfig()
   if (!config.autoRetrieve || !knowledge.isEnabled() || config.autoRetrieveMode === 'manual') return
   const prior = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)?.recent ?? []
   const remembered = cleanRetrieveQuery(text)
   const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
-  const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable)
+  const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable, reader)
   const history = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)
   if (!history || signal.aborted) return
   if (!result) {
@@ -198,6 +199,7 @@ export interface AutoRetrieveBackground {
   }
   /** Recheck captured publications immediately before delivery. */
   current(): boolean
+  recheck?(): Promise<boolean>
   /** Commit throttle/dedup state only after the message was actually folded or injected. */
   commit(): void
 }
@@ -211,7 +213,7 @@ export async function buildAutoRetrieveMessage(
   agent: AutoRetrieveAgent,
   text: string,
   signal?: AbortSignal,
-  contextText?: string | readonly string[], portable = false,
+  contextText?: string | readonly string[], portable = false, reader?: SessionUser,
 ): Promise<AutoRetrieveBackground | undefined> {
   try {
     if (signal?.aborted) return undefined
@@ -229,8 +231,11 @@ export async function buildAutoRetrieveMessage(
     const delivered = () => history.firstInjected || (portable
       ? agent.delivered === true
       : localDeliveries.get(knowledge)?.has(agent.id) === true)
+    const visible = reader ? new Set(await Promise.all(scope.enabled.map(async base =>
+      knowledge.baseEligibleForReaderTools(base.id) && await knowledge.canAccessBase(reader, base.id, signal, true)
+        ? base.id : undefined))) : undefined
     const eligible = (id: string) => {
-      if (namedBase && id !== namedBase.id || knowledge.baseVisibleToService?.(id) === false) return false
+      if (namedBase && id !== namedBase.id || (visible ? !visible.has(id) || !knowledge.baseEligibleForReaderTools(id) : knowledge.baseVisibleToService?.(id) === false)) return false
       const config = knowledge.getConfigFor(id)
       return config.autoRetrieve && config.autoRetrieveWeight > 0
         && config.autoRetrieveMode !== 'manual'
@@ -276,8 +281,12 @@ export async function buildAutoRetrieveMessage(
     const accepts = (id: string) => {
       if (!knowledge.documentReadGuard) return true
       if (!guards.has(id)) guards.set(id, knowledge.documentReadGuard(id))
-      return guards.get(id)!() && knowledge.documentVisibleToService(id)
+      return guards.get(id)!() && (reader !== undefined || knowledge.documentVisibleToService(id))
     }
+    const search = reader
+      ? (request: Parameters<KnowledgeService['search']>[0], options: Parameters<KnowledgeService['search']>[1]) =>
+        knowledge.searchAuthorized(reader, request, { ...options, freshPermissions: true })
+      : knowledge.search.bind(knowledge)
     const searchRequest = {
       query: currentQuery,
       ...(queryPlan.enhanced !== undefined ? { queries: [queryPlan.enhanced] } : {}),
@@ -293,7 +302,7 @@ export async function buildAutoRetrieveMessage(
     let exactCompound = /^\p{Script=Han}{4,}$/u.test(currentQuery) ? currentQuery : undefined
     try {
       searchResult = await awaitWithSignal(
-        knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }),
+        search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }),
         executionSignal,
       )
       // A question word can separate a Chinese compound so none of the
@@ -302,7 +311,7 @@ export async function buildAutoRetrieveMessage(
       if (!searchResult.hits.length && compound !== currentQuery && !queryPlan.enhanced) {
         if (/^\p{Script=Han}{4,}$/u.test(compound)) exactCompound = compound
         if (!scopeCurrent()) return undefined
-        searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, query: compound },
+        searchResult = await awaitWithSignal(search({ ...searchRequest, query: compound },
           { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }), executionSignal)
       }
       clearAutoRetrieveFailure(knowledge, 'search')
@@ -364,7 +373,7 @@ export async function buildAutoRetrieveMessage(
     let ranked = scored
     let scoreKind: 'lexical' | 'rrf' | 'rerank' = searchResult.scoreKind === 'rrf' ? 'rrf' : 'lexical'
     const epoch = knowledge.processingSignal
-    if (!epoch?.aborted && rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1) {
+    if (!reader && !epoch?.aborted && rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1) {
       const rerankSignal = epoch ? AbortSignal.any([executionSignal, epoch]) : executionSignal
       try {
         const { rerankCandidates } = await import('../knowledge/rerank.js')
@@ -439,9 +448,16 @@ export async function buildAutoRetrieveMessage(
     )
     if (rendered === undefined || signal?.aborted) return undefined
 
+    const current = () => !lifetime?.aborted && !signal?.aborted && scopeCurrent() && rendered.delivered.every(hit => accepts(hit.docId))
     let committed = false
     return {
-      current: () => !lifetime?.aborted && !signal?.aborted && scopeCurrent() && rendered.delivered.every(hit => accepts(hit.docId)),
+      ...(reader && { async recheck() {
+        if (!current()) return false
+        const ids = [...new Set(rendered.delivered.map(hit => hit.docId))]
+        const allowed = await knowledge.filterDocumentIds(reader, ids, signal, true)
+        return ids.every(id => allowed.has(id)) && current()
+      } }),
+      current,
       message: {
         role: 'user',
         content: [{ type: 'text', text: rendered.text }],

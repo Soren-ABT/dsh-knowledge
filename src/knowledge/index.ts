@@ -1,3 +1,4 @@
+import { OriginalCache } from './original-cache.js'
 import { namedSourceGrant, type SourceEvidence, type SourceGrant } from './source-grant.js'
 import { passageText, type PassageText } from './passage-text.js'
 import { providerEndpoint, withSourceRequestGuard } from './net.js'
@@ -121,6 +122,7 @@ import {
   type SharePointIngestInput,
   type SharePointSyncHost,
 } from './sharepoint.js'
+import { delegatedSourceId, OneDriveConnector } from './onedrive.js'
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import type { UsageTimeseriesPoint } from './chunkdb.js'
@@ -766,8 +768,10 @@ export class KnowledgeService extends Service {
   private readonly authService: AuthService
   /** Per-user document permission decisions for AD retrieval. */
   private readonly access: AccessController
+  readonly oneDrive: OneDriveConnector
   /** Managed OvisOCR3 installer (single-flight, cancellable background task). */
   private readonly ocr3Installer: Ocr3Installer
+  private readonly originalCache = new OriginalCache(join(dshHome(), 'cache', 'kb-originals'))
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
@@ -781,10 +785,31 @@ export class KnowledgeService extends Service {
       config: () => this.baseConfig,
       logger: ctx.logger,
     })
+    this.oneDrive = new OneDriveConnector({
+      bind: async (user, fingerprint, name, signal) => {
+        const store = this.requireStore()
+        const existing = store.listBases().find(base => base.config?.ownerId === user.id && base.config.sharepoint?.delegated === fingerprint)
+        signal.throwIfAborted()
+        if (existing) return { baseId: existing.id, sourceId: existing.config!.sharepoint!.driveId }
+        if (!store.raw) throw new ConflictError('OneDrive import requires a persistent original store.')
+        const sourceId = delegatedSourceId()
+        const base = await this.createBase({ name, config: { ownerId: user.id, shared: false,
+          sharepoint: { target: 'Private OneDrive folder', oneDrive: true, driveId: sourceId, delegated: fingerprint } } })
+        return { baseId: base.id, sourceId }
+      },
+      open: (baseId, sourceId) => {
+        const store = this.requireStore()
+        if (store.getBase(baseId)?.config?.sharepoint?.delegated === undefined) throw new NotFoundError('OneDrive base not found')
+        const host = this.sharePointHost(baseId, sourceId)
+        return { rows: documentHeaders(store, baseId).filter(row => row.sharePointDriveId === sourceId),
+          ingest: host.ingest, remove: host.remove, restrict: host.restrict! }
+      },
+    }, this.shutdown.signal)
     this.access = new AccessController({
       store: () => this.requireStore(),
       authMode: () => this.authMode,
       ad: () => this.authService.backend,
+      delegatedFile: (user, row, signal) => this.oneDrive.allowsFile(user, row, signal),
     })
     withNativeOwner(this[nativeOwner], () => setConfiguredOcr3Root(config.ocrInstallDir))
     this.ocr3Installer = new Ocr3Installer({
@@ -805,6 +830,15 @@ export class KnowledgeService extends Service {
   }
 
   get auth(): AuthService { return this.authService }
+
+  isDelegatedOneDriveBase(baseId: string): boolean {
+    return this.requireStore().getBase(baseId)?.config?.sharepoint?.delegated !== undefined
+  }
+
+  syncOneDrive(user: SessionUser, signal: AbortSignal) {
+    this.assertProcessingActive()
+    return this.trackStorage(() => this.oneDrive.sync(user, signal))
+  }
 
   /** Deployment authentication mode; never changed by browser settings. */
   get authMode(): AuthMode { return this.baseConfig.authMode ?? 'none' }
@@ -1056,6 +1090,9 @@ export class KnowledgeService extends Service {
 
   private async authorizeExport(baseId: string, actor: SessionUser | undefined, signal: AbortSignal, headers: readonly DocumentHeader[]) {
     signal.throwIfAborted()
+    if (this.requireStore().getBase(baseId)?.config?.sharepoint?.delegated) {
+      throw new AuthError(403, 'forbidden', 'Export is unavailable for delegated OneDrive bases.')
+    }
     if ((this.authMode !== 'none' && (!actor || !actor.permissions.includes('settings') || !actor.permissions.includes('read')
       || !this.authService.sessionActive(actor))) || !await this.canAccessBase(actor, baseId, signal, true)
       || (await this.access.allowedRows(actor, headers, signal, true)).size !== headers.length) {
@@ -1749,7 +1786,8 @@ export class KnowledgeService extends Service {
     const worker = new IntegrityWorker(minutes, {
       signal: this.shutdown.signal,
       ready: () => this.processingGate.wait(),
-      bases: () => store.listBases().map(base => ({ id: base.id, drive: base.config?.sharepoint?.driveId })),
+      bases: () => store.listBases().filter(base => !base.config?.sharepoint?.delegated)
+        .map(base => ({ id: base.id, drive: base.config?.sharepoint?.driveId })),
       files: base => documentHeaders(store, base).filter(row => row.sourceType === 'file').map(row => row.id),
       check: (base, id) => this.withDirectorySyncLock(base, async () => {
         const controller = new AbortController()
@@ -2867,6 +2905,9 @@ export class KnowledgeService extends Service {
       }
       resolveOcr3Root(overrides.ocrInstallDir)
     }
+    if (process.env.DSH_KNOWLEDGE_INDEXER_ONLY === '1' && overrides.researchPlacement === 'harness') {
+      throw new InvalidRequestError('This deployment runs deep research on the indexing server.')
+    }
     if (overrides.researchPlacement !== undefined && !['indexer', 'harness'].includes(overrides.researchPlacement)) {
       throw new InvalidRequestError('Choose Harness or the indexing server for research.')
     }
@@ -3142,6 +3183,9 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const source = store.getBase(sourceBaseId)
     if (source === undefined) throw new Error(`knowledge base not found: ${sourceBaseId}`)
+    if (source.config?.sharepoint?.delegated || config?.sharepoint?.delegated) {
+      throw new AuthError(403, 'forbidden', 'Restore is unavailable for delegated OneDrive bases.')
+    }
     // Cherry's restore flow rebuilds with a (possibly different) embedding
     // model: an explicit config overrides the source's (used when the user
     // switches models), otherwise the source config carries over. A private
@@ -3334,6 +3378,7 @@ export class KnowledgeService extends Service {
     this.deletingBases.add(id)
     try {
       this.cancelWorkForBase(id)
+      await this.oneDrive?.disconnectBase(id)
       // Serialize with document deletes and `conflict: 'replace'` on the same
       // base before capturing / crediting markers. Directory sync keeps its own
       // outer lock; the base write lock is the quota-credit boundary.
@@ -3430,6 +3475,7 @@ export class KnowledgeService extends Service {
       await store.deleteChunksByBase(id)
       await store.raw?.deleteBase(id)
       await this.artifacts.deleteBase(id)
+      await this.originalCache.purge(id)
     }
     // A whole-base delete frees a large chunk of pages; hand them back to the
     // OS (threshold-gated, so a small base never pays for a VACUUM).
@@ -3463,6 +3509,9 @@ export class KnowledgeService extends Service {
     const identity = checking ? await this.prepareEncoder(prospective, false) : undefined
     const backfill = !!patch && this.checkEmbeddingModelChange(store.getBase(id)!, before, prospective)
     const update = (current: KnowledgeBase): KnowledgeBase => {
+      if (patch && (current.config?.sharepoint?.delegated || patch.sharepoint?.delegated)) {
+        throw new ConflictError('Delegated OneDrive base configuration cannot be changed.')
+      }
       let config = patch && mergeBaseConfig(current.config, patch)
       if (config && patch && 'sharepoint' in patch) {
         const proposed = config.sharepoint
@@ -3552,14 +3601,7 @@ export class KnowledgeService extends Service {
   private visibleBaseIds(user: SessionUser | undefined): Set<string> {
     const store = this.requireStore()
     const all = store.listBases()
-    if (this.authMode === 'none') return new Set(all.map(base => base.id))
-    return new Set(all.filter(base => {
-      const owner = base.config?.ownerId
-      // `shared` is the explicit "catalog entry" flag: it must make a base
-      // visible here exactly as it bypasses the per-document ACL, otherwise a
-      // shared owned base is reachable by id but missing from list/search.
-      return base.config?.shared === true || owner === undefined || owner === '' || (user !== undefined && owner === user.id)
-    }).map(base => base.id))
+    return new Set(all.filter(base => this.ownerAllows(user, base)).map(base => base.id))
   }
 
   /** Create a base owned by the signed-in user (private unless later shared). */
@@ -3575,6 +3617,7 @@ export class KnowledgeService extends Service {
     // Ownership is always decided here, never by the caller: a payload-supplied
     // `ownerId` must not create a base owned by (or hidden from) someone else.
     const config = withoutBaseOwnership(request.config)
+    if (config?.sharepoint?.delegated !== undefined) throw new InvalidRequestError('Create a delegated OneDrive base through the OneDrive connector.')
     if (ownedId === undefined) {
       return this.createBase(config === undefined ? request : { ...request, config })
     }
@@ -3615,6 +3658,7 @@ export class KnowledgeService extends Service {
     const base = store.getBase(baseId)
     if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
     const source = base.config?.sharepoint
+    if (source?.delegated) throw new NotFoundError('SharePoint base not found')
     return {
       configured: this.sharePointConfigured(),
       documentCount: documentHeaders(store, baseId).length,
@@ -3635,7 +3679,7 @@ export class KnowledgeService extends Service {
       const base = store.getBase(baseId)
       if (base === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
       let source = base.config?.sharepoint
-      if (!source) throw new Error('this knowledge base is not backed by SharePoint or OneDrive')
+      if (!source || source.delegated) throw new NotFoundError('SharePoint base not found')
       const driveId = source.driveId
       if (integrity && integrity.drive !== driveId) throw new ConflictError('Drive changed during integrity check')
       const startedAt = Date.now()
@@ -3749,7 +3793,7 @@ export class KnowledgeService extends Service {
 
   private graphNeedsProjection(base: KnowledgeBase | undefined): boolean {
     if (!base) return false
-    if (base.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(base.id, base.config?.sharepoint?.driveId)) return true
+    if (base.config?.sharepoint?.delegated || base.config?.sharepoint?.reconciliation || this.hasForeignDriveDocuments(base.id, base.config?.sharepoint?.driveId)) return true
     if (!base.config?.sharepoint) return false
     const store = this.requireStore()
     return store.hasWithheldGraphDocuments?.(base.id) ?? documentHeaders(store, base.id).some(doc => doc.sharePointWithheld)
@@ -3903,7 +3947,8 @@ export class KnowledgeService extends Service {
     let refreshReason: string | undefined
     if (this.indexing.has(documentId)) throw new Error('SharePoint item is currently being indexed')
     const controller = new AbortController()
-    const signal = AbortSignal.any([controller.signal, this.shutdown.signal])
+    const signal = AbortSignal.any([controller.signal, this.shutdown.signal, ...(input.signal ? [input.signal] : [])])
+    const delegated = this.isDelegatedOneDriveBase(input.baseId)
     const title = existing?.sourceHash && existing.title !== existing.fileName ? existing.title : input.name
     const mimeType = mimeTypeForFileName(input.name, input.mimeType)
     this.indexing.set(documentId, { baseId: input.baseId, title, phase: 'parsing', total: 0, progress: 0, controller })
@@ -3912,7 +3957,7 @@ export class KnowledgeService extends Service {
     try {
       // A Graph delta may resend an intact item whose local original was
       // lost. Repair the pointer without touching its chunks or rerunning OCR.
-      const external = existing?.externalOriginal ?? (!existing?.rawFilePath && this.baseConfig.externalOriginals === true)
+      const external = !delegated && (existing?.externalOriginal ?? (!existing?.rawFilePath && this.baseConfig.externalOriginals === true))
       const repair = !external && store.raw && existing?.sourceHash === sourceHash && existing.fileName === input.name
         && existing.mimeType === mimeType && this.hasCurrentIndex(existing)
         && await this.savedSourceDigest(existing, signal) !== sourceHash
@@ -4318,7 +4363,8 @@ export class KnowledgeService extends Service {
         return await use(source.bytes)
       } finally { source.release() }
     }
-    const current = () => this.requireStore().getBase(doc.baseId)?.config?.sharepoint?.driveId === drive
+    const graphSource = () => this.requireStore().getBase(doc.baseId)?.config?.sharepoint
+    const current = () => graphSource()?.driveId === drive && !graphSource()?.delegated
     if (!drive || !item || doc.sharePointWithheld || !current()) throw new DocumentChangedError(true)
     const release = await sourceBufferBudget.acquire(fileSize, signal)
     try {
@@ -6502,6 +6548,7 @@ export class KnowledgeService extends Service {
     }
     const saved = store.getDocument(id)
     if (saved === undefined) throw new Error(`document not found: ${id}`)
+    if (this.isDelegatedOneDriveBase(saved.baseId)) throw new ConflictError('Rebuild delegated OneDrive files through OneDrive sync.')
     if (options.repairSourceHash !== undefined && (saved.sourceHash !== options.repairSourceHash
       || options.mode !== 'reparse' || options.replacementPath || this.pathHasOwnAccess(saved.baseId, saved.sourcePath))) {
       throw new Error('The matching source changed before repair')
@@ -8582,20 +8629,75 @@ export class KnowledgeService extends Service {
 
   /** Page model results before loading document details or vector status. */
   modelInventory(baseId: string, offset: number, limit: number, outline: boolean) {
-    const store = this.requireStore(), base = store.getBase(baseId)
     if (!this.baseVisibleToService(baseId)) throw new NotFoundError('knowledge base not found')
+    return this.readModelInventory(baseId, offset, limit, outline)
+  }
+
+  /** Verified directory users can use source ACLs. Local users can only use
+   * internal libraries, explicitly shared libraries, and owner-bound OneDrive. */
+  baseEligibleForReaderTools(baseId: string): boolean {
+    const base = this.requireStore().getBase(baseId)
+    const config = base?.config
+    return base !== undefined && (this.authMode === 'ad' || config?.shared === true
+      || (config?.smb == null && (!config?.sharepoint || config.sharepoint.delegated !== undefined)))
+  }
+
+  async modelInventoryFor(user: SessionUser, baseId: string, offset: number, limit: number, outline: boolean, signal: AbortSignal) {
+    const [row] = await this.modelCatalogFor(user, [baseId], signal)
+    const visible = row?.()
+    if (!visible) throw new NotFoundError('knowledge base not found')
+    return this.readModelInventory(baseId, offset, limit, outline, visible.documents)
+  }
+
+  async modelBasesFor(user: SessionUser, baseIds: readonly string[], signal: AbortSignal): Promise<BaseSummary[]> {
+    const rows = await this.modelCatalogFor(user, baseIds, signal)
+    return rows.flatMap(current => {
+      const row = current()
+      return row ? [summarizeBase(row.base, row.documents, undefined, true)] : []
+    })
+  }
+
+  private async modelCatalogFor(user: SessionUser, baseIds: readonly string[], signal: AbortSignal) {
+    const store = this.requireStore()
+    const rows: Array<() => { base: KnowledgeBase; documents: DocumentHeader[] } | undefined> = []
+    for (const { id } of this.resolveInvocationScope(baseIds).enabled) {
+      signal.throwIfAborted()
+      if (!this.baseEligibleForReaderTools(id)) continue
+      const base = store.getBase(id)
+      if (!base) continue
+      const policy = accessPolicy(base)
+      const version = store.headerGeneration?.()
+      const headers = documentHeaders(store, id)
+      if (!await this.canAccessBase(user, id, signal, true)) continue
+      const allowed = await this.access.allowedRows(user, headers, signal, true)
+      // Project counts and titles from the admitted publications at delivery.
+      rows.push(() => {
+        const live = store.getBase(id)
+        if (!live || signal.aborted || !this.isEnabled() || !this.ownerAllows(user, live)
+          || !this.resolveInvocationScope([id]).enabled.length || policy !== accessPolicy(live)) return
+        const documents = currentGrantedRows(store, headers, allowed, version)
+        if (live.config?.sharepoint && !live.config.shared && !documents.length) return
+        return { base: live, documents }
+      })
+    }
+    signal.throwIfAborted()
+    return rows
+  }
+
+  private readModelInventory(baseId: string, offset: number, limit: number, outline: boolean, allowed?: DocumentHeader[]) {
+    const store = this.requireStore(), base = store.getBase(baseId)
     const quarantine = this.graphNeedsProjection(base)
     let ids: Array<{ id: string; depth: number }>
     let totalItems: number
-    if (!outline && !quarantine && store.documentPageIds) {
+    if (!allowed && !outline && !quarantine && store.documentPageIds) {
       const page = store.documentPageIds(baseId, offset, limit)
       totalItems = page.totalItems
       ids = page.ids.map(id => ({ id, depth: 0 }))
     } else {
       const key = JSON.stringify([baseId, outline, quarantine]), version = store.headerGeneration?.()
-      let order = version && this.inventoryOrder.get(key)?.version === version ? this.inventoryOrder.get(key)!.ids : undefined
+      let order = !allowed && version && this.inventoryOrder.get(key)?.version === version ? this.inventoryOrder.get(key)!.ids : undefined
       if (!order) {
-        const headers = documentHeaders(store, baseId).filter(doc => !quarantine || !graphPublicationPending(base, doc))
+        const headers = allowed ?? documentHeaders(store, baseId).filter(doc => !quarantine || !graphPublicationPending(base, doc))
         if (!outline) order = headers.map(doc => ({ id: doc.id, depth: 0 }))
         else {
           const all = new Set(headers.map(doc => doc.id)), children = new Map<string, DocumentHeader[]>()
@@ -8618,7 +8720,7 @@ export class KnowledgeService extends Service {
           }
           for (const doc of headers) if (!seen.has(doc.id)) order.push({ id: doc.id, depth: 0 })
         }
-        if (version && order.length <= 100_000) {
+        if (!allowed && version && order.length <= 100_000) {
           this.inventoryOrder.delete(key)
           if (this.inventoryOrder.size >= 2) this.inventoryOrder.delete(this.inventoryOrder.keys().next().value!)
           this.inventoryOrder.set(key, { version, ids: order })
@@ -9904,7 +10006,20 @@ export class KnowledgeService extends Service {
         if (doc.sharePointDriveId && doc.sharePointItemId) {
           const drive = store.getBase(doc.baseId)?.config?.sharepoint
           if (drive?.driveId !== doc.sharePointDriveId) return undefined
-          bytes = await new GraphClient(this.graphConfig()).downloadItem(doc.sharePointDriveId, doc.sharePointItemId, active, doc.fileSize)
+          const graph = new GraphClient(this.graphConfig())
+          const driveId = doc.sharePointDriveId, itemId = doc.sharePointItemId
+          const load = () => graph.downloadItem(driveId, itemId, active, doc.fileSize)
+          const cap = (this.baseConfig.originalCacheMiB ?? 0) * 1024 * 1024
+          if (!doc.sharePointETag || !cap || driveId.startsWith('onedrive:')) bytes = await load()
+          else bytes = await this.originalCache.load({
+            base: doc.baseId, item: JSON.stringify([driveId, itemId]), revision: doc.sharePointETag,
+            digest: doc.sourceHash, bytes: doc.fileSize,
+          }, cap, active, async () => {
+            const meta = await graph.get<{ id: string; eTag: string; size: number }>(
+              '/drives/' + encodeURIComponent(driveId) + '/items/' + encodeURIComponent(itemId) + '?$select=id,eTag,size', active)
+            if (meta.id !== itemId || meta.eTag !== doc.sharePointETag || meta.size !== doc.fileSize ||
+                !samePublication(doc, documentHeaderById(store, id))) throw new DocumentChangedError(true)
+          }, load)
         } else if (doc.sourcePath && !doc.sharePointItemId && !doc.sharePointDriveId) {
           // Both viewer entry points pass a size only after reserving
           // that many bytes. A direct read still uses ordinary admission.
@@ -10269,7 +10384,7 @@ export class KnowledgeService extends Service {
       .filter(id => !candidateBases || candidateBases.has(id))
     const policies = new Map(scope.map(id => [id, accessPolicy(store.getBase(id))]))
     const startedAt = Date.now()
-    const visible = await this.accessibleBases(user, scope, execution.signal)
+    const visible = await this.accessibleBases(user, scope, execution.signal, execution.freshPermissions)
     for (const id of visible) if (policies.get(id) !== accessPolicy(store.getBase(id))) visible.delete(id)
     if (request.baseId === undefined || !visible.has(request.baseId)) {
       request = { ...request, baseId: undefined, baseIds: scope.filter(id => visible.has(id)) }
@@ -10279,13 +10394,14 @@ export class KnowledgeService extends Service {
     // first and only checked hits afterwards, which sent forbidden text to the
     // cross-encoder and exposed passage titles in its score path.
     const documents = selected ? selected.filter(doc => visible.has(doc.baseId)) : this.scopeDocuments(request).filter(doc => !excluded.has(doc.id))
-    const allowed = await this.access.allowedRows(user, documents, execution.signal)
+    const allowed = await this.access.allowedRows(user, documents, execution.signal, execution.freshPermissions)
     execution.signal?.throwIfAborted()
     const revisions = new Map(documents.map(doc => [doc.id, doc]))
     const checked = revisions.size
     const accepts = (id: string) => {
       const doc = revisions.get(id)
       return !!doc && allowed.has(id) && visible.has(doc.baseId) && (execution.accepts?.(id) ?? true)
+        && this.ownerAllows(user, store.getBase(doc.baseId))
         && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))
         && samePublication(doc, documentHeaderById(store, id))
     }
@@ -10324,36 +10440,51 @@ export class KnowledgeService extends Service {
     return documents.filter(document => allowed.has(document.id))
   }
 
-  async filterDocumentIds(user: SessionUser | undefined, documentIds: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
+  async filterDocumentIds(user: SessionUser | undefined, documentIds: readonly string[], signal?: AbortSignal, fresh = false): Promise<Set<string>> {
     const store = this.requireStore()
     signal?.throwIfAborted()
     const version = store.headerGeneration?.()
     const rows = documentHeadersByIds(store, documentIds)
     // Ownership is a separate boundary from folder and item ACLs.
     const candidates = rows.filter(row => this.ownerAllows(user, store.getBase(row.baseId)) && !graphPublicationPending(store.getBase(row.baseId), row))
-    if (this.authMode !== 'ad') return new Set(candidates.map(row => row.id))
+    if (this.authMode !== 'ad' && !candidates.some(row => store.getBase(row.baseId)?.config?.sharepoint?.delegated)) {
+      return new Set(candidates.map(row => row.id))
+    }
     const policies = new Map([...new Set(candidates.map(doc => doc.baseId))].map(id => [id, accessPolicy(store.getBase(id))]))
-    const visible = await this.accessibleBases(user, [...policies.keys()], signal)
-    const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)), signal)
+    const visible = await this.accessibleBases(user, [...policies.keys()], signal, fresh)
+    const allowed = await this.access.allowedRows(user, candidates.filter(doc => visible.has(doc.baseId)), signal, fresh)
     signal?.throwIfAborted()
     return new Set(currentGrantedRows(store, candidates, allowed, version)
-      .filter(doc => policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))).map(doc => doc.id))
+      .filter(doc => this.ownerAllows(user, store.getBase(doc.baseId)) && policies.get(doc.baseId) === accessPolicy(store.getBase(doc.baseId))).map(doc => doc.id))
   }
 
-  private async accessibleBases(user: SessionUser | undefined, ids: readonly string[], signal?: AbortSignal): Promise<Set<string>> {
+  private async accessibleBases(user: SessionUser | undefined, ids: readonly string[], signal?: AbortSignal, fresh = false): Promise<Set<string>> {
     const visible = new Set<string>()
     await Promise.all([...new Set(ids)].map(async id => {
-      if (user ? await this.canAccessBase(user, id, signal) : this.baseVisibleToService(id)) visible.add(id)
+      if (user ? await this.canAccessBase(user, id, signal, fresh) : this.baseVisibleToService(id)) visible.add(id)
     }))
     return visible
   }
 
   /** Private-base ownership: unowned bases and shared catalog entries are open. */
   private ownerAllows(user: SessionUser | undefined, base: KnowledgeBase | undefined): boolean {
+    if (base?.config?.sharepoint?.delegated) {
+      return this.authMode !== 'none' && base.config.ownerId === user?.id && this.oneDrive.allowsBase(user, base.id)
+    }
     if (this.authMode === 'none') return true
     const owner = base?.config?.ownerId
     if (owner === undefined || owner === '') return true
     return base?.config?.shared === true || (user !== undefined && user.id === owner)
+  }
+
+  delegatedOneDriveDocumentBase(id: string): string | undefined {
+    const row = documentHeaderById(this.requireStore(), id)
+    return row && this.isDelegatedOneDriveBase(row.baseId) ? row.baseId : undefined
+  }
+
+  oneDriveDocumentSignal(id: string): AbortSignal | undefined {
+    const baseId = this.delegatedOneDriveDocumentBase(id)
+    return baseId ? this.oneDrive.baseSignal(baseId) : undefined
   }
 
   /** A protected asynchronous read is authorized for this publication only. */
@@ -10364,19 +10495,22 @@ export class KnowledgeService extends Service {
     const base = store.getBase(row.baseId)
     if (graphPublicationPending(base, row)) return () => false
     const policy = accessPolicy(base)
+    const delegated = base?.config?.sharepoint?.delegated ? this.oneDrive.baseSignal(row.baseId) ?? AbortSignal.abort() : undefined
     const mapping = this.authMode === 'ad' ? inheritedSmbGuard(store, base, row) : undefined
-    return () => (mapping?.() ?? true) && policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, documentHeaderById(store, id))
+    return () => !delegated?.aborted && (mapping?.() ?? true) && policy === accessPolicy(store.getBase(row.baseId)) && samePublication(row, documentHeaderById(store, id))
   }
 
-  async canAccessDocument(user: SessionUser | undefined, documentId: string, signal?: AbortSignal): Promise<boolean> {
+  async canAccessDocument(user: SessionUser | undefined, documentId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
     const store = this.requireStore()
     const document = documentHeaderById(store, documentId)
     if (document === undefined) return false
-    if (!(user ? await this.canAccessBase(user, document.baseId, signal) : this.baseVisibleToService(document.baseId))) return false
+    if (!(user ? await this.canAccessBase(user, document.baseId, signal, fresh) : this.baseVisibleToService(document.baseId))) return false
     if (graphPublicationPending(store.getBase(document.baseId), document)) return false
-    if (this.authMode !== 'ad') return samePublication(document, documentHeaderById(store, documentId))
+    const base = store.getBase(document.baseId)
+    if (this.authMode !== 'ad' && !base?.config?.sharepoint?.delegated) return samePublication(document, documentHeaderById(store, documentId))
     const policy = accessPolicy(store.getBase(document.baseId))
-    return (await this.access.allowedRows(user, [document], signal)).has(documentId)
+    return (await this.access.allowedRows(user, [document], signal, fresh)).has(documentId)
+      && this.ownerAllows(user, store.getBase(document.baseId))
       && policy === accessPolicy(store.getBase(document.baseId))
       && samePublication(document, documentHeaderById(store, documentId))
   }
@@ -10462,6 +10596,18 @@ export class KnowledgeService extends Service {
   /** Called only after a successful investigation. No prompt or answer is retained. */
   recordCompletedResearch(runId: string, userId: string | null): void {
     this.requireStore().recordResearch(runId, userId, Date.now())
+  }
+
+  get researchJournal() { return this.requireStore().researchJournal }
+
+  researchEvidenceStamp(documentId: string): string | undefined {
+    const store = this.requireStore()
+    const row = documentHeaderById(store, documentId)
+    if (!row) return undefined
+    const base = store.getBase(row.baseId)
+    if (!base || graphPublicationPending(base, row)) return undefined
+    return sha256(JSON.stringify([this.citationHeaderRevision(row), accessPolicy(base), row.title,
+      row.sourcePath, row.sharePointPath, row.acl]))
   }
 
   // A unique run ID makes retries safe even if SQLite committed the
@@ -10843,7 +10989,7 @@ export class KnowledgeService extends Service {
       return { ...summary,
         canImportPath: this.canImportPathFor(user, summary.id),
         canUploadFiles: writable && !config?.sharepoint,
-        canSyncDrive: sync && writable && !!config?.sharepoint,
+        canSyncDrive: sync && writable && !!config?.sharepoint && !config.sharepoint.delegated,
       }
     }
     if (this.authMode !== 'ad' && !store.listBases().some(base => this.graphNeedsProjection(base))) {
@@ -10859,7 +11005,10 @@ export class KnowledgeService extends Service {
     }
     const version = store.headerGeneration?.()
     const headers = admitted.flatMap(({ id }) => documentHeaders(store, id))
-    const grants = reader ? await this.access.allowedRows(user, headers, signal) : undefined
+    const delegated = headers.filter(row => store.getBase(row.baseId)?.config?.sharepoint?.delegated)
+    const grants = reader ? await this.access.allowedRows(user, headers, signal) : delegated.length
+      ? new Set([...headers.filter(row => !store.getBase(row.baseId)?.config?.sharepoint?.delegated).map(row => row.id),
+        ...await this.access.allowedRows(user, delegated, signal)]) : undefined
     signal.throwIfAborted()
     const byBase = new Map<string, KnowledgeDocument[]>()
     for (const doc of currentGrantedRows(store, headers, grants, version)) {

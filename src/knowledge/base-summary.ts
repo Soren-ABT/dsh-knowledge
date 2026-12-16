@@ -30,7 +30,7 @@ const readerBaseKeys = [
 ] as const satisfies readonly (keyof BaseConfig)[]
 
 export function visibleDrive(drive: NonNullable<BaseConfig['sharepoint']>) {
-  const { deltaToken: _cursor, continuation: _paging, deltaLink: _link, reconciliation: _epoch, ...rest } = drive
+  const { deltaToken: _cursor, continuation: _paging, deltaLink: _link, reconciliation: _epoch, delegated: _binding, ...rest } = drive
   return rest
 }
 
@@ -45,7 +45,7 @@ export function redactBaseConfig(config: BaseConfig, reader = true): BaseConfig 
     const { localRoot: _localRoot, ...rest } = mount
     smb = rest
   }
-  const sharepoint = drive && visibleDrive(drive)
+  const sharepoint = drive && !drive.delegated ? visibleDrive(drive) : undefined
   return {
     ...settings,
     embeddingApiKey: '',

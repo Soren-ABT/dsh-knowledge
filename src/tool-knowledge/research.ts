@@ -1,3 +1,4 @@
+import type { SessionUser } from '../knowledge/auth/session.js'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { foldCitationWhitespace } from '../../shared/quantity-boundaries.mjs'
 import { withExcerpt } from '../knowledge/citations.js'
@@ -6,6 +7,7 @@ import { untilAbort } from '../knowledge/shared-work.js'
 import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
 import { citationOf, clipRange } from './render.js'
+import type { ResearchCheckpoint } from './research-checkpoint.js'
 
 export interface ResearchFinding {
   claim: string
@@ -41,6 +43,7 @@ interface Source {
   id: string
   hit: SearchHit
   current: () => boolean
+  stamp?: string
   excerpt: string
   ranges: Array<{ start: number; end: number }>
 }
@@ -115,13 +118,13 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
 
 /** Validate the model's request before asking for approval. Recheck at
  * execution as permissions and selected libraries can change while waiting. */
-export function researchRequest(service: KnowledgeService, input: { question: string; baseIds?: string[]; maxSteps?: number }) {
+export function researchRequest(service: KnowledgeService, input: { question: string; baseIds?: string[]; maxSteps?: number; reader?: SessionUser }) {
   const question = text(input.question, 2000)
   if (!question) throw new Error('Research requires a question of 1 to 2,000 characters.')
   const limit = input.maxSteps ?? 16
   if (!Number.isInteger(limit) || limit < 3 || limit > 16) throw new Error('maxSteps must be an integer from 3 to 16.')
   const scope = () => !service.isEnabled() ? [] : service.resolveInvocationScope(input.baseIds).enabled.map(b => b.id)
-    .filter(id => service.baseVisibleToService(id)).sort()
+    .filter(id => input.reader ? service.baseEligibleForReaderTools(id) : service.baseVisibleToService(id)).sort()
   const bases = scope()
   return { question, limit, scope, bases }
 }
@@ -133,17 +136,23 @@ export function researchRequest(service: KnowledgeService, input: { question: st
 export async function runResearch(service: KnowledgeService, input: {
   question: string; baseIds?: string[]; maxSteps?: number; agentId?: string; signal: AbortSignal
   placement?: 'indexer' | 'harness'
+  reader?: SessionUser
+  checkpoint?: { deadline: number; state?: ResearchCheckpoint; save(state: ResearchCheckpoint): void }
+  retainDeliveryCheck?: (check: () => Promise<void>) => void
   progress?: (preview: string, step?: ResearchStep) => void
   presence?: { decide<T>(signal: AbortSignal, call: (active: AbortSignal) => Promise<T>): Promise<T> }
 }, decide?: Decide): Promise<ResearchReport> {
   const { question, limit, scope, bases } = researchRequest(service, input)
   const lifetime = AbortSignal.any([input.signal, service.serviceSignal])
   lifetime.throwIfAborted()
-  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(300_000)])
-  const steps: string[] = []
-  const plan: string[] = []
+  const resume = input.checkpoint?.state
+  const budget = input.checkpoint ? Math.max(0, input.checkpoint.deadline - Date.now()) : 300_000
+  const signal = AbortSignal.any([lifetime, AbortSignal.timeout(Math.min(300_000, budget))])
+  if (budget <= 0 || (resume && resume.step > limit)) throw new Error('Research deadline expired.')
+  const steps = [...(resume?.steps ?? [])]
+  const plan = [...(resume?.plan ?? [])]
   const sources = new Map<string, Source>()
-  const seen = new Set<string>()
+  const seen = new Set(resume?.seen ?? [])
   const passage = (source: Source, verifiedQuote?: string) => {
     const excerpt = verifiedQuote ?? source.excerpt
     const { hit } = source
@@ -160,16 +169,48 @@ export async function runResearch(service: KnowledgeService, input: {
   })
   if (!bases.length) return stopped('No selected knowledge base is available to this chat.')
   if (!decide) return stopped('No chat model is available. Continue with the standard knowledge tools.')
+  const search = input.reader ? service.searchAuthorized.bind(service, input.reader) : service.search.bind(service)
+  const visible = (id: string) => input.reader !== undefined || service.documentVisibleToService(id)
   const check = () => {
     lifetime.throwIfAborted()
     const omitted = service.omittedFor(input.agentId)
     if (!service.isEnabled() || JSON.stringify(scope()) !== JSON.stringify(bases) ||
-      [...sources.values()].some(s => !s.current() || omitted.has(s.hit.chunkId) || !service.documentVisibleToService(s.hit.docId))) {
+      [...sources.values()].some(s => !s.current() || omitted.has(s.hit.chunkId) || !visible(s.hit.docId))) {
       throw new Error('Research stopped because the selected sources or their access changed. Start a new search.')
     }
   }
+  const recheck = async () => {
+    check()
+    if (input.reader && sources.size) {
+      const ids = [...new Set([...sources.values()].map(source => source.hit.docId))]
+      const allowed = await service.filterDocumentIds(input.reader, ids, signal, true)
+      if (!ids.every(id => allowed.has(id))) throw new Error('Research source access changed.')
+      check()
+    }
+  }
+  input.retainDeliveryCheck?.(recheck)
+  if (resume?.sources.length) {
+    if (!input.reader) throw new Error('Reader authorization is required to resume research.')
+    const ids = [...new Set(resume.sources.map(source => source.documentId))]
+    const allowed = await service.filterDocumentIds(input.reader, ids, signal, true)
+    for (const source of resume.sources) {
+      if (!allowed.has(source.documentId) || service.researchEvidenceStamp(source.documentId) !== source.stamp) {
+        throw new Error('Research source access changed.')
+      }
+      const doc = service.getDocumentHeader(source.documentId)
+      const chunk = service.chunkAtIndex(doc.id, source.index)
+      if (!chunk || chunk.id !== source.chunkId || !bases.includes(chunk.baseId) || sources.has(source.id)
+        || source.ranges.some(range => range.start >= range.end || range.end > chunk.text.length)) {
+        throw new Error('Research evidence changed.')
+      }
+      sources.set(source.id, {
+        id: source.id, hit: { ...chunk, chunkId: chunk.id, documentTitle: doc.title, score: 0 },
+        current: service.documentReadGuard(doc.id), stamp: source.stamp, excerpt: source.excerpt, ranges: source.ranges,
+      })
+    }
+  }
   const add = (hit: SearchHit, current: () => boolean, focus: string, expand: boolean) => {
-    if (!bases.includes(hit.baseId) || !current() || !service.documentVisibleToService(hit.docId) ||
+    if (!bases.includes(hit.baseId) || !current() || !visible(hit.docId) ||
       service.omittedFor(input.agentId).has(hit.chunkId)) return
     const existing = [...sources.values()].find(s => s.hit.chunkId === hit.chunkId)
     const id = existing?.id ?? 'S' + (sources.size + 1)
@@ -191,17 +232,28 @@ export async function runResearch(service: KnowledgeService, input: {
       if (last && last.end >= part.start) last.end = Math.max(last.end, part.end)
       else merged.push({ ...part })
     }
-    sources.set(id, { id, hit, current, excerpt: crop.text, ranges: merged })
+    const stamp = existing?.stamp ?? (input.checkpoint ? service.researchEvidenceStamp(hit.docId) : undefined)
+    if (input.checkpoint && !stamp) return
+    sources.set(id, { id, hit, current, stamp, excerpt: crop.text, ranges: merged })
     return id
   }
 
-  let feedback: string | undefined
-  let rejectedQuery: string | undefined
-  let retrievalGap = false
-  let invalidDecisions = 0
-  let retriedLimit = false
-  for (let step = 0; step < limit; step++) {
-    check()
+  let feedback = resume?.feedback
+  let rejectedQuery = resume?.rejectedQuery
+  let retrievalGap = resume?.retrievalGap ?? false
+  let invalidDecisions = resume?.invalidDecisions ?? 0
+  let retriedLimit = resume?.retriedLimit ?? false
+  for (let step = resume?.step ?? 0; step < limit; step++) {
+    await recheck()
+    // Reserve the next planner call before it starts. A crash can waste one
+    // step, but replay can never buy additional calls or reset the deadline.
+    input.checkpoint?.save({
+      step: step + 1, plan, steps, seen: [...seen], feedback, rejectedQuery, retrievalGap, invalidDecisions, retriedLimit,
+      sources: [...sources.values()].map(source => ({
+        id: source.id, documentId: source.hit.docId, stamp: source.stamp!, chunkId: source.hit.chunkId,
+        index: source.hit.index, excerpt: source.excerpt, ranges: source.ranges,
+      })),
+    })
     const turn: ResearchTurn = {
       question, plan, history: steps, remaining: limit - step, searchesRemaining: 12 - seen.size, feedback,
       evidence: [...sources.values()].flatMap(({ id, hit, ranges }) => ranges.map(({ start, end }) => ({
@@ -220,11 +272,16 @@ export async function runResearch(service: KnowledgeService, input: {
       // the captured publications immediately before every model request.
       const request = (active: AbortSignal) => {
         check()
-        return decide(turn, active)
+        if (!input.reader) return decide(turn, active)
+        return recheck().then(() => {
+          active.throwIfAborted()
+          check()
+          return decide(turn, active)
+        })
       }
       action = await untilAbort(input.presence ? input.presence.decide(signal, request) : request(signal), signal)
     } catch (error) {
-      check()
+      await recheck()
       if (error instanceof ResearchOutputLimit && !retriedLimit && !signal.aborted && turn.remaining > 1) {
         retriedLimit = true
         feedback = 'The previous step reached its output limit. Retry with one concise tool call.'
@@ -232,7 +289,7 @@ export async function runResearch(service: KnowledgeService, input: {
       }
       return stopped(signal.aborted ? 'Research time limit reached.' : 'The selected model could not complete the research step.')
     }
-    check()
+    await recheck()
     feedback = !plan.length
       ? 'Call search_library with two top-level keys, query (a string) and plan (an array of strings).'
       : 'Choose one valid action. Finish with exact, unique quotes from the supplied excerpts.'
@@ -253,7 +310,7 @@ export async function runResearch(service: KnowledgeService, input: {
         const window = await untilAbort(service.getCitationText(row.documentId, {
           chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
         }), signal).catch(() => undefined)
-        check()
+        await recheck()
         if (signal.aborted) return stopped('Research time limit reached.')
         if (!window?.focus || window.approximate) continue
         findings.push(row)
@@ -319,16 +376,18 @@ export async function runResearch(service: KnowledgeService, input: {
       const searches = await Promise.allSettled(queries.map(async query => {
         seen.add(query)
         const guards = new Map<string, () => boolean>()
-        const result = await untilAbort(service.search({ query, baseIds: bases, topK: 4 }, {
+        const result = await untilAbort(search({ query, baseIds: bases, topK: 4 }, {
+          ...(input.reader && { freshPermissions: true, rerank: 'skip' as const }),
           signal, omitted: service.omittedFor(input.agentId),
           accepts: id => {
             if (!guards.has(id)) guards.set(id, service.documentReadGuard(id))
             return guards.get(id)!()
           },
         }), signal)
-        return { result, guards }
+        const allowed = input.reader ? await service.filterDocumentIds(input.reader, result.hits.map(hit => hit.docId), signal, true) : undefined
+        return { result, guards, allowed }
       }))
-      check()
+      await recheck()
       if (signal.aborted) return stopped('Research time limit reached.')
       // Collect in request order so completion timing never changes a source handle.
       for (const [index, search] of searches.entries()) {
@@ -339,9 +398,10 @@ export async function runResearch(service: KnowledgeService, input: {
           steps.push(`Search “${query}” — unavailable`)
           continue
         }
-        const { result, guards } = search.value
+        const { result, guards, allowed } = search.value
         const passages: ResearchStep['passages'] = []
         const ids = result.hits.flatMap(hit => {
+          if (allowed && !allowed.has(hit.docId)) return []
           const guard = guards.get(hit.docId)
           const id = guard && add(hit, guard, query, false)
           const match = id ? sources.get(id) : [...sources.values()].find(s => s.hit.chunkId === hit.chunkId)
@@ -384,6 +444,6 @@ export async function runResearch(service: KnowledgeService, input: {
       feedback = undefined
     }
   }
-  check()
+  await recheck()
   return stopped('The step limit was reached before a verified answer was returned.')
 }

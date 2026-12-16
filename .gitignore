@@ -22,3 +22,8 @@ docs/issues/
 # Python runtime caches
 __pycache__/
 *.py[cod]
+
+# Local server builds and dev dependency links
+/node_modules
+/deploy/dist/
+/deploy/state/

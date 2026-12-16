@@ -132,6 +132,8 @@ export interface Config {
   autoRetrieveCitation?: boolean
   /** Keep newly indexed paths and drive originals at source after publication. */
   externalOriginals?: boolean
+  /** MiB per library for recoverable Graph originals. Zero disables caching. */
+  originalCacheMiB?: number
   /** Indexer operator setting. Zero disables the background file integrity pass. */
   integrityScanMinutes?: number
   researchPlacement?: 'indexer' | 'harness'
@@ -249,6 +251,7 @@ export const Config: Schema<Config> = Schema.object({
   notificationWebhookUrl: Schema.string().default(''),
   autoRetrieveCitation: Schema.boolean().default(true),
   externalOriginals: Schema.boolean().default(false),
+  originalCacheMiB: Schema.number().min(0).max(1048576).default(0),
   integrityScanMinutes: Schema.number().min(0).max(10080).step(1).default(0),
   researchPlacement: Schema.union(['indexer', 'harness']).default('indexer'),
   researchDisconnectSeconds: Schema.number().min(0).max(300).step(1).default(15),

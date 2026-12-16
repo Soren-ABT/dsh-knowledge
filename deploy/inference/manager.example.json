@@ -1,0 +1,39 @@
+{
+  "id": "gpu01",
+  "host": "0.0.0.0",
+  "healthName": "gpu01.internal.example",
+  "port": 8791,
+  "routerOrigin": "https://router.internal.example:8790",
+  "stateDir": "/var/lib/dsh-inference",
+  "deviceLockDir": "/run/dsh-inference-gpus",
+  "tls": { "certFile": "/etc/dsh/tls/gpu01.pem", "keyFile": "/etc/dsh/tls/gpu01.key" },
+  "enrollmentSecret": { "file": "/run/secrets/gpu01-enrollment" },
+  "controlSecret": { "file": "/run/secrets/gpu01-control" },
+  "engineSecret": { "file": "/run/secrets/gpu01-engine" },
+  "profiles": {
+    "approved-text-v1": {
+      "engine": "basalt",
+      "executable": "/opt/basalt/bin/python3",
+      "args": ["-m", "serve.server", "--config", "{engineConfig}", "--engine-bin", "/opt/basalt/bin/basalt", "--api-key-file", "{engineKeyFile}"],
+      "env": { "PYTHONPATH": "/opt/basalt", "PYTHONUNBUFFERED": "1", "BASALT_MODEL_CACHE_DIR": "{cacheDir}" },
+      "engineConfig": {
+        "version": 2,
+        "server": { "host": "127.0.0.1", "port": "{port}" },
+        "models": [{ "model": "{modelPath}", "alias": "{model}", "gpu": "0", "max-context": 65536, "max-running": 1, "vision": "off", "conversation-cache-mib": 0, "conversation-cache-disk-mib": 0, "conversation-cache-dir": "{cacheDir}" }]
+      },
+      "asset": {
+        "file": "/srv/approved-weights/replace-with-approved-model",
+        "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "bytes": 1
+      },
+      "model": "local-model",
+      "revision": "v1",
+      "promptCacheDisabled": true,
+      "contextTokens": 65536,
+      "kvTokens": 65536,
+      "slots": 1,
+      "capabilities": ["tools", "research"]
+    }
+  },
+  "workers": [{ "id": "slot-0", "profile": "approved-text-v1", "port": 9900, "devices": ["GPU-replace-with-installed-device-uuid"] }]
+}

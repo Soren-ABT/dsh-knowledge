@@ -27,8 +27,13 @@ afterAll(() => { dom.window.close(); vi.unstubAllGlobals() })
 
 it('renews the presence watch on session refresh and stays disconnected after logout', () => {
   const requests = []
-  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((_, opts) => {
-    requests.push(opts)
+  const renewals = []
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation((url, opts) => {
+    if (url === '/knowledge/auth/chat-reader') renewals.push(opts)
+    else {
+      expect(url).toBe('/knowledge/chat-view')
+      requests.push(opts)
+    }
     return new Promise(() => {})
   })
   const root = createRoot(document.createElement('div'))
@@ -38,13 +43,17 @@ it('renews the presence watch on session refresh and stays disconnected after lo
       useInput: select => select({ phase: 'idle' }),
     })))
     expect(requests).toHaveLength(1)
+    expect(renewals).toHaveLength(1)
     sessionChanged('refresh')
+    expect(renewals[0].signal.aborted).toBe(true)
+    expect(renewals).toHaveLength(2)
     expect(requests[0].signal.aborted).toBe(true)
     expect(requests).toHaveLength(2)
     expect(JSON.parse(requests[1].body).sequence).toBeGreaterThan(JSON.parse(requests[0].body).sequence)
     sessionChanged('clear')
     window.dispatchEvent(new Event('pageshow'))
     expect(requests[1].signal.aborted).toBe(true)
+    expect(renewals[1].signal.aborted).toBe(true)
     expect(requests).toHaveLength(2)
   } finally { root.unmount(); fetch.mockRestore() }
 })

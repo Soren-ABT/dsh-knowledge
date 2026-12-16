@@ -29,6 +29,9 @@ importers:
       mupdf:
         specifier: ^1.28.0
         version: 1.28.0
+      oauth4webapi:
+        specifier: 3.8.9
+        version: 3.8.9
       onnxruntime-node:
         specifier: 1.30.0
         version: 1.30.0
@@ -69,6 +72,9 @@ importers:
       '@deepseek-ai/dsh-storage-domain':
         specifier: link:../dsh/packages/storage/storage-domain
         version: link:../dsh/packages/storage/storage-domain
+      '@deepseek-ai/dsh-storage-json':
+        specifier: link:../dsh/packages/storage/storage-json
+        version: link:../dsh/packages/storage/storage-json
       '@deepseek-ai/dsh-system-prompt':
         specifier: link:../dsh/packages/core/system-prompt
         version: link:../dsh/packages/core/system-prompt
@@ -1210,6 +1216,9 @@ packages:
 
   onnxruntime-common@1.31.0-dev.20260911-2a43ec07e:
     resolution: {integrity: sha512-gBuF6U32YErKIAt+yD7DeGBpjRxhJ1uJwako6ygjokSZULDU6Pd+KWComX8Tumk1hYVHRxjPj7mdMnD0ryAPOw==}
+
+  oauth4webapi@3.8.9:
+    resolution: {integrity: sha512-gyn4jpaxyYFm1epl3mwqc1sFShLjT9eq/63JW+Nvk286Lz6FC72pVv/SyhJHxo+sQiHEcjIHs4TtFKX/+Md07A==}
 
   onnxruntime-node@1.30.0:
     resolution: {integrity: sha512-twhs1C2C/BFkz1yc5OY0KIU2GUq6DURO7hD4bx5Q2Qy3nAMJwRXW8xU3NVczE29VA9lolLOYepoD8fjTGOfIqw==}
@@ -2400,6 +2409,8 @@ snapshots:
   onnxruntime-common@1.30.0: {}
 
   onnxruntime-common@1.31.0-dev.20260911-2a43ec07e: {}
+
+  oauth4webapi@3.8.9: {}
 
   onnxruntime-node@1.30.0:
     dependencies:

@@ -37,6 +37,9 @@ import { isBlockedUrlHost } from './url-document.js'
 import { ollamaBase } from '../ollama-endpoint.js'
 import { normalizeHostname, withValidatedHost } from './net.js'
 import { AuthError } from './auth/service.js'
+import { OneDriveError } from './onedrive-graph.js'
+import { ONE_DRIVE_CALLBACK, oneDriveCallback, oneDriveConfig } from './onedrive.js'
+import { chatReaderCookie, splitChatReaderEnabled } from './auth/chat-reader.js'
 import {
   canConfigure,
   publicUser,
@@ -133,6 +136,18 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // Authenticate before buffering any body: otherwise an anonymous caller
     // can make the process hold the largest route's payload before the 401.
     // (The credential routes are the exception — they read their own tiny body.)
+    if (method === 'GET' && pathname === ONE_DRIVE_CALLBACK && authModeOf(service) !== 'none' && oneDriveConfig()) {
+      const { html, nonce } = oneDriveCallback()
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'referrer-policy': 'no-referrer',
+        'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'`,
+        'x-content-type-options': 'nosniff',
+      })
+      res.end(html)
+      return
+    }
     if (segments[0] === 'auth') {
       const body = method === 'GET' ? undefined : await readJson(req, AUTH_BODY_BYTES)
       await handleAuth(service, req, res, method, segments, body ?? {})
@@ -181,12 +196,22 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       if (permission && !active.permissions.includes(permission)) throw new AuthError(403, 'forbidden', 'Permission revoked')
     }
     const session = service.auth?.requestSignal?.(req)
-    const signal = session ? AbortSignal.any([session, disconnect.signal]) : disconnect.signal
+    const oneDriveRead = method === 'GET' && segments[0] === 'documents' && segments[1]
+      ? service.oneDriveDocumentSignal?.(segments[1]) : undefined
+    const signal = AbortSignal.any([disconnect.signal, ...(session ? [session] : []), ...(oneDriveRead ? [oneDriveRead] : [])])
     const value = await route(service, method, segments, body ?? {}, url.searchParams, current, signal, session)
-      .catch(error => { verifySession(); throw error })
+      .catch(error => {
+        verifySession()
+        if (oneDriveRead?.aborted) throw new NotFoundError('document not found')
+        throw error
+      })
     if (isRawDownload(value)) release = value.release
     if (res.destroyed) return
     verifySession()
+    if (value !== undefined && oneDriveRead && !await service.canAccessDocument(current, segments[1], disconnect.signal)) {
+      throw new NotFoundError('document not found')
+    }
+    signal.throwIfAborted()
     if (readGuard && !readGuard()) throw new NotFoundError('document not found')
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
@@ -223,6 +248,11 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     if (res.headersSent) { res.destroy(); return }
     if (error instanceof Error && error.name === 'TimeoutError') {
       writeJson(res, 504, { ok: false, error: { code: 'timeout', message: 'Knowledge request timed out' } })
+      return
+    }
+    if (error instanceof OneDriveError) {
+      writeJson(res, error.status === 401 ? 409 : error.status,
+        { ok: false, error: { code: 'onedrive', message: error.message } })
       return
     }
     if (error instanceof AuthError) {
@@ -322,6 +352,18 @@ async function handleAuth(
   body: Record<string, unknown>,
 ): Promise<void> {
   const action = segments[1]
+  const chatReaders = splitChatReaderEnabled() && service.authMode !== 'none'
+  const setSession = (token: string, maxAgeSeconds: number) => {
+    const secure = requestIsSecure(req)
+    const session = sessionCookie(token, maxAgeSeconds, { secure })
+    res.setHeader('set-cookie', chatReaders ? [session, chatReaderCookie(service.auth, token, secure)] : session)
+  }
+  if (chatReaders && action === 'chat-reader' && method === 'POST' && segments.length === 2) {
+    service.requirePermission(req, 'read')
+    res.setHeader('set-cookie', chatReaderCookie(service.auth, tokenFromCookie(req.headers.cookie), requestIsSecure(req)))
+    res.writeHead(204, { 'cache-control': 'no-store' }).end()
+    return
+  }
   if (action === 'status' && method === 'GET' && segments.length === 2) {
     writeJson(res, 200, { ok: true, value: service.authStatus(req) })
     return
@@ -335,7 +377,7 @@ async function handleAuth(
       password,
       req.socket.remoteAddress ?? '',
     )
-    res.setHeader('set-cookie', sessionCookie(result.token, result.maxAgeSeconds, { secure: requestIsSecure(req) }))
+    setSession(result.token, result.maxAgeSeconds)
     const status: AuthStatus = {
       mode: service.authMode,
       signedIn: true,
@@ -349,7 +391,7 @@ async function handleAuth(
   if (action === 'logout' && method === 'POST' && segments.length === 2) {
     const token = tokenFromCookie(req.headers.cookie)
     const signedOut = await service.logout(token)
-    res.setHeader('set-cookie', sessionCookie('', 0, { secure: requestIsSecure(req) }))
+    setSession('', 0)
     writeJson(res, 200, { ok: true, value: { signedOut } })
     return
   }
@@ -371,7 +413,7 @@ async function handleAuth(
       // First-run setup signs the operator in so they do not retype the new
       // password: verify it through the normal login path.
       const result = await service.login('', password, req.socket.remoteAddress ?? '')
-      res.setHeader('set-cookie', sessionCookie(result.token, result.maxAgeSeconds, { secure: requestIsSecure(req) }))
+      setSession(result.token, result.maxAgeSeconds)
       writeJson(res, 200, {
         ok: true,
         value: {
@@ -384,7 +426,7 @@ async function handleAuth(
       })
       return
     }
-    res.setHeader('set-cookie', sessionCookie('', 0, { secure: requestIsSecure(req) }))
+    setSession('', 0)
     writeJson(res, 200, { ok: true, value: service.authStatus(req) })
     void user
     return
@@ -518,6 +560,13 @@ function validateBaseMetadata(service: KnowledgeService, user: SessionUser, body
   }
 }
 
+async function assertDelegatedDocumentAccess(service: KnowledgeService, user: SessionUser, ids: readonly string[], signal: AbortSignal) {
+  for (const id of ids) {
+    const baseId = service.delegatedOneDriveDocumentBase?.(id)
+    if (baseId && !await canAccessBase(service, user, baseId, signal)) throw new NotFoundError('document not found')
+  }
+}
+
 async function canAccessDocument(service: KnowledgeService, user: SessionUser, documentId: string, signal?: AbortSignal): Promise<boolean> {
   if (typeof service.canAccessDocument !== 'function') return true
   return service.canAccessDocument(user, documentId, signal)
@@ -629,6 +678,7 @@ function requiredPermission(method: string, segments: string[]): Permission | un
     'bases', 'documents', 'import-directory', 'reindex', 'local-model-status', 'notifications', 'imports', 'embeddings', 'pipeline',
   ].includes(first)
   if (isReadOnlyGet) return 'read'
+  if (first === 'onedrive') return 'read'
   if (method === 'POST' && (first === 'search' || first === 'chat-view') && segments.length === 1) return 'read'
   // Any signed-in reader may create their own private base; administration of
   // other bases still requires `settings`.
@@ -670,6 +720,29 @@ async function route(
   session?: AbortSignal,
 ): Promise<unknown | undefined> {
   const [first, second, third, fourth] = segments
+  if (first === 'onedrive' && segments.length === 2) {
+    if (second === 'status' && method === 'GET') {
+      return authModeOf(service) === 'none' ? { enabled: false, phase: 'idle' } : service.oneDrive.status(user)
+    }
+    if (method !== 'POST' || !session || authModeOf(service) === 'none' || !oneDriveConfig()) return undefined
+    const connector = service.oneDrive
+    try {
+      switch (second) {
+        case 'start': return await connector.start(user, session, disconnect)
+        case 'complete': return await connector.complete(user, body.callback, disconnect)
+        case 'preview': return await connector.preview(user, body.path, disconnect)
+        case 'bind': return await connector.bind(user, disconnect)
+        case 'sync': return await service.syncOneDrive(user, disconnect)
+        case 'disconnect': return await connector.disconnect(user)
+      }
+    } catch (error) {
+      if (error instanceof OneDriveError || error instanceof ProcessingPausedError) throw error
+      if (error instanceof Error && error.name === 'TimeoutError') throw new OneDriveError(504, 'The OneDrive request timed out.')
+      if (error instanceof Error && error.name === 'AbortError') throw new OneDriveError(409, 'The OneDrive request was cancelled.')
+      throw new OneDriveError(502, 'OneDrive could not complete the operation. Check access and try again.')
+    }
+    return undefined
+  }
   const owner = (scope: string) => JSON.stringify([scope, authModeOf(service), user.kind, user.id,
     user.directory?.userSid, [...user.permissions].sort(), [...user.groups].sort(), user.directory?.groupSids.slice().sort()])
   if (method === 'GET' && (first === 'maintenance' || first === 'operations') && segments.length === 2) {
@@ -1222,6 +1295,8 @@ async function dispatchRoute(
     }
     const baseId = segments[1]
     if (segments.length === 2) {
+      if ((method === 'PATCH' || method === 'DELETE') && service.isDelegatedOneDriveBase?.(baseId)
+        && !await canAccessBase(service, user, baseId, disconnect)) throw new NotFoundError('knowledge base not found')
       // `settings` is an explicit maintenance capability: an administrator may
       // reconfigure, rename, publish or delete any base, including another
       // user's private base (see docs/USAGE.md "Private and shared bases").
@@ -1477,11 +1552,17 @@ async function dispatchRoute(
   // /documents/:id (and sub-resources) + bulk routes
   if (segments[0] === 'documents') {
     if (segments.length === 1) {
-      if (method === 'DELETE') return service.deleteDocuments(readIds(body), deleteOptions(body))
+      if (method === 'DELETE') {
+        const ids = readIds(body)
+        await assertDelegatedDocumentAccess(service, user, ids, disconnect)
+        return service.deleteDocuments(ids, deleteOptions(body))
+      }
       return undefined
     }
     if (segments.length === 2 && segments[1] === 'delete-impact' && method === 'POST') {
-      return service.getDeleteImpacts(readIds(body))
+      const ids = readIds(body)
+      await assertDelegatedDocumentAccess(service, user, ids, disconnect)
+      return service.getDeleteImpacts(ids)
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
@@ -1491,6 +1572,7 @@ async function dispatchRoute(
     const documentId = segments[1]
     // Citations, chunk previews, evidence and the original file all flow
     // through here: a document the user may not read does not exist for them.
+    if (method === 'DELETE') await assertDelegatedDocumentAccess(service, user, [documentId], disconnect)
     if (method !== 'DELETE' && !(await canAccessDocument(service, user, documentId, disconnect))) {
       throw new NotFoundError('document not found')
     }
@@ -1740,7 +1822,7 @@ function optionalStringList(value: unknown, name: string): string[] | undefined 
  */
 function bodyLimitFor(segments: string[]): number {
   const first = segments[0] ?? ''
-  if (first === 'auth') return AUTH_BODY_BYTES
+  if (first === 'auth' || first === 'onedrive') return AUTH_BODY_BYTES
   if (first === 'import') return UPLOAD_BODY_BYTES
   if (first === 'bases' && (segments[2] === 'files-batch' || segments[2] === 'documents')) return UPLOAD_BODY_BYTES
   return JSON_BODY_BYTES
@@ -1857,6 +1939,7 @@ function readerConfig(config: KnowledgeConfig) {
     autoRetrieve: config.autoRetrieve,
     autoRetrieveMode: config.autoRetrieveMode,
     autoRetrieveWeight: config.autoRetrieveWeight,
+    ...(process.env.DSH_KNOWLEDGE_INDEXER_ONLY === '1' && { researchIndexerOnly: true }),
     researchPlacement: config.researchPlacement,
     researchDisconnectSeconds: config.researchDisconnectSeconds,
     autoRetrieveCitation: config.autoRetrieveCitation,

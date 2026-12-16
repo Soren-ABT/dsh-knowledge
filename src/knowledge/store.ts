@@ -24,6 +24,7 @@ import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { documentWriteFailure, isMetadataWriteFailure, MetadataWriteError, MetadataWriter } from './metadata-write.js'
+import type { ResearchJournal } from './research-journal.js'
 import { ChunkDatabase, validateRebuildTarget, hashEmbeddingText, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath, searchTextOf, validateDocumentGeneration } from './chunkdb.js'
 import type { RetrievalDocumentFilter, RetrievalLane, StagedDocumentGeneration, UsageTimeseriesPoint } from './chunkdb.js'
 import type {
@@ -359,6 +360,7 @@ export interface Store {
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]>
   /** Actual chunk count per document, for reconciling stale document metadata. */
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number>
+  readonly researchJournal?: ResearchJournal
   recordResearch(runId: string, userId: string | null, at: number): void
   researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }>
   recordUsage(userId: string, kind: string, tokens: number, ms: number): void
@@ -1113,6 +1115,8 @@ class DomainStore implements Store {
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]> {
     return this.chunkDb.listEmbeddingVectorsByHashes(hashes, embeddingModel)
   }
+
+  get researchJournal(): ResearchJournal { return this.chunkDb }
 
   recordResearch(runId: string, userId: string | null, at: number): void {
     this.chunkDb.recordResearch(runId, userId, at)

@@ -2,6 +2,9 @@ import { createConnection, createServer, type Socket } from 'node:net'
 import { lstat, unlink } from 'node:fs/promises'
 import { dirname, isAbsolute } from 'node:path'
 import { once } from 'node:events'
+import { connect as connectTLS } from 'node:tls'
+import { isIP } from 'node:net'
+import { readFile } from 'node:fs/promises'
 import { untilAbort } from '../knowledge/shared-work.js'
 
 // One conversation per stream. There is intentionally no public TCP listener.
@@ -81,14 +84,38 @@ export function channel(socket: Socket) {
 }
 
 export type Channel = ReturnType<typeof channel>
+// For the standalone KB, negotiate a separate, certificate-authenticated
+// protocol on the private port. Never fall back to a less restricted service.
+async function networkConnection(endpoint: string) {
+  const url = new URL(endpoint)
+  if (url.protocol !== 'tls:' || !url.hostname || !url.port || url.port === '0' ||
+      url.username || url.password || url.pathname || url.search || url.hash) {
+    throw new Error('Expected tls://hostname:port for the knowledge service.')
+  }
+  const host = url.hostname.replace(/^\[|\]$/g, '')
+  const [ca, cert, key] = await Promise.all(['CA', 'CERT', 'KEY'].map(name => {
+    const file = process.env['DSH_KNOWLEDGE_TLS_' + name]
+    if (!file) throw new Error('Missing knowledge TLS ' + name + ' file.')
+    return readFile(file)
+  }))
+  return connectTLS({
+    host, port: Number(url.port), servername: isIP(host) ? undefined : host,
+    ca, cert, key, minVersion: 'TLSv1.3', rejectUnauthorized: true, ALPNProtocols: ['knowledge/1'],
+  })
+}
+
 export async function exchange<T>(path: string, signal: AbortSignal, work: (connection: Channel) => Promise<T>): Promise<T> {
   signal.throwIfAborted()
-  await privatePath(path)
-  const socket = createConnection(path)
+  const remote = path.startsWith('tls://')
+  if (!remote) await privatePath(path)
+  const socket = remote ? await networkConnection(path) : createConnection(path)
   const connection = channel(socket)
   try {
-    await untilAbort(once(socket, 'connect'), AbortSignal.any([signal, AbortSignal.timeout(5000)]))
+    await untilAbort(once(socket, remote ? 'secureConnect' : 'connect'), AbortSignal.any([signal, AbortSignal.timeout(5000)]))
     signal.throwIfAborted()
+    if (remote && (!('alpnProtocol' in socket) || socket.alpnProtocol !== 'knowledge/1')) {
+      throw new Error('Incompatible knowledge server.')
+    }
     return await untilAbort(work(connection), signal)
   } finally { socket.destroy() }
 }

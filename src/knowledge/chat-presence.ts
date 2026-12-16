@@ -14,6 +14,7 @@ interface Turn {
   rpcId?: string
   runId: string
   owner?: Page
+  readerId?: string
   cancel: () => void
   auxiliary: AbortController
   researching: boolean
@@ -88,12 +89,12 @@ export class ChatPresence {
     })
   }
 
-  begin(session: string, messageId: string, rpcId: string | undefined, cancel: () => void): void {
+  begin(session: string, messageId: string, rpcId: string | undefined, cancel: () => void, readerId?: string): void {
     const current = this.turns.get(session)
     const runId = createHash('sha256').update(JSON.stringify([session, rpcId ?? messageId])).digest('hex')
-    if (current?.runId === runId) return
+    if (current?.runId === runId && current.readerId === readerId) return
     this.end(session)
-    this.turns.set(session, { rpcId, runId, cancel, auxiliary: new AbortController(), researching: false })
+    this.turns.set(session, { rpcId, runId, cancel, readerId, auxiliary: new AbortController(), researching: false })
     this.reconcile(session)
   }
 
@@ -118,7 +119,7 @@ export class ChatPresence {
     turn.grace = graceSeconds === undefined ? undefined : graceSeconds * 1000
     this.reconcile(session)
     return {
-      runId: turn.runId, userId: () => turn.owner?.userId ?? null,
+      runId: turn.runId, userId: () => turn.readerId ?? turn.owner?.userId ?? null,
       // Only the interrupted model request is retried. Search results,
       // the step counter and the outer deadline remain with runResearch.
       async decide<T>(signal: AbortSignal, call: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -150,7 +151,9 @@ export class ChatPresence {
     if (!turn?.rpcId) return
     const views = [...this.pages.values()].filter(view => view.session === session)
     const rpcId = turn.rpcId
-    const matches = views.filter(view => view.expires > Date.now() && view.submissions.delete(rpcId))
+    const matches = views.filter(view =>
+      (turn.readerId === undefined || view.userId === turn.readerId)
+      && view.expires > Date.now() && view.submissions.delete(rpcId))
     if (!turn.owner && matches.length === 1) turn.owner = matches[0]
     if (!turn.owner || (turn.researching && turn.grace === undefined)) return
     if (views.some(view => view.disconnect && view.userId === turn.owner!.userId)) {

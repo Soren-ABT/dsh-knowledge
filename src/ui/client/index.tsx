@@ -52,7 +52,7 @@ export function apply(ctx: Context): void {
     id: 'knowledge',
     order: 10,
     label: () => t('nav'),
-    inject: () => ({ store, t }),
+    inject: () => ({ store, t, api }),
   }, SidebarKnowledgeAction))
 
   slots.inject('conversation.input.dock', () => slots.register({

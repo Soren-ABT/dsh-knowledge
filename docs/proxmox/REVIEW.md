@@ -34,7 +34,7 @@ Work in the owner's fork on a dedicated development branch. Keep the audit candi
 
 **In scope** are the assigned IDs in TODO.md and the smallest code, docs and tests that prove them. New deployment tools and engine managers need explicit package boundaries. The plugin may expose stable interfaces without assuming ownership of CUDA, hypervisor configuration or fleet credentials.
 
-**Deferred** are native Windows support, a cluster scheduler, automatic multi-writer storage, unmeasured optimization targets and pool-wide model sharding. Treat on-premises SharePoint as its own compatibility question. Keep the Ubuntu lab and SharePoint Online path first.
+**Deferred** are a cluster scheduler, automatic multi-writer storage, unmeasured optimization targets and pool-wide model sharding. Treat on-premises SharePoint as its own compatibility question. Keep the Ubuntu lab and SharePoint Online path first.
 
 **Outside this assignment** are unrequested rewrites, live tenant access or host changes, credential collection, production installation, publishing a release, modifying other maintainers' repositories, cloud prompt forwarding, changing the active model collection and unrelated demo branding. A test package must not alter an employee profile or start a real provider by import.
 

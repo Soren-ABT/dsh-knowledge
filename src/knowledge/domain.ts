@@ -127,6 +127,7 @@ export const baseConfigSchema = z.object({
   }).optional(),
   /** Microsoft Graph drive source for a SharePoint/OneDrive base. */
   sharepoint: z.object({
+    delegated: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     target: z.string().min(1),
     siteId: z.string().optional(),
     driveId: z.string().min(1),

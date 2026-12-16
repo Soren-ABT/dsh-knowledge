@@ -1,0 +1,72 @@
+# The installer overrides these local image names with verified release IDs.
+x-common: &common
+  init: true
+  user: "1000:1000"
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  stop_grace_period: 2m
+  environment:
+    NODE_EXTRA_CA_CERTS: /etc/dsh/tls/ca.pem
+    HOME: /tmp
+  pull_policy: never
+x-health: &health
+  interval: 15s
+  retries: 4
+  timeout: 8s
+  start_period: 25s
+services:
+  kb:
+    <<: *common
+    profiles: [kb]
+    image: local/dsh-knowledge:staged
+    command: [node, deploy/server.mjs, /etc/dsh/kb.json]
+    ports: ["${PRIVATE_BIND:-127.0.0.1}:8780:8780", "${PRIVATE_BIND:-127.0.0.1}:9444:9444"]
+    volumes:
+      - ./kb/config:/etc/dsh:ro
+      - ./kb/secrets:/run/secrets:ro
+      - ./kb/data:/var/lib/dsh-kb
+    healthcheck:
+      <<: *health
+      test: [CMD, node, deploy/ready.mjs, kb]
+  web:
+    <<: *common
+    profiles: [web]
+    image: local/dsh-web:staged
+    command: [node, deploy/web.mjs, /etc/dsh/web.json]
+    ports: ["${PUBLIC_BIND:-127.0.0.1}:443:8443"]
+    volumes:
+      - ./web/config:/etc/dsh:ro
+      - ./web/secrets:/run/secrets:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, node, deploy/ready.mjs, web]
+  router:
+    <<: *common
+    profiles: [router]
+    image: local/dsh-inference:staged
+    command: [node, deploy/inference/router.mjs, /etc/dsh/router.json]
+    ports: ["${PRIVATE_BIND:-127.0.0.1}:8790:8790"]
+    volumes:
+      - ./router/config:/etc/dsh:ro
+      - ./router/secrets:/run/secrets:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, node, deploy/ready.mjs, router]
+  worker:
+    <<: *common
+    profiles: [worker]
+    image: local/dsh-inference:staged
+    command: [node, deploy/inference/manager.mjs, /etc/dsh/worker.json]
+    ports: ["${PRIVATE_BIND:-127.0.0.1}:8791:8791"]
+    gpus: all
+    volumes:
+      - ./worker/config:/etc/dsh:ro
+      - ./worker/secrets:/run/secrets:ro
+      - ./worker/data:/var/lib/dsh-inference
+      - ./worker/engine:/opt/basalt:ro
+      - ./worker/weights:/srv/approved-weights:ro
+      - /run/dsh-inference-gpus:/run/dsh-inference-gpus
+    healthcheck:
+      <<: *health
+      test: [CMD, node, deploy/ready.mjs, worker]

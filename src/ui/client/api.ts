@@ -47,6 +47,7 @@ export interface SmbCoordinates {
 }
 
 import type { SharePointSyncResult, SharePointSyncRun } from '../../knowledge/types.js'
+import type { OneDriveStatus, OneDriveSyncResult } from '../../knowledge/onedrive.js'
 export type { SharePointSyncItem, SharePointSyncResult, SharePointSyncRun } from '../../knowledge/types.js'
 
 /** Microsoft Graph drive identity attached to a SharePoint/OneDrive base. */
@@ -336,6 +337,7 @@ export interface KnowledgeConfig {
   acknowledgeFirst?: boolean
   /** Ask the model to cite auto-retrieve source labels (default true). */
   autoRetrieveCitation?: boolean
+  researchIndexerOnly?: boolean
   researchPlacement?: 'indexer' | 'harness'
   researchDisconnectSeconds?: number
   injectUsagePrompt?: boolean
@@ -595,6 +597,30 @@ export function watchLocalModel(
 export type InvocationPatch = { enabled?: boolean; enabledBaseIds?: string[] } | { baseId: string; selected: boolean }
 
 export class KnowledgeApi {
+  oneDriveStatus(signal?: AbortSignal): Promise<OneDriveStatus> {
+    return this.call('GET', '/onedrive/status', undefined, 10_000, signal)
+  }
+
+  oneDriveStart(): Promise<{ url: string }> {
+    return this.call('POST', '/onedrive/start', {})
+  }
+
+  oneDrivePreview(path: string): Promise<OneDriveStatus> {
+    return this.call('POST', '/onedrive/preview', { path })
+  }
+
+  oneDriveBind(): Promise<OneDriveStatus> {
+    return this.call('POST', '/onedrive/bind', {})
+  }
+
+  oneDriveSync(): Promise<OneDriveSyncResult> {
+    return this.call('POST', '/onedrive/sync', {}, 16 * 60_000)
+  }
+
+  oneDriveDisconnect(): Promise<{ disconnected: boolean }> {
+    return this.call('POST', '/onedrive/disconnect', {})
+  }
+
   private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`/knowledge${path}`, {
       method,

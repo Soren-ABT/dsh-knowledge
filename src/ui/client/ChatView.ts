@@ -31,6 +31,35 @@ export function ChatView({ useSession, useInput }: Props) {
   const sequence = useRef(0)
   const active = running || !!submissions.length || sending
   useEffect(() => {
+    let timer: number | undefined
+    let pending: AbortController | undefined
+    let unsupported = false
+    const clear = () => {
+      window.clearTimeout(timer)
+      pending?.abort()
+      pending = undefined
+    }
+    const refresh = async () => {
+      if (unsupported) return
+      clear()
+      const request = pending = new AbortController()
+      const response = await fetch('/knowledge/auth/chat-reader', {
+        method: 'POST', credentials: 'same-origin', cache: 'no-store',
+        headers: { 'x-dsh-knowledge-management': '1' },
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]),
+      }).catch(() => undefined)
+      if (request !== pending) return
+      pending = undefined
+      unsupported = response?.status === 404
+      if (response?.status === 204) timer = window.setTimeout(refresh, 120_000)
+    }
+    const stop = watchSession(change => { if (change === 'refresh') void refresh(); else clear() })
+    const wake = () => { if (document.visibilityState === 'visible') void refresh() }
+    document.addEventListener('visibilitychange', wake)
+    void refresh()
+    return () => { document.removeEventListener('visibilitychange', wake); stop(); clear() }
+  }, [])
+  useEffect(() => {
     if (!active || !session || !globalThis.crypto?.randomUUID) return
     const key = page.current = crypto.randomUUID()
     let request: AbortController | undefined

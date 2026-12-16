@@ -1,0 +1,204 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, open, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { authorize, bearer, fail, identifier, integer, json, listen, object, origin, readSecret, requestJson, runCli, send } from './http.mjs';
+import { EngineWorker, gpuInventory, loadProfiles } from './engine.mjs';
+import { weightStore } from './weights.mjs';
+
+async function persistedProfiles(path) {
+  let loaded;
+  try { loaded = JSON.parse(await readFile(path, 'utf8')); } catch (err) {
+    if (err.code === 'ENOENT') return new Map();
+    throw err;
+  }
+  if (!object(loaded) || Object.entries(loaded).some(([id, profile]) => !identifier(id) || !identifier(profile))) throw Error('Invalid persisted profile selection');
+  return new Map(Object.entries(loaded));
+}
+
+export async function startManager(config) {
+  if (!identifier(config.id) || !isAbsolute(config.stateDir ?? '')) throw Error('Set an enrolled manager ID and absolute state directory');
+  const router = origin(config.routerOrigin);
+  const [enrollmentToken, controlToken, engineToken] = await Promise.all([
+    readSecret(config.enrollmentSecret), readSecret(config.controlSecret), config.engineSecret ? readSecret(config.engineSecret) : undefined,
+  ]);
+  if (new Set([enrollmentToken, controlToken, engineToken]).size !== 3) throw Error('Inference service credentials must be distinct');
+  const profiles = loadProfiles(config);
+  const minHeartbeat = integer(config.heartbeatMs ?? 2_000, 50, 60_000, 'invalid_heartbeat_interval');
+  const settings = {
+    stateDir: config.stateDir,
+    restartLimit: integer(config.restartLimit ?? 3, 0, 20, 'invalid_restart_limit'),
+    retryBaseMs: integer(config.retryBaseMs ?? 500, 10, 60_000, 'invalid_restart_delay'),
+    retryMaxMs: integer(config.retryMaxMs ?? 10_000, 10, 300_000, 'invalid_restart_delay'),
+    stableAfterMs: integer(config.stableAfterMs ?? 120_000, 100, 3_600_000, 'invalid_stable_interval'),
+    warmTimeoutMs: integer(config.warmTimeoutMs ?? 90_000, 100, 3_600_000, 'invalid_warm_timeout'),
+    stageTimeoutMs: integer(config.stageTimeoutMs ?? 3_600_000, 100, 86_400_000, 'invalid_stage_timeout'),
+    drainTimeoutMs: integer(config.drainTimeoutMs ?? 30_000, 100, 600_000, 'invalid_drain_timeout'),
+    generationTimeoutMs: integer(config.generationTimeoutMs ?? 310_000, 100, 3_600_000, 'invalid_generation_timeout'),
+    maxBody: integer(config.maxRequestBytes ?? 1_052_672, 1024, 16_781_312, 'invalid_request_limit'),
+  };
+  const available = await gpuInventory(config);
+  if (!Array.isArray(config.workers) || !config.workers.length || config.workers.length > 64) throw Error('Configure at least one local worker');
+  const stateDir = config.stateDir;
+  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  const lockPath = join(stateDir, 'manager.lock');
+  const lock = await open(lockPath, 'wx', 0o600).catch(err => {
+    if (err.code === 'EEXIST') throw Error('Worker state directory is locked by a manager or unclean exit');
+    throw err;
+  });
+  const deviceLocks = [];
+  const releaseLock = async () => {
+    for (const device of deviceLocks) {
+      await device.handle.close();
+      await rm(device.path, { force: true });
+    }
+    await lock.close();
+    await rm(lockPath, { force: true });
+  };
+  try {
+    await lock.writeFile(`${process.pid}\n`);
+    const selectionPath = join(stateDir, 'active-profiles.json');
+    const selections = await persistedProfiles(selectionPath);
+    const workers = new Map();
+    const used = new Set();
+    const ports = new Set([config.port ?? 8791]);
+    const lifecycle = new AbortController();
+    let dirty = false;
+    let heartbeatTimer;
+    let heartbeatTask;
+    let registered = false;
+    let seq = 0;
+    let writes = Promise.resolve();
+    let closing;
+    const owner = {
+      profiles, engineToken, engineHeaders: engineToken ? bearer(engineToken) : {}, epoch: randomUUID(), lifecycle,
+      asset: weightStore(stateDir), ...settings, stopping: false,
+      saveProfile(id, profile) {
+        const write = writes.then(async () => {
+          const next = new Map(selections).set(id, profile);
+          const temporary = `${selectionPath}.${randomUUID()}.part`;
+          try {
+            await writeFile(temporary, JSON.stringify(Object.fromEntries(next)), { flag: 'wx', mode: 0o600 });
+            await rename(temporary, selectionPath);
+            selections.set(id, profile);
+          } finally { await rm(temporary, { force: true }); }
+        });
+        writes = write.catch(() => {});
+        return write;
+      },
+      changed() {
+        dirty = true;
+        if (owner.stopping || heartbeatTask || heartbeatTimer) return;
+        heartbeatTimer = setTimeout(publish, 10);
+      },
+    };
+    async function sync(action) {
+      return requestJson(`${router}/v1/workers/${config.id}/${action}`, 'POST', enrollmentToken,
+        { version: 1, epoch: owner.epoch, seq: ++seq, workers: [...workers.values()].map(worker => worker.snapshot()) },
+        AbortSignal.timeout(Math.max(250, Math.min(minHeartbeat, 5_000))));
+    }
+    function publish() {
+      heartbeatTimer = undefined;
+      if (owner.stopping) return;
+      dirty = false;
+      heartbeatTask = sync(registered ? 'heartbeat' : 'register').then(() => { registered = true; }, () => { registered = false; }).finally(() => {
+        heartbeatTask = undefined;
+        if (!owner.stopping) heartbeatTimer = setTimeout(publish, dirty ? 10 : minHeartbeat);
+      });
+    }
+    for (const worker of config.workers) {
+      const selected = selections.get(worker.id) ?? worker.profile;
+      const profile = profiles.get(selected);
+      if (typeof worker.id !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(worker.id) ||
+          /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(worker.id) || workers.has(worker.id) || !profile ||
+          !Array.isArray(worker.devices) || !worker.devices.length || worker.devices.length > 16 ||
+          (worker.devices.length > 1 && profile.groupedDevices !== true)) throw Error('Invalid worker name, profile or device assignment');
+      for (const device of worker.devices) {
+        if (!available.has(device) || used.has(device)) throw Error('GPU unavailable or assigned twice');
+        used.add(device);
+      }
+      const port = integer(worker.port, 1024, 65535, 'invalid_engine_port');
+      if (ports.has(port)) throw Error('Worker ports must be unique');
+      ports.add(port);
+      workers.set(worker.id, new EngineWorker({ ...worker, profile: selected }, owner));
+    }
+    const lockDir = config.deviceLockDir ?? (config.allowSimulation ? join(stateDir, 'devices') : join(tmpdir(), 'dsh-inference-devices'));
+    if (!isAbsolute(lockDir)) throw Error('GPU lock directory must be absolute');
+    await mkdir(lockDir, { recursive: true, mode: 0o700 });
+    for (const id of used) {
+      const path = join(lockDir, `${createHash('sha256').update(id).digest('hex')}.lock`);
+      const handle = await open(path, 'wx', 0o600).catch(err => {
+        if (err.code === 'EEXIST') throw Error('GPU is locked by another manager or unclean exit');
+        throw err;
+      });
+      deviceLocks.push({ path, handle });
+      await handle.writeFile(`${id} ${process.pid}\n`);
+    }
+    const server = await listen(config, 8791, async (req, res) => {
+      if (req.method === 'GET' && req.url === '/healthz') {
+        send(res, 200, { status: 'ok', readyWorkers: [...workers.values()].filter(worker => worker.state === 'ready').length });
+        return;
+      }
+      const match = /^\/v1\/workers\/([^/]+)\/(generate|drain|resume|profile|status)$/.exec(req.url);
+      if (!match) fail(404, 'not_found');
+      authorize(req, controlToken);
+      const worker = workers.get(match[1]);
+      const action = match[2];
+      if (!worker) fail(404, 'unknown_worker');
+      if (req.method === 'GET' && action === 'status') {
+        send(res, 200, { ...worker.snapshot(), operation: worker.operation });
+        return;
+      }
+      if (req.method !== 'POST' || action === 'status') fail(404, 'not_found');
+      if (owner.stopping) fail(503, 'manager_stopping');
+      const body = await json(req, action === 'generate' ? settings.maxBody : 1024);
+      if (action === 'generate') return worker.generate(body, res);
+      if (worker.operation?.status === 'pending') fail(409, 'worker_profile_change_pending');
+      if (action === 'drain') worker.drain();
+      if (action === 'resume') worker.resume();
+      if (action === 'profile') {
+        const profile = profiles.get(body.profile);
+        if (!profile || (worker.devices.length > 1 && profile.groupedDevices !== true)) fail(400, 'profile_not_approved_for_worker');
+        worker.operation = { profile: profile.id, status: 'pending' };
+        worker.profileChange = worker.changeProfile(profile);
+        send(res, 202, worker.operation);
+        return;
+      }
+      send(res, 200, worker.snapshot());
+    });
+    const processes = [...workers.values()].map(worker => worker.supervise());
+    publish();
+    return { server, close() {
+      if (closing) return closing;
+      closing = (async () => {
+        owner.stopping = true;
+        lifecycle.abort();
+        clearTimeout(heartbeatTimer);
+        await heartbeatTask;
+        for (const worker of workers.values()) worker.drain();
+        if (registered) await sync('heartbeat').catch(() => {});
+        const closed = new Promise(resolve => server.close(resolve));
+        const deadline = performance.now() + settings.drainTimeoutMs;
+        while ([...workers.values()].some(worker => worker.active.size) && performance.now() < deadline) await delay(25);
+        for (const worker of workers.values()) worker.cycle.abort();
+        await Promise.allSettled(processes);
+        await Promise.allSettled([...workers.values()].map(worker => worker.profileChange));
+        if (registered) await sync('unregister').catch(() => {});
+        server.closeAllConnections();
+        await closed;
+        if ([...workers.values()].some(worker => worker.engineCleanupFailed)) throw Error('Engine cleanup failed, GPU locks retained');
+        await releaseLock();
+      })();
+      return closing;
+    } };
+  } catch (err) {
+    await releaseLock();
+    throw err;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  runCli(startManager).catch(err => { console.error(err.message); process.exitCode = 1; });
+}

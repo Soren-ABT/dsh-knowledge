@@ -1,0 +1,317 @@
+import { randomUUID } from 'node:crypto';
+import { fail, HttpError, identifier, integer, object } from './http.mjs';
+
+const capabilities = new Set(['vision', 'tools', 'research']);
+
+export function modelSpec(value) {
+  if (!object(value) || !identifier(value.model) || !identifier(value.revision) ||
+      !Array.isArray(value.capabilities) || value.capabilities.some(cap => !capabilities.has(cap))) {
+    fail(400, 'invalid_model_profile');
+  }
+  const contextTokens = integer(value.contextTokens, 1, 4_194_304, 'invalid_context_tokens');
+  const slots = integer(value.slots, 1, 64, 'invalid_slots');
+  return {
+    model: value.model,
+    revision: value.revision,
+    capabilities: [...new Set(value.capabilities)],
+    contextTokens,
+    kvTokens: integer(value.kvTokens, 1, contextTokens * slots, 'invalid_kv_tokens'),
+    slots,
+  };
+}
+
+const options = ['temperature', 'top_p', 'stop', 'seed', 'presence_penalty', 'frequency_penalty',
+  'response_format', 'tool_choice', 'parallel_tool_calls', 'stream_options', 'logprobs', 'top_logprobs'];
+const roles = new Set(['developer', 'system', 'user', 'assistant', 'tool']);
+const parts = new Set(['text', 'image_url']);
+
+export function chatRequest(body, headers) {
+  if (!identifier(body.model) || !Array.isArray(body.messages) || body.messages.length === 0 || body.messages.length > 128) {
+    fail(400, 'invalid_chat_request');
+  }
+  if (body.stream !== undefined && typeof body.stream !== 'boolean') fail(400, 'invalid_stream');
+  if (body.n !== undefined && body.n !== 1) fail(400, 'one_completion_required');
+  const required = new Set();
+  let images = 0;
+  for (const message of body.messages) {
+    if (!object(message) || !roles.has(message.role)) fail(400, 'invalid_message');
+    if (Array.isArray(message.content)) {
+      if (message.content.length > 20) fail(400, 'too_many_content_parts');
+      for (const part of message.content) {
+        if (!object(part) || !parts.has(part.type)) fail(400, 'unsupported_content_part');
+        if (part.type === 'text' && typeof part.text !== 'string') fail(400, 'invalid_text_part');
+        if (part.type === 'image_url') {
+          if (!object(part.image_url) || typeof part.image_url.url !== 'string' ||
+              !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(part.image_url.url)) {
+            fail(400, 'inline_image_required');
+          }
+          images += 1;
+          required.add('vision');
+        }
+      }
+    } else if (typeof message.content !== 'string' &&
+        !(message.role === 'assistant' && message.content == null && Array.isArray(message.tool_calls))) {
+      fail(400, 'invalid_message_content');
+    }
+    if (message.role === 'tool' || message.tool_calls !== undefined) required.add('tools');
+  }
+  if (body.tools !== undefined) {
+    if (!Array.isArray(body.tools) || body.tools.length > 32 || body.tools.some(tool => !object(tool) || tool.type !== 'function' || !object(tool.function) || !identifier(tool.function.name))) {
+      fail(400, 'invalid_tools');
+    }
+    if (body.tools.length) required.add('tools');
+  }
+  const explicit = headers['x-inference-capabilities'];
+  if (explicit !== undefined) {
+    for (const cap of explicit.split(',')) {
+      if (!capabilities.has(cap)) fail(400, 'invalid_capabilities');
+      required.add(cap);
+    }
+  }
+  const policy = headers['x-inference-policy'] ?? 'wait';
+  if (!['wait', 'pinned', 'fallback'].includes(policy)) fail(400, 'invalid_inference_policy');
+  const allowedFallbacks = headers['x-inference-fallback-models']?.split(',');
+  if (allowedFallbacks && (policy !== 'fallback' || allowedFallbacks.length > 16 || allowedFallbacks.some(model => !identifier(model)))) {
+    fail(400, 'invalid_fallback_models');
+  }
+  const revision = headers['x-inference-revision'];
+  if (revision !== undefined && !identifier(revision)) fail(400, 'invalid_model_revision');
+  const priority = headers['x-inference-priority'] ?? 'interactive';
+  if (!['interactive', 'background'].includes(priority)) fail(400, 'invalid_priority');
+  const user = headers['x-inference-user'];
+  if (!identifier(user)) fail(400, 'verified_user_required');
+  const output = integer(body.max_completion_tokens ?? body.max_tokens ?? 256, 1, 1_048_576, 'invalid_output_tokens');
+  const engineBody = { model: body.model, messages: body.messages, stream: body.stream ?? false };
+  if (body.max_completion_tokens !== undefined) engineBody.max_completion_tokens = output;
+  else engineBody.max_tokens = output;
+  if (body.tools !== undefined) engineBody.tools = body.tools;
+  for (const key of options) {
+    if (body[key] !== undefined) engineBody[key] = body[key];
+  }
+  const estimate = headers['x-inference-input-tokens'];
+  const input = estimate === undefined
+    ? Buffer.byteLength(JSON.stringify([body.messages, body.tools ?? []])) + 32 * body.messages.length
+    : integer(Number(estimate), 1, 4_194_304, 'invalid_input_tokens');
+  return { model: body.model, revision, required, user, policy, allowedFallbacks, priority, input, output, images, engineBody };
+}
+
+export class Pool {
+  constructor(config) {
+    this.config = config;
+    this.managers = new Map();
+    this.queued = [];
+    this.activeByUser = new Map();
+    this.backgroundActive = 0;
+    this.interactiveBurst = 0;
+    this.schedule = setInterval(() => this.tick(), 50);
+    this.schedule.unref();
+    this.closed = false;
+  }
+
+  close() {
+    this.closed = true;
+    clearInterval(this.schedule);
+    for (const job of [...this.queued]) this.remove(job, new HttpError(503, 'router_stopping'));
+    for (const manager of this.managers.values()) this.expire(manager, 'router_stopping');
+  }
+
+  update(id, snapshot) {
+    if (this.closed) fail(503, 'router_stopping');
+    if (!identifier(snapshot.epoch) || !Array.isArray(snapshot.workers) || snapshot.workers.length > 64) fail(400, 'invalid_snapshot');
+    const seq = integer(snapshot.seq, 1, Number.MAX_SAFE_INTEGER, 'invalid_heartbeat_sequence');
+    const seen = new Set();
+    const devices = new Set();
+    const workers = snapshot.workers.map(value => {
+      if (!object(value) || !identifier(value.id) || seen.has(value.id) || !identifier(value.epoch) ||
+          !['starting', 'warming', 'ready', 'draining', 'failed'].includes(value.state) ||
+          !/^[0-9a-f]{64}$/.test(value.sha256) || !Array.isArray(value.devices) || !value.devices.length || value.devices.length > 16) fail(400, 'invalid_worker');
+      seen.add(value.id);
+      for (const device of value.devices) {
+        if (!identifier(device) || devices.has(device)) fail(400, 'device_overlap');
+        devices.add(device);
+      }
+      return { id: value.id, epoch: value.epoch, state: value.state, devices: value.devices, sha256: value.sha256, ...modelSpec(value),
+        active: integer(value.active, 0, value.slots, 'invalid_active_slots'),
+        activeTokens: integer(value.activeTokens, 0, value.kvTokens, 'invalid_active_tokens'),
+        imageTokens: integer(value.imageTokens ?? 0, 0, 4_194_304, 'invalid_image_budget') };
+    });
+    let manager = this.managers.get(id);
+    if (manager && manager.epoch === snapshot.epoch && seq <= manager.seq) fail(409, 'stale_heartbeat');
+    if (manager && manager.epoch !== snapshot.epoch) {
+      if (manager.retired.has(snapshot.epoch)) fail(409, 'stale_manager_epoch');
+      if (!manager.expired && !manager.offline) fail(409, 'manager_epoch_still_active');
+      manager.retired.add(manager.epoch);
+    }
+    if (!manager || manager.epoch !== snapshot.epoch) {
+      manager = { id, epoch: snapshot.epoch, retired: manager?.retired ?? new Set(), workers: new Map() };
+      this.managers.set(id, manager);
+    } else if (manager.offline) {
+      fail(409, 'stale_manager_epoch');
+    }
+    manager.seq = seq;
+    manager.expiresAt = performance.now() + this.config.heartbeatTimeoutMs;
+    manager.expired = false;
+    for (const value of workers) {
+      const previous = manager.workers.get(value.id);
+      if (previous?.epoch === value.epoch) {
+        Object.assign(previous, value);
+        if (previous.quarantined && value.active === 0 && seq > previous.quarantined) previous.quarantined = null;
+      } else {
+        if (previous) this.interrupt(previous, 'worker_replaced');
+        manager.workers.set(value.id, { ...value, manager, reservations: new Map() });
+      }
+    }
+    for (const [id, worker] of manager.workers) {
+      if (seen.has(id)) continue;
+      this.interrupt(worker, 'worker_removed');
+      manager.workers.delete(id);
+    }
+    this.tick();
+  }
+
+  offline(id, snapshot) {
+    const manager = this.managers.get(id);
+    if (!manager || manager.epoch !== snapshot.epoch || !Number.isSafeInteger(snapshot.seq) || snapshot.seq <= manager.seq) {
+      fail(409, 'stale_manager_epoch');
+    }
+    manager.seq = snapshot.seq;
+    manager.offline = true;
+    this.expire(manager, 'manager_removed');
+  }
+
+  expire(manager, reason) {
+    manager.expired = true;
+    for (const worker of manager.workers.values()) this.interrupt(worker, reason);
+  }
+
+  interrupt(worker, reason) {
+    for (const lease of worker.reservations.values()) lease.controller.abort(new HttpError(503, reason));
+  }
+
+  candidates(job, now) {
+    const { request } = job;
+    const fallback = request.policy === 'fallback' && !request.revision && now >= job.fallbackAt
+      ? (this.config.fallbacks.get(request.model) ?? []).filter(model => !request.allowedFallbacks || request.allowedFallbacks.includes(model)) : [];
+    const tiers = [request.model, ...fallback];
+    const options = [];
+    for (const manager of this.managers.values()) {
+      if (manager.expired) continue;
+      for (const worker of manager.workers.values()) {
+        if (worker.state !== 'ready' || worker.quarantined) continue;
+        const tier = tiers.indexOf(worker.model);
+        if (tier < 0 || (request.revision && worker.revision !== request.revision) ||
+            [...request.required].some(cap => !worker.capabilities.includes(cap))) continue;
+        const tokens = request.input + request.output + worker.imageTokens * request.images;
+        const reserved = [...worker.reservations.values()];
+        const active = Math.max(worker.active, reserved.length);
+        const used = Math.max(worker.activeTokens, reserved.reduce((sum, lease) => sum + lease.tokens, 0));
+        if (active >= worker.slots || tokens > worker.contextTokens || tokens + used > worker.kvTokens) continue;
+        options.push({ worker, tokens, tier, load: active / worker.slots });
+      }
+    }
+    return options.sort((a, b) => a.tier - b.tier || a.load - b.load || (a.worker.lastUsed ?? 0) - (b.worker.lastUsed ?? 0))[0];
+  }
+
+  acquire(request, signal) {
+    if (this.closed) fail(503, 'router_stopping');
+    signal.throwIfAborted();
+    const now = performance.now();
+    const job = { request, signal, now, expires: now + this.config.queueTimeoutMs, fallbackAt: now + this.config.fallbackAfterMs };
+    return new Promise((resolve, reject) => {
+      Object.assign(job, { resolve, reject, cancel: () => this.remove(job, signal.reason) });
+      // Give an admitted request a zero queue allowance when queueing is disabled.
+      this.queued.push(job);
+      signal.addEventListener('abort', job.cancel, { once: true });
+      this.tick();
+      if (!this.queued.includes(job)) return;
+      const perUser = this.queued.filter(entry => entry.request.user === request.user).length;
+      const background = this.queued.filter(entry => entry.request.priority === 'background').length;
+      if (this.queued.length > this.config.queueLimit || perUser > this.config.queuePerUser ||
+          (request.priority === 'background' && background > this.config.backgroundQueueLimit)) {
+        this.remove(job, new HttpError(429, 'queue_full'));
+      }
+    });
+  }
+
+  remove(job, error) {
+    const index = this.queued.indexOf(job);
+    if (index < 0) return;
+    this.queued.splice(index, 1);
+    job.signal.removeEventListener('abort', job.cancel);
+    if (error) job.reject(error);
+  }
+
+  tick() {
+    if (this.closed) return;
+    const now = performance.now();
+    for (const manager of this.managers.values()) {
+      if (!manager.expired && manager.expiresAt <= now) this.expire(manager, 'worker_heartbeat_expired');
+    }
+    for (const job of [...this.queued]) {
+      if (job.expires <= now) this.remove(job, new HttpError(503, 'queue_timeout'));
+    }
+    while (this.queued.length) {
+      const oldest = new Set();
+      const eligible = [];
+      for (const job of this.queued) {
+        const { user, priority } = job.request;
+        if (oldest.has(user) || (this.activeByUser.get(user) ?? 0) >= this.config.activePerUser ||
+            (priority === 'background' && this.backgroundActive >= this.config.backgroundSlots)) continue;
+        const candidate = this.candidates(job, now);
+        if (!candidate) continue;
+        oldest.add(user);
+        eligible.push({ job, candidate });
+      }
+      const prefer = this.interactiveBurst >= 8 ? 'background' : 'interactive';
+      eligible.sort((a, b) => Number(b.job.request.priority === prefer) - Number(a.job.request.priority === prefer) ||
+        (this.activeByUser.get(a.job.request.user) ?? 0) - (this.activeByUser.get(b.job.request.user) ?? 0) ||
+        a.job.now - b.job.now);
+      const next = eligible[0];
+      if (!next) break;
+      this.admit(next.job, next.candidate, now);
+    }
+  }
+
+  admit(job, { worker, tokens }, now) {
+    const { user, priority } = job.request;
+    const controller = new AbortController();
+    const lease = {
+      id: randomUUID(), worker, tokens, controller, queueMs: now - job.now,
+      signal: AbortSignal.any([job.signal, controller.signal]),
+      release: (interrupted = false) => {
+        if (!worker.reservations.delete(lease.id)) return;
+        if (interrupted) worker.quarantined = worker.manager.seq;
+        const count = this.activeByUser.get(user) - 1;
+        if (count === 0) this.activeByUser.delete(user);
+        else this.activeByUser.set(user, count);
+        if (priority === 'background') this.backgroundActive -= 1;
+        this.tick();
+      },
+    };
+    worker.reservations.set(lease.id, lease);
+    worker.lastUsed = now;
+    this.activeByUser.set(user, (this.activeByUser.get(user) ?? 0) + 1);
+    if (priority === 'background') {
+      this.backgroundActive += 1;
+      this.interactiveBurst = 0;
+    } else {
+      this.interactiveBurst = Math.min(8, this.interactiveBurst + 1);
+    }
+    this.remove(job);
+    job.resolve(lease);
+  }
+
+  status() {
+    return {
+      queued: this.queued.length, active: [...this.activeByUser.values()].reduce((sum, count) => sum + count, 0),
+      backgroundActive: this.backgroundActive,
+      managers: [...this.managers.values()].map(manager => ({ id: manager.id, epoch: manager.epoch,
+        online: !manager.expired, workers: [...manager.workers.values()].map(worker => ({
+          id: worker.id, model: worker.model, revision: worker.revision, sha256: worker.sha256, epoch: worker.epoch, devices: worker.devices,
+          capabilities: worker.capabilities, contextTokens: worker.contextTokens, kvTokens: worker.kvTokens,
+          slots: worker.slots, active: Math.max(worker.active, worker.reservations.size), state: manager.expired ? 'unavailable' : worker.state,
+        })),
+      })),
+    };
+  }
+}

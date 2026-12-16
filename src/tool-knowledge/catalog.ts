@@ -1,4 +1,6 @@
 import type { KnowledgeService } from '../knowledge/index.js'
+import type { BaseSummary } from '../knowledge/types.js'
+import type { SessionUser } from '../knowledge/auth/session.js'
 import { requireBaseEnabled } from './tool-access.js'
 
 export const pageParameters = {
@@ -30,24 +32,53 @@ export function libraryPage(knowledge: KnowledgeService, args: PageOptions & { b
   const { offset, limit } = paging(args)
   if (args.baseId !== undefined) {
     requireBaseEnabled(knowledge, args.baseId)
-    const { rows, totalItems } = knowledge.modelInventory(args.baseId, offset, limit, true)
-    const { page: nodes, ...meta } = inventoryPage(rows.map(r => ({ depth: r.depth, docId: r.id, title: label(r.title), type: r.sourceType, status: r.status })), totalItems, offset)
-    return { baseId: args.baseId, nodes, ...meta }
+    return outlinePage(args.baseId, knowledge.modelInventory(args.baseId, offset, limit, true), offset)
   }
   const visible = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.baseVisibleToService(base.id))
   const summaries = knowledge.listBases(visible.slice(offset, offset + limit).map(base => base.id), true)
-  const { page: bases, ...meta } = inventoryPage(summaries.map(base => ({
-    id: base.id, name: label(base.name), description: label(base.description), documentCount: base.documentCount, chunkCount: base.chunkCount,
-  })), visible.length, offset)
-  return { bases, ...meta }
+  return basePage(summaries, visible.length, offset)
 }
 
 export function documentPage(knowledge: KnowledgeService, args: PageOptions & { baseId: string }, includePaths: boolean) {
   requireBaseEnabled(knowledge, args.baseId)
   const { offset, limit } = paging(args)
-  const { rows, totalItems } = knowledge.modelInventory(args.baseId, offset, limit, false)
+  return documentsPage(knowledge.modelInventory(args.baseId, offset, limit, false), offset, includePaths)
+}
+
+type Inventory = ReturnType<KnowledgeService['modelInventory']>
+
+function outlinePage(baseId: string, { rows, totalItems }: Inventory, offset: number) {
+  const { page: nodes, ...meta } = inventoryPage(rows.map(r => ({
+    depth: r.depth, docId: r.id, title: label(r.title), type: r.sourceType, status: r.status,
+  })), totalItems, offset)
+  return { baseId, nodes, ...meta }
+}
+
+function basePage(summaries: BaseSummary[], totalItems: number, offset: number) {
+  const { page: bases, ...meta } = inventoryPage(summaries.map(base => ({
+    id: base.id, name: label(base.name), description: label(base.description), documentCount: base.documentCount, chunkCount: base.chunkCount,
+  })), totalItems, offset)
+  return { bases, ...meta }
+}
+
+function documentsPage({ rows, totalItems }: Inventory, offset: number, includePaths: boolean) {
   const { page: documents, ...meta } = inventoryPage(rows.map(({ id, title, chunkCount, charCount, sourceType, sourcePath }) => ({
     id, title: label(title), chunkCount, charCount, sourceType, ...(includePaths && sourcePath && { sourcePath: label(sourcePath) }),
   })), totalItems, offset)
   return { documents, ...meta }
+}
+
+export async function readerCatalog(
+  knowledge: KnowledgeService, user: SessionUser,
+  args: PageOptions & { kind: 'bases' | 'documents'; baseId?: string }, signal: AbortSignal,
+) {
+  const { offset, limit } = paging(args)
+  if (args.baseId === undefined) {
+    const enabled = knowledge.resolveInvocationScope().enabled.map(base => base.id)
+    const bases = await knowledge.modelBasesFor(user, enabled, signal)
+    return basePage(bases.slice(offset, offset + limit), bases.length, offset)
+  }
+  const outline = args.kind === 'bases'
+  const inventory = await knowledge.modelInventoryFor(user, args.baseId, offset, limit, outline, signal)
+  return outline ? outlinePage(args.baseId, inventory, offset) : documentsPage(inventory, offset, false)
 }

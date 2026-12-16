@@ -51,6 +51,6 @@ Start with [D00](../ONEDRIVE-DEMO.md). The Graph fixture suite in the repository
 
 For D00 use `node docs/proxmox/starter/src/qualification.ts --demo <full-commit-sha> <demo-receipts.json>`. Use a separate array with ID `D00` and environment `onedrive`. Keep live evidence private. An empty file, a lab fixture or a SharePoint receipt cannot satisfy the demo gate. The deployment gate below excludes the personal demo.
 
-From the repository root, run `node docs/proxmox/starter/src/qualification.ts <full-commit-sha> <receipts.json>` with the [receipt format](../REVIEW.md). A missing or non-passing current receipt returns a nonzero exit. D28 and D29 are deferred. A successful result only checks metadata on D01–D27 and D30. It does not certify a deployment. No real receipt is included.
+From the repository root, run `node docs/proxmox/starter/src/qualification.ts <full-commit-sha> <receipts.json>` with the [receipt format](../REVIEW.md). A missing or non-passing current receipt returns a nonzero exit. D28 is deferred. A successful result only checks metadata on D01–D27, D29 and D30. It does not certify a deployment. No real receipt is included.
 
 These examples are intentionally outside the plugin build and its default Vitest file pattern. Port the *behavior* to tests against the production entry point. Never make the plugin depend on a file under docs.

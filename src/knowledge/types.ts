@@ -94,6 +94,8 @@ export interface SharePointSyncRun {
  * are resolved through Graph before the base is persisted.
  */
 export interface SharePointSource {
+  /** Binding digest for an owner-session OneDrive source. Never a Graph credential. */
+  readonly delegated?: string
   /** Operator-supplied site URL, OneDrive UPN, personal-site URL, or drive id. */
   readonly target: string
   readonly siteId?: string

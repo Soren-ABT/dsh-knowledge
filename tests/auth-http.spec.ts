@@ -16,6 +16,12 @@ import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import { tokenFromCookie } from '../src/knowledge/auth/session.js'
+import { CHAT_PROMPT_PATH, promptReaderCookie, verifyChatReader } from '../src/knowledge/auth/chat-reader.js'
+import { IndexClient } from '../src/bridge.js'
+import { serveIndex } from '../src/tool-knowledge/index-channel.js'
+import { indexHandler } from '../src/tool-knowledge/index-host.js'
+import { observeChatReader } from '../src/tool-knowledge/chat-reader-admission.js'
+import type { ResearchTurn } from '../src/tool-knowledge/research.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import type { Config } from '../src/knowledge/config.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
@@ -279,6 +285,17 @@ describe('base export HTTP', () => {
 })
 
 describe('HTTP authentication (local mode)', () => {
+  it('keeps a non-shared SMB library out of delegated chat without a directory identity', async () => {
+    const service = await mountService({ authMode: 'local' })
+    const publicBase = await service.createBase({ name: 'Public' })
+    const smb = { server: 'dc1.kb.example', share: 'Data', localRoot: '/srv/kb' }
+    const restricted = await service.createBase({ name: 'Restricted', config: { smb } })
+    const shared = await service.createBase({ name: 'Shared', config: { smb, shared: true } })
+    const user = { id: 'reader', name: 'Reader', kind: 'local', groups: [], permissions: ['read'] } as const
+    const visible = await service.modelBasesFor(user, [publicBase.id, restricted.id, shared.id], new AbortController().signal)
+    expect(visible.map(base => base.id).sort()).toEqual([publicBase.id, shared.id].sort())
+  })
+
   it('bootstraps the admin password, signs in, enforces permissions and logs out', async () => {
     const service = await mountService({ authMode: 'local' })
     const root = await startServer(service)
@@ -374,6 +391,127 @@ describe('HTTP authentication (local mode)', () => {
 })
 
 describe('HTTP authentication and ACLs (AD mock)', () => {
+  it.runIf(process.platform !== 'win32')('binds split retrieval to the signed-in reader and withholds revoked evidence', async () => {
+    vi.stubEnv('DSH_KNOWLEDGE_CHAT_READERS', '1')
+    const origin = 'https://kb.example'
+    vi.stubEnv('DSH_KNOWLEDGE_PUBLIC_ORIGIN', origin)
+    const { root, service, engineeringBaseId, hrBaseId, pubId, secretId } = await adFixture()
+    const directory = await mkdtemp(join(tmpdir(), 'kb-reader-'))
+    const path = join(directory, 'index.sock')
+    cleanups.push(() => rm(directory, { recursive: true, force: true }))
+    const ctx = new Context()
+    ctx.provide('knowledge', service)
+    const stop = await serveIndex(path, indexHandler(ctx))
+    cleanups.push(stop)
+    const client = new IndexClient(path, origin)
+    cleanups.push(async () => client.dispose())
+    const signal = AbortSignal.timeout(20_000)
+    const publicBase = await service.createBase({ name: 'Public' })
+    const privateBase = await service.createBase({ name: 'Alice only', config: { ownerId: 'alice', shared: false } })
+    await service.setConfig({ autoRetrieve: true, autoRetrieveMode: 'every' })
+    const signIn = async (username: string) => {
+      const result = await call(root, 'POST', '/auth/login', { body: { username, password: username + '-pw' } })
+      expect(result.status).toBe(200)
+      const [session, ticket] = result.headers.getSetCookie()
+      expect(session).toContain('Path=/knowledge')
+      expect(ticket).toContain('Path=' + CHAT_PROMPT_PATH)
+      expect(ticket).toContain('HttpOnly')
+      expect(ticket).toContain('SameSite=Strict')
+      expect(ticket).toContain('Secure')
+      expect(ticket).toContain('Max-Age=300')
+      const delegate = promptReaderCookie(ticket)
+      expect(delegate).toBeDefined()
+      expect(delegate).not.toBe(tokenFromCookie(session))
+      return { delegate, ticket, cookie: cookieOf(result.headers) }
+    }
+    const alice = await signIn('alice')
+    const bob = await signIn('bob')
+    const issued = await call(root, 'POST', '/auth/chat-reader', { cookie: alice.cookie })
+    expect(issued.status).toBe(204)
+    expect(promptReaderCookie(issued.headers.getSetCookie()[0])).toBe(alice.delegate)
+    expect((await call(root, 'POST', '/auth/chat-reader', { cookie: alice.ticket })).status).toBe(401)
+    const readerFor = observeChatReader(ctx, origin)
+    const message = { source: { kind: 'user', rpcId: 'fixture-prompt' } }
+    const other = { source: { kind: 'user', rpcId: 'fixture-other' } }
+    const admitted = (requestOrigin: string, cookie: string, prompt: object) =>
+      ctx.waterfall('connection/request', { method: 'POST', url: CHAT_PROMPT_PATH, headers: { origin: requestOrigin, cookie } } as never,
+        {} as never, async () => {
+          await Promise.resolve()
+          ctx.emit({} as never, 'agent/inbox/inserted', { agent: { id: 'alice-session' }, message: prompt } as never)
+        })
+    await Promise.all([admitted(origin, alice.ticket, message), admitted('https://other.example', bob.ticket, other)])
+    expect(readerFor('bob-session', [message])).toBeUndefined()
+    expect(readerFor('alice-session', [other])).toBeUndefined()
+    expect(readerFor('alice-session', [message, other])).toBeUndefined()
+    const boundReader = readerFor('alice-session', [message])
+    expect(boundReader).toBe(alice.delegate)
+    expect(readerFor('alice-session', [message])).toBeUndefined()
+    const cancel = vi.fn()
+    await client.watch('alice-session', 'alice-message', 'fixture-prompt', cancel, boundReader)
+    await client.watch('bob-session', 'bob-message', undefined, vi.fn(), bob.delegate)
+    await client.watch('service-session', 'service-message', undefined, vi.fn())
+    await expect(client.watch('invalid-reader', 'message', undefined, vi.fn(), 'a'.repeat(43))).rejects.toThrow()
+    const request = (reader: string, args: Record<string, unknown>) => client.request(reader + '-session', signal, args)
+    const bases = (reader: string) => request(reader, { kind: 'bases' })
+    expect(await bases('alice')).toMatchObject({ totalItems: 3, bases: expect.arrayContaining([
+      expect.objectContaining({ id: publicBase.id }),
+      expect.objectContaining({ id: privateBase.id }),
+      expect.objectContaining({ id: engineeringBaseId, documentCount: 2 }),
+    ]) })
+    expect(await bases('bob')).toMatchObject({ totalItems: 3, bases: expect.arrayContaining([
+      expect.objectContaining({ id: hrBaseId }),
+      expect.objectContaining({ id: engineeringBaseId, documentCount: 3 }),
+    ]) })
+    expect(await bases('service')).toMatchObject({ totalItems: 1, bases: [{ id: publicBase.id }] })
+    expect(await request('alice', { kind: 'documents', baseId: engineeringBaseId })).toMatchObject({
+      totalItems: 2, documents: expect.arrayContaining([expect.objectContaining({ id: pubId })]),
+    })
+    expect(JSON.stringify(await request('alice', { kind: 'bases', baseId: engineeringBaseId }))).not.toContain(secretId)
+    await expect(request('bob', { kind: 'documents', baseId: privateBase.id })).rejects.toThrow()
+    expect(await request('alice', { kind: 'search', query: 'needle', baseIds: [engineeringBaseId] })).toContain('needle public alpha')
+    expect(await request('alice', { kind: 'search', query: 'needle', baseIds: [engineeringBaseId] })).not.toContain('secret beta')
+    expect(await request('alice', { kind: 'read', documentId: secretId, index: 0 })).toBe('No matching passages.')
+    expect(await request('alice', { kind: 'read', documentId: 'unknown-id', index: 0 })).toBe('No matching passages.')
+    expect(await request('bob', { kind: 'read', documentId: secretId, index: 0 })).toContain('secret beta')
+    expect(await request('alice', { kind: 'context', text: 'needle secret beta' })).toBeNull()
+    expect(JSON.stringify(await request('bob', { kind: 'context', text: 'needle secret beta' }))).toContain('secret beta')
+    const backend = service.auth.backend!
+    const checkAccess = backend.checkAccess.bind(backend)
+    let revoked = false
+    const directoryAccess = vi.spyOn(backend, 'checkAccess').mockImplementation(async (ticket, probes, abort) => {
+      const answers = await checkAccess(ticket, probes, abort)
+      return answers.map((allowed, index) => allowed && !(revoked && probes[index]?.parts.includes('secret.md')))
+    })
+    await service.setConfig({ researchPlacement: 'harness' })
+    const planner = vi.fn(async (turn: ResearchTurn) => {
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle secret beta', plan: ['Find policy'] } }
+      expect(turn.evidence.some((row: { text: string }) => row.text.includes('secret beta'))).toBe(true)
+      revoked = true
+      return { name: 'finish_research', args: { gaps: ['Check finished'], findings: [] } }
+    })
+    await expect(client.execute({ question: 'What is the secret policy?', baseId: engineeringBaseId }, 'bob-session',
+      signal, async () => true, planner, vi.fn())).rejects.toThrow('Research stopped on the indexing server')
+    expect(planner).toHaveBeenCalledTimes(2)
+    expect(await request('bob', { kind: 'read', documentId: secretId, index: 0 })).toBe('No matching passages.')
+    directoryAccess.mockRestore()
+    vi.stubEnv('DSH_KNOWLEDGE_REQUIRE_READER', '1')
+    expect(await client.usage(signal)).toBe('')
+    await expect(bases('service')).rejects.toThrow()
+    await expect(client.watch('anonymous-reader', 'message', undefined, vi.fn())).rejects.toThrow()
+    vi.stubEnv('DSH_KNOWLEDGE_INDEXER_ONLY', '1')
+    await client.watch('indexer-only', 'message', undefined, vi.fn(), bob.delegate)
+    const confirm = vi.fn(async () => true)
+    const forced = await client.execute({ question: 'Find policy' }, 'indexer-only', signal, confirm, planner, vi.fn())
+    expect(forced).toMatchObject({ status: 'unavailable', gaps: [expect.stringContaining('indexing server research model')] })
+    expect(confirm).not.toHaveBeenCalled()
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 301_000)
+    try { expect(verifyChatReader(service.auth, alice.delegate!)).toBeUndefined() } finally { clock.mockRestore() }
+    expect((await call(root, 'POST', '/auth/logout', { cookie: alice.cookie })).status).toBe(200)
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1))
+    await expect(bases('alice')).rejects.toThrow()
+    await expect(client.watch('replay-reader', 'message', undefined, vi.fn(), alice.delegate)).rejects.toThrow()
+  })
   it('uses a saved embedding key only for its configured provider and endpoint', async () => {
     const requests: Array<string | undefined> = []
     const origin = async () => {

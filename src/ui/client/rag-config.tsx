@@ -1005,7 +1005,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               </FieldRow>
               {scope === 'global' && <>
                 <FieldRow label={t('researchPlacement')} hint={t('researchPlacementHint')}>
-                  <select style={style.input} aria-label={t('researchPlacement')} value={values.researchPlacement ?? 'indexer'}
+                  <select disabled={values.researchIndexerOnly} style={style.input} aria-label={t('researchPlacement')} value={values.researchPlacement ?? 'indexer'}
                     onChange={e => patch({ researchPlacement: e.target.value === 'harness' ? 'harness' : 'indexer' })}>
                     <option value="indexer">{t('researchIndexer')}</option>
                     <option value="harness">{t('researchHarness')}</option>

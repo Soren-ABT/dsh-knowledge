@@ -4,7 +4,7 @@
 
 [Qualification procedures by ID](ACCEPTANCE.md) · [Starter](starter/README.md) · [Assignment for Sol](SOL.md)
 
-All items below are future work or deployment validation. Record the responsible component, tested revision, configuration, result and evidence for each completed item. Keep simulated tests separate from lab hardware and real tenant results. Use synthetic or approved test documents. Publish only sanitized evidence.
+These checkboxes track full acceptance. See [implementation and evidence](IMPLEMENTATION.md) for code already present and [the operator guide](../../deploy/README.md) for startup. Record the responsible component, tested revision, configuration, result and evidence for each completed item. Keep simulated tests separate from lab hardware and real tenant results. Use synthetic or approved test documents. Publish only sanitized evidence.
 
 ## P0 demo. OneDrive first
 
@@ -37,12 +37,12 @@ All items below are future work or deployment validation. Record the responsible
 ## P2. Share the panel and enforce reader permissions
 
 - [ ] **D13** **Web UI** — Mount the same Knowledge panel in a standalone page and the Harness. Reuse its API, document tree, administration, pipeline progress and viewer. Keep one KB writer. Validate a dedicated hostname, sign-in, logout, links and roles on both surfaces.
-- [ ] **D14** **Identity** — Distinguish the crawler identity, the service account and the signed-in reader. Map verified users and groups into KB authorization. Enforce reader identity on injected context, tools, jobs, source lists, page images, downloads and original-file requests.
+- [ ] **D14** **Identity and private chat history** — The Harness must identify the signed-in reader from an authenticated session, isolate each employee’s conversations and workspaces, and clear access on sign-out. The KB is authoritative for every library, document, source and administrative permission. Distinguish the crawler identity, the service account and the signed-in reader. Map verified users and groups into KB authorization. Enforce reader identity on injected context, tools, jobs, source lists, page images, downloads and original-file requests.
 - [ ] **D15** **Directory and source** — Test two users with different access and an administrator. Verify nested group changes, item grants, revocation during research, expired permission state and previously saved citations. Withhold restricted data when the reader cannot be verified.
 - [ ] **D16** **Connectors** — Validate a real approved SharePoint Online test site, selected grants, OneDrive if used, pagination, throttling, expired cursors, moves, edits and deletes. Test AD-backed SMB separately. Record any on-premises SharePoint work as a separate connector decision.
 - [ ] **D17** **Cache** — Add a configurable per-KB byte cap and oldest-inserted-first eviction for re-fetchable originals. Test hit, miss, active stream, concurrent fetch, offline source, changed revision, revoked access and storage pressure. Preserve the only copy of an upload.
 - [ ] **D18** **Documents** — Verify both citation actions on scans, native PDFs and web documents. Keep quote-only highlighting, readable Markdown, tables and charts where supported, and isolated original HTML viewing. Preserve inline citations and the interface-generated source list.
-- [ ] **D19** **Research** — Test ordinary chat, cancellation, indexer-led and Harness-led research. Preserve one confirmation, expandable progress, final synthesis in chat and counts of completed runs and distinct users. Verify disconnect behavior, configurable Harness suspension and durable indexer job recovery.
+- [ ] **D19** **Research** — In the server deployment a credit authorizes one indexer-managed investigation using the shared inference pool. Chat owns the final answer. Test ordinary chat, cancellation, indexer-led and Harness-led research. Preserve one confirmation, expandable progress, final synthesis in chat and counts of completed runs and distinct users. Verify disconnect behavior, configurable Harness suspension and durable indexer job recovery.
 - [ ] **D20** **Maintenance** — Recheck optional hash reconciliation, pause/resume, interrupted OCR, per-base archive export and recovery. Keep source access refresh independent of file hashes.
 
 **Exit evidence** — A reader-by-document results matrix for both entry points and chat, with live directory and tenant evidence distinguished from fixtures.
@@ -62,5 +62,5 @@ All items below are future work or deployment validation. Record the responsible
 ## Later decisions
 
 - [ ] **D28** Revisit orchestration and independent redundancy for web, router and KB after measuring operational limits. Keep a single supported writer until storage replication is designed and tested.
-- [ ] **D29** Keep native Windows Server support deferred. Assess it separately after the Ubuntu deployment path is repeatable.
+- [ ] **D29** **Windows and Linux** — Require the same standalone KB, browser, TLS bridge and plugin behavior on both systems. Run native CI, document platform-dependent OCR, directory and GPU support separately and keep Proxmox as a Linux lab option.
 - [ ] **D30** Review all outstanding project verification and release gates against the implementation revision. This checklist does not authorize a release or deployment.

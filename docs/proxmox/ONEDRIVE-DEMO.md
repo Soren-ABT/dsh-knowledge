@@ -2,7 +2,7 @@
 
 **First demo priority, before the Proxmox lab.** Show how well the KB processes a real OneDrive folder using the same indexing and retrieval code planned for SharePoint Online. Start on a laptop with an isolated DSH profile. No second machine, GPU fleet, separate portal or new transport is required.
 
-**Status** — Development assignment only. No account is connected. The first live run requires the account owner's interactive authorization. Use synthetic demo files, a private KB and a local approved model. Do not publish account details, actual files, original URLs, tokens, drive IDs, screenshots of private material or raw traces.
+**Status · Local fixture only.** The connector is implemented. The live demo remains open and requires the account owner's interactive authorization. Use synthetic demo files, a private KB and a local approved model. Do not publish account details, actual files, original URLs, tokens, drive IDs, screenshots of private material or raw traces.
 
 ## What to reuse and what to change
 
@@ -13,6 +13,29 @@ Read `docs/sharepoint.md`, `src/knowledge/sharepoint.ts`, `src/knowledge/origina
 3. **Bind one folder before import.** The owner creates a disposable test folder in OneDrive and supplies or selects its exact location. Resolve and confirm the account, drive and folder before sync. The delegated read scope may cover more than that folder. Enforce the narrower boundary in the adapter on every enumeration, download, re-fetch and resume. Use [paged child listing](https://learn.microsoft.com/en-us/graph/api/driveitem-list-children?view=graph-rest-1.0) from the confirmed folder ID. Never enumerate the drive root as a fallback. Do not follow shortcuts, shared links or remote items outside the binding. Reject ambiguous scope. Abort if the folder disappears or the account changes.
 4. **Keep one ingestion pipeline.** Feed stable item IDs, revisions and verified bytes to the existing KB capture, OCR, chunking, embedding and citation paths. Do not invent Graph grants. Use owner-only visibility and refuse other readers. When signed-in access cannot be preserved through chat, demonstrate retrieval through the signed-in KB panel and record the chat gap. Do not mark the library shared.
 5. **Sync again safely.** Use a bounded folder rescan with stored item versions for the first demonstration. Only reconcile removals after a complete listing. Withhold newly unauthorized content immediately. Do not treat an interrupted scan as an empty folder. Test pagination, duplicates, throttling, moves, expired credentials and reconnect with fixtures. Investigate [Graph delta](https://learn.microsoft.com/en-us/graph/api/driveitem-delta?view=graph-rest-1.0) separately and use it only if scope is proven. Do not claim delta coverage for a rescan.
+
+## Run the connector
+
+1. Use an isolated KB profile with Knowledge authentication enabled and a persistent original store. Choose the approved local OCR, embedding and reranking settings for the profile. Create a disposable OneDrive folder with synthetic files.
+2. In Microsoft Entra, register a public client for the account types you intend to use. Use **Mobile and desktop applications** and add the exact loopback callback, for example `http://localhost:3000/knowledge/onedrive/callback`. Add the delegated Microsoft Graph `Files.Read` permission. Use the registration's application (client) ID. The connector uses authorization code with PKCE and no client secret. If Microsoft requires administrator approval, follow the organization's consent process for this permission. [Register a redirect URI](https://learn.microsoft.com/en-us/entra/identity-platform/how-to-add-redirect-uri?tabs=workforce-configuration) · [Authorization code with PKCE](https://learn.microsoft.com/en-us/entra/identity-platform/v2-oauth2-auth-code-flow)
+3. In the KB service's process environment set `DSH_KNOWLEDGE_ONEDRIVE_CLIENT_ID` to that application ID and `DSH_KNOWLEDGE_ONEDRIVE_ORIGIN` to the matching origin, for example `http://localhost:3000`. Include the port and omit the callback path and trailing slash. An HTTP origin must use `localhost` or `127.0.0.1`. For a registered HTTPS origin, open Knowledge through that same HTTPS origin.
+4. Open Knowledge through the configured origin and sign in to Knowledge. In **OneDrive folder**, choose **Connect OneDrive**, then **Sign in to Microsoft**. Return to Knowledge after the callback page confirms the connection.
+5. Enter the folder path relative to OneDrive, such as `Demo/Aster`. Preview it, verify the account type, account name when available and folder path, then confirm. Select **Sync folder**. Read the counts, use the Recall panel to find passages, and open their text and Original links.
+6. Use **Disconnect** to abort the sync and revoke local access immediately. Reconnecting with the same KB user and Microsoft folder reuses that base. The indexed snapshots remain on disk in the isolated profile, withheld until the same source is reauthorized. Delete the base while connected if the demo copies should be removed.
+
+The demo admits one connection per KB process. Access is tied to the originating Knowledge session. Signed-in readers in other sessions, ticketless chat and stored links after disconnect have no access. The token exists in memory for the session and at most an hour. Knowledge sign-out, disconnect and restart drop it. Microsoft-side session and consent management remain with the owner.
+
+A rescan can cover up to 250 entries, 100 pages, 12 levels and 250 MiB in total, with 50 MiB per file. An interrupted pass leaves the previous inventory in place. Reads check each stored file's current folder-relative identity and revision. This demo uses full folder rescans and verified local originals. SharePoint application credentials, permissions and delta synchronization use their existing separate path.
+
+From the plugin repository, run the focused fixtures with the repo's installed dependencies.
+
+```sh
+node node_modules/typescript/bin/tsc --noEmit
+node node_modules/vitest/vitest.mjs run tests/onedrive.spec.ts tests/sharepoint.spec.ts tests/auth-http.spec.ts tests/client-auth-api.spec.ts
+```
+
+
+The delegated fixture exercises lexical indexing and verified source delivery over the real Knowledge HTTP routes. Run the scanned PDF, model-backed answer and browser consent steps with the isolated live profile.
 
 ## Live demo script
 

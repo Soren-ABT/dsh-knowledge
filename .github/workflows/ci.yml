@@ -113,6 +113,16 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Standalone KB, TLS gateway, offline restore and inference fixtures
+        if: runner.os != 'macOS'
+        shell: bash
+        run: |
+          node deploy/build.mjs
+          node deploy/pack-chat.mjs
+          node --test deploy/tests/*.test.mjs deploy/packaging/test/*.test.mjs deploy/inference/test/*.test.mjs
+      - name: Validate role profiles
+        if: runner.os == 'Linux'
+        run: docker compose -f deploy/compose.yaml --profile '*' config --quiet
       # Fork/worker behaviour is platform-specific (Windows cannot rename a file a
       # native runtime holds open, process spawn differs, …), so run the bundle
       # protocol smoke on every native platform too.

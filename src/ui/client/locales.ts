@@ -103,6 +103,10 @@ export type KnowledgeKey =
   | 'sharePointClientSecret' | 'sharePointSecretSaved' | 'sharePointBaseUrl' | 'sharePointTokenUrl'
   | 'sharePointSaveScope' | 'sharePointSettingsSaved' | 'syncNow' | 'syncRunning' | 'sharePointNeverSynced'
   | 'sharePointPending' | 'sharePointReplay'
+  | 'oneDriveFolder' | 'oneDriveConnect' | 'oneDriveAuthorize' | 'oneDrivePath' | 'oneDrivePreview'
+  | 'oneDriveConfirm' | 'oneDriveSync' | 'oneDriveSyncing' | 'oneDriveDisconnect' | 'oneDrivePersonal' | 'oneDriveBusiness'
+  | 'oneDriveCreated' | 'oneDriveUpdated' | 'oneDriveUnchanged' | 'oneDriveRemoved' | 'oneDriveSkipped' | 'oneDriveFailed'
+  | 'oneDriveWaiting'
   | 'sharePointLastSync' | 'sharePointSyncSummary' | 'sharePointSyncFailed' | 'sharePointSyncPartial' | 'sharePointSyncReturned' | 'sharePointSource'
   | 'sharePointStatus'
   | 'newBase'
@@ -816,6 +820,24 @@ export const zh: Record<KnowledgeKey, string> = {
   sharePointSyncPartial: '同步未完成，请再次同步',
   sharePointSyncReturned: '本轮同步已结束，请联系管理员查看详情。',
   sharePointSource: 'Graph 驱动器',
+  oneDriveFolder: 'OneDrive 文件夹',
+  oneDriveConnect: '连接 OneDrive',
+  oneDriveAuthorize: '在 Microsoft 中登录',
+  oneDriveWaiting: '正在等待 Microsoft 授权',
+  oneDrivePath: '文件夹路径（例如 Demo/Aster）',
+  oneDrivePreview: '预览文件夹',
+  oneDriveConfirm: '确认此文件夹',
+  oneDriveSync: '同步文件夹',
+  oneDriveSyncing: '正在同步 OneDrive',
+  oneDriveDisconnect: '断开连接',
+  oneDrivePersonal: '个人 Microsoft 帐户',
+  oneDriveBusiness: '工作或学校帐户',
+  oneDriveCreated: '新增',
+  oneDriveUpdated: '更新',
+  oneDriveUnchanged: '未变更',
+  oneDriveRemoved: '移除',
+  oneDriveSkipped: '跳过',
+  oneDriveFailed: '失败',
   sharePointStatus: '同步状态',
   newBase: '新建知识库',
   baseName: '名称',
@@ -1535,6 +1557,24 @@ export const en: Record<KnowledgeKey, string> = {
   sharePointSyncPartial: 'Sync incomplete. Run sync again',
   sharePointSyncReturned: 'Sync pass ended. Ask an administrator for details.',
   sharePointSource: 'Graph drive',
+  oneDriveFolder: 'OneDrive folder',
+  oneDriveConnect: 'Connect OneDrive',
+  oneDriveAuthorize: 'Sign in to Microsoft',
+  oneDriveWaiting: 'Waiting for Microsoft authorization',
+  oneDrivePath: 'Folder path (e.g. Demo/Aster)',
+  oneDrivePreview: 'Preview folder',
+  oneDriveConfirm: 'Confirm this folder',
+  oneDriveSync: 'Sync folder',
+  oneDriveSyncing: 'Syncing OneDrive',
+  oneDriveDisconnect: 'Disconnect',
+  oneDrivePersonal: 'Personal Microsoft account',
+  oneDriveBusiness: 'Work or school account',
+  oneDriveCreated: 'added',
+  oneDriveUpdated: 'updated',
+  oneDriveUnchanged: 'unchanged',
+  oneDriveRemoved: 'removed',
+  oneDriveSkipped: 'skipped',
+  oneDriveFailed: 'failed',
   sharePointStatus: 'Sync status',
   newBase: 'New base',
   baseName: 'Name',

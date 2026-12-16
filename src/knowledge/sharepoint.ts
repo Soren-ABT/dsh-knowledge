@@ -121,6 +121,7 @@ export interface SharePointIngestInput {
   readonly reconciliation?: string
   readonly eTag?: string
   /** Renew the version-bound grant after potentially long parsing or a pause. */
+  readonly signal?: AbortSignal
   readonly grantEpoch?: AbortSignal
   readonly refreshGrant?: () => Promise<readonly SharePointAclEntry[]>
   readonly acl: readonly SharePointAclEntry[]
