@@ -69,4 +69,5 @@ services:
       - /run/dsh-inference-gpus:/run/dsh-inference-gpus
     healthcheck:
       <<: *health
+      start_period: 3700s
       test: [CMD, node, deploy/ready.mjs, worker]

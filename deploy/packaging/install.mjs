@@ -41,6 +41,8 @@ function validateManifest(info) {
   for (const field of ['composeFile', 'inventoryFile', 'licenseFile']) {
     if (typeof info[field] !== 'string' || !info[field]) throw Error(`Missing release field ${field}`);
   }
+  if (info.workerStartupSeconds !== undefined && (!Number.isInteger(info.workerStartupSeconds) ||
+      info.workerStartupSeconds < 30 || info.workerStartupSeconds > 100000)) throw Error('Invalid worker startup allowance');
   return info;
 }
 
@@ -180,7 +182,8 @@ async function activate(docker, stateDir, deployment) {
     const { id } = record.images[role];
     await inspect(docker, localImage(id), id, record.platform);
   }
-  await docker([...composeArgs(stateDir, deployment), 'up', '--detach', '--wait', '--wait-timeout', '120', '--no-build', '--pull', 'never', '--remove-orphans', ...deployment.roles]);
+  const timeout = deployment.roles.includes('worker') ? (record.workerStartupSeconds ?? 3700) + 120 : 120;
+  await docker([...composeArgs(stateDir, deployment), 'up', '--detach', '--wait', '--wait-timeout', String(timeout), '--no-build', '--pull', 'never', '--remove-orphans', ...deployment.roles]);
 }
 
 async function configureRelease(stateDir, manifestPath, manifest, selection, current) {
@@ -190,6 +193,7 @@ async function configureRelease(stateDir, manifestPath, manifest, selection, cur
   try {
     await packageFiles(manifestPath, target, manifest);
     const services = Object.fromEntries(Object.entries(manifest.images).map(([role, image]) => [role, { image: localImage(image.id), pull_policy: 'never' }]));
+    services.worker.healthcheck = { start_period: String(manifest.workerStartupSeconds ?? 3700) + 's' };
     await atomicJson(join(target, 'images.override.json'), { services });
     if (current && (current.projectDir !== selection.projectDir || current.project !== selection.project)) {
       throw Error('Use the same Compose project identity and directory for upgrades');

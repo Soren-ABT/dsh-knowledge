@@ -19,6 +19,7 @@ import { AsyncLocalStorage } from 'node:async_hooks'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
 import { lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import type { OriginalCache } from './original-cache.js'
 import { ArtifactRepository } from './artifacts.js'
 import { documentHeader, type DocumentHeader } from './document-header.js'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
@@ -443,6 +444,7 @@ export interface StorageDomainFacility {
 }
 
 export interface OpenStoreOptions {
+  originalCache?: OriginalCache
   /** Chunk SQLite file; default `<DSH_HOME>/storages/knowledge-chunks.sqlite`. */
   chunkStorePath?: string
   /** Legacy JSON unit file to migrate chunks from; default `<DSH_HOME>/storages/knowledge.json`. */
@@ -515,7 +517,7 @@ export async function openStore(
     // Original source bytes live next to the chunk store (Cherry's `raw/`
     // material store): `<chunkStoreDir>/knowledge-raw`.
     const raw = new RawFileStorage(join(root, 'knowledge-raw'))
-    const store = new DomainStore(domain, chunkDb, raw, root)
+    const store = new DomainStore(domain, chunkDb, raw, root, options?.originalCache)
     let recovery: InterruptedImportRecovery | undefined
     store.startupGuard = store.inventoryProblem()
     if (!store.startupGuard) {
@@ -588,6 +590,7 @@ class DomainStore implements Store {
     private readonly chunkDb: ChunkDatabase,
     private readonly rawStore: RawFileStorage,
     readonly materialDirectory: string,
+    private readonly originalCache?: OriginalCache,
     readonly artifactRepository = new ArtifactRepository(join(materialDirectory, 'knowledge-artifacts')),
   ) {}
 
@@ -732,8 +735,9 @@ class DomainStore implements Store {
     await this.chunkDb.deleteChunksByBase(id)
     this.chunkDb.clearBaseGenerations(id)
     // The same repository also owns ongoing saves. Keep the removal intent
-    // until both kinds of private material are gone, including after a crash.
-    const cleanup = await Promise.allSettled([this.rawStore.deleteBase(id), this.artifactRepository.deleteBase(id)])
+    // until all private material is gone, including after a crash.
+    const cleanup = await Promise.allSettled([this.rawStore.deleteBase(id), this.artifactRepository.deleteBase(id),
+      this.originalCache?.purge(id)])
     if (cleanup.some(result => result.status === 'rejected')) {
       console.warn('dsh-knowledge: private file cleanup for a deleted base will retry on the next startup')
       return

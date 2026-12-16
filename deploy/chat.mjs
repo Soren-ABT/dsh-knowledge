@@ -16,9 +16,22 @@ if (
   throw Error('Invalid Harness configuration')
 const env = await configure(cfg, 'chat')
 for (const value of Object.values(env)) if (!value) throw Error('Incomplete chat configuration')
+const origin = new URL(env.DSH_KNOWLEDGE_PUBLIC_ORIGIN)
+if (origin.protocol !== 'https:') throw Error('Use HTTPS for the gateway')
 const child = spawn(
   process.execPath,
-  [resolve(cfg.cli), '--profile', 'web', '--no-open', '--port', String(cfg.port)],
+  [
+    resolve(cfg.cli),
+    '--profile',
+    'web',
+    '--no-open',
+    '--port',
+    String(cfg.port),
+    '--public-url',
+    origin.origin,
+    '--trusted-host',
+    origin.host,
+  ],
   {
     cwd: resolve(cfg.workspace),
     stdio: 'inherit',

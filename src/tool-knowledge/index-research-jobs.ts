@@ -60,12 +60,13 @@ export class IndexResearchJobs {
         if (approval.kind !== 'confirm' && approval.kind !== 'decline') return
         const now = Date.now()
         const payload: ResearchJournalPayload = { version: 1, bases: input.allowedBases, events: [] }
-        if (!journal.admitResearchJob({ id, owner: user.id, fingerprint, deadline: now + duration }, JSON.stringify(payload), now)) {
+        // Persist a declined turn as terminal in the initial insert. It must
+        // never appear runnable after a process interruption.
+        if (approval.kind === 'decline') payload.report = unavailable(notConfirmed)
+        if (!journal.admitResearchJob({ id, owner: user.id, fingerprint, deadline: now + duration }, JSON.stringify(payload), now, approval.kind)) {
           throw new Error('Research approval was already accepted.')
         }
         if (approval.kind === 'decline') {
-          payload.report = unavailable(notConfirmed)
-          journal.saveResearchJob(id, JSON.stringify(payload), now, 'closed')
           return connection.send({ kind: 'result', value: payload.report })
         }
         entry = journal.researchJob(id)!

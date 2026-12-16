@@ -802,6 +802,8 @@ export class KnowledgeService extends Service {
         if (store.getBase(baseId)?.config?.sharepoint?.delegated === undefined) throw new NotFoundError('OneDrive base not found')
         const host = this.sharePointHost(baseId, sourceId)
         return { rows: documentHeaders(store, baseId).filter(row => row.sharePointDriveId === sourceId),
+          healthy: async (doc, signal) => !!doc.rawFilePath && !!doc.sourceHash && !doc.sharePointWithheld
+            && this.hasCurrentIndex(doc) && await this.savedSourceDigest(doc, signal) === doc.sourceHash,
           ingest: host.ingest, remove: host.remove, restrict: host.restrict! }
       },
     }, this.shutdown.signal)
@@ -1535,7 +1537,7 @@ export class KnowledgeService extends Service {
     // library that discards writes on the next restart.
     const allowMemory = process.env.DSH_KNOWLEDGE_ALLOW_MEMORY === '1'
     try {
-      const opened = await openStore(facility, { chunkStorePath: this.baseConfig.chunkStorePath, allowMemory })
+      const opened = await openStore(facility, { originalCache: this.originalCache, chunkStorePath: this.baseConfig.chunkStorePath, allowMemory })
       if (opened.startupGuard) {
         await opened.close()
         throw new Error(opened.startupGuard)
@@ -3926,7 +3928,7 @@ export class KnowledgeService extends Service {
           sharePointContentUpdatedAt: doc.sharePointContentUpdatedAt ?? doc.updatedAt ?? doc.createdAt,
           updatedAt: nextPublicationTime(doc.updatedAt) })
       }),
-      remove: (base, documentId) => this.removeSharePointDocument(base, documentId, driveId),
+      remove: (base, documentId, signal) => this.removeSharePointDocument(base, documentId, driveId, signal),
     }
   }
 
@@ -4063,19 +4065,21 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async removeSharePointDocument(baseId: string, documentId: string, driveId: string): Promise<void> {
+  private async removeSharePointDocument(baseId: string, documentId: string, driveId: string, request?: AbortSignal): Promise<void> {
+    const signal = request ? AbortSignal.any([request, this.shutdown.signal]) : this.shutdown.signal
     const store = this.requireStore()
     if (store.getDocument(documentId) === undefined) return
     // A delta-sync removal is a normal delete: capture the row's exact quota
     // marker under the base write lock (serializing it with a manual delete or
     // `conflict: 'replace'`), then credit it after the row is gone. A row that
     // never charged has no marker and credits nothing.
-    await this.withProcessingPublication(baseId, this.shutdown.signal, () => undefined, async () => {
+    await this.withProcessingPublication(baseId, signal, () => undefined, async () => {
       const doc = store.getDocument(documentId)
       if (doc === undefined || doc.baseId !== baseId) return
       this.requireCurrentDrive(baseId, driveId)
       if (doc.sharePointDriveId !== driveId) throw new ConflictError('Graph item belongs to another source')
       const credits = await this.captureQuotaCredits([doc])
+      signal.throwIfAborted()
       await this.removePublishedDocument(doc, credits)
       await this.touchBase(baseId)
     })

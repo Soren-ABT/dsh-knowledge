@@ -34,6 +34,7 @@ export function ChatView({ useSession, useInput }: Props) {
     let timer: number | undefined
     let pending: AbortController | undefined
     let unsupported = false
+    let failures = 0
     const clear = () => {
       window.clearTimeout(timer)
       pending?.abort()
@@ -51,7 +52,13 @@ export function ChatView({ useSession, useInput }: Props) {
       if (request !== pending) return
       pending = undefined
       unsupported = response?.status === 404
-      if (response?.status === 204) timer = window.setTimeout(refresh, 120_000)
+      if (response?.status === 204) {
+        failures = 0
+        timer = window.setTimeout(refresh, 120_000)
+      } else if (!response || response.status === 408 || response.status === 429 || response.status >= 500) {
+        // A transient network outage must not disable reader renewal for the tab.
+        timer = window.setTimeout(refresh, Math.min(30_000, 1000 * 2 ** Math.min(5, failures++)))
+      }
     }
     const stop = watchSession(change => { if (change === 'refresh') void refresh(); else clear() })
     const wake = () => { if (document.visibilityState === 'visible') void refresh() }

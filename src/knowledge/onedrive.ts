@@ -30,6 +30,7 @@ interface SourceHost {
   bind(user: SessionUser, fingerprint: string, name: string, signal: AbortSignal): Promise<{ baseId: string; sourceId: string }>
   open(baseId: string, sourceId: string): {
     rows: readonly KnowledgeDocument[]
+    healthy(doc: KnowledgeDocument, signal: AbortSignal): Promise<boolean>
     ingest: SharePointSyncHost['ingest']
     remove: SharePointSyncHost['remove']
     restrict: NonNullable<SharePointSyncHost['restrict']>
@@ -281,7 +282,7 @@ export class OneDriveConnector {
         signal.throwIfAborted()
         const file = files.get(row.sharePointItemId!)
         if (!file) {
-          await host.remove(binding.baseId, row.id)
+          await host.remove(binding.baseId, row.id, signal)
           result.removed++
         } else if (!sameFile(file, localFile(row))) {
           await host.restrict(binding.sourceId, file.id)
@@ -290,12 +291,12 @@ export class OneDriveConnector {
       for (const file of files.values()) {
         signal.throwIfAborted()
         const old = byId.get(file.id)
-        if (sameFile(file, old && localFile(old))) { result.unchanged++; continue }
+        if (old && sameFile(file, localFile(old)) && await host.healthy(old, signal)) { result.unchanged++; continue }
         const release = await sourceBufferBudget.acquire(file.size, signal)
         try {
           const bytes = await connection.graph.download(binding.folder, file, signal)
           if ((/^text\//i.test(file.mimeType ?? '') || /\.(?:txt|md|markdown|mdx|log|csv|json)$/i.test(file.name)) && !decodeText(bytes, file.mimeType).trim()) {
-            if (old) { await host.remove(binding.baseId, old.id); result.removed++ }
+            if (old) { await host.remove(binding.baseId, old.id, signal); result.removed++ }
             result.skipped++
             continue
           }

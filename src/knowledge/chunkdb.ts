@@ -677,11 +677,11 @@ export class ChunkDatabase implements RetrievalLane {
     return row && { ...row, finished: row.finished === 1 }
   }
 
-  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number): boolean {
+  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean {
     if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
-    return this.db.prepare(`INSERT INTO research_job (id, owner, fingerprint, deadline, updated_at, payload)
-      VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
-      .run(job.id, job.owner, job.fingerprint, job.deadline, now, payload).changes === 1
+    return this.db.prepare(`INSERT INTO research_job (id, owner, fingerprint, deadline, updated_at, payload, finished)
+      VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING`)
+      .run(job.id, job.owner, job.fingerprint, job.deadline, now, payload, decision === 'confirm' ? 0 : 1).changes === 1
   }
 
   saveResearchJob(id: string, payload: string, now: number, finish?: 'complete' | 'closed'): boolean {

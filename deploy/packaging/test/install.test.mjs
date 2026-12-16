@@ -102,3 +102,14 @@ test('project disk reserve is checked before activating a release',async t=>{
  await assert.rejects(install(f.docker,file,f.stateDir,f.selection),/Insufficient project disk/);
  assert.deepEqual((await f.get()).calls,[]);
 });
+
+test('cold worker grace and Compose wait come from the selected release',async t=>{
+ const f=await fixture(t)
+ const file=f.releases[0]
+ await writeFile(file,JSON.stringify({...JSON.parse(await readFile(file)),workerStartupSeconds:5000}))
+ await install(f.docker,file,f.stateDir,{...f.selection,roles:['worker']})
+ const cmd=(await f.get()).calls.find(args=>args.includes('--wait-timeout'))
+ assert.equal(cmd[cmd.indexOf('--wait-timeout')+1],'5120')
+ const override=JSON.parse(await readFile(cmd[cmd.lastIndexOf('--file')+1]))
+ assert.equal(override.services.worker.healthcheck.start_period,'5000s')
+})

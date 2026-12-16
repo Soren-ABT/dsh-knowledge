@@ -147,7 +147,7 @@ export interface SharePointSyncHost {
     readonly action: 'created' | 'updated' | 'unchanged'
     readonly reason?: string
   }>
-  remove(baseId: string, documentId: string): Promise<void>
+  remove(baseId: string, documentId: string, signal?: AbortSignal): Promise<void>
   /** A failed refresh must not leave a previously granted item readable. */
   restrict?(driveId: string, itemId: string): Promise<void>
 }

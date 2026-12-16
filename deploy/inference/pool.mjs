@@ -33,6 +33,7 @@ export function chatRequest(body, headers) {
   if (body.n !== undefined && body.n !== 1) fail(400, 'one_completion_required');
   const required = new Set();
   let images = 0;
+  let encodedImageBytes = 0;
   for (const message of body.messages) {
     if (!object(message) || !roles.has(message.role)) fail(400, 'invalid_message');
     if (Array.isArray(message.content)) {
@@ -46,6 +47,8 @@ export function chatRequest(body, headers) {
             fail(400, 'inline_image_required');
           }
           images += 1;
+          // Count visual tokens per worker below, never the transport encoding.
+          encodedImageBytes += Buffer.byteLength(part.image_url.url);
           required.add('vision');
         }
       }
@@ -90,7 +93,7 @@ export function chatRequest(body, headers) {
   }
   const estimate = headers['x-inference-input-tokens'];
   const input = estimate === undefined
-    ? Buffer.byteLength(JSON.stringify([body.messages, body.tools ?? []])) + 32 * body.messages.length
+    ? Buffer.byteLength(JSON.stringify([body.messages, body.tools ?? []])) - encodedImageBytes + 32 * body.messages.length
     : integer(Number(estimate), 1, 4_194_304, 'invalid_input_tokens');
   return { model: body.model, revision, required, user, policy, allowedFallbacks, priority, input, output, images, engineBody };
 }

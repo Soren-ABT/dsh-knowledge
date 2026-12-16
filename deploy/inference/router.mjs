@@ -166,7 +166,15 @@ export async function startRouter(config) {
       const body = await json(req, 1024);
       const result = await requestJson(`${service.origin}/v1/workers/${worker}/${action}`, 'POST', service.controlToken, body,
         AbortSignal.any([disconnected(res), AbortSignal.timeout(5_000)]));
-      send(res, action === 'profile' ? 202 : 200, result);
+      // Apply the change before acknowledging it. An older control reply must
+      // never overwrite a later heartbeat or revive a retired manager.
+      const manager = pool.managers.get(id);
+      const { snapshot, ...reply } = result;
+      if (!manager || manager.offline || snapshot?.version !== 1 || snapshot.epoch !== manager.epoch) {
+        fail(409, 'manager_changed');
+      }
+      if (snapshot.seq > manager.seq) pool.update(id, snapshot);
+      send(res, action === 'profile' ? 202 : 200, reply);
       return;
     }
     if (req.method !== 'POST' || !['/v1/chat/completions', '/v1/generate'].includes(req.url)) fail(404, 'not_found');

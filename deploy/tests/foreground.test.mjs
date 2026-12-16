@@ -43,6 +43,13 @@ test('DSH-shaped choices wait by default, expose approved fallback, and keep a f
   assert.deepEqual(inventory.data.map(({ id, name }) => ({ id, name })), [
     { id: 'local-chat', name: 'Large (wait)' }, { id: 'local-chat-allow-fallback', name: 'Large (allow local fallback)' },
   ]);
+  const photo = await completion(address, 'local-chat', {body:{ messages:[{role:'user',content:[
+    {type:'text',text:'Describe this image'},
+    {type:'image_url',image_url:{url:'data:image/png;base64,'+Buffer.alloc(50*1024).toString('base64')}}
+  ]}] }});
+  assert.equal(photo.status,200);
+  assert.equal(photo.headers.get('x-inference-model'),'large');
+  await photo.text();
   const tooLong = await completion(address, 'local-chat', { body: { max_completion_tokens: 2049 } });
   assert.equal(tooLong.status, 400);
   const hold = await firstEvent(await app.request('other-employee', 'hold'));

@@ -155,6 +155,13 @@ async function inspectStore(home) {
       `).all().filter(({ base_id }) => !Object.hasOwn(bases, base_id)
         && !db.prepare('SELECT 1 FROM chunk_meta WHERE key = ?').get('remove-base:' + base_id))
       if (missing.length) throw new Error('The Knowledge catalog is missing indexed bases.')
+      // Mirror the startup guard per library. A healthy second library cannot
+      // account for passages or staged writes whose own documents are absent.
+      const stranded = db.prepare(`
+        SELECT base_id FROM passage_count_base UNION SELECT base_id FROM document_generation_stage
+        UNION SELECT base_id FROM document_generation_commit EXCEPT SELECT base_id FROM document
+      `).all()
+      if (stranded.some(({base_id})=>Object.hasOwn(bases,base_id))) throw Error('Document metadata is empty for a base with saved passages or recovery records.')
       const { documents, filesystemBindings, scheduledDirectories, externalOriginals } = db.prepare(`
         SELECT count(*) AS documents,
           count(*) FILTER (WHERE json_extract(payload,'$.sourcePath') IS NOT NULL) AS filesystemBindings,

@@ -94,9 +94,12 @@ export async function startManager(config) {
         heartbeatTimer = setTimeout(publish, 10);
       },
     };
+    // Administrative acknowledgments and heartbeat updates share one ordering.
+    const snapshot = () => ({ version: 1, epoch: owner.epoch, seq: ++seq,
+      workers: [...workers.values()].map(worker => worker.snapshot()) });
     async function sync(action) {
       return requestJson(`${router}/v1/workers/${config.id}/${action}`, 'POST', enrollmentToken,
-        { version: 1, epoch: owner.epoch, seq: ++seq, workers: [...workers.values()].map(worker => worker.snapshot()) },
+        snapshot(),
         AbortSignal.timeout(Math.max(250, Math.min(minHeartbeat, 5_000))));
     }
     function publish() {
@@ -163,10 +166,10 @@ export async function startManager(config) {
         if (!profile || (worker.devices.length > 1 && profile.groupedDevices !== true)) fail(400, 'profile_not_approved_for_worker');
         worker.operation = { profile: profile.id, status: 'pending' };
         worker.profileChange = worker.changeProfile(profile);
-        send(res, 202, worker.operation);
+        send(res, 202, { ...worker.operation, snapshot: snapshot() });
         return;
       }
-      send(res, 200, worker.snapshot());
+      send(res, 200, { ...worker.snapshot(), snapshot: snapshot() });
     });
     const processes = [...workers.values()].map(worker => worker.supervise());
     publish();

@@ -276,6 +276,18 @@ describe('durable standalone research', () => {
       expect(cleared).toMatchObject({ status: 'unavailable', findings: [], gaps: [expect.stringContaining('access changed')] })
       expect(decisions).toHaveLength(2)
       expect((await knowledge.usageOverview()).research).toMatchObject({ completed: 1, uniqueUsers: 1 })
+      const declined = { question: 'Declined turn', baseId: base.id }
+      await client.watch('declined', 'message', 'request-3', vi.fn(), ticket(knowledge))
+      const save = vi.spyOn(knowledge.researchJournal!, 'saveResearchJob').mockImplementation(() => { throw new Error('disk full') })
+      try {
+        const no = await client.execute(declined, 'declined', signal, async () => false, undefined, vi.fn())
+        expect(no.status).toBe('unavailable')
+        const again = await client.execute(declined, 'declined', signal, confirm, undefined, vi.fn())
+        expect(again.status).toBe('unavailable')
+        expect(save).not.toHaveBeenCalled()
+        expect(confirm).not.toHaveBeenCalled()
+        expect(decisions).toHaveLength(2)
+      } finally { save.mockRestore() }
       const cancel = new AbortController()
       await client.watch('stop-session', 'message', 'request-2', vi.fn(), ticket(knowledge))
       const interrupted = client.execute({ question: 'Stop this investigation?', baseId: base.id },

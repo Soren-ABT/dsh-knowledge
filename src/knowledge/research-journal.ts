@@ -12,7 +12,7 @@ export interface ResearchJournalEntry {
 
 export interface ResearchJournal {
   researchJob(id: string): ResearchJournalEntry | undefined
-  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number): boolean
+  admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean
   saveResearchJob(id: string, payload: string, now: number, finish?: 'complete' | 'closed'): boolean
   pruneResearchJobs(now: number): void
 }

@@ -100,7 +100,7 @@ a.kb-original-link:hover{text-decoration:underline}
 `
 
 const english: Translate = key => en[key]
-const ViewerLocale = React.createContext<Translate>(english)
+export const ViewerLocale = React.createContext<Translate>(english)
 
 const reasonKeys = Object.keys(citationReasons) as Array<keyof typeof citationReasons>
 function viewerReason(reason: string, t: Translate): string {

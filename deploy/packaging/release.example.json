@@ -1,6 +1,7 @@
 {
   "version": 1,
   "release": "v0.9.21-example",
+  "workerStartupSeconds": 3700,
   "reserveBytes": 1073741824,
   "platform": "linux/amd64",
   "composeFile": "../compose.yaml",

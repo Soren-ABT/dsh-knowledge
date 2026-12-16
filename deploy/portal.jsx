@@ -1,3 +1,4 @@
+import { SourcePanel } from './SourcePanel.jsx'
 import { useState, useEffect, useRef } from 'react'
 import { createRoot } from 'react-dom/client'
 import { watchSession } from '../src/ui/client/session-events.ts'
@@ -101,6 +102,7 @@ createRoot(document.getElementById('root')).render(
       <Infrastructure />
     </main>
     <KnowledgePanel api={api} store={store} t={t} />
+    <SourcePanel t={t} />
   </>,
 )
 

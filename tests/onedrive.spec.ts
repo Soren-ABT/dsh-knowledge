@@ -84,6 +84,7 @@ function microsoft() {
     name: 'clearance.md', eTag: 'v1', text: 'Aster clearance is May 16, 2026.',
     visible: true, missing: false, expired: false, invalidPage: false, shortDownload: false,
     retryPageOnce: false, accountChanged: false, grantedScope: 'Files.Read', kind: 'business',
+    listingGate: undefined as (() => Promise<void>) | undefined,
     downloadGate: undefined as ((signal: AbortSignal) => Promise<void>) | undefined,
   }
   const file = () => ({ id: 'file', name: state.name, size: Buffer.byteLength(state.text), eTag: state.eTag,
@@ -127,6 +128,7 @@ function microsoft() {
     }
     const nested = '/drives/drive/items/folder:/Nested'
     if (path === nested) return Response.json(sub)
+    if (path === nested + ':/children') await state.listingGate?.()
     if (path === nested + ':/children') return Response.json({ value: state.visible ? [file()] : [] })
     const item = nested + '/' + state.name
     if (state.visible && path === item) return Response.json(file())
@@ -258,4 +260,39 @@ it('stops before downloading if the bound folder disappears or a different drive
   expect(m.requests.slice(requests)).toEqual(['/v1.0/me/drive?$select=id,driveType,owner'])
   expect(m.downloads).toHaveLength(1)
   expect(await f.value('/bases')).toEqual([])
+})
+
+it('disconnect cancels a removal waiting for processing to resume', async () => {
+  const f = await fixture()
+  const m = microsoft()
+  const { baseId } = await connect(f)
+  await f.value('/onedrive/sync', {})
+  m.state.visible = false
+  m.state.listingGate = async () => { await f.service.pauseAllProcessing() }
+  const remove = vi.spyOn(f.service as unknown as {removeSharePointDocument: (...args: unknown[]) => Promise<void>}, 'removeSharePointDocument')
+  const sync = f.call('/onedrive/sync', {})
+  try {
+    await vi.waitFor(() => expect(remove).toHaveBeenCalled())
+    expect(await f.value('/onedrive/disconnect', {})).toEqual({ disconnected: true })
+    expect((await sync).status).toBe(409)
+  } finally { await f.service.resumeAllProcessing() }
+  expect(f.service.listDocuments(baseId)).toHaveLength(1)
+})
+
+it('repairs a missing delegated original without changing the document ID', async () => {
+  const f = await fixture()
+  const m = microsoft()
+  const { baseId } = await connect(f)
+  await f.value('/onedrive/sync', {})
+  const { id } = f.service.listDocuments(baseId)[0]!
+  const { store } = f.service as unknown as {store: import('../src/knowledge/store.js').Store}
+  const raw = store.getDocument(id)!.rawFilePath!
+  await store.raw!.delete(raw)
+  await f.value('/onedrive/sync', {})
+  expect(m.downloads).toHaveLength(2)
+  expect(f.service.listDocuments(baseId).map(doc => doc.id)).toEqual([id])
+  const restored = store.getDocument(id)!.rawFilePath!
+  expect(await store.raw!.digest!(restored)).toBe(createHash('sha256').update(m.state.text).digest('hex'))
+  expect(await f.value('/onedrive/sync', {})).toMatchObject({ unchanged: 1 })
+  expect(m.downloads).toHaveLength(2)
 })

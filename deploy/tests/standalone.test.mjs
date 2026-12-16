@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtemp, writeFile, rm } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, mkdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { request as https } from 'node:https'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { configure, select, profile } from '../infrastructure.mjs'
 import { start } from '../server.mjs'
@@ -304,4 +304,31 @@ test('Two readers, gateway login, real mTLS retrieval and indexer research use o
     200,
   )
   assert.equal((await send('/history', b.workspace)).status, 401)
+})
+
+test('deleting a durable base collects only that library’s external cache', async (t) => {
+  const home = await temporary(t)
+  const config = { home, port: 0, knowledge: { authMode: 'none' } }
+  const dir = (id) => join(home, 'cache', 'kb-originals', createHash('sha256').update(id).digest('hex'))
+  const first = await start(config)
+  let removed, retained
+  try {
+    removed = dir((await first.service.createBase({ name: 'Delete' })).id)
+    const id = first.service.listBases().find((b) => b.name === 'Delete').id
+    retained = dir((await first.service.createBase({ name: 'Keep' })).id)
+    for (const folder of [removed, retained]) {
+      await mkdir(folder, { recursive: true })
+      await writeFile(join(folder, 'marker'), 'fixture')
+    }
+    await first.service.deleteBase(id)
+  } finally {
+    await first.close()
+  }
+  const next = await start(config)
+  try {
+    await assert.rejects(stat(removed), { code: 'ENOENT' })
+    assert.ok((await stat(join(retained, 'marker'))).isFile())
+  } finally {
+    await next.close()
+  }
 })

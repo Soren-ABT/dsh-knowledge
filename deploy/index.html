@@ -5,6 +5,44 @@
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <title>Knowledge</title>
     <style>
+      .knowledge-reader {
+        padding: 0;
+        height: 92dvh;
+        width: min(840px, 94vw);
+        max-height: none;
+        border-radius: 12px;
+        border: 1px solid #8885;
+      }
+      .knowledge-reader[open] {
+        display: flex;
+        flex-direction: column;
+      }
+      .knowledge-reader::backdrop {
+        background: #14223860;
+      }
+      .knowledge-reader > header {
+        padding: 12px 16px;
+        display: flex;
+        gap: 8px;
+        border-bottom: 1px solid #8884;
+      }
+      .knowledge-reader > header button {
+        background: transparent;
+        color: inherit;
+        border-radius: 6px;
+        border: 1px solid #8886;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      .knowledge-reader > header button[aria-pressed='true'] {
+        background: #245ccd;
+        color: white;
+      }
+      .knowledge-reader > section {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+      }
       :root {
         font:
           14px/1.5 system-ui,

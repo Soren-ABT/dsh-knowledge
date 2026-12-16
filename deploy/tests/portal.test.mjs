@@ -12,11 +12,12 @@ test('Standalone portal renders a live Knowledge library and hides infrastructur
   const service = await start({ home, port: 0, knowledge: { authMode: 'none' } })
   t.after(service.close)
   const base = await service.service.createBase({ name: 'Aster commissioning' })
-  await service.service.addTextDocument({
-    title: 'Handover',
+  await service.service.addFileDocument({
+    fileName: 'Handover.md',
     baseId: base.id,
-    content: 'Handover record',
+    contentBase64: Buffer.from('Handover record').toString('base64'),
   })
+  await service.service.waitForIdle()
   const [html, js] = await Promise.all(
     ['/knowledge/', '/knowledge/portal.js'].map((path) =>
       fetch(service.origin + path).then((r) => r.text()),
@@ -38,6 +39,14 @@ test('Standalone portal renders a live Knowledge library and hides infrastructur
     TextEncoder,
     TextDecoder,
   })
+  window.HTMLDialogElement.prototype.showModal = function () {
+    this.open = true
+  }
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false
+    this.dispatchEvent(new window.Event('close'))
+  }
+  window.HTMLElement.prototype.scrollIntoView = () => {}
   window.eval(js)
   await t.waitFor(
     () => assert.match(window.document.body.textContent, /Handover/, JSON.stringify(errors)),
@@ -46,5 +55,27 @@ test('Standalone portal renders a live Knowledge library and hides infrastructur
   assert.match(window.document.body.textContent, /Aster commissioning/)
   assert.doesNotMatch(window.document.body.textContent, /Infrastructure/)
   assert.equal((await fetch(service.origin + '/knowledge/infrastructure')).status, 403)
+  const hits = await fetch(service.origin + '/knowledge/search', {
+    method: 'POST',
+    headers: {
+      origin: service.origin,
+      'content-type': 'application/json',
+      'x-dsh-knowledge-management': '1',
+    },
+    body: JSON.stringify({ query: 'Handover', baseId: base.id, mode: 'lexical' }),
+  }).then((r) => r.json())
+  const anchor = window.document.createElement('a')
+  anchor.href = hits.value.hits[0].citationPath
+  anchor.textContent = 'Handover'
+  window.document.body.append(anchor)
+  anchor.click()
+  const reader = window.document.querySelector('dialog.knowledge-reader')
+  assert.ok(reader.open, JSON.stringify([anchor.href, hits.value.hits[0].chunkId, errors]))
+  await t.waitFor(() => assert.match(reader.textContent, /Handover record/), { timeout: 1500 })
+  reader.querySelectorAll('header button')[1].click()
+  await t.waitFor(() =>
+    assert.equal(reader.querySelectorAll('header button')[1].getAttribute('aria-pressed'), 'true'),
+  )
+  reader.close()
   assert.deepEqual(errors, [])
 })

@@ -111,6 +111,9 @@ test('offline backup refuses a running writer and restores counts, published PDF
   assert.deepEqual(await readFile(join(home, jobPath)), originalJob)
   assert.deepEqual(await readFile(sourceDb + '-wal'), wal)
   assert.deepEqual(command('verify', backupPath), verification)
+  const damaged=new DatabaseSync(sourceDb)
+  try {damaged.exec('DELETE FROM document')} finally {damaged.close()}
+  assert.throws(()=>command('backup',configFile,join(root,'lost-rows')),/Document metadata is empty/)
 })
 
 test('rejects a tampered or partial backup and leaves an existing target intact', async t => {

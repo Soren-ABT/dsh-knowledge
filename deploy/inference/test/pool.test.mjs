@@ -136,3 +136,17 @@ test('active client cancellation recycles the engine before admitting a new gene
   assert.match(await (await app.request('another')).text(), /\[DONE\]/);
   assert.equal((await app.status()).metrics.cancelled, 1);
 });
+
+test('acknowledged drain immediately routes the next turn to a ready replica', async t => {
+  const app = await fixture(t, { secondProfile: 'large', manager: { heartbeatMs: 500 }, limits: { heartbeatTimeoutMs: 2500 } });
+  await app.register(app.firstConfig);
+  await app.register(app.secondConfig);
+  await Promise.all([app.waitReady('first'), app.waitReady('second')]);
+  assert.equal((await app.adminAction('first', 'drain')).status, 200);
+  assert.equal((await app.state('first')).state, 'draining');
+  const response = await app.request('next');
+  assert.equal(response.status, 200);
+  assert.match(await response.text(), /\[DONE\]/);
+  assert.equal((await app.adminAction('first', 'resume')).status, 200);
+  assert.equal((await app.state('first')).state, 'ready');
+});

@@ -91,3 +91,23 @@ it('counts research from its first progress event, excluding approval', () => {
     expect(run.result({ gaps: [] }).elapsedMs).toBe(1200)
   } finally { vi.useRealTimers() }
 })
+
+it('keeps a visible tab delegated after a transient renewal failure and stops retries on logout', async () => {
+  vi.useFakeTimers()
+  const fetch = vi.spyOn(globalThis, 'fetch').mockResolvedValue({ status: 204 })
+    .mockResolvedValueOnce({ status: 204 })
+    .mockRejectedValueOnce(new Error('network interrupted'))
+    .mockResolvedValueOnce({ status: 503 })
+  const root = createRoot(document.createElement('div'))
+  try {
+    flushSync(() => root.render(createElement(ChatView, {
+      useSession: select => select({sessionId:'demo', pendingSubmissions:[], running:false}),
+      useInput: select => select({phase:'idle'}),
+    })))
+    await vi.advanceTimersByTimeAsync(300_001)
+    expect(fetch).toHaveBeenCalledTimes(5)
+    sessionChanged('clear')
+    await vi.advanceTimersByTimeAsync(300_000)
+    expect(fetch).toHaveBeenCalledTimes(5)
+  } finally { root.unmount(); fetch.mockRestore(); vi.useRealTimers() }
+})
