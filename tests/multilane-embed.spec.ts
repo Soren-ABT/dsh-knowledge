@@ -676,6 +676,36 @@ describe('MultiLaneEmbedder', () => {
     }
   })
 
+  it('drains a CUDA batch before warm OCR and resumes the same worker', async () => {
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_GPU_MODE', 'alternate')
+    try {
+      const { pool, log, pids } = await poolFor('main', {
+        cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },
+        mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 7000,
+        env: { FAKE_EMBED_HOLD_DEVICE: 'main' },
+      })
+      pool.setOcrActive(false, 'resident')
+      const pending = pool.embed(['text-1__hold__'])
+      await vi.waitFor(() => expect(recordedTexts(log)).toHaveLength(1), { timeout: 2500 })
+      const before = readFileSync(pids, 'utf8')
+      const drain = pool.setOcrActive(true, 'resident')
+      expect(drain).toBeInstanceOf(Promise)
+      expect(pool.status().mainGpuAllowed).toBe(false)
+      await drain
+      expect(pool.status().lanes[0]).toMatchObject({ qualified: true, completed: 1 })
+      await pending
+      const next = pool.embed(Array.from({ length: 32 }, (_, i) => 'text-' + (i + 2)))
+      await new Promise(resolve => setTimeout(resolve, 30))
+      expect(recordedTexts(log)).toHaveLength(1)
+      pool.setOcrActive(false, 'resident')
+      await next
+      expect(readFileSync(pids, 'utf8')).toBe(before)
+      expect(recordedTexts(log)[1]?.texts).toHaveLength(32)
+      pool.setOcrActive(true, 'cold')
+      expect(pool.status().lanes[0]?.qualified).toBe(false)
+    } finally { vi.unstubAllEnvs() }
+  }, 10_000)
+
   it('bounds CUDA batches beside a warm OCR engine and preempts for cold starts', async () => {
     const { pool, log } = await poolFor('main,cpu:1', {
       cuda: { python: process.execPath, workerPath, modelDir: '/models/native', batchSize: 32 },

@@ -77,12 +77,29 @@ The panel shows the CPU and iGPU as reserved for queries while each hold
 applies. A missing or failed Intel accelerator restores normal bulk scheduling.
 An incomplete worker report, a failed cold scan or an unconfirmed shutdown
 keeps CUDA embedding parked until the engine confirms residency or exits.
-When the OCR model is already resident, one native worker may share the
-NVIDIA card after a free-memory check. During sharing it takes at most eight
-passages. A zero reserve disables probing and concurrent OCR sharing. A warm
-engine begins unloading after 30 seconds without work. The batch limit and
-sharing restrictions stay in force until the engine has exited. OCR recognition requires
-OvisOCR3. Tesseract supplies optional view-time word boxes for scans.
+After a verified OCR load, one native CUDA embedding worker may share the
+NVIDIA card with OvisOCR3. Keep a positive free-memory reserve for admission.
+With the default policy, shared batches contain at most eight passages.
+
+On a dedicated indexer, set `DSH_KNOWLEDGE_OCR_GPU_MODE=alternate` in the
+index service environment to keep both models resident and take turns. A
+warm scan stops new GPU batches and waits for the current one to finish.
+Between documents, the same CUDA worker resumes. It can take up to 32
+passages when at least 3,584 MiB are free beyond the reserve. CPU lanes can
+still process jobs. Cold OCR startup retains priority and can evict the CUDA
+worker. This mode requires one native CUDA worker and a positive reserve.
+
+`DSH_KNOWLEDGE_OCR_IDLE_MS` controls the OCR worker's idle timeout in
+milliseconds. The default is 30000. Set 0 to keep the worker loaded until
+an explicit release, shutdown, change of model owner or failure. Invalid
+values fall back to 30000. Unverified allocations retain a cleanup timer.
+Use a finite timeout on replicated or unprobed GPU configurations because
+those workers cannot resume while the OCR model holds the device. Apply
+environment changes by restarting the index service. The separate
+`localWorkerIdleTimeoutMs` does not control the multi-lane CUDA pool.
+
+OvisOCR3 performs page recognition. Tesseract supplies optional view-time
+word boxes for scans.
 
 The embedding scheduler parks CPU bulk work for local reranking and yields
 CPU and NVIDIA bulk inference to local interactive generation. Repeated model requests from one agent release together at its idle event. The query deadline includes cold startup and calibration. A remote model

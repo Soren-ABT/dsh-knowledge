@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ocrPdfText } from '../src/knowledge/ocr.js'
-import { disposeOvis, ovisOcrPdfPages, resetOvisInstallCache, setOcrActivityListener } from '../src/knowledge/ovis.js'
+import { disposeOvis, ocrIdleMs, ovisOcrPdfPages, resetOvisInstallCache, setOcrActivityListener } from '../src/knowledge/ovis.js'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -77,6 +77,40 @@ lines.on('line', async line => {
 }
 
 describe('shared OvisOCR3 worker lifecycle', () => {
+  it('accepts zero and bounded integer OCR idle times, defaulting safely otherwise', () => {
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_IDLE_MS', undefined)
+    expect(ocrIdleMs()).toBe(30_000)
+    expect(ocrIdleMs('0')).toBe(0)
+    expect(ocrIdleMs('120000')).toBe(120000)
+    for (const value of ['', ' ', '-1', 'NaN', '1.5', '2147483648']) expect(ocrIdleMs(value)).toBe(30_000)
+  })
+
+  it.runIf(process.platform !== 'win32')('zero keeps a verified worker until explicit unload, then a timed worker expires', async () => {
+    const root = await fakeOvisInstall()
+    const gate = join(root, 'timer')
+    await writeFile(gate + '.release', '')
+    vi.stubEnv('OVIS_TEST_GATE', gate)
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_IDLE_MS', '0')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 1, native_pages: 0,
+      page_results: [{ page: 1, text: 'exact', method: 'ovisocr3', finish_reason: 'stop' }] }))
+    const activity = vi.fn()
+    const off = setOcrActivityListener(activity)
+    try {
+      await ovisOcrPdfPages(Buffer.from('scan'))
+      const pid = await readFile(gate + '.started', 'utf8')
+      await new Promise(resolve => setTimeout(resolve, 60))
+      await ovisOcrPdfPages(Buffer.from('scan'))
+      expect(await readFile(gate + '.started', 'utf8')).toBe(pid)
+      await disposeOvis()
+      expect(activity).toHaveBeenLastCalledWith(false, 'cold')
+      vi.stubEnv('DSH_KNOWLEDGE_OCR_IDLE_MS', '50')
+      await ovisOcrPdfPages(Buffer.from('scan'))
+      expect(activity).toHaveBeenLastCalledWith(false, 'resident')
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith(false, 'cold'), { timeout: 3000 })
+    } finally { off() }
+  })
+
   it.runIf(process.platform === 'linux')('keeps IPC sockets short and private even under a long temporary path', async () => {
     const dir = await fakeOvisInstall()
     const tmp = join(dir, 'long'.repeat(28))

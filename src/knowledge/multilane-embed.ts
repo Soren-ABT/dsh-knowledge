@@ -590,6 +590,8 @@ export class MultiLaneEmbedder {
   private stopping?: Promise<void>
   private mainGeneration = 0
   private mainPaused = false
+  private readonly alternate = process.env.DSH_KNOWLEDGE_OCR_GPU_MODE === 'alternate'
+  private readonly cudaWork = new Set<Promise<number[][]>>()
   private ocrPaused = false
   private ocrRunning = false
   private ocrAllocation: OcrAllocation = 'cold'
@@ -731,12 +733,13 @@ export class MultiLaneEmbedder {
    * CUDA worker behind a real VRAM check. A cold OCR model must allocate
    * before CUDA can size its embedding batch against the remaining space.
    */
-  setOcrActive(active: boolean, allocation: OcrAllocation = 'cold'): void {
+  setOcrActive(active: boolean, allocation: OcrAllocation = 'cold'): void | Promise<void> {
     const resident = allocation === 'resident'
     const main = this.lanes.filter(lane => lane.enabled && lane.kind === 'main')
     const share = resident && main.length === 1 && main[0]?.cuda === true
       && (this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT) > 0
-    const pause = (active || allocation !== 'cold') && !share
+    const parkWarm = share && active && this.alternate
+    const pause = parkWarm || ((active || allocation !== 'cold') && !share)
     // A cold Ovis process imports and initializes its engine on the host.
     // Saturating memory bandwidth with every CPU model at this point can
     // delay the return of the much faster CUDA worker by more than a minute.
@@ -748,9 +751,19 @@ export class MultiLaneEmbedder {
     this.ocrRunning = active
     this.ocrAllocation = allocation
     this.ocrPaused = pause
-    if (pause) this.releaseMainGpu('embedding lane preempted for OCR')
+    if (pause && !parkWarm) this.releaseMainGpu('embedding lane preempted for OCR')
     else this.mainAdmission.invalidate()
     this.notify()
+    if (parkWarm && this.cudaWork.size) return Promise.allSettled(this.cudaWork).then(() => {})
+  }
+
+  // Include qualification and calibration in the handoff, not just bulk work.
+  private async runEmbedding(lane: Lane, texts: string[]) {
+    const task = lane.worker.embed(texts)
+    if (!this.alternate || !lane.cuda) return task
+    this.cudaWork.add(task)
+    try { return await task }
+    finally { this.cudaWork.delete(task) }
   }
 
   private invalidate(lane: Lane): void {
@@ -1142,7 +1155,7 @@ export class MultiLaneEmbedder {
 
   private async warmLane(lane: Lane): Promise<void> {
     const epoch = this.mainGeneration
-    const [vector] = await lane.worker.embed([WARMUP_TEXT])
+    const [vector] = await this.runEmbedding(lane, [WARMUP_TEXT])
     if (lane.kind === 'main' && epoch !== this.mainGeneration) return
     if (this.disposed || this.interruptedStartup || (lane.kind === 'main' && this.mainParked())) return
     if (!validVector(vector)) throw new Error('worker returned an invalid warmup vector')
@@ -1182,7 +1195,7 @@ export class MultiLaneEmbedder {
       if (this.interruptedStartup || this.disposed) return
       if (!lane.enabled || !this.current(lane)) continue
       try {
-        const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
+        const [vector] = await this.runEmbedding(lane, [CALIBRATION_TEXT])
         if (!this.current(lane) || lane.worker.status().lastDevice !== lane.device) throw new Error('CPU worker changed during calibration')
         if (!validVector(vector)) throw new Error('worker returned an invalid calibration vector')
         reference = vector
@@ -1260,7 +1273,7 @@ export class MultiLaneEmbedder {
       return
     }
     try {
-      const [vector] = await lane.worker.embed([CALIBRATION_TEXT])
+      const [vector] = await this.runEmbedding(lane, [CALIBRATION_TEXT])
       if (!this.current(lane)) return
       if (lane.worker.status().lastDevice !== lane.device) throw new Error('embedding device changed during calibration')
       if (!validVector(vector)) throw new Error('worker returned an invalid calibration vector')
@@ -1393,7 +1406,7 @@ export class MultiLaneEmbedder {
       lane.currentPriority = batch[0]?.priority
       lane.activeBatch = batch
       try {
-        const vectors = await lane.worker.embed(batch.map(job => job.text))
+        const vectors = await this.runEmbedding(lane, batch.map(job => job.text))
         if (this.disposed) {
           for (const job of batch) this.fail(job.call, new Error('multi-lane embedder disposed'))
           continue
@@ -1475,7 +1488,10 @@ export class MultiLaneEmbedder {
     // waiting behind a single CPU forward pass while the dGPU sits idle.
     const hasCuda = !this.mainParked() && this.lanes.some(other =>
       other.cuda && other.enabled && other.qualified && other.blockedReason === undefined)
-    const cudaCap = lane.reducedBatch || this.ocrRunning || this.ocrAllocation !== 'cold' ? 8 : 64
+    const reserved = this.options.mainGpuMinFreeMiB ?? MAIN_GPU_MIN_FREE_DEFAULT
+    const warmIdle = this.alternate && this.ocrAllocation === 'resident' && !this.ocrRunning
+      && (lane.freeMiB ?? 0) >= reserved + 3584
+    const cudaCap = lane.reducedBatch ? 8 : warmIdle ? 32 : this.ocrRunning || this.ocrAllocation !== 'cold' ? 8 : 64
     const capacity = lane.cuda ? clampInteger(finiteNumber(this.options.cuda?.batchSize, CUDA_BATCH_DEFAULT), 1, cudaCap)
       : hasCuda && lane.kind === 'cpu' ? 1 : lane.batchSize
     for (const queue of queues) {

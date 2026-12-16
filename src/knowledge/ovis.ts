@@ -338,7 +338,14 @@ function ocrMinFreeGpuMiB(): number {
 }
 
 export type OcrAllocation = 'cold' | 'unknown' | 'resident'
-type ActivityListener = (active: boolean, allocation: OcrAllocation) => void
+// The runtime timer is independent of the installation discovery cache.
+// Invalid input must never disable cleanup or overflow Node's timers.
+export function ocrIdleMs(value = process.env.DSH_KNOWLEDGE_OCR_IDLE_MS): number {
+  const delay = Number(value)
+  return value?.trim() && Number.isSafeInteger(delay) && delay >= 0 && delay <= 2_147_483_647 ? delay : 30_000
+}
+
+type ActivityListener = (active: boolean, allocation: OcrAllocation) => void | Promise<void>
 // The process selects one CUDA device. Its resident OCR model can occupy most
 // of VRAM. Transfer that allocation only between documents and after exit of
 // the previous mount's child. Requests from a single mount keep a warm model.
@@ -351,10 +358,10 @@ function currentAllocation(): OcrAllocation {
   const owner = gpuEngine?.owner
   return owner?.retiringOcr.size ? 'unknown' : owner?.worker?.gpuAllocation ?? 'cold'
 }
-function publishActivity(active: boolean, allocation: OcrAllocation): void {
+function publishActivity(active: boolean, allocation: OcrAllocation) {
   gpuActive = active
   gpuAllocation = allocation
-  for (const listener of ocrListeners) listener(active, allocation)
+  return Array.from(ocrListeners, listener => listener(active, allocation))
 }
 export function setOcrActivityListener(listener: ActivityListener): () => void {
   ocrListeners.add(listener)
@@ -408,7 +415,9 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     if (gpuEngine && (gpuEngine.owner !== ownerState || gpuEngine.identity !== identity)) await gpuEngine.release()
     signal.throwIfAborted()
     gpuEngine ??= { owner: ownerState, identity, release: keepNativeOwner(releaseResidentEngine) }
-    publishActivity(true, currentAllocation())
+    // An alternating CUDA lane stops accepting work synchronously, then
+    // finishes its last batch before the first OCR request is dispatched.
+    await untilAbort(Promise.all(publishActivity(true, currentAllocation())), signal)
     const result = await recognizeOnSharedWorker(install, bytes, started, signal, required, force, () => publishActivity(true, currentAllocation()))
     // Keep certified blank pages until the parser checks the source page count.
     return result.pages.map(row => ({ ...row, text: row.text.trim() })).sort((a, b) => a.page - b.page)
@@ -430,10 +439,12 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
     }
     ownerState.activeRequests--
     if (ownerState.activeRequests === 0 && ownerState.worker) {
-      // Keep the same rolling page pool between adjacent scans, but release
-      // its model server for embedding after the scan queue drains.
-      ownerState.idleRelease = setTimeout(() => { void disposeOvis().catch(reportOcrStopError) }, 30_000)
-      ownerState.idleRelease.unref()
+      // Never pin an unverified allocation after an engine failure.
+      const delay = currentAllocation() === 'unknown' ? 30_000 : ocrIdleMs()
+      if (delay > 0) {
+        ownerState.idleRelease = setTimeout(() => { void disposeOvis().catch(reportOcrStopError) }, delay)
+        ownerState.idleRelease.unref()
+      }
     }
   }
 }

@@ -1192,8 +1192,8 @@ export class KnowledgeService extends Service {
   }
 
   /** A cold OCR engine has priority when allocating its weights and cache. */
-  setEmbeddingOcrActive(active: boolean, allocation: OcrAllocation = 'cold'): void {
-    if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setOcrActive(active, allocation)
+  setEmbeddingOcrActive(active: boolean, allocation: OcrAllocation = 'cold') {
+    if (this.localEmbedder instanceof MultiLaneEmbedder) return this.localEmbedder.setOcrActive(active, allocation)
   }
 
   // Local query encoding and reranking can outlive a pool. Hold one
@@ -1620,7 +1620,7 @@ export class KnowledgeService extends Service {
     const stopOcrListener = setOcrActivityListener((active, allocation) => {
       this.hardwareOcrActive = active
       this.hardwareOcrAllocation = allocation
-      this.setEmbeddingOcrActive(active, allocation)
+      return this.setEmbeddingOcrActive(active, allocation)
     })
     this.ctx.effect(() => stopOcrListener, 'knowledge: detach OCR activity listener')
     // A model request needs the discrete GPU and CPU cores immediately. Park
