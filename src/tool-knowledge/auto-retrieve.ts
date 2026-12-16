@@ -2,6 +2,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { OriginalSourceCitation } from '../knowledge/citations.js'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { estimateContextTokens, serializeContextWindow } from '../knowledge/context-protocol.js'
+import { asksForTime } from '../knowledge/keyword-evidence.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import type { SessionUser } from '../knowledge/auth/session.js'
 import {
@@ -302,7 +303,8 @@ export async function buildAutoRetrieveMessage(
     let exactCompound = /^\p{Script=Han}{4,}$/u.test(currentQuery) ? currentQuery : undefined
     try {
       searchResult = await awaitWithSignal(
-        search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto }),
+        search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt, accepts, omitted: omittedAuto,
+          ...(asksForTime(request) && { timing: true }) }),
         executionSignal,
       )
       // A question word can separate a Chinese compound so none of the

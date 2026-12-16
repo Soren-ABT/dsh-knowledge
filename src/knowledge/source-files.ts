@@ -4,6 +4,8 @@ import { constants, type Dirent } from 'node:fs'
 import { open, readdir, readlink, realpath, stat, type FileHandle } from 'node:fs/promises'
 import { isAbsolute, resolve } from 'node:path'
 import { createHash } from 'node:crypto'
+import { sourceDirectoryIdentity } from './directory-identity.js'
+export { sourceDirectoryIdentity }
 
 function changed(): Error {
   return new Error('Source path or contents changed. Retry the import.')
@@ -57,16 +59,6 @@ export async function sourceFileStat(path: string) {
   const handle = await openSource(path, false)
   try { return await verifySource(handle, path, false) }
   finally { await handle.close() }
-}
-
-/** Use full-width identifiers. An empty mountpoint has the same realpath
- * as the mounted share, but is a different filesystem object. */
-export async function sourceDirectoryIdentity(path: string, expected?: string): Promise<string> {
-  const info = await stat(path, { bigint: true })
-  if (!info.isDirectory()) throw changed()
-  const id = createHash('sha256').update([info.dev, info.ino, info.birthtimeNs].join(':')).digest('hex')
-  if (expected && expected !== id) throw new Error('The source directory was replaced or unmounted. Verify the mount and rebind the source path.')
-  return id
 }
 
 export class DirectoryChangedError extends Error {

@@ -5,7 +5,7 @@ import type { RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
 import { assertSearchScope } from './search-scope.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, mmrTarget, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { maximalMarginalRelevance, mmrTarget, normalizeBm25, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
 import { SearchReranker, type ResultPolicy } from './search-rerank.js'
 import type { Store } from './store.js'
@@ -18,6 +18,7 @@ import type {
  * obtain lexical candidates without accidentally invoking a configured
  * reranker. */
 export interface SearchExecutionOptions {
+  readonly timing?: boolean
   /** Agent-local omissions apply before reranking, context expansion and top-K. */
   readonly omitted?: ReadonlySet<string>
   readonly rerank?: 'configured' | 'skip'
@@ -115,7 +116,9 @@ export class KnowledgeSearch {
       const current = documentHeaderById(store, id)
       return !!current && matches(current)
     } : execution.accepts
-    const documentFilter = execution.omitted?.size ? { ...documents, excludeChunkIds: [...execution.omitted] } : documents
+    const documentFilter = execution.omitted?.size || execution.timing
+      ? { ...documents, ...(execution.omitted?.size && { excludeChunkIds: [...execution.omitted] }), ...(execution.timing && { timing: true }) }
+      : documents
     if (documentFilter?.docIds?.length === 0) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
     // Even two same-width encoders can represent unrelated vector spaces.
     // Resolve the effective provider per base, embed once per encoder/query
@@ -308,16 +311,28 @@ export class KnowledgeSearch {
         const vectorOrder = vec.hits.map(hit => hit.id)
         const lexicalOrder = lex.hits.map(hit => hit.id)
         const vectorWeight = encoder.rrfVectorWeight
-        const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [vectorWeight, 1])
-        const maxFused = (vectorWeight + 1) / (RRF_K + 1)
+        // A substring can collect votes from both lanes while a newly
+        // published name still awaits its vector. Vote separately for
+        // strong literal leaders, including passages that match several
+        // nearby terms. Compare raw BM25 before normalization hides gaps.
+        const peak = Math.max(0, ...lex.hits.map(hit => hit.wordScore ?? 0))
+        const cutoff = Math.max(2, peak * 0.8)
+        const literalOrder = lex.hits.filter(hit => (hit.wordScore ?? 0) >= cutoff).map(hit => hit.id)
+        const literalWeight = literalOrder.length && literalOrder.length < lex.hits.length ? 1 : 0
+        const fused = reciprocalRankFusion([vectorOrder, lexicalOrder, literalOrder], [vectorWeight, 1, literalWeight])
+        const maxFused = (vectorWeight + 1 + literalWeight) / (RRF_K + 1)
         const vectorScores = new Map(vec.hits.map(hit => [hit.id, hit.score]))
         const lexicalScores = new Map(lex.hits.map(hit => [hit.id, hit.score]))
-        ranked = [...new Set([...vectorOrder, ...lexicalOrder])].map(id => ({
-          id,
-          score: (fused.get(id) ?? 0) / maxFused,
-          vectorScore: vectorScores.get(id),
-          lexicalScore: lexicalScores.get(id),
-        }))
+        const exact = new Map(lex.hits.map(hit => [hit.id, normalizeBm25(hit.wordScore ?? 0)]))
+        ranked = [...new Set([...vectorOrder, ...lexicalOrder])].map(id => {
+          const rankScore = (fused.get(id) ?? 0) / maxFused
+          // Rank fusion discards the margin between strong literal evidence
+          // and a weak substring. Restore part of it without changing cosine
+          // thresholds or the configured relative weight of the vector lane.
+          const strength = Math.max(0, ((exact.get(id) ?? 0) - 0.75) * 4)
+          const score = rankScore + (1 - rankScore) * strength / (1 + vectorWeight)
+          return { id, score, vectorScore: vectorScores.get(id), lexicalScore: lexicalScores.get(id) }
+        })
       } else if (vec !== undefined) {
         ranked = vec.hits.map(hit => ({ id: hit.id, score: hit.score, vectorScore: hit.score }))
       } else if (lex !== undefined) {

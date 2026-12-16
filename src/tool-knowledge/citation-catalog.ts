@@ -14,6 +14,43 @@ function currentClaim(text: string): string {
 const link = /\[([^\]\n]{1,200})\]\((https?:\/\/[^\s)]{1,1024}\/knowledge\/documents\/[^\s)]{1,1024})\)/g
 const markdown = (source: Source) => `[${source.label}](${source.href})`
 
+// A model can copy a shortened URL and also cite its handle. Prefer the
+// verified link only when the adjacent copy differs solely by an omitted
+// revision. Different chunks, pages, excerpts and labels remain distinct.
+function collapseCopies(line: string, used: ReadonlyMap<string, Source>) {
+  let output = ''
+  let end = 0
+  let previous = ''
+  const verified = (value: string, href: string) => {
+    const source = used.get(href)
+    return source && markdown(source) === value
+  }
+  const bare = (value: string) => value.replace(/&processingRevision=[\w-]+(?=[&#)])/u, '')
+  let known = false
+  for (const match of line.matchAll(link)) {
+    const gap = line.slice(end, match.index)
+    const current = match[0]
+    const trusted = !!verified(current, match[2]!)
+    if (previous && /^[ \t]*$/.test(gap)) {
+      if (known && (previous === current || bare(previous) === current)) {
+        end = match.index + current.length
+        continue
+      }
+      if (trusted && bare(current) === previous) {
+        previous = current
+        known = true
+        end = match.index + current.length
+        continue
+      }
+    }
+    output += previous + gap
+    previous = current
+    known = trusted
+    end = match.index + current.length
+  }
+  return output + previous + line.slice(end)
+}
+
 // Only evidence supplied to the model in this turn can become a citation.
 export class CitationCatalog {
   private readonly sources: Source[] = []
@@ -513,7 +550,7 @@ export class CitationCatalog {
       this.used.set(hit.href, hit)
       return markdown(hit)
     })
-    const clean = resolved.replace(/\s*\(p\.\s*\d+,\s*\)/gi, '')
+    const clean = collapseCopies(resolved, this.used).replace(/\s*\(p\.\s*\d+,\s*\)/gi, '')
     // Restore the normal quote + inline link layout for a standalone
     // evidence row. A dropped duplicate handle can leave a closing **.
     return clean.replace(/^(\s*(?:(?:[-+*>]|\d+[.)])\s+)?)(?:\*\*)?(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\))\s*(?:\*\*)?\s*[:：—–-]\s*(?:\*\*)?\s*("[^"\n]+"|“[^”\n]+”)[ \t]*$/m,

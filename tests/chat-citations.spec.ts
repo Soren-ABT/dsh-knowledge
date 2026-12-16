@@ -560,6 +560,19 @@ describe('shared chat citations', () => {
     }
   })
 
+  it('keeps one verified link beside a copied URL without a revision, in either order', async () => {
+    const first = link(0)
+    const copy = first.replace('&processingRevision=rev', '')
+    const both = [question, ...read(0, 'knowledge_search', first)]
+    for (const raw of [copy + ' [K1]', '[K1] ' + copy, first + ' ' + first]) {
+      expect((await run(both, 'Signed ' + raw)).streamed.split('\n')[0]).toBe('Signed ' + first)
+    }
+    const changed = first.replace('=rev', '=old')
+    expect((await run(both, changed + ' [K1]')).streamed.split('\n')[0]).toBe(changed + ' ' + first)
+    const separated = copy + ' and another claim [K1]'
+    expect((await run(both, separated)).streamed.split('\n')[0]).toBe(copy + ' and another claim ' + first)
+  })
+
   it('uses an adjacent handle for duplicate page labels and retains unrelated citations', async () => {
     const label = '[Report.pdf, p. 1]'
     const first = label + '(' + href(0) + ')'

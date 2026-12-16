@@ -124,6 +124,70 @@ afterEach(() => {
 })
 
 describe('auto retrieval through the real SQLite lane', () => {
+  it('retains a distinctive whole word during vector backfill despite dual-lane substring hits', async () => {
+    const { service, close } = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    try {
+      const base = await service.createBase({ name: 'Mixed', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.invalid', embeddingModel: 'fixture',
+      } })
+      for (let i = 0; i < 36; i++) {
+        await service.addTextDocument({ baseId: base.id, title: 'Catalog ' + i, content: 'Mercuryville news item ' + i })
+      }
+      await service.waitForIdle()
+      send.mockImplementation(async () => new Response('offline', { status: 400 }))
+      const record = await service.addTextDocument({ baseId: base.id, title: 'Record', content: 'Mercury permit granted.' })
+      await service.waitForIdle()
+      expect(service.listChunks(record.id)[0]?.embedding).toBeUndefined()
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+      const request = { baseId: base.id, query: 'Mercury', topK: 8 }
+      const result = await service.search({ ...request, mode: 'hybrid' })
+      expect(result.retrieval?.vector.returnedCount).toBeGreaterThanOrEqual(8)
+      expect(result.retrieval?.lexical.returnedCount).toBeGreaterThanOrEqual(9)
+      expect(result.hits.map(h => h.docId)).toContain(record.id)
+      const common = await service.search({ ...request, query: 'Mercury news', mode: 'hybrid' })
+      expect(common.hits.map(h => h.docId)).toContain(record.id)
+      const vector = await service.search({ ...request, mode: 'vector' })
+      expect(vector.hits.map(h => h.docId)).not.toContain(record.id)
+    } finally {
+      vi.unstubAllGlobals()
+      await close()
+    }
+  }, 20_000)
+
+  it('retrieves a project passage even when substring matches fill the global candidate pool', async () => {
+    const mounted = await mountService()
+    const { service } = mounted
+    try {
+      const encyclopedia = await service.createBase({ name: 'Encyclopedia' })
+      const project = await service.createBase({ name: 'Aster project' })
+      for (let i = 0; i < 26; i++) {
+        await service.addTextDocument({ baseId: encyclopedia.id, title: 'Asterix ' + i,
+          content: 'Asterix and the open exhibition. Asterix comics and cartoons. ' + i })
+      }
+      const rule = 'The Aster site may open three days after handover, once clearance is effective.'
+      const doc = await service.addTextDocument({ baseId: project.id, title: 'Commissioning', content: rule + ' Other details.'.repeat(30) })
+      const query = 'hey uh when is the esoonest aster can be open?'
+      const result = await service.search({ query, topK: 3 })
+      expect(result.hits[0]?.documentTitle).toBe('Commissioning')
+      const mixed = await service.addTextDocument({ baseId: encyclopedia.id, title: 'Meeting', content: rule })
+      const oneLibrary = await service.search({ query, baseId: encyclopedia.id, topK: 1 })
+      expect(oneLibrary.hits[0]?.docId).toBe(mixed.id)
+      expect(result.hits.some(hit => hit.baseId === encyclopedia.id)).toBe(true)
+      expect(new Set(result.hits.map(hit => hit.chunkId)).size).toBe(result.hits.length)
+      expect(textOf(await buildAutoRetrieveMessage(service, agent() as never, query))).toContain('Aster site may open')
+      expect((await service.search({ query: 'Asterix comics', topK: 1 })).hits[0]?.baseId).toBe(encyclopedia.id)
+      const restricted = await service.search({ query, baseIds: [encyclopedia.id] })
+      expect(restricted.hits.every(hit => hit.baseId === encyclopedia.id)).toBe(true)
+      expect((await service.search({ query, baseIds: [] })).hits).toEqual([])
+      const excluded = await service.search({ query, filter: { excludeDocIds: [doc.id] } })
+      expect(excluded.hits.some(hit => hit.docId === doc.id)).toBe(false)
+      const omitted = await service.search({ query }, { omitted: new Set([result.hits[0]!.chunkId]) })
+      expect(omitted.hits.some(hit => hit.chunkId === result.hits[0]!.chunkId)).toBe(false)
+    } finally { await mounted.close() }
+  })
+
   it('labels the mode from the lanes that ran, not from per-row scores (issue #16)', async () => {
     const mounted = await mountService()
     // Every input embeds to the same vector, so the vector lane always scores

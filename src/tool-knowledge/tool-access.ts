@@ -87,6 +87,11 @@ export function knowledgeUsage(knowledge: KnowledgeService): string {
 
 // The split bridge assembles its system prompt before it has a reader.
 // Share the citation contract without advertising anyone's catalog.
+export const lookupGuidance = 'Projects and sites can be filed anywhere. Search all available libraries unless the user specifies a library. '
+  + 'Start with the distinctive name, then search for the relevant condition or event. Check that the passage refers to the same subject, not a similar spelling. '
+  + 'A rule alone cannot establish an outcome. Use knowledge_search separately for any missing prerequisites and dates before answering or declaring them unknown. '
+  + 'Distinguish the earliest permitted date from actual or current status.'
+
 export function knowledgeInstructions(names?: string): string {
   return 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
     + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
@@ -97,6 +102,7 @@ export function knowledgeInstructions(names?: string): string {
     + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
     + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
     + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
+    + lookupGuidance + ' '
     + 'When using library evidence, quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
     + 'Even for a paraphrase or a passing reference to the library, copy the supplied Markdown link onto that same line. A Sources footer alone is insufficient. '
     + 'If Knowledge is unavailable, apologize and say the knowledge system is having technical difficulties. Do not describe this as an empty search, invent evidence or silently use the web. '

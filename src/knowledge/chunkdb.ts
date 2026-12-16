@@ -24,6 +24,7 @@ import { BestScores, hamming, magnitude, signBits, VectorCache } from './vector-
 import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { normalizeBm25, searchTextOf } from './retrieval.js'
+import { asksForTime, nearbyEvidence } from './keyword-evidence.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -130,7 +131,7 @@ function extractFtsTokens(query: string): string[] {
 function lexicalTerms(query: string): { matchTerms: string[]; shortTerms: string[] } {
   const trigrams: string[] = []
   const words: string[] = []
-  for (const token of extractFtsTokens(query)) {
+  for (const token of extractFtsTokens(query.replace(/(\p{L})['’](?:s|re|ve|ll|d|m|t)\b/giu, '$1'))) {
     const chars = [...token]
     let cursor = 0
     while (cursor < chars.length) {
@@ -169,9 +170,19 @@ function isShortFunctionWord(word: string): boolean {
 }
 
 const SHORT_FUNCTION_WORDS = new Set([
-  'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'if', 'in', 'is', 'it',
-  'he', 'me', 'my', 'of', 'on', 'or', 'so', 'to', 'up', 'us', 'we',
+  'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'go', 'if', 'in', 'is', 'it',
+  'he', 'me', 'my', 'of', 'on', 'or', 'so', 'to', 'uh', 'um', 'up', 'us', 'we',
 ])
+
+// Filler must not drown out a name in a long natural-language request.
+// Keep the original trigram search intact, including mixed-script searches.
+const QUESTION_WORDS = new Set(('about also and are can could did does earliest find for from have hey how just latest like please soonest '
+  + 'search should tell that the their them they this what when where which who will with would you your').split(' '))
+
+function wordTerms(terms: string[]): string[] {
+  return [...new Set(terms.map(t => t.toLowerCase()))]
+    .filter(t => !QUESTION_WORDS.has(t) && !UNSEGMENTED_SCRIPT.test(t) && /\p{L}/u.test(t))
+}
 
 /**
  * SQL fragment + params narrowing a chunk query to a document subset, or
@@ -260,6 +271,8 @@ export function hashEmbeddingText(text: string): string {
 /** One candidate returned by a retrieval lane: a chunk plus its lane score. */
 export interface LaneHit extends KnowledgeChunk {
   score: number
+  /** Positive whole-word BM25 evidence before normalization and fusion. */
+  wordScore?: number
 }
 
 export interface LaneResult {
@@ -270,6 +283,7 @@ export interface LaneResult {
 
 /** Document selection shared by lexical and vector candidate retrieval. */
 export interface RetrievalDocumentFilter {
+  readonly timing?: boolean
   /** A query vector is comparable only within its generating model. */
   readonly excludeChunkIds?: readonly string[]
   readonly encoder?: string
@@ -491,6 +505,8 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateEmbeddingHashColumn()
     this.migrateFtsRowidColumn()
     this.migrateFtsUpdateGuard()
+    this.migrateWordIndex()
+    this.db.exec("CREATE VIRTUAL TABLE IF NOT EXISTS chunk_word_frequency USING fts5vocab(chunk_words, 'row')")
     this.migrateEvidenceColumns()
     this.migrateFromBundleLayout()
     this.migratePassageCounts()
@@ -536,6 +552,42 @@ export class ChunkDatabase implements RetrievalLane {
           CREATE TRIGGER passage_count_move AFTER UPDATE OF base_id, doc_id ON chunk
             WHEN OLD.base_id IS NOT NEW.base_id OR OLD.doc_id IS NOT NEW.doc_id BEGIN ${remove} ${add} END;`)
         this.writeMeta('passage_counts', '1')
+      }
+      this.db.exec('COMMIT')
+    } catch (error) { this.db.exec('ROLLBACK'); throw error }
+  }
+
+  /** A second external-content index gives whole words their own document
+   * frequencies. The trigram index cannot distinguish a name from a substring.
+   * Use the stable row key assigned by chunk_ai, regardless of trigger order. */
+  private migrateWordIndex(): void {
+    if (this.readMeta('word_index') === '2') return
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (this.readMeta('word_index') !== '2') {
+        // Early builds split identifiers such as AB_123. Only the derived
+        // FTS index changes. Its triggers and vocabulary refer to it by name.
+        this.db.exec(`
+          DROP TABLE IF EXISTS chunk_words;
+          CREATE VIRTUAL TABLE chunk_words USING fts5(
+            search_text, content='chunk', content_rowid='fts_rowid',
+            tokenize='unicode61 remove_diacritics 0 tokenchars ''_'''
+          );
+          CREATE TRIGGER IF NOT EXISTS chunk_words_ai AFTER UPDATE OF fts_rowid ON chunk
+          WHEN OLD.fts_rowid IS NULL AND NEW.fts_rowid IS NOT NULL BEGIN
+            INSERT INTO chunk_words(rowid, search_text) VALUES (NEW.fts_rowid, NEW.search_text);
+          END;
+          CREATE TRIGGER IF NOT EXISTS chunk_words_ad AFTER DELETE ON chunk BEGIN
+            INSERT INTO chunk_words(chunk_words, rowid, search_text) VALUES ('delete', OLD.fts_rowid, OLD.search_text);
+          END;
+          CREATE TRIGGER IF NOT EXISTS chunk_words_au AFTER UPDATE OF search_text ON chunk
+          WHEN OLD.search_text IS NOT NEW.search_text BEGIN
+            INSERT INTO chunk_words(chunk_words, rowid, search_text) VALUES ('delete', OLD.fts_rowid, OLD.search_text);
+            INSERT INTO chunk_words(rowid, search_text) VALUES (NEW.fts_rowid, NEW.search_text);
+          END;
+          INSERT INTO chunk_words(chunk_words) VALUES('rebuild');
+        `)
+        this.writeMeta('word_index', '2')
       }
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
@@ -1754,6 +1806,7 @@ export class ChunkDatabase implements RetrievalLane {
       return { vacuumed: false, reclaimedBytes: 0 }
     }
     this.db.exec(`INSERT INTO chunk_fts(chunk_fts) VALUES('optimize')`)
+    this.db.exec(`INSERT INTO chunk_words(chunk_words) VALUES('optimize')`)
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     this.db.exec('VACUUM')
     this.changedVectors()
@@ -2012,27 +2065,88 @@ export class ChunkDatabase implements RetrievalLane {
       }
     }
     const matchQuery = matchTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
-    const baseSql = `
-      SELECT ${ChunkDatabase.SELECT_COLUMNS}, bm25(chunk_fts) AS fts_score
-      FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
-      WHERE ${scopeSql} AND chunk_fts MATCH ?
-    `
     const likeFilters = allPredicates(`(c.search_text LIKE ? ESCAPE '\\')`, shortTerms.length)
-    const matchSql = likeFilters !== ''
-      ? `${baseSql} AND ${likeFilters} ORDER BY fts_score ASC LIMIT ?`
-      : `${baseSql} ORDER BY fts_score ASC LIMIT ?`
-    const relaxedSql = `${baseSql} ORDER BY fts_score ASC LIMIT ?`
-    params.push(matchQuery)
-    const filteredParams = [...params]
-    for (const term of shortTerms) filteredParams.push(toLikePattern(term))
-    filteredParams.push(limit)
-    const { rows, total } = await this.reader.execute<ChunkRow & { fts_score: number }>(this.db, {
-      count, deadline: deadlineAt, main: { sql: matchSql, params: filteredParams },
+    const terms = wordTerms(matchTerms)
+    const words = terms.map(term => '"' + term + '"').join(' OR ')
+    const timing = filter?.timing || asksForTime(query)
+    const pool = words && limit > 0 && (timing || terms.length > 1) ? Math.max(160, limit) : limit
+    // Both pools share the same snapshot and apply scope, exclusions and
+    // short identifiers before LIMIT. Carry only row keys through the sort.
+    const statement = (strict: boolean) => {
+      const predicate = strict && likeFilters ? ' AND ' + likeFilters : ''
+      const suffix = [...(strict ? shortTerms.map(toLikePattern) : []), limit]
+      const trigram = (expression: string) => `SELECT c.fts_rowid AS rid, bm25(chunk_fts) AS r
+        FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
+        WHERE ${scopeSql} AND chunk_fts MATCH ${expression}${predicate} ORDER BY r LIMIT ?`
+      if (!words) return {
+        sql: `WITH fragments AS MATERIALIZED (${trigram('?')})
+          SELECT ${ChunkDatabase.SELECT_COLUMNS}, r AS fts_score FROM fragments
+          JOIN chunk c ON c.fts_rowid = rid ORDER BY r`, params: [...params, matchQuery, ...suffix],
+      }
+      // BM25 length normalization strongly favors short snippets over pages
+      // from a scan. Partially compensate, with a cap for very long chunks.
+      // Temper the length penalty on rare terms with a presence bonus. The
+      // minimum IDF below 1% document frequency is approximately ln(99).
+      // A typo absent from the vocabulary contributes nothing. MATCH returns
+      // row keys from the inverted index, never an unfiltered passage.
+      // Avoid scanning millions of substring matches for conversational
+      // filler if the scoped, distinctive words already supply a shortlist.
+      // Keep mixed-script and number searches on both indexes.
+      const focus = !shortTerms.length && matchTerms.every(t => /^\p{L}+$/u.test(t) && !UNSEGMENTED_SCRIPT.test(t))
+      const filtered = [...params, ...suffix.slice(0, -1)]
+      const sql = `WITH
+        size AS (SELECT sum(n) AS n FROM passage_count_base),
+        frequency AS MATERIALIZED (
+          SELECT term, doc FROM chunk_word_frequency WHERE term IN (SELECT value FROM json_each(?))
+        ), rare AS MATERIALIZED (
+          SELECT group_concat('"' || term || '"', ' OR ') AS expression, group_concat(term, ' ') AS terms FROM frequency
+          WHERE doc <= max(5 * (SELECT min(doc) FROM frequency), 0.001 * (SELECT n FROM size))
+            AND doc < 0.01 * (SELECT n FROM size)
+        ), anchors AS MATERIALIZED (
+          SELECT c.fts_rowid AS rid FROM chunk_words JOIN chunk c ON c.fts_rowid = chunk_words.rowid
+          WHERE ${scopeSql} AND chunk_words MATCH (SELECT coalesce(expression, '""') FROM rare)${predicate}
+        ), focused AS MATERIALIZED (
+          SELECT ? AND (SELECT n FROM size) >= 50000 AND (SELECT count(*) FROM anchors) >= ? AS enough
+        ), fragments AS MATERIALIZED (
+          ${trigram(`(SELECT CASE WHEN enough THEN '""' ELSE ? END FROM focused)`)}
+        ),
+        words AS MATERIALIZED (
+          SELECT c.fts_rowid AS rid, bm25(chunk_words) * (0.76 + 0.00071 * min(length(c.search_text), 1900))
+            - CASE WHEN c.fts_rowid IN (SELECT rid FROM anchors) THEN 4.6 ELSE 0 END AS r
+          FROM chunk_words JOIN chunk c ON c.fts_rowid = chunk_words.rowid
+          WHERE ${scopeSql} AND chunk_words MATCH
+            (SELECT CASE WHEN enough THEN expression ELSE ? || coalesce(' OR ' || expression, '') END FROM rare, focused)${predicate}
+          ORDER BY r LIMIT ?
+        ), best AS (
+          SELECT rid, min(r) AS fts_score, min(exact) AS word_score FROM (
+            SELECT rid, r, NULL AS exact FROM fragments
+            UNION ALL SELECT rid, 1.5 * r, r FROM words
+          ) GROUP BY rid ORDER BY fts_score, rid LIMIT ?
+        )
+        SELECT ${ChunkDatabase.SELECT_COLUMNS}, fts_score, word_score, (SELECT terms FROM rare) AS rare_terms FROM best
+        JOIN chunk c ON c.fts_rowid = rid ORDER BY fts_score, rid`
+      return { sql, params: [JSON.stringify(terms), ...filtered, Number(focus), Math.max(1, Math.min(10, limit)),
+        ...params, matchQuery, ...suffix, ...params, words, ...suffix.slice(0, -1), pool, pool] }
+    }
+    const { rows, total } = await this.reader.execute<ChunkRow & { fts_score: number; word_score?: number; rare_terms?: string }>(this.db, {
+      count, deadline: deadlineAt, main: statement(true),
       // Let meaningful MATCH terms rank results when a short filler word
       // would otherwise eliminate all candidates.
-      relaxed: shortTerms.length ? { sql: relaxedSql, params: [...params, limit] } : undefined,
+      relaxed: shortTerms.length ? statement(false) : undefined,
     }, signal)
-    const hits: LaneHit[] = rows.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score) }))
+    const rare = new Set(rows[0]?.rare_terms?.split(' ') ?? [])
+    const keywords = new Set(terms)
+    if (rare.size && (timing || keywords.size > 1)) {
+      for (const row of rows) {
+        if (row.word_score == null) continue
+        const proximity = nearbyEvidence(row.text, rare, keywords, timing)
+        row.word_score -= 2 * 4.6 * proximity
+        row.fts_score = Math.min(row.fts_score, 1.5 * row.word_score)
+      }
+      rows.sort((a, b) => a.fts_score - b.fts_score)
+    }
+    const hits: LaneHit[] = rows.slice(0, limit).map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.fts_score),
+      ...(row.word_score != null && { wordScore: -row.word_score }) }))
     return { total, hits }
   }
 

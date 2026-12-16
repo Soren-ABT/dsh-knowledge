@@ -1,5 +1,8 @@
 ## Unreleased
 
+- Keep Linux folder imports bound to a verified filesystem when its device number changes during reboot. Preserve the replacement check and upgrade matching legacy records.
+- Search whole words alongside substrings in SQLite. Retain strong keyword matches in hybrid search and follow dependent facts across documents even in mixed collections.
+
 - Check the original receipt after a lost deletion response. Warn and refresh the panel if the outcome cannot be confirmed.
 - Allow removal of failed built-in embedding caches and translate cache migration conflicts in the panel.
 - Advance past exhausted evidence blocks even when their heading exceeds the requested token budget.

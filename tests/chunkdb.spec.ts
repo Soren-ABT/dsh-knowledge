@@ -20,6 +20,107 @@ const openSeeded = (): ChunkDatabase => {
 afterEach(() => {})
 
 describe('ChunkDatabase lexical lane', () => {
+  it('preserves underscores in identifiers and rebuilds the early tokenizer on upgrade', async () => {
+    const db = open()
+    try {
+      db.putChunks(['AB 123', 'AB-123', 'AB_123', 'AB_1234'].map((text, index) =>
+        ({ text, baseId: 'b', docId: 'doc', id: String(index), index })))
+      const raw = (db as unknown as { db: DatabaseSync }).db
+      raw.exec("UPDATE chunk_meta SET value='1' WHERE key='word_index'")
+      db['migrateWordIndex']()
+      const hits = (await db.lexical('AB_123', ['b'], 10)).hits
+      expect(hits.map(h => h.text)).toEqual(['AB_123', 'AB_1234'])
+      expect(hits[0]?.wordScore).toBeGreaterThan(0)
+      expect(hits[1]?.wordScore).toBeUndefined()
+      db.putChunkBatch([{ text: 'X_999', baseId: 'b', docId: 'doc', id: '2', index: 2 }])
+      expect((await db.lexical('X_999', ['b'], 10)).hits[0]?.wordScore).toBeGreaterThan(0)
+    } finally { db.close() }
+  })
+
+  it('ranks timing and multi-word dependencies among many competing exact names', async () => {
+    const db = open()
+    try {
+      db.putChunks([
+        ...Array.from({ length: 45 }, (_, i) => ({
+          id: 'name' + i, docId: 'doc' + i, baseId: 'b', index: 0,
+          text: 'Orchid, orchid, orchid ' + i,
+        })),
+        ...Array.from({ length: 19 }, (_, i) => ({
+          id: 'other' + i, docId: 'private', baseId: 'other', index: i,
+          text: 'Orchid opens May 30, 2026 with the cobalt permit.',
+        })),
+        { id: 'plan', docId: 'file', baseId: 'b', index: 0,
+          text: 'Orchid may start three days after receipt of the cobalt permit. ' + 'Archive notes. '.repeat(42) },
+        { id: 'approval', docId: 'permit', baseId: 'b', index: 0,
+          text: 'The cobalt\npermit takes effect June 5, 2026.' },
+        { id: 'substring', docId: 'reference', baseId: 'b', index: 0, text: 'Orchidaceae' },
+      ])
+      // Model the other, nonmatching rows through the same aggregate used by
+      // the large-corpus planner. No FTS hits are mocked.
+      const raw = (db as unknown as { db: DatabaseSync }).db
+      raw.exec("UPDATE passage_count_base SET n=500000 WHERE base_id='b'")
+      expect((await db.lexical('When’s the soonest Orchid can start?', ['b'], 1)).hits[0]?.id).toBe('plan')
+      expect((await db.lexical('Orchid', ['b'], 1, { timing: true })).hits[0]?.id).toBe('plan')
+      const linked = await db.lexical('cobalt permit Orchid', ['b'], 4)
+      expect(linked.hits.slice(0, 2).map(hit => hit.id).sort()).toEqual(['approval', 'plan'])
+      expect(linked.hits.every(hit => hit.baseId === 'b')).toBe(true)
+      expect((await db.lexical('Orchid', ['b'], 1, { docIds: ['reference'] })).hits[0]?.id).toBe('substring')
+      expect((await db.lexical('Orchid', ['b'], 3, { timing: true, excludeChunkIds: ['plan'] }))
+        .hits.some(hit => hit.id === 'plan')).toBe(false)
+    } finally { db.close() }
+  })
+
+  it('keeps a rare term competitive with frequent terms in a single mixed library', async () => {
+    const db = open()
+    try {
+      db.putChunks([
+        { id: 'note', baseId: 'mixed', docId: 'memo', index: 0,
+          text: 'Delphinium will enter service next week. ' + 'Additional review notes. '.repeat(50) },
+        ...Array.from({ length: 400 }, (_, i) => ({
+          id: 'ref' + i, baseId: 'mixed', docId: 'ref' + i, index: 0,
+          text: (i < 25 ? 'Project status. Project update. Project manager. ' : 'Background. ') + 'Delphiniums ' + i,
+        })),
+      ])
+      const best = await db.lexical('project DELPHINIUM spelingmistake', ['mixed'], 1)
+      expect(best.hits[0]?.id).toBe('note')
+      expect(best.total).toBe(401)
+      expect((await db.lexical('project delphinium', ['mixed'], 1, { excludeDocIds: ['memo'] })).hits[0]?.id).not.toBe('note')
+    } finally { db.close() }
+  })
+
+  it('backfills whole words and maintains them through changes, exclusions, vacuum and restart', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-word-migration-'))
+    const file = join(dir, 'chunks.db')
+    let db = new ChunkDatabase(file)
+    try {
+      const passage = { id: 'p', docId: 'source', baseId: 'mixed', index: 0, text: 'Mercury permit issued. ' + 'field notes '.repeat(80) }
+      db.putChunks([passage, ...Array.from({ length: 65 }, (_, i) => ({
+        id: 'd' + i, docId: 'encyclopedia', index: i, baseId: 'mixed', text: 'dimethylmercury dimethylmercury',
+      }))])
+      db.close()
+      const raw = new DatabaseSync(file)
+      raw.exec(`DROP TRIGGER chunk_words_ai; DROP TRIGGER chunk_words_au; DROP TRIGGER chunk_words_ad;
+        DROP TABLE chunk_words; DELETE FROM chunk_meta WHERE key='word_index'; VACUUM`)
+      raw.close()
+      db = new ChunkDatabase(file)
+      expect((await db.lexical('Mercury', ['mixed'], 1)).hits[0]?.id).toBe('p')
+      expect((await db.lexical('Mercury', ['mixed'], 1, { excludeChunkIds: ['p'] })).hits[0]?.wordScore).toBeUndefined()
+      db.putChunkBatch([{ ...passage, text: 'Neptune permit issued.' }])
+      expect((await db.lexical('Mercury', ['mixed'], 1)).hits[0]?.wordScore).toBeUndefined()
+      expect((await db.lexical('Neptune', ['mixed'], 1)).hits[0]?.wordScore).toBeGreaterThan(0)
+      db.close()
+      const check = new DatabaseSync(file)
+      check.exec(`DELETE FROM chunk WHERE chunk_id='p'; VACUUM;
+        INSERT INTO chunk_words(chunk_words,rank) VALUES('integrity-check',1)`)
+      check.close()
+      db = new ChunkDatabase(file)
+      expect((await db.lexical('Neptune', ['mixed'], 1)).hits).toEqual([])
+    } finally {
+      db.close()
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('persists the heading delimiter across both insertion and upsert', () => {
     const db = open()
     const chunk = { id: 'cc', docId: 'd', baseId: 'b', index: 0, text: 'Body', heading: 'Title', headingSeparator: '||\n' }

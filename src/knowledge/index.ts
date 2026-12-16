@@ -7409,8 +7409,12 @@ export class KnowledgeService extends Service {
   }
 
   private async bindDocumentSourcePath(document: KnowledgeDocument, sourcePath: string, rebind = false): Promise<KnowledgeDocument> {
-    if (!rebind && document.sourcePath === sourcePath) return document
-    const directoryIdentity = await sourceDirectoryIdentity(sourcePath)
+    const sameBinding = !rebind && document.sourcePath === sourcePath
+    // A normal scan can upgrade a verified legacy digest. Only an explicit
+    // rebind may accept a different directory or establish missing provenance.
+    if (sameBinding && !document.directoryIdentity) return document
+    const directoryIdentity = await sourceDirectoryIdentity(sourcePath, sameBinding ? document.directoryIdentity : undefined)
+    if (sameBinding && directoryIdentity === document.directoryIdentity) return document
     return this.withProcessingPublication(document.baseId, this.shutdown.signal, () => undefined, async () => {
       // A rescan may hold only a header. Never replace stored text with that
       // projection or bind a stale id after a concurrent deletion.
@@ -7418,7 +7422,13 @@ export class KnowledgeService extends Service {
       if (!current || current.baseId !== document.baseId || current.createdAt !== document.createdAt) {
         throw new Error('directory source changed during scan')
       }
-      if (current.sourcePath !== document.sourcePath || current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
+      if (current.sourcePath !== document.sourcePath || current.directoryIdentity !== document.directoryIdentity ||
+          current.sourceType !== 'directory') throw new Error('Source changed while rebinding')
+      if (sameBinding) {
+        const upgraded = { ...current, directoryIdentity }
+        await this.requireStore().putDocument(upgraded)
+        return upgraded
+      }
       const roots = new Set(current.relocatingSource ? current.relocationRoots : undefined)
       if (current.sourcePath && !this.sameSourcePath(sourcePath, current.sourcePath)) roots.add(current.sourcePath)
       const next = { ...current, sourcePath, directoryIdentity, updatedAt: nextPublicationTime(current.updatedAt),

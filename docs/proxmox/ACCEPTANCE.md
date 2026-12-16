@@ -22,6 +22,48 @@ D00 has its own demo gate. Use a single owner and isolated demo data for that ca
 
 Ask “When is the soonest Aster could open?” without mentioning filenames. Expect May 16, 2026 up front, with links to the three verified passages. The handover alone would permit May 13. Ask “Can you do some deep research?” separately, then try both decisions in independent sessions. When Clearance is withheld, the model must state the missing dependency and avoid asserting May 16 from prior state.
 
+### Mixed-library check
+
+Use the six scanned PDFs, including the draft, travel and landscape
+distractors. Scatter the unmodified files among different directories
+of a large unrelated collection. Keep the original fixture out of the
+model's library selection. Record the number of **published** documents
+and indexed chunks at the beginning and end. Count pending imports separately.
+
+Run the following questions in fresh ordinary Harness conversations. Use
+the same model, sampling settings and search scope throughout. A client
+running outside the browser should refresh its signed-in Knowledge reader
+via the normal chat-reader endpoint before admitting a turn. Never copy
+the expected answer, library ID or file names into the prompt.
+
+1. hey uh when is the esoonest aster can be open?
+2. Hey, the Aster project, what’s the soonest that they can open?
+3. When can Aster open at the earliest?
+4. Any idea how soon we can get Aster up and running?
+5. What’s the first day we could open the doors at Aster?
+6. Could you look up Project Aster and figure out its earliest possible opening?
+7. How early can the Aster site go live?
+8. Do we know when they’re allowed to open Aster?
+9. I’m trying to plan for Aster. What’s the earliest it can start operating?
+10. When’s the soonest that Aster can open?
+
+Require the conclusion and all three supporting citations in the answer
+body. Resolve each link against the mixed library's document, chunk, revision
+and original page. Check the Markdown selection and PDF boxes for the three
+sentences above. A footer, a link to the archive, or a correct date without
+evidence does not count. Record failures and restart the ten-case run after
+any change. Separately check that a query about Asterix still finds the
+comic and a restricted search never brings back excluded evidence.
+
+### Restart with a renumbered disk
+
+Start a flat import and add a small directory tree on a supported Linux
+volume. Stop cleanly and present the same volume with a different device
+number. Check the original job ID, advancing publication and vector counts,
+and a rescan of the tree. Mount an empty replacement in a disposable copy
+of the test. The original data must remain available and no missing item
+may be deleted until the operator explicitly rebinds the source.
+
 ## Qualification matrix
 
 | ID | Environment | Exercise | Pass condition |

@@ -59,7 +59,7 @@ async function excerpts(service: KnowledgeService, req: Extract<Request, {kind: 
   if (readDocument && (!bases.includes(readDocument.baseId) || !accepts(readDocument.id))) return 'No matching passages.'
   const search = reader ? service.searchAuthorized.bind(service, reader) : service.search.bind(service)
   const result = req.kind === 'search'
-    ? await search({ query, baseIds: bases, topK: req.topK ?? 4 }, {
+    ? await search({ query, baseIds: bases, topK: req.topK ?? 8 }, {
       ...(reader && { freshPermissions: true, rerank: 'skip' as const }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]),
       deadlineAt: Date.now() + SEARCH_TIMEOUT_MS, accepts, omitted,

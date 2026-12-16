@@ -336,6 +336,21 @@ retry it.
 
 ### 2.4 Text, path, URL, directory, and SharePoint imports
 
+On Linux the plugin and standalone server identify folders on ext, XFS
+and Btrfs by filesystem ID, inode and creation time when available.
+The service reads the filesystem ID through the directory handle using
+`/usr/bin/stat`. Other systems and volumes without this information keep
+the device-based check. A missing volume or a changed folder still stops
+recovery. Keep the utility available on machines using stable IDs.
+
+Before the first reboot after upgrading, rescan existing directory trees
+and let interrupted flat imports resume once on the original mount. This
+upgrades matching device-based digests. If a legacy job already stopped
+after renumbering, verify the filesystem and source files independently.
+Rebind a directory tree using its source path control. For a flat import,
+review the interrupted job before retrying the verified source. An old
+digest alone cannot establish which volume the operator intended.
+
 Text (`addTextDocument`):
 
 - Requires a non-empty base and non-empty trimmed content.
@@ -1144,15 +1159,46 @@ common lowercase English words such as `be` and `in`. Uppercase codes like
 `IN` keep their filters. If the combination returns no matches, SQLite
 retries without the short-token filters.
 
+For word-based queries the SQLite store also retrieves candidates from a
+Unicode word index. The first open builds it from stored search text in a
+transaction, without OCR or embedding changes. Allow time and disk space
+for this step on large libraries. Both indexes follow edits, deletes and
+the same stable passage IDs through compaction. Each pool applies the same
+document and library filters before taking the best matches. A bounded
+length adjustment reduces the bias toward very short fragments when
+ranking longer scanned pages. Terms appearing in fewer than one percent
+of passages get extra weight if they are within five times the rarest
+matched frequency or occur in at most one passage per thousand. Words
+with zero hits cannot set that threshold.
+
+At 50,000 passages, a word-only search can focus on those distinctive
+terms if they already supply at least ten eligible passages (or the
+requested limit when smaller). Otherwise it retains the broader search.
+Numeric and mixed-script queries keep their trigram candidates. Scores
+also consider other query words in the same sentence within 140 characters
+of a distinctive word. Timing questions favor nearby dates and intervals.
+This step runs before the final result limit and considers up to 160
+candidates, or the requested number if higher. A passage can occupy only
+one slot. The model receives general guidance to look up missing conditions
+separately. Neither the ranking nor the instructions depend on filenames,
+library names or a particular expected answer.
+
 ### 4.2 Candidate pools and RRF
 
 For a single query with the SQLite lane:
 
 - Candidate pool per lane: `min(max(topK * 4, 20), 200)`.
-- Hybrid fusion: reciprocal rank fusion with `k = 60`, weights
-  `[rrfVectorWeight, 1]` for `[vector, lexical]`.
+- Hybrid fusion uses reciprocal rank fusion with `k = 60`, weight
+  `rrfVectorWeight` for vectors and 1 for the lexical ranking. When stronger
+  and weaker hits compete, whole-word hits scoring at least 2 before
+  normalization and at least 80% of the best word score get a separate
+  vote with weight 1. This keeps newly published exact
+  matches competitive while their embeddings are pending.
 - Fused scores are divided by the maximum possible fused score
-  `(rrfVectorWeight + 1) / (k + 1)` so the result is comparable to 1.
+  `sum(active weights) / (k + 1)` so the result is comparable to 1.
+- Strong whole-word matches receive part of the remaining gap to 1
+  in proportion to their strength and the lexical share of fusion.
+  Vector-only searches continue to use cosine similarity.
 - Hits are sorted by fused score; the top K are kept after the rerank and
   threshold stages.
 
