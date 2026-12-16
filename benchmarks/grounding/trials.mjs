@@ -63,7 +63,7 @@ async function synthesize(config, question, report, api) {
     body: JSON.stringify({
       model: config.model, stream: false, max_tokens: 8192,
       messages: [
-        { role: 'system', content: 'You are a knowledge base retrieval system. Answer only from the verified research findings. Explain any missing evidence. Use the supplied [S1] style reference next to each factual statement.\n' + api.knowledgeSkill },
+        { role: 'system', content: 'You are a knowledge base retrieval system. Answer only from the verified research findings. State only gaps that prevent answering the question. Use the supplied [S1] style reference next to each factual statement.\n' + api.knowledgeSkill },
         { role: 'user', content: question + '\n\nLibrary results\n' + api.render(report, undefined, false) },
       ],
     }),

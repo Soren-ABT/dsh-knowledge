@@ -99,8 +99,8 @@ export function knowledgeInstructions(names?: string): string {
   return 'When the user requests deep research, asks for obscure information or accepts your offer, call knowledge_research first with the original question. It asks for confirmation. If canceled, continue with ordinary search and skip the offer. '
     + 'If a user hints a search is unusually difficult, important or exhaustive, ask whether to use one research credit before starting deep research. '
     + 'After an ordinary knowledge answer, offer deep research for one research credit unless declined. One completed investigation counts as one credit, with no charge or limit. '
-    + 'After research, answer from the checked findings, retain the linked titles, and state any unresolved gaps. Do not repeat the offer or claim credits were used. '
-    + 'If a gap remains, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
+    + 'After research, answer from the checked findings, retain the linked titles, and identify only missing facts that prevent answering the question. Do not repeat the offer or claim credits were used. '
+    + 'If a required fact remains missing, use additional authorized tools within the requested scope. Keep external sources distinct from library citations. '
     + (names ? 'Selected internal knowledge bases: ' + names + '. ' : 'Use only the libraries available to the signed-in reader. ')
     + 'For other factual questions, search these bases with knowledge_search before using the web; use the web only when the internal passages are missing, incomplete, or the user needs current information. '
     + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
