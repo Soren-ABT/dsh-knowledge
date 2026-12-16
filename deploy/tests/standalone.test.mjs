@@ -9,7 +9,7 @@ import { request as https } from 'node:https'
 import { randomBytes, createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { configure, select, profile } from '../infrastructure.mjs'
-import { start } from '../server.mjs'
+import { start, firstRunNotice } from '../server.mjs'
 import { listen } from '../net.mjs'
 import { startGateway, workspaceMap } from '../web.mjs'
 import { IndexClient } from '../../lib/bridge.js'
@@ -231,6 +231,7 @@ test('Two readers, gateway login, real mTLS retrieval and indexer research use o
           res.on('end', () =>
             resolve({
               status: res.statusCode,
+              gateway: res.headers['x-knowledge-gateway'],
               body: Buffer.concat(chunks).toString(),
               cookies: res.headers['set-cookie'] ?? [],
             }),
@@ -246,9 +247,13 @@ test('Two readers, gateway login, real mTLS retrieval and indexer research use o
       password: accounts[username].password,
     })
     assert.equal(auth.status, 200, auth.body)
+    assert.equal(auth.gateway, '1')
     const cookie = auth.cookies[0].split(';')[0]
     const session = await send('/knowledge/workspace', cookie, {})
     assert.equal(session.status, 200, session.body)
+    const lifetime = Number(/Max-Age=(\d+)/i.exec(auth.cookies[0])[1])
+    const workspaceLifetime = Number(/Max-Age=(\d+)/i.exec(session.cookies[0])[1])
+    assert.ok(workspaceLifetime <= lifetime && workspaceLifetime >= lifetime - 2)
     return {
       cookie,
       ticket: auth.cookies[1].split(';')[0].split('=')[1],
@@ -343,4 +348,20 @@ test('deleting a durable base collects only that library’s external cache', as
   } finally {
     await next.close()
   }
+})
+
+test('first-run setup is visible only at the local operator terminal', async () => {
+  const local = { authMode: 'local', bootstrapSetupToken: () => 'fixture-only' }
+  let message = ''
+  const write = (line) => {
+    message += line
+  }
+  firstRunNotice(local, { write, isTTY: false })
+  assert.doesNotMatch(message, /fixture-only/)
+  message = ''
+  firstRunNotice(local, { write, isTTY: true })
+  assert.match(message, /fixture-only/)
+  message = ''
+  firstRunNotice({ ...local, bootstrapSetupToken: () => undefined }, { write, isTTY: true })
+  assert.equal(message, '')
 })

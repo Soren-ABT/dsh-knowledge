@@ -200,11 +200,25 @@ export async function start(input) {
   }
 }
 
+// A standalone Cordis context has no terminal logger. Never send the setup
+// value to an unattended supervisor's log or to an HTTP endpoint.
+export function firstRunNotice(service, terminal) {
+  if (service.authMode !== 'local') return
+  const setup = service.bootstrapSetupToken()
+  if (!setup) return
+  if (terminal.isTTY) terminal.write('Knowledge first-run setup token: ' + setup + '\n')
+  else
+    terminal.write(
+      'Initialize the local administrator in an interactive terminal before running unattended.\n',
+    )
+}
+
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   process.umask(0o077)
   const file = process.argv[2] ?? process.env.KB_CONFIG
   if (!file) throw new Error('Usage: node deploy/server.mjs /path/to/kb.json')
   const instance = await start(JSON.parse(await readFile(file, 'utf8')))
+  firstRunNotice(instance.service, process.stderr)
   console.info('Knowledge server ready on port', instance.port)
   for (const name of ['SIGTERM', 'SIGINT'])
     process.once(name, async () => {

@@ -650,8 +650,8 @@ export class KnowledgeApi {
     if (!response.ok || envelope.ok !== true || envelope.value === undefined) {
       throw new KnowledgeApiError(envelope.error?.message ?? `knowledge request failed (HTTP ${response.status})`, response.status, envelope.error?.code)
     }
-    if (path === '/auth/logout') sessionChanged('clear')
-    if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh')
+    if (path === '/auth/logout') sessionChanged('clear', response)
+    if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh', response)
     if (method !== 'GET' && /^\/(?:config|local-models|ocr)(?:\/|\?|$)/.test(path) && typeof document !== 'undefined') {
       document.dispatchEvent(new Event('knowledge-setup-refresh'))
     }

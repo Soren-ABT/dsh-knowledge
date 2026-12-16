@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { watchSession } from './session-events.js'
+import { watchSession, checkSession } from './session-events.js'
 
 interface Snapshot {
   sessionId: string
@@ -51,6 +51,7 @@ export function ChatView({ useSession, useInput }: Props) {
       }).catch(() => undefined)
       if (request !== pending) return
       pending = undefined
+      if (response?.status === 401 && response.headers?.get?.('x-knowledge-gateway') === '1') checkSession(response)
       unsupported = response?.status === 404
       if (response?.status === 204) {
         failures = 0

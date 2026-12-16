@@ -200,6 +200,11 @@ export class AuthService {
     return this.userForToken(tokenFromCookie(req.headers.cookie))
   }
 
+  /** Workspace routing must expire with the exact KB session that opened it. */
+  requestExpiry(req: { headers: { cookie?: string } }): number | undefined {
+    return this.sessions.get(tokenFromCookie(req.headers.cookie))?.expiresAt
+  }
+
   requestSignal(req: { headers: { cookie?: string } }): AbortSignal | undefined {
     if (this.mode() === 'none') return undefined
     return this.tokenSignal(tokenFromCookie(req.headers.cookie))

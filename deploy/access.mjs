@@ -10,7 +10,6 @@ function send(res, code, value) {
 export function gatewayAccess(service, origin) {
   const sessions = new Map()
   const cookie = '__Host-kb-workspace'
-  const ttl = 3600000
   const access = (req, res) => {
     const id = req.headers.cookie
       ?.split(/;\s*/)
@@ -27,16 +26,21 @@ export function gatewayAccess(service, origin) {
         return send(res, 401, {})
       }
       const lifetime = service.auth.requestSignal(req)
-      if (!lifetime || lifetime.aborted) return send(res, 401, {})
+      const until = service.auth.requestExpiry(req)
+      if (!until || !lifetime || lifetime.aborted) return send(res, 401, {})
       if (id) sessions.delete(id)
       for (const [key, record] of sessions)
         if (record.until <= Date.now() || record.lifetime.aborted) sessions.delete(key)
       if (sessions.size >= 4096) return send(res, 503, {})
       const key = randomBytes(32).toString('hex')
-      sessions.set(key, { user, lifetime, until: Date.now() + ttl })
+      sessions.set(key, { user, lifetime, until })
       res.setHeader(
         'Set-Cookie',
-        cookie + '=' + key + '; HttpOnly; Path=/; Secure; SameSite=Strict; Max-Age=' + ttl / 1000,
+        cookie +
+          '=' +
+          key +
+          '; HttpOnly; Path=/; Secure; SameSite=Strict; Max-Age=' +
+          Math.max(1, Math.ceil((until - Date.now()) / 1000)),
       )
       return send(res, 200, { id: user.id, name: user.name })
     }

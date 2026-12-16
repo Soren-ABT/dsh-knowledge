@@ -20,6 +20,8 @@
 
 </div>
 
+**独立知识库服务候选版本** · [部署指南](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/feat/portable-kb-deployment/deploy/README.md) · [交接与待验证项目](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/feat/portable-kb-deployment/docs/proxmox/IMPLEMENTATION.md)
+
 ---
 
 ## 文档

@@ -160,6 +160,7 @@ export async function startGateway(input) {
           response.destroy()
           return reject(502)
         }
+        if (target === 'kb') response.headers['x-knowledge-gateway'] = '1'
         res.writeHead(response.statusCode, response.headers)
         response.on('error', () => res.destroy())
         response.pipe(res)

@@ -1,4 +1,4 @@
-import { checkSession, watchSession } from './session-events.js'
+import { checkSession, watchSession, watchWorkspace } from './session-events.js'
 /**
  * Cherry Studio-style knowledge base UI: a sidebar-foot nav action plus a
  * frame-wide floating panel. Left navigator holds search + base cards; the
@@ -126,6 +126,7 @@ export function SidebarKnowledgeAction(props: {
   api?: KnowledgeApi
 }): JSX.Element {
   const [reader, setReader] = useState('')
+  useEffect(() => watchWorkspace(), [])
   useEffect(() => {
     const api = props.api
     if (!api) return

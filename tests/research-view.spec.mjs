@@ -7,7 +7,7 @@ import { ChatView } from '../src/ui/client/ChatView.ts'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { transform } from 'esbuild'
-import { sessionChanged } from '../src/ui/client/session-events.ts'
+import { sessionChanged, watchWorkspace } from '../src/ui/client/session-events.ts'
 import { activityFor } from '../src/tool-knowledge/research-activity.ts'
 
 // The native Button is supplied by the running Harness.
@@ -110,4 +110,18 @@ it('keeps a visible tab delegated after a transient renewal failure and stops re
     await vi.advanceTimersByTimeAsync(300_000)
     expect(fetch).toHaveBeenCalledTimes(5)
   } finally { root.unmount(); fetch.mockRestore(); vi.useRealTimers() }
+})
+
+
+it('replaces an open gateway workspace on account change without affecting local installations', () => {
+  const replace = vi.fn()
+  const stop = watchWorkspace(replace)
+  try {
+    sessionChanged('refresh', new Response())
+    expect(replace).not.toHaveBeenCalled()
+    sessionChanged('clear', new Response(null, { headers: { 'x-knowledge-gateway': '1' } }))
+    expect(replace).toHaveBeenCalledOnce()
+    window.dispatchEvent(new window.StorageEvent('storage', {key:'dsh-knowledge-session',newValue:'refresh:workspace:other'}))
+    expect(replace).toHaveBeenCalledTimes(2)
+  } finally { stop() }
 })
