@@ -8,7 +8,7 @@ Read the [deployment map](README.md) first. This is a target design anchored to 
 2. **One UI implementation.** Mount the existing panel through a DSH adapter or standalone shell. Use one backend. Start with a common origin. Delay cross-origin sessions until both routes are qualified.
 3. **Portable boundaries.** A laptop uses separate processes or containers. The Proxmox lab uses three Ubuntu KVM guests. Physical nodes can replace the guests over authenticated interfaces. Use stable service names. A URL alone is never authorization.
 4. **Private inference.** Keep user prompts and document evidence on approved infrastructure. Use one private router endpoint. The router chooses a worker for a turn and holds the lease until the stream actually ends. It does not store chat history.
-5. **Incremental delivery.** Prove the current private bridge first. Keep the socket path available when adding an opt-in network transport. Leave combined-profile behavior, public tool names and DSH package exports compatible.
+5. **Incremental delivery.** Begin with the [OneDrive demo](ONEDRIVE-DEMO.md) in a single test profile. For infrastructure, prove the current private bridge first. Keep the socket path available when adding an opt-in network transport. Leave combined-profile behavior, public tool names and DSH package exports compatible.
 6. **Recovery over convenience.** Preserve old published revisions where current policy permits. Withdraw inaccessible revisions promptly. No cache, citation, resumable job or fallback route may restore access after revocation.
 
 ## Where to implement each change

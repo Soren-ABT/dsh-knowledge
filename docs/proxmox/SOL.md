@@ -27,7 +27,13 @@ The planning branch is `docs/proxmox-deployment` in `averyjohnkucan-arch/dsh-kno
 
 ## First assignment if no narrower task was supplied
 
-Take D01–D04 as the first deliverable. Start with a **single vertical slice** through the existing bridge. Prove who handles a Knowledge upload, a chat search and both citation clicks. The first patch should improve repeatability for another engineer without needing a GPU, a domain controller, SharePoint credentials or a tenant.
+**D00 is the first demo assignment.** Read docs/proxmox/ONEDRIVE-DEMO.md before starting the guest lab. Build a small delegated OneDrive adapter on the existing KB pipeline. Use read-only owner sign-in and enforce the selected folder boundary before import and on every read. First use a Graph fixture and tests/sharepoint.spec.ts to prove pagination, isolation, safe reconciliation, revocation and disconnect. Never start the existing drive-root sync on the owner's drive.
+
+For live testing, let the owner authorize the isolated browser session and select a disposable folder. Run the Aster sequence from the demo script, record the actual account type and measured results, then disconnect. Never ask for a pasted token. Return local test evidence and live limitations separately. Leave D00 open if live access is blocked. A OneDrive result never closes D16. No Proxmox setup or fleet work is required for this first patch.
+
+## Next assignment after the demo patch
+
+Take D01–D04 as the first infrastructure deliverable. Start with a **single vertical slice** through the existing bridge. Prove who handles a Knowledge upload, a chat search and both citation clicks. The first patch should improve repeatability for another engineer without needing a GPU, a domain controller, SharePoint credentials or a tenant.
 
 From the repository root run the starter tests and the focused real-plugin commands in docs/proxmox/starter/README.md. Capture baseline results. Read the real private connection test in tests/tool-contract.spec.ts, the socket teardown checks in tests/index-channel.spec.ts and the small HTTP test in docs/proxmox/starter/tests/proxy.check.ts. Search for existing split deployment scripts before writing any new ones.
 

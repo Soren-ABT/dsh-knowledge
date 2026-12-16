@@ -2,6 +2,8 @@
 
 Each ID below corresponds to one item in [the backlog](TODO.md). The environment is the **minimum evidence** for that case. Run applicable reference and regression tests first. A pass in a synthetic fixture cannot satisfy a lab, tenant or hardware qualification. A missing prerequisite means blocked. Do not substitute a screenshot of a configuration page for the observed result.
 
+D00 has its own demo gate. Use a single owner and isolated demo data for that case. The multi-user tenant and three-guest setup below applies to the later cases.
+
 ## Test setup
 
 - Use throwaway profiles with distinct storage roots, synthetic identities and a unique run ID. Capture revision, release digests, versions and sanitized counts. Destroy only resources created by the test. Do not use the live employee service.
@@ -24,6 +26,7 @@ Ask “When is the soonest Aster could open?” without mentioning filenames. Ex
 
 | ID | Environment | Exercise | Pass condition |
 | --- | --- | --- | --- |
+| D00 | onedrive | Run the [OneDrive demo](ONEDRIVE-DEMO.md) on an authorized folder. Repeat after an edit, rename, move out and disconnect. | Only the chosen folder is processed. Current answers and citations track verified revisions. No unauthorized reads or source writes. Report owner account type, timings, counts and limitations. SharePoint D16 remains independent. |
 | D01 | lab | Rebuild isolated laptop profiles, then boot guests 101–103. Disconnect the employee uplink during an internal probe. | Private name resolution and peer connectivity survive. Guest storage is distinct and the employee network cannot reach management or inference directly. |
 | D02 | lab | Load chat, open Knowledge, exercise the streaming chat connection and restart the encrypted socket forwarder. | Signed-in requests reach the intended service, unverified requests fail, recovery creates a fresh watch and no real socket is overwritten. |
 | D03 | lab | Upload a synthetic PDF through Knowledge and trace the sidebar links by correlation ID. Also attach a harmless file in ordinary chat. | KB uploads and both source responses bypass the Harness app. Only bounded evidence enters chat. Ordinary attachment handling is separately documented. |

@@ -6,6 +6,12 @@
 
 All items below are future work or deployment validation. Record the responsible component, tested revision, configuration, result and evidence for each completed item. Keep simulated tests separate from lab hardware and real tenant results. Use synthetic or approved test documents. Publish only sanitized evidence.
 
+## P0 demo. OneDrive first
+
+- [ ] **D00** **OneDrive adapter** — Start with the [demo script](ONEDRIVE-DEMO.md). Support the owner's account type, read-only delegated sign-in, selection of a single demo folder, bounded sync, OCR, retrieval, citations, changes and disconnect. Test scope before connecting. Record real OneDrive evidence independently of D16. No Proxmox prerequisite.
+
+**Exit evidence** — A repeatable demo on an authorized OneDrive account with observed quality, latency, access boundaries and cleanup. A fixture pass alone leaves this item open.
+
 ## P0. Prove the existing split before changing it
 
 - [ ] **D01** **Platform** — Reproduce two isolated DSH profiles on the laptop, then on Ubuntu KVM guests 101 and 102. Add inference guest 103. Document virtual bridges, private DNS or fixed addresses, gateway access, service accounts and persistent mounts. Keep administration off the employee network.

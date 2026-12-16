@@ -2,13 +2,15 @@
 
 **Planning document • 15 December 2026 • dsh-knowledge 0.9.21 at [7d51a9f](https://github.com/averyjohnkucan-arch/dsh-knowledge/tree/7d51a9f6ba9460c07f896c19e19c39f6c3f4f4b2)**
 
+**First demo priority** · [D00 OneDrive adapter and live demo script](ONEDRIVE-DEMO.md). Start locally with an isolated, owner-approved folder before the Proxmox lab. D16 still requires separate SharePoint Online evidence.
+
 **For the implementation engineer** · [Sol assignment](SOL.md) · [Design and contracts](DESIGN.md) · [Runnable scaffold](starter/README.md) · [Qualification matrix](ACCEPTANCE.md) · [Code and review standards](REVIEW.md) · [Authoring baseline](BASELINE.md)
 
 [Development checklist](TODO.md) · [Eight-page architecture guide](architecture.pdf) · [Full-size overview](overview.png)
 
 The goal is to develop on a laptop, test three independently managed Ubuntu servers on one Proxmox host, then add physical inference machines without moving the knowledge base or reconfiguring every client. The diagrams show the target. This handoff ships no installer, service or production settings.
 
-**Start with one browser, two DSH profiles and an existing model provider.** Reproduce the current split deployment across two isolated guests. Confirm where a KB upload, a search and a citation actually go. Do this before replacing the bridge or adding GPU scheduling. Record the two-guest result separately from earlier tests on one machine.
+**Next, test the split deployment with one browser, two DSH profiles and an existing model provider.** Reproduce the current split deployment across two isolated guests. Confirm where a KB upload, a search and a citation actually go. Do this before replacing the bridge or adding GPU scheduling. Record the two-guest result separately from earlier tests on one machine.
 
 ![VM 101 runs the web entry and router, VM 102 handles documents, VM 103 serves a model and optional workers add capacity](overview.png)
 
@@ -74,6 +76,6 @@ For removal, stop new assignments, let streams finish, unregister and release th
 
 ## 6. What to deliver next
 
-The first engineering task is D01–D04. Run the focused checks in the [starter guide](starter/README.md), then extend the real split-profile test with route ownership and failure recovery evidence. The lab and tenant requirements remain open. Return the resulting patch for independent review.
+Start with D00, then take D01–D04 as the first infrastructure assignment. Run the focused checks in the [starter guide](starter/README.md), then extend the real split-profile test with route ownership and failure recovery evidence. The lab and tenant requirements remain open. Return the resulting patch for independent review.
 
-Use the [development checklist](TODO.md) in order. Start with a reproducible lab and record evidence for each milestone. Compare native engine operation under systemd against container operation with the same GPU, driver, weights, context and prompts. Choose the default after measuring. Keep Windows Server and cluster orchestration deferred. No production rollout follows from this planning change.
+Use the [development checklist](TODO.md) in order. Record demo, lab and tenant evidence separately. Compare native engine operation under systemd against container operation with the same GPU, driver, weights, context and prompts. Choose the default after measuring. Keep Windows Server and cluster orchestration deferred. No production rollout follows from this planning change.

@@ -13,4 +13,8 @@ Local checks on 15 December 2026. Plugin revision `7d51a9f6ba9460c07f896c19e19c3
 
 The 375 and 63 counts refer to different suites. Neither is the complete plugin release suite. No task is qualified from this baseline alone. Physical GPU throughput, VM isolation, tenant ACLs, TLS forwarding between guests, production rollback, browser sessions and multi-rig failover still require separate evidence.
 
-First return requested from Sol: a reviewable D01–D04 integration test patch using real plugin handlers, plus a list of boundaries still simulated. See [the assignment](SOL.md).
+The table records the initial handoff before adding D00. The first return is now the [OneDrive adapter demo](ONEDRIVE-DEMO.md). D01–D04 follow as the first infrastructure patch. See [the assignment](SOL.md).
+
+### OneDrive priority update
+
+After adding D00, all 65 starter tests passed. The matrix contains 31 cases. The owner demo has its own evidence gate. Missing OneDrive evidence keeps D00 open independently of the 28 required deployment receipts and two deferred items. No Microsoft account or tenant was used.

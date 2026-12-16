@@ -43,7 +43,13 @@ node_modules/.bin/vitest run --maxWorkers=2 \
 
 The role fragments are examples, not complete profiles. Check effective entries after installing the package, especially any automatically added combined entries. The two private socket paths are distinct. A bind mount on one guest does not connect it to another. Read the repository IT runbook before testing the split.
 
+## OneDrive demo first
+
+Start with [D00](../ONEDRIVE-DEMO.md). The Graph fixture suite in the repository root runs with `node_modules/.bin/vitest run tests/sharepoint.spec.ts`. Add delegated and folder-bound coverage there. The current fixture suite cannot attest to live Microsoft account access.
+
 ## Evidence check
+
+For D00 use `node docs/proxmox/starter/src/qualification.ts --demo <full-commit-sha> <demo-receipts.json>`. Use a separate array with ID `D00` and environment `onedrive`. Keep live evidence private. An empty file, a lab fixture or a SharePoint receipt cannot satisfy the demo gate. The deployment gate below excludes the personal demo.
 
 From the repository root, run `node docs/proxmox/starter/src/qualification.ts <full-commit-sha> <receipts.json>` with the [receipt format](../REVIEW.md). A missing or non-passing current receipt returns a nonzero exit. D28 and D29 are deferred. A successful result only checks metadata on D01–D27 and D30. It does not certify a deployment. No real receipt is included.
 
