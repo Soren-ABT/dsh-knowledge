@@ -1121,6 +1121,29 @@ describe('model-facing knowledge tool contracts', () => {
     expect(renderResearch(report, undefined, false)).not.toContain('credit')
   })
 
+  it('suggests a unique visible handle on a mismatch but requires the planner to confirm the corrected source', async () => {
+    const { knowledge } = harness
+    const base = await knowledge.createBase({ name: 'Memos' })
+    onTestFinished(() => knowledge.deleteBase(base.id))
+    for (const title of ['North', 'South'])
+      await knowledge.addTextDocument({ baseId: base.id, title, content: title + ' signed the revised contract.' })
+    await knowledge.waitForIdle()
+    const records: ResearchTurn[] = []
+    const quote = 'North signed the revised contract.'
+    let correct: string | undefined
+    const report = await runResearch(knowledge, { question: 'Check contract', signal, baseIds: [base.id] }, async turn => {
+      records.push(turn)
+      if (!turn.plan.length) return { name: 'search_library', args: { query: 'contract', plan: ['Check signature'] } }
+      correct = turn.evidence.find(row => row.text === quote)!.source
+      const wrong = turn.evidence.find(row => row.source !== correct)!.source
+      return { name: 'finish_research', args: { gaps: [], findings: [{ claim: 'Signed', quote, source: turn.feedback ? correct : wrong }] } }
+    })
+    expect(records).toHaveLength(3)
+    expect(records[2]?.feedback).toContain('check ' + correct + ' for that exact text')
+    expect(records[2]?.feedback).not.toContain(quote)
+    expect(report.findings[0]?.source).toBe(correct)
+  })
+
   it('points to invalid quotes and retains only verified findings after two unsuccessful corrections', async () => {
     const prompts: Array<string | undefined> = []
     const report = await runResearch(harness.knowledge, {

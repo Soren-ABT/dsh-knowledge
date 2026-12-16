@@ -151,6 +151,24 @@ async function verifiedWindow(service: KnowledgeService, row: ResearchFinding, s
   return !!window?.focus && !window.approximate
 }
 
+// Give a corrective hint using only text already sent to this planner.
+// Never silently move a quotation to another source, or return the proposed
+// text in the public log. A corrected finding still goes through both checks.
+function quoteHint(value: unknown, sources: Map<string, Source>): string {
+  if (!object(value) || !text(value.claim, 600) || !text(value.quote, 600)) return 'claim and quote each need 1–600 characters'
+  const proposed = foldCitationWhitespace(text(value.quote, 600)!)
+  const selected = sources.get(text(value.source, 12) ?? '')
+  if (!selected) return 'unknown source handle'
+  const matches = (source: Source) => source.ranges.some(({ start, end }) =>
+    foldCitationWhitespace(source.hit.text.slice(start, end)).includes(proposed))
+  if (matches(selected)) return 'use more adjacent words and keep full quantities together'
+  if (proposed.length >= 16) {
+    const alternatives = [...sources.values()].filter(matches)
+    if (alternatives.length === 1) return 'check ' + alternatives[0]!.id + ' for that exact text'
+  }
+  return 'text absent from ' + selected.id + ', copy a shorter continuous phrase or read more'
+}
+
 /** Validate the model's request before asking for approval. Recheck at
  * execution as permissions and selected libraries can change while waiting. */
 export function researchRequest(service: KnowledgeService, input: { question: string; baseIds?: string[]; maxSteps?: number; reader?: SessionUser }) {
@@ -382,22 +400,32 @@ export async function runResearch(service: KnowledgeService, input: {
       }
       const findings: ResearchFinding[] = []
       const rejected: number[] = []
+      const corrections: string[] = []
       for (const [index, value] of args.findings.entries()) {
         const row = finding(value, sources, service)
-        if (!row) { rejected.push(index + 1); continue }
+        if (!row) {
+          rejected.push(index + 1)
+          corrections.push((index + 1) + ' — ' + quoteHint(value, sources))
+          continue
+        }
         // A stored passage may omit dividers or split an amount. Verify
         // every proposed quotation against the source used by the viewer.
         const window = await verifiedWindow(service, row, signal)
         await recheck()
         if (signal.aborted) return stopped('Research time limit reached.')
-        if (!window) { rejected.push(index + 1); continue }
+        if (!window) {
+          rejected.push(index + 1)
+          corrections.push((index + 1) + ' — original text did not match uniquely, include surrounding words')
+          continue
+        }
         findings.push(row)
       }
       if (rejected.length) {
         // Tell a small planner which entries need work. Repeating an invalid
         // finish for the whole step budget cannot supply any new evidence.
         feedback = 'Could not verify findings at positions ' + rejected.join(', ') +
-          ' (counting from 1). Keep valid findings. Copy a unique, continuous excerpt exactly, including the full quantity and units, or report a gap.'
+          ' (counting from 1). Keep valid findings. ' + corrections.join('. ') +
+          '. Preserve punctuation, each full quantity and units. Report a gap if unresolved.'
         if (step < limit - 1 && invalidDecisions < 3) continue
         if (!findings.length) return stopped('No proposed quotation could be verified against the retrieved passages.')
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')

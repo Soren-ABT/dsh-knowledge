@@ -43,7 +43,8 @@ const read = action('read_source', 'Read a larger passage at a source handle suc
 const finish = action('finish_research', 'Finish once the question is resolved or no more evidence is available. Give one finding per supporting source with a verbatim quote.',
   { answer: { type: 'string', description: 'Conclusion up to 1200 characters with [S1] style references. Leave blank for insufficient evidence.' },
     findings: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
-    properties: { source: handle, claim: { ...string, maxLength: 600 }, quote: { ...string, maxLength: 600 } },
+    properties: { source: handle, claim: { ...string, maxLength: 600 }, quote: { ...string, maxLength: 600,
+      description: 'Copy one short, distinctive, continuous passage from this handle. Preserve punctuation, signs, units and table row labels. No added ellipses, joining or paraphrasing.' } },
     required: ['source', 'claim', 'quote'] } }, gaps: {
       ...list, maxItems: 6, description: 'Use [] when the question is answered. Only list missing facts that would change the answer. Exclude optional follow-ups and hypothetical uncertainties.',
     } }, ['findings', 'gaps'])
