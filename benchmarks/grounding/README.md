@@ -49,6 +49,8 @@ node benchmarks/grounding/trials.mjs "$fixture" "$fixture/trial-1.jsonl" A02 C01
 python3 benchmarks/grounding/check_trials.py "$fixture" "$fixture/trial-1.jsonl" "$fixture/run-1.json.expected.json"
 ```
 
+For an independent character-level cross-check install pypdfium2 in the evaluation environment and run `python3 benchmarks/grounding/check_characters.py "$fixture" "$fixture/trial-1.jsonl" "$fixture/run-1.json.expected.json"`. Keep both results. Word-based checks can include punctuation outside a quotation, or miss a one-letter word next to an opening quote. The character check uses glyph centers in the visible page frame. It tests PDF excerpts present in the journal and does not detect missing trials. Use the inventory check above for that.
+
 Every case starts a fresh investigation. The trial compiles the actual planner entry points, calls the local model, reopens returned excerpts, renders original PDF pages and requests a final answer based on the report. It writes separate public research and answer records. The evaluator sees the scoring key independently. The trial does not exercise Harness sessions, approval, accounting, browser controls or durable scheduling. Use the live qualification for those checks. An answer still needs review for correctness, supporting context, exact highlighted words and complete citations.
 
 ## Held-out evaluation

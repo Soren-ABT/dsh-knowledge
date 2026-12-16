@@ -4,6 +4,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from verify_boxes import covered, verify
+from check_characters import exact
 
 
 class Boxes(unittest.TestCase):
@@ -25,6 +26,14 @@ class Boxes(unittest.TestCase):
     def test_disjoint_spans(self):
         boxes = [dict(x=x, y=.1, w=.1, h=.1) for x in (.1, .6)]
         self.assertFalse(covered(self.page, boxes, "third draft"))
+
+    def test_quotation_marks_and_partial_words(self):
+        points = [(letter, (index + 1) / 10, .5) for index, letter in enumerate('“I”he')]
+        box = dict(x=.16, y=.4, w=.08, h=.2)
+        self.assertTrue(exact(points, [box], 'I'))
+        self.assertFalse(exact(points, [box], '“I”'))
+        self.assertFalse(exact(points, [dict(box, w=.4)], 'I'))
+        self.assertFalse(exact(points, [box, dict(box, x=.39)], 'Ih'))
 
     def test_missing_duplicate_or_wrong_case(self):
         ids = [f"{p}{i:02d}" for p, n in zip("AOPCGD", (15, 15, 15, 15, 30, 60)) for i in range(1, n + 1)]
