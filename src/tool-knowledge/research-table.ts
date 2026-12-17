@@ -12,15 +12,20 @@ const valueCell = (value: string) => number.test(value) || placeholder.test(valu
 /** PDF extraction can return one cell per line. Recognize a visible heading
  * followed by two or more records of the same shape. Stop at the first
  * change of structure rather than attributing another table to this one. */
-function visibleTable(source: Passage) {
-  const end = source.ranges.find(r => r.start === 0)?.end
-  if (!end) return
+function visibleTable(source: Passage, through = 0) {
+  const prefix = source.ranges.find(r => r.start === 0)?.end
+  if (!prefix) return
   const text = source.hit.text
+  // Two crops can show the header and the selected row separately. Check
+  // the intervening structure without including those cells in the prompt.
+  // Missing-row suggestions below only ever examine the visible prefix.
+  const end = Math.max(prefix, through)
   const cut = end < text.length && text[end] !== '\n' ? text.lastIndexOf('\n', end - 1) : end
   if (cut < 1) return
   const lines = cells(text.slice(0, cut))
   const first = lines.findIndex(line => number.test(line))
   if (first < 3 || !label(lines[first - 1])) return
+  if (through > prefix && cells(text.slice(0, prefix)).length <= first) return
   const next = lines.findIndex((line, i) => i > first && !valueCell(line))
   if (next <= first) return
   const width = next - first + 1
@@ -39,7 +44,8 @@ function visibleTable(source: Passage) {
  * can contain several consecutive rows, each with a full label and values. */
 export function tableHeading(source: Passage, quote: string, offset: number): string | undefined {
   if (!quote.includes('\n') || !/\d/.test(quote)) return
-  const table = visibleTable(source)
+  if (!source.ranges.some(range => range.start <= offset && offset + quote.length <= range.end)) return
+  const table = visibleTable(source, offset + quote.length)
   if (!table || offset + quote.length > table.cut) return
   const rows = cells(quote)
   if (!rows.length || rows.length % table.width) return
