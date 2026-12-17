@@ -1106,7 +1106,8 @@ describe('model-facing knowledge tool contracts', () => {
     onTestFinished(() => knowledge.deleteBase(base.id))
     const header = 'SITE\nTOTAL CAPACITY\nSTAFF SEATS'
     const rows = ['North Hall\n120\n3', 'South Hall\n92\n4']
-    await knowledge.addTextDocument({ baseId: base.id, title: 'Seating', content: [header, ...rows].join('\n') })
+    const records = [rows[0], 'Annex\nX\n4', 'Balcony\nN/A\n—', rows[1]]
+    await knowledge.addTextDocument({ baseId: base.id, title: 'Seating', content: [header, ...records].join('\n') })
     await knowledge.waitForIdle()
     const report = await runResearch(knowledge, { question: 'Hall capacity', signal, baseIds: [base.id] }, async turn =>
       !turn.plan.length ? { name: 'search_library', args: { query: 'Hall', plan: ['Capacity'] } } :
@@ -1119,6 +1120,7 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.findings.map(row => row.source)).toEqual(['S1', 'S1'])
     expect(rendered).not.toContain('Finished evidence review')
     expect(rendered).toContain('> North Hall\n> 120\n> 3')
+    expect(rendered).not.toMatch(/Annex|Balcony/)
     expect(renderResearch(report, undefined, false)).not.toContain('credit')
   })
 

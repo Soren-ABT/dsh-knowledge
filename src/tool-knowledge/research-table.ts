@@ -4,6 +4,10 @@ type Passage = { hit: { text: string }; ranges: Array<{ start: number; end: numb
 const cells = (text: string) => text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 const label = (line = '') => /\p{L}/u.test(line)
 const number = /^[+\-−]?\d[\d,.]*%?$/
+// A suppressed or inapplicable value occupies one cell. Keep its position
+// without ever treating the marker as a number or imputing a zero.
+const placeholder = /^(?:X|N\/A|…|\.{2,3}|[-–—])$/i
+const valueCell = (value: string) => number.test(value) || placeholder.test(value)
 
 /** PDF extraction can return one cell per line. Recognize a visible heading
  * followed by two or more records of the same shape. Stop at the first
@@ -17,7 +21,7 @@ function visibleTable(source: Passage) {
   const lines = cells(text.slice(0, cut))
   const first = lines.findIndex(line => number.test(line))
   if (first < 3 || !label(lines[first - 1])) return
-  const next = lines.findIndex((line, i) => i > first && label(line))
+  const next = lines.findIndex((line, i) => i > first && !valueCell(line))
   if (next <= first) return
   const width = next - first + 1
   const header = lines.slice(0, first - 1).join(' ')
@@ -25,7 +29,7 @@ function visibleTable(source: Passage) {
   const records: string[][] = []
   for (let i = first - 1; i + width <= lines.length; i += width) {
     const record = lines.slice(i, i + width)
-    if (!label(record[0]) || !record.slice(1).every(cell => number.test(cell))) break
+    if (!label(record[0]) || !record.slice(1).every(valueCell)) break
     records.push(record)
   }
   if (records.length >= 2) return { header, records, width, start: first - 1, cut }
