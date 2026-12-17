@@ -155,7 +155,7 @@ export function render(report: ResearchReport, origin?: string, includeUsage = t
       report.status !== 'complete' ? 'No research credit was used.' : 'Research completed. The usage log could not confirm the credit.'] : []),
     'Use only facts supported by these quotations. Cite each claim with the supplied source references. Keep the answer focused. Omit extra background, motives, causes and gaps unless needed and supported.',
     report.status === 'complete' ? 'Begin with the direct answer.' :
-      'Answer only the parts established by the quotations. If the requested relationship is missing, say so. Never turn a near match or a search hypothesis into the answer.',
+      'Answer only the parts established by the quotations. If the requested relationship is missing, say so. When the inputs support a conditional calculation, give it with the assumption stated. Never turn a near match or a search hypothesis into the answer.',
     // Free-form review notes may contain guesses and provisional handles
     // absent from the verified set. Retain those in the activity timeline.
     ...(report.plannerGapCount ? ['Review flagged missing evidence. Check each requested part against the quoted text.'] : []),
