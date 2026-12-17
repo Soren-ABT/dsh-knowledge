@@ -1307,6 +1307,30 @@ describe('model-facing knowledge tool contracts', () => {
     }
   })
 
+  it('recovers a malformed initial plan with one model-selected query and no extra searches', async () => {
+    const inputs: GenerateOptions[] = []
+    const decide = modelDecisions({ async *stream(options) {
+      inputs.push(options)
+      const first = inputs.length === 1
+      const args = first ? { query: 'needle', plan: ['policy'], followUps: ['a', 'b', 'c'] }
+        : inputs.length === 2 ? { query: 'needle', followUps: ['ignored'] }
+          : { gaps: [], findings: [{ source: 'S1', quote: 'needle invoice policy', claim: 'Policy' }] }
+      yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('step'),
+        name: inputs.length < 3 ? 'search_library' : 'finish_research', arguments: JSON.stringify(args) } }
+      yield { type: 'finish', reason: { kind: 'tool-calls' } }
+    } }, { provider: 'configured', model: 'selected' })
+    const report = await runResearch(harness.knowledge, {
+      question: 'Which policy applies?', signal, baseIds: [harness.primaryBase.id],
+    }, decide)
+    expect(inputs).toHaveLength(3)
+    expect(inputs[1]?.tools?.[0]?.parameters).toMatchObject({ required: ['query'] })
+    expect(inputs[1]?.tools?.[0]?.parameters).not.toHaveProperty('properties.followUps')
+    expect(inputs[2]?.tools?.[0]?.parameters).toHaveProperty('properties.followUps')
+    expect(report.plan).toEqual(['needle'])
+    expect(report.steps.filter(step => step.startsWith('Search'))).toHaveLength(1)
+    expect(report.findings[0]?.quote).toBe('needle invoice policy')
+  })
+
   it('never executes truncated tool calls and bounds recovery for any provider', async () => {
     const { knowledge, primaryBase } = harness
     const attempts: number[] = []

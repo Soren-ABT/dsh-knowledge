@@ -60,27 +60,40 @@ export function indexerRoute(fallback?: Route): Route | undefined {
   return { provider, model }
 }
 
+function searchAction(first: boolean, single: boolean) {
+  if (single) return action('search_library', 'Start with one short query only. Plan further searches after seeing the results.',
+    { query: { ...string, maxLength: 320 } }, ['query'])
+  return action('search_library', 'Search selected bases using a new query of up to 500 characters. On the first call include one to five research questions.', {
+    query: { ...string, maxLength: 500 },
+    ...(first && { plan: { ...list, minItems: 1, maxItems: 5 } }),
+    followUps: { ...list, maxItems: 2,
+      description: 'Optional extra queries for separate facts or works, up to 320 characters each.' },
+  }, first ? ['query', 'plan'] : ['query'])
+}
+
 /** Each decision gets the bounded public state, never a transcript of reasoning or another tool's privileges. */
 export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): Decide {
   return async (turn, signal, onOutput, onUsage) => {
     const first = !turn.plan.length
-    const search = action('search_library', 'Search selected bases using a new query of up to 500 characters. On the first call include one to five research questions.', {
-      query: { ...string, maxLength: 500 },
-      ...(first && { plan: { ...list, minItems: 1, maxItems: 5 } }),
-      followUps: { ...list, maxItems: 2,
-        description: 'Optional extra queries for separate facts or works, up to 320 characters each.' },
-    }, first ? ['query', 'plan'] : ['query'])
+    // If the planner has trouble formatting several lists, let it choose
+    // one initial lookup. The question and normal follow-ups remain available
+    // on the next step. Never execute a truncated or multi-call response.
+    const single = first && !!turn.feedback
+    const search = searchAction(first, single)
     const tools = first ? [search] : turn.remaining === 1 || turn.feedback?.startsWith('The model did not complete') ? [finish]
       : turn.searchesRemaining === 0 ? [read, finish] : [search, read, finish]
     const { BlockAssembler } = await import('@deepseek-ai/dsh-llm')
     signal.throwIfAborted()
+    const request = single
+      ? { ...turn, feedback: 'Retry the initial search with just one query. Omit plan and followUps on this retry.' }
+      : turn
     const assembled = new BlockAssembler()
     let finished = false
     for await (const chunk of llm.stream({
       provider: route.provider, model: route.model, signal, system: instructions, tools,
       ...(route.provider === 'private-router' && onOutput && { onOutput, onUsage }),
       maxTokens: 8192,
-      messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(turn) }] }],
+      messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(request) }] }],
     })) {
       signal.throwIfAborted()
       assembled.push(chunk)
@@ -95,6 +108,9 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
     if (!call || calls.length !== 1 || !tools.some(tool => tool.name === call.name) || call.arguments.length > 48_000) return
     let args: unknown
     try { args = JSON.parse(call.arguments) } catch { return }
+    if (single && args && typeof args === 'object' && 'query' in args && typeof args.query === 'string') {
+      return { name: call.name, args: { query: args.query, plan: [args.query] } }
+    }
     // Older clients can still emit a draft. Don't retry an investigation
     // just to add citations to text the foreground chat will write anyway.
     // Keep all findings and gaps for normal validation, including bad handles.
