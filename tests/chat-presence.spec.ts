@@ -219,7 +219,7 @@ it('attributes eight minutes across restart, separates uncredited time and exclu
       totalTokens: 800, reservedSteps: 1 })
     db.admitResearchJob({ ...job, id: 'second' }, '{}', 100, 'confirm')
     db.recordResearchCall('second', { queueMs: 5000, inferenceMs: 3000 })
-    db.saveResearchJob('second', '{}', 60100, 'partial')
+    db.saveResearchJob('second', '{}', 60100, 'partial', 1)
     db.admitResearchJob({ ...job, id: 'third', owner: 'b' }, '{}', 300, 'confirm')
     db.saveResearchJob('third', '{}', 500, 'cancelled')
     db.admitResearchJob({ ...job, id: 'declined', owner: 'c' }, '{}', 800, 'decline')
@@ -228,7 +228,7 @@ it('attributes eight minutes across restart, separates uncredited time and exclu
     expect(db.researchRuns('a').items).toMatchObject([
       { id: 'first', outcome: 'complete', elapsedMs: 480000, minutesPerToken: 0.01, totalTokens: 800,
         reservedSteps: 1, inferenceMs: 150000, queueMs: 20000 },
-      { id: 'second', outcome: 'partial', elapsedMs: 60000, minutesPerToken: null, totalTokens: null, reservedSteps: null },
+      { id: 'second', outcome: 'partial', elapsedMs: 60000, minutesPerToken: null, totalTokens: null, reservedSteps: 1 },
     ])
     expect(db.researchRuns('c').items).toEqual([])
     expect(db.researchTotals()).toMatchObject([
@@ -310,7 +310,15 @@ it('upgrades an older ledger once without guessing prior steps or losing saved c
       original.saveResearchJob('old', '{}', 480000, 'complete')
     } finally { original.close() }
     const legacy = new DatabaseSync(path)
-    try { legacy.exec('ALTER TABLE research_work DROP COLUMN reserved_steps') } finally { legacy.close() }
+    try {
+      legacy.exec(`
+        DROP TRIGGER research_work_admitted;
+        ALTER TABLE research_work DROP COLUMN reserved_steps;
+        CREATE TRIGGER research_work_admitted AFTER INSERT ON research_job WHEN NEW.finished = 0 BEGIN
+          INSERT INTO research_work(run_id,user_id,started_at) VALUES(NEW.id,NEW.owner,NEW.updated_at);
+        END;
+      `)
+    } finally { legacy.close() }
     for (let i = 0; i < 2; i++) {
       const current = new ChunkDatabase(path)
       try {
@@ -318,7 +326,27 @@ it('upgrades an older ledger once without guessing prior steps or losing saved c
           { outcome: 'complete', elapsedMs: 480000, reservedSteps: null, totalTokens: 18 },
         ])
         expect(current.researchUsage()).toMatchObject([{ userId: 'a', runs: 1 }])
+        const id = 'stopped-' + i
+        current.admitResearchJob({ id, owner: 'b', fingerprint: 'fp', deadline: 0 }, '{}', 1, 'confirm')
+        current.saveResearchJob(id, '{}', 100, 'cancelled')
+        expect(current.researchRuns('b').items[0].reservedSteps).toBe(0)
       } finally { current.close() }
     }
   } finally { await rm(dir, { recursive: true, force: true }) }
+})
+
+it('keeps zero-step cancellations in totals and pairs output tokens with positive inference time', () => {
+  const db = new ChunkDatabase(':memory:')
+  try {
+    for (const [id, inferenceMs] of [['timed', 1000], ['instant', 0]] as const) {
+      db.admitResearchJob({ id, owner: 'a', fingerprint: 'fp', deadline: 0 }, '{}', 100, 'confirm')
+      db.recordResearchCall(id, { queueMs: 0, inferenceMs, inputTokens: 5, outputTokens: 10 })
+      db.saveResearchJob(id, '{}', 1200, 'complete', 1)
+    }
+    db.admitResearchJob({ id: 'stop', owner: 'a', fingerprint: 'fp', deadline: 0 }, '{}', 100, 'confirm')
+    db.saveResearchJob('stop', '{}', 2000, 'cancelled')
+    expect(db.researchRuns('a').items[0]).toMatchObject({ reservedSteps: 0, calls: 0 })
+    expect(db.researchTotals()[0]).toMatchObject({ completed: 2, cancelled: 1, reservedSteps: 2,
+      tokensPerSecond: 10, totalTokens: 30 })
+  } finally { db.close() }
 })

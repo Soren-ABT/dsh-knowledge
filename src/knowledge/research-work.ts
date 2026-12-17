@@ -50,10 +50,6 @@ export function installResearchWork(db: DatabaseSync) {
       input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX IF NOT EXISTS research_work_user ON research_work(user_id, ended_at);
-    CREATE TRIGGER IF NOT EXISTS research_work_admitted AFTER INSERT ON research_job
-    WHEN NEW.finished = 0 BEGIN
-      INSERT INTO research_work(run_id,user_id,started_at) VALUES(NEW.id,NEW.owner,NEW.updated_at);
-    END;
     CREATE TRIGGER IF NOT EXISTS research_work_pruned AFTER UPDATE OF payload ON research_job
     WHEN NEW.payload = '' AND OLD.finished = 0 BEGIN
       UPDATE research_work SET ended_at=OLD.updated_at, outcome='unavailable'
@@ -64,6 +60,17 @@ export function installResearchWork(db: DatabaseSync) {
   // rows may already have lost their checkpoints, so leave unknowns empty.
   if (!db.prepare("SELECT 1 FROM pragma_table_info('research_work') WHERE name='reserved_steps'").get()) {
     db.exec('ALTER TABLE research_work ADD COLUMN reserved_steps INTEGER')
+  }
+  // A new run can end before its first checkpoint. Record a known zero at
+  // admission without rewriting any older rows or deriving steps from calls.
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='research_work_admitted' AND instr(sql,'reserved_steps')>0").get()) {
+    db.exec(`
+      DROP TRIGGER IF EXISTS research_work_admitted;
+      CREATE TRIGGER research_work_admitted AFTER INSERT ON research_job
+      WHEN NEW.finished = 0 BEGIN
+        INSERT INTO research_work(run_id,user_id,started_at,reserved_steps) VALUES(NEW.id,NEW.owner,NEW.updated_at,0);
+      END;
+    `)
   }
 }
 
@@ -102,8 +109,8 @@ export function researchTotals(db: DatabaseSync): ResearchTotals[] {
     AVG(ms) FILTER (WHERE outcome='complete') / 60000.0 AS minutesPerCredit,
     SUM(ms) FILTER (WHERE measured) / 60000.0 /
       SUM(input_tokens+output_tokens) FILTER (WHERE measured) AS minutesPerToken,
-    1000.0 * SUM(output_tokens) FILTER (WHERE measured) /
-      SUM(inference_ms) FILTER (WHERE measured) AS tokensPerSecond
+    1000.0 * SUM(output_tokens) FILTER (WHERE measured AND inference_ms>0) /
+      SUM(inference_ms) FILTER (WHERE measured AND inference_ms>0) AS tokensPerSecond
     FROM runs GROUP BY user_id ORDER BY lastAt DESC, user_id`).all() as unknown as ResearchTotals[]
 }
 

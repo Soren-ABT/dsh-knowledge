@@ -69,6 +69,13 @@ beforeAll(async () => {
   fixture = result.outputFiles[0].text
 })
 
+it('keeps the usage summary readable when an older host lacks per-run history', () => {
+  page.window.showResearch({}, [{ userId: 'Alice', elapsedMs: 480000, completed: 1, calls: 2, meteredCalls: 2 }])
+  expect(doc.querySelector('tbody')?.textContent).toContain('Alice')
+  expect(doc.querySelector('tbody')?.textContent).toContain('8.00')
+  expect(doc.querySelector('tbody button')).toBeNull()
+})
+
 it('opens per-reader usage on demand, pages through older work and drops late responses after switching users', async () => {
   const request = vi.fn()
   let finish

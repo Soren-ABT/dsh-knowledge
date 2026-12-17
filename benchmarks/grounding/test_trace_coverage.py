@@ -44,4 +44,5 @@ class Coverage(unittest.TestCase):
     def test_missing_attempt_remains_in_denominator(self):
         report = summarize([self.header], self.key)
         self.assertEqual((report["planned"], report["answered"]), (1, 0))
+        self.assertEqual(report["counts"], {"preview": 0, "selected": 0, "citedLocator": 0, "citedDocument": 0})
         self.assertEqual(report["cases"][0]["stage"], "no research record")

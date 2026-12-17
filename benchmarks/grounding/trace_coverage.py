@@ -3,7 +3,6 @@ import json
 import re
 import sys
 import unicodedata
-from collections import Counter
 from pathlib import Path
 
 from check_trials import group_trials
@@ -62,9 +61,10 @@ def trace(group, case):
 def summarize(records, expected):
     by_id, groups = group_trials(records, expected)
     rows = [trace(group, by_id[key]) for key, group in groups.items()]
-    counts = Counter(key for row in rows for key, value in row.items() if value is True)
+    counts = {key: sum(row.get(key) is True for row in rows)
+              for key in ("preview", "selected", "citedLocator", "citedDocument")}
     return {"planned": len(rows), "answered": sum(row["stage"] == "answered" for row in rows),
-            "counts": dict(counts), "cases": rows}
+            "counts": counts, "cases": rows}
 
 
 if __name__ == "__main__":

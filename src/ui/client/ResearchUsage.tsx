@@ -85,15 +85,16 @@ export function ResearchUsage({ api, t, rows }: Props & { rows: ResearchTotals[]
       </tr></thead>
       <tbody>{rows.map(row => <tr key={row.userId}>
         <td style={usageTableCell}>
-          <button type="button" style={{ ...style.ghostButton, color: C.accent }} title={t('workHistory')}
+          {typeof api.researchRuns === 'function' ? <button type="button" style={{ ...style.ghostButton, color: C.accent }} title={t('workHistory')}
             aria-expanded={selected === row.userId}
-            onClick={() => setSelected(selected === row.userId ? undefined : row.userId)}>{row.userId}</button>
+            onClick={() => setSelected(selected === row.userId ? undefined : row.userId)}>{row.userId}</button> : row.userId}
         </td>
         <td style={usageTableCellRight}>{[row.completed, row.partial, row.cancelled, row.unavailable].join(' / ')}</td>
         <td style={usageTableCellRight}>{row.minutesPerCredit?.toFixed(2) ?? '—'}</td>
         {measurements(row)}
       </tr>)}</tbody>
     </table>
-    {current && <RunHistory key={current.userId + '/' + current.lastAt} user={current.userId} api={api} t={t} close={() => setSelected(undefined)} />}
+    {current && typeof api.researchRuns === 'function' &&
+      <RunHistory key={current.userId + '/' + current.lastAt} user={current.userId} api={api} t={t} close={() => setSelected(undefined)} />}
   </>
 }
