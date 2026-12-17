@@ -10,7 +10,7 @@
  *
  * Usage: node scripts/smoke-worker-protocol.mjs   (run after a build)
  */
-import { fork } from 'node:child_process'
+import { execFileSync, fork } from 'node:child_process'
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -193,6 +193,59 @@ async function smokeStorage(tmp) {
   } finally { db.close() }
 }
 
+// Load the actual plugin from a CLI host, not the worker bundles directly.
+// File workers inheriting the stdin-only flag fail before they can reply.
+function smokeModuleInput(home) {
+  const name = 'CLI host'
+  try {
+    execFileSync(process.execPath, ['--input-type=module'], {
+      cwd: ROOT, timeout: STEP_TIMEOUT_MS, windowsHide: true,
+      env: { ...process.env, DSH_HOME: home, DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS: '1', DSH_KNOWLEDGE_IDLE_OCR: '0' },
+      input: String.raw`
+import assert from 'node:assert/strict'
+import { join } from 'node:path'
+import { Context } from '@deepseek-ai/cordis'
+import { PDFDocument, Font } from 'mupdf'
+import { KnowledgeService } from './lib/knowledge/index.js'
+import { fakeDomain } from './scripts/benchmark-domain.mjs'
+
+const ctx = new Context()
+ctx.provide('webServer', { host: '127.0.0.1', register: () => () => {} })
+ctx.provide('storageDomain', { open: async () => fakeDomain() })
+const fiber = await ctx.plugin(KnowledgeService, {
+  chunkStorePath: join(process.env.DSH_HOME, 'cli.sqlite'), searchMode: 'lexical',
+  embeddingProvider: 'none', embeddingModel: '', rerankModel: '', documentProcessorProvider: 'builtin',
+})
+const pdf = new PDFDocument()
+const face = new Font('Helvetica')
+try {
+  const font = pdf.addSimpleFont(face)
+  for (const page of ['East dock', 'West harbor']) {
+    const drawing = 'BT /F 12 Tf 10 50 Td (Service schedule for the ' + page + ' is confirmed.) Tj ET'
+    pdf.insertPage(-1, pdf.addPage([0, 0, 400, 100], 0, { Font: { F: font } }, drawing))
+  }
+  const kb = ctx.get('knowledge')
+  await kb.whenReady()
+  const base = await kb.createBase({ name: 'Shipping' })
+  const doc = await kb.addFileDocument({ baseId: base.id, fileName: 'schedule.pdf',
+    contentBase64: Buffer.from(pdf.saveToBuffer().asUint8Array()).toString('base64') })
+  await kb.waitForIdle()
+  assert.equal((await kb.grepDocument(doc.id, 'schedule')).totalMatches, 2)
+  const result = await kb.search({ query: 'harbor', baseIds: [base.id], mode: 'lexical', topK: 2 })
+  assert.ok(result.retrieval?.lexical.succeeded && result.hits.some(hit => hit.docId === doc.id && hit.text.includes('West harbor')))
+} finally {
+  face.destroy()
+  pdf.destroy()
+  await fiber.dispose()
+}
+`,
+    })
+    record(name, 'imported two PDF pages, matched both and found the second through SQLite')
+  } catch (error) {
+    fail(name, error.message)
+  }
+}
+
 // A single page with a vector rectangle and no extractable text.
 function scan() {
   const drawing = '20 30 60 70 re f\n'
@@ -312,6 +365,7 @@ try {
     action: 'render', bytes: scan(), pages: [0],
   }, reply => reply?.value?.pageCount === 1 && reply.value.png[0] === 137)
   await smokeStorage(tmp)
+  smokeModuleInput(join(tmp, 'module-input'))
   await smokeOvis(tmp)
 } finally {
   clearTimeout(watchdog)

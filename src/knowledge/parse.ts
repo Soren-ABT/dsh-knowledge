@@ -12,7 +12,6 @@ import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetT
 import { createPageToken, pageMarker } from './page-markers.js'
 import { Worker } from 'node:worker_threads'
 import { parseHtml } from './html-dom.js'
-import { fileURLToPath } from 'node:url'
 import { ocrError } from './ocr-protocol.js'
 
 /**
@@ -554,7 +553,9 @@ export async function disposePdfParseWorker(): Promise<void> {
 
 function createPdfSlot(): PdfSlot {
   const ownerState = nativeState(PdfWorkers)
-  const worker = new Worker(fileURLToPath(new URL('./pdf-parse-worker.mjs', import.meta.url)))
+  // A CLI host can read JavaScript from stdin with --input-type=module.
+  // Node rejects that flag when the worker loads its entry point from disk.
+  const worker = new Worker(new URL('./pdf-parse-worker.mjs', import.meta.url), { execArgv: [] })
   const slot: PdfSlot = { worker }
   ownerState.pdfSlots.add(slot)
   worker.on('message', keepNativeOwner((message: PdfParseResult & { id?: number; ok?: boolean; error?: string }) => {

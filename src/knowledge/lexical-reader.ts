@@ -19,7 +19,9 @@ export class LexicalReader {
 
   private start(): Worker {
     if (this.worker) return this.worker
-    const worker = new Worker(new URL('./lexical-worker.mjs', import.meta.url), { workerData: { path: this.path } })
+    const worker = new Worker(new URL('./lexical-worker.mjs', import.meta.url), {
+      execArgv: [], workerData: { path: this.path },
+    })
     this.worker = worker
     const fail = (error: Error) => {
       if (this.worker !== worker) return

@@ -14,6 +14,7 @@ export async function documentGrep(text: string, pattern: string, ignoreCase: bo
   if (running >= 2) throw new Error('Document pattern search is busy')
   signal.throwIfAborted()
   const worker = new Worker(new URL('./grep-worker.mjs', import.meta.url), {
+    execArgv: [],
     workerData: { text, pattern, ignoreCase, cap },
     resourceLimits: { maxOldGenerationSizeMb: 192, maxYoungGenerationSizeMb: 16 },
   })
