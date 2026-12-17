@@ -24,3 +24,45 @@ export function connectedQuote(
   const result = text.slice(previousEnd, end).trimStart()
   if (result.length <= 600) return result
 }
+
+const terms = (s: string) => new Set(s.toLowerCase().match(/\p{L}{5,}/gu))
+
+/** A selected action can depend on a short exchange immediately before it.
+ * Include the exchange only if the question contains a missing detail of
+ * the claim and the reply names something in the selected action. Never
+ * turn the planner's own wording into evidence. */
+export function precedingExchange(
+  text: string, ranges: ReadonlyArray<{ start: number; end: number }>, current: string,
+  claims: readonly string[], quotes: readonly string[],
+): string | undefined {
+  const start = text.indexOf(current)
+  if (start <= 0 || start !== text.lastIndexOf(current)) return
+  const range = ranges.find(r => r.start <= start && r.end >= start + current.length)
+  if (!range) return
+  const from = Math.max(range.start, start - 240)
+  const before = text.slice(from, start)
+  if (!/\?\s*[”"]/.test(before)) return
+  const action = terms(current)
+  const asserted = terms(claims.join(' '))
+  const quoted = terms(quotes.join(' '))
+  // Follow only complete, adjacent dialogue paragraphs, stopping at any
+  // heading, narrative break, table or cut-off opening.
+  const blocks = before.trimEnd().split(/\n[ \t]*\n/)
+  let cursor = before.length
+  let linkedReply = false
+  for (const block of blocks.reverse()) {
+    const line = block.trim()
+    cursor = before.lastIndexOf(line, cursor - 1)
+    const offset = from + cursor
+    if (cursor < 0 || !/^(?:“[^”]+”|"[^"]+")/.test(line) || /[\t\f|]/.test(line) ||
+        (offset > 0 && text[offset - 1] !== '\n')) return
+    const words = [...terms(line)]
+    if (/\?\s*[”"]/.test(line)) {
+      if (!linkedReply || !words.some(word => asserted.has(word) && !quoted.has(word))) return
+      const expanded = text.slice(offset, start + current.length)
+      if (expanded.length <= 600) return expanded
+      return
+    }
+    if (words.some(word => action.has(word))) linkedReply = true
+  }
+}

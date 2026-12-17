@@ -1,10 +1,27 @@
 import { expect, it } from 'vitest'
-import { connectedQuote } from '../src/tool-knowledge/research-prose.js'
+import { connectedQuote, precedingExchange } from '../src/tool-knowledge/research-prose.js'
 
 const first = 'The review was complete.'
 const second = 'The lights came on.'
 const link = ' She pressed the switch. '
 const text = first + link + second
+
+it('can restore a short exchange establishing a missing detail, with no added text', () => {
+  const question = '“What was in the parcel?” asked the clerk.'
+  const reply = '“A lantern,” she said.'
+  const action = 'The clerk lifted the lantern.'
+  const claim = 'The lantern was in the parcel.'
+  const source = [first, question, reply, action].join('\n\n')
+  const restore = (body: string, start = 0, asserted = claim) =>
+    precedingExchange(body, [{ start, end: body.length }], action, [asserted], [first, action])
+  expect(restore(source)).toBe(source.slice(source.indexOf(question)))
+  expect(restore(source, source.indexOf(question) + 1)).toBeUndefined()
+  expect(restore(source, 0, 'The clerk lifted a lantern.')).toBeUndefined()
+  expect(restore(source.replace(reply, '“A book.”'))).toBeUndefined()
+  expect(restore(source.replace(reply, '# Next section\n\n' + reply))).toBeUndefined()
+  expect(restore(source.replace(reply, reply + ' '.repeat(250)))).toBeUndefined()
+  expect(restore(source + action)).toBeUndefined()
+})
 
 it('keeps the connecting sentence in an already revealed paragraph', () => {
   const shown = [{ start: 0, end: text.length }]
