@@ -2,6 +2,8 @@
 
 The development suite contains 150 questions. The local probe tests retrieval and the two source viewers without an inference provider. It cannot certify generated answers. Keep model runs, source checks and human judgments in separate columns.
 
+The [case-by-case reader review](READER-REVIEW.md) scores one complete local run. It distinguishes finding a document from selecting the necessary passage and using it correctly. See the [trial history](LOCAL-TRIAL.md) for subsequent repairs and the limits of offline replay.
+
 | Cases | Count | Task |
 | --- | ---: | --- |
 | A01–A15, O01–O15, P01–P15 | 45 | Find specific details in each of three novels |

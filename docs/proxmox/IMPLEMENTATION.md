@@ -31,6 +31,7 @@ npm run build:server
 npm run test:server
 node --test docs/proxmox/starter/tests/*.check.ts
 node scripts/verify-package.mjs
+node scripts/smoke-worker-protocol.mjs
 node deploy/inference/test/capacity.mjs
 docker compose -f deploy/compose.yaml --profile '*' config --quiet
 ```
@@ -73,5 +74,17 @@ On the local router revision `61a46e9`, the six targeted mixed-workload regressi
 | 4 | 2 | 4 | 104 ms | 105 ms | 3 ms |
 
 The engines emitted fixed synthetic text. D27 still requires physical workers, realistic prompt lengths and actual generation. Keep the lab running until the owner finishes the demo. Confirm which live services route through the pool and which connect directly to Strata before applying these results to the lab.
+
+## Reader and command-line recheck
+
+The [reader assessment](../../benchmarks/grounding/READER-REVIEW.md) predates the software at `00e0f8f`. Preserve those grades for comparison. A missing quotation, an incorrect calculation on a correct quotation and a misplaced highlight are separate failure modes.
+
+| Observed issue | Repair and local check |
+| --- | --- |
+| Module-mode input to Node caused a worker to exit. The plugin reported an OCR problem for a PDF with native text. | File-based parser, pattern and lexical workers start with their own arguments. The CLI smoke test imports a two-page PDF, counts both pattern matches and retrieves page two from a file-backed database. The original 103-document fixture also imported successfully in module mode. |
+| An excerpt omitted a speaker, question, or the subject of an action. | Restore bounded contiguous text only from already revealed evidence. Recheck the citation and access. Keep the shorter excerpt if verification fails. Test repeated text, hidden gaps, clipped dialogue and page breaks. |
+| A caption or omitted row changed how the writer interpreted a grid. | Use printed labels from one visible table. Preserve suppressed cells, reject rows of inconsistent width, and repeat the header after a different grid or a skipped first row. Check the exposed end of a later crop. A bare Source column does not introduce a note. |
+
+The first targeted review reported four issues. A recheck confirmed those fixes and found three related cases. The final targeted recheck confirmed the three repairs. The module-host test and [PDF replay](../../benchmarks/grounding/LOCAL-TRIAL.md#reading-the-returned-material) passed locally. The actual model's response to these changes and the live service still need testing.
 
 For an independent run check out this exact candidate, build from source, run the commands above and continue with the [review agreement](REVIEW.md). Track each finding once by observable effect. A confirmed bug resets the two-round clean count. Treat blocked infrastructure tests as unverified.

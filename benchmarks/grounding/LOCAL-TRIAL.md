@@ -65,6 +65,16 @@ An offline replay of the journal at `5c7425a` checked the recorded prompts again
 
 The three missing document sets were D03, P07 and D27. Look at the evidence before attributing a miss to the retriever, planner or writer. All 15 comparisons cited every required book, but only two used all the reference phrases. Review alternative scenes against the exact relationship asked for. These counts cannot establish overall answer accuracy or replace original highlight checks. Keep this baseline distinct from the subsequent eight-question subset and the untouched Wikipedia qualification.
 
+## Reading the returned material
+
+The [case review](READER-REVIEW.md) graded the answers at `5c7425a` against the actual evidence supplied to the writer. It found 112 supported main answers, 26 partial answers and 12 failures. The drive examples passed 57 of 60. Cross-book comparisons passed five of 15 even though every answer cited all the requested books. Preserve the individual judgments and investigate missing relationships before raising retrieval volume.
+
+An offline replay reimported the same 103 documents into a temporary database. It matched all 387 recorded PDF selections from that run to their original files, pages, chunk offsets and visible search or read excerpts. For each proposed expansion the check used only a contiguous portion of the longest matching preview. Results below are input and viewer checks on the revised code. The writer did not generate new answers.
+
+- The reader recovered speaker, subject or preceding exchange context for 43 passages. All 43 matched the internal selection, the original page opened, and PDFium independently matched every selected character. For example, the answer to A09 can now include the admission that prompted the Pigeon's reply. These checks do not establish whether the model will interpret the exchange correctly.
+- The numbered Census files placed captions after the grid. In the first replay, 38 of 80 eligible rows retained their printed table numbers. Handling a short explanatory line before the footnotes brought this to 80 of 80. A separate preview check on the 54-question follow-up found 81 of 81. These denominators cover rows with existing column headings and a visible caption for a numbered table. The lettered table had its caption in a different chunk and is excluded. The reader must never infer a table number from the excerpt identifier.
+- Keep G04 and G21 on the precision checklist even though their requested calculations passed. A result can use the right inputs and still mislabel a secondary fact. Rerun the entire development inventory before claiming improved answer quality.
+
 ## Local checkpoint
 
 Across the two full passes and five targeted runs, the 150 development questions generated 427 attempts. There were 424 final answers, two original timeouts and one unavailable plan. This accounting excludes pilot runs. Repeated questions are regressions and cannot be counted as independent accuracy tests.
