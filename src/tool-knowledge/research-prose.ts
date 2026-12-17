@@ -27,10 +27,9 @@ export function connectedQuote(
 
 const terms = (s: string) => new Set(s.toLowerCase().match(/\p{L}{5,}/gu))
 
-/** A selected action can depend on a short exchange immediately before it.
- * Include the exchange only if the question contains a missing detail of
- * the claim and the reply names something in the selected action. Never
- * turn the planner's own wording into evidence. */
+/** A short reply may make sense only with its question. For an ensuing
+ * action, require the question to supply a missing detail of the claim
+ * and the reply to name something in the action. */
 export function precedingExchange(
   text: string, ranges: ReadonlyArray<{ start: number; end: number }>, current: string,
   claims: readonly string[], quotes: readonly string[],
@@ -41,7 +40,7 @@ export function precedingExchange(
   if (!range) return
   const from = Math.max(range.start, start - 240)
   const before = text.slice(from, start)
-  if (!/\?\s*[”"]/.test(before)) return
+  if (!/\?\s*[”"]/.test(before) || !/\n[ \t]*\n$/.test(before)) return
   const action = terms(current)
   const asserted = terms(claims.join(' '))
   const quoted = terms(quotes.join(' '))
@@ -50,7 +49,7 @@ export function precedingExchange(
   const blocks = before.trimEnd().split(/\n[ \t]*\n/)
   let cursor = before.length
   let linkedReply = false
-  for (const block of blocks.reverse()) {
+  for (const [index, block] of blocks.reverse().entries()) {
     const line = block.trim()
     cursor = before.lastIndexOf(line, cursor - 1)
     const offset = from + cursor
@@ -58,7 +57,9 @@ export function precedingExchange(
         (offset > 0 && text[offset - 1] !== '\n')) return
     const words = [...terms(line)]
     if (/\?\s*[”"]/.test(line)) {
-      if (!linkedReply || !words.some(word => asserted.has(word) && !quoted.has(word))) return
+      if (quotes.some(quote => quote.includes(line))) return
+      const direct = !index && current.length <= 160 && /^(?:“[^”]+”|"[^"]+")/.test(current)
+      if (!direct && (!linkedReply || !words.some(word => asserted.has(word) && !quoted.has(word)))) return
       const expanded = text.slice(offset, start + current.length)
       if (expanded.length <= 600) return expanded
       return

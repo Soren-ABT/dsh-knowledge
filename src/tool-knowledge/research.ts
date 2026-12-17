@@ -460,7 +460,7 @@ export async function runResearch(service: KnowledgeService, input: {
       const selected = findings.slice()
       for (const [i, row] of selected.entries()) {
         const related = selected.filter(item => item !== row && item.source === row.source)
-        if (!related.length || row.tableHeading) continue
+        if (row.tableHeading) continue
         const source = sources.get(row.source)!
         const quote = connectedQuote(source.hit.text, source.ranges, row.quote, related.map(other => other.quote))
           ?? precedingExchange(source.hit.text, source.ranges, row.quote,

@@ -15,6 +15,10 @@ it('can restore a short exchange establishing a missing detail, with no added te
   const restore = (body: string, start = 0, asserted = claim) =>
     precedingExchange(body, [{ start, end: body.length }], action, [asserted], [first, action])
   expect(restore(source)).toBe(source.slice(source.indexOf(question)))
+  const shown = [{ start: 0, end: source.length }]
+  expect(precedingExchange(source, shown, reply, ['A lantern'], [reply])).toBe(question + '\n\n' + reply)
+  expect(precedingExchange(source, shown, reply, ['A lantern'], [reply, question])).toBeUndefined()
+  expect(precedingExchange(source, [{ start: source.indexOf(reply), end: source.length }], reply, [], [])).toBeUndefined()
   expect(restore(source, source.indexOf(question) + 1)).toBeUndefined()
   expect(restore(source, 0, 'The clerk lifted a lantern.')).toBeUndefined()
   expect(restore(source.replace(reply, '“A book.”'))).toBeUndefined()
