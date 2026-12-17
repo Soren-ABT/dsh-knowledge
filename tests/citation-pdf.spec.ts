@@ -71,6 +71,19 @@ describe('citation PDF matching', () => {
     expect(() => citationRasterScale(0, 5)).toThrow()
   })
 
+  it('distinguishes shifted duplicate labels from bold overprinting and separate table columns', () => {
+    const quote = '2020 Census\nResident population'
+    const label = { text: '2020 Census', x: 230, y: 91, w: 50, h: 11 }
+    function match(x: number, y: number) {
+      const lines = [label, { ...label, text: 'Resident population', y: 104 }, { ...label, x, y }]
+      return matchCitation({ width: 612, height: 792, text: lines.map(l => l.text).join('\n'), lines },
+        quote, { explicit: true })
+    }
+    expect(match(221, 88)).toMatchObject({ kind: 'no-match', ambiguous: true, boxes: [] })
+    expect(match(230.5, 91)).toMatchObject({ kind: 'match' })
+    expect(match(321, 91)).toMatchObject({ kind: 'match' })
+  })
+
   it('uses the cited row or block for repeated text and withholds an ambiguous highlight', () => {
     const quote = 'Payment is due in thirty days.'
     const texts = ['Invoice Cedar', quote, 'Invoice Lilac', quote]

@@ -112,6 +112,35 @@ export interface CitationMatch {
   readonly rank?: number
 }
 
+type PageLine = { start: number; end: number; line: PdfTextLine }
+
+// Edited PDFs can paint a replacement label over an older copy elsewhere
+// in the text stream. Even a unique multi-line quote then selects unrelated
+// characters on the page. Ignore coincident overprints used for bold text.
+function shiftedOverprint(lines: PageLine[], text: string, range: { start: number; end: number }) {
+  const selected = new Map<string, PdfTextLine[]>()
+  for (const { start, end, line } of lines) {
+    if (end <= range.start || start >= range.end || end - start < 4) continue
+    const key = text.slice(start, end)
+    const group = selected.get(key) ?? []
+    group.push(line)
+    selected.set(key, group)
+  }
+  if (!selected.size) return false
+  for (const { start, end, line: b } of lines) {
+    if (end > range.start && start < range.end) continue
+    const same = selected.get(text.slice(start, end))
+    if (!same) continue
+    for (const a of same) {
+      const width = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)
+      const height = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y)
+      if (width <= 0 || height <= 0 || width * height < Math.min(a.w * a.h, b.w * b.h) / 2) continue
+      if (Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) > Math.min(a.h, b.h) / 4) return true
+    }
+  }
+  return false
+}
+
 export function matchCitation(page: PdfPageText, chunkText: string | undefined, evidence: CitationEvidence = {}): CitationMatch {
   if (!page.lines.length) return { kind: 'scan', boxes: [], reason: citationReasons.citationScan }
   // Explicit evidence is case-sensitive (e.g. mW and MW). Keep
@@ -122,7 +151,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
   }
   const wanted = normalized(chunkText ?? '')
   if (!wanted) return { kind: 'no-match', boxes: [], reason: citationReasons.citationChunk }
-  const lines: Array<{ start: number; end: number; line: PdfTextLine }> = []
+  const lines: PageLine[] = []
   let at = 0
   let previous: PdfTextLine | undefined
   const parts: string[] = []
@@ -188,7 +217,9 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
       ? matches.filter(m => boxesAt(m).some(box => inRegion(box, evidence.regions))) : matches
     if (!eligible.length) return { kind: 'no-match', boxes: [], reason: citationReasons.citationRegion }
     const pick = eligible.length > 128 ? undefined : chooseOccurrence(pageText, normalized(evidence.context ?? ''), eligible)
-    if (pick === undefined) return { kind: 'no-match', boxes: [], ambiguous: true, reason: citationReasons.citationMultiple }
+    if (pick === undefined || (evidence.explicit && shiftedOverprint(lines, pageText, eligible[pick]!))) {
+      return { kind: 'no-match', boxes: [], ambiguous: true, reason: citationReasons.citationMultiple }
+    }
     const boxes = boxesAt(eligible[pick]!)
     if (boxes.length) {
       const { start, end } = eligible[pick]!
