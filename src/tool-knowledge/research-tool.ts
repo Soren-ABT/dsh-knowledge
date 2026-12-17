@@ -72,7 +72,7 @@ function searchAction(first: boolean, single: boolean) {
 }
 
 /** Each decision gets the bounded public state, never a transcript of reasoning or another tool's privileges. */
-export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): Decide {
+export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route, plannerPrincipal?: string): Decide {
   return async (turn, signal, onOutput, onUsage) => {
     const first = !turn.plan.length
     // If the planner has trouble formatting several lists, let it choose
@@ -91,7 +91,7 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route): D
     let finished = false
     for await (const chunk of llm.stream({
       provider: route.provider, model: route.model, signal, system: instructions, tools,
-      ...(route.provider === 'private-router' && onOutput && { onOutput, onUsage }),
+      ...(route.provider === 'private-router' && onOutput && { onOutput, onUsage, plannerPrincipal }),
       maxTokens: 8192,
       messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(request) }] }],
     })) {

@@ -94,6 +94,7 @@ export class EngineWorker {
       throw Error('OCR sharing requires one device and an absolute lock path');
     }
     this.yielding = false;
+    this.recycleAfterDrain = false;
     this.port = config.port;
     this.asset = owner.asset;
     this.profile = owner.profiles.get(config.profile);
@@ -109,6 +110,7 @@ export class EngineWorker {
   snapshot() {
     const { model, revision, slots, contextTokens, kvTokens, capabilities, imageTokens } = this.profile;
     return { id: this.id, cleanupFailed: this.engineCleanupFailed === true, epoch: this.epoch, devices: this.devices, state: this.state, active: this.active.size,
+      recycling: this.recycleAfterDrain && !this.paused && !this.yielding && !this.owner.stopping,
       sha256: this.profile.asset.sha256, activeTokens: [...this.active.values()].reduce((sum, lease) => sum + lease.tokens, 0),
       model, revision, slots, contextTokens, kvTokens, capabilities, imageTokens };
   }
@@ -175,6 +177,7 @@ export class EngineWorker {
         signal.throwIfAborted();
         childExited.signal.throwIfAborted();
         readyAt = performance.now();
+        this.recycleAfterDrain = false;
         this.stateAs(this.paused || this.yielding ? 'draining' : 'ready');
         await done;
       } finally {
@@ -233,6 +236,7 @@ export class EngineWorker {
       let stable = false;
       try { stable = await this.runSharedCycle(this.profile, signal); } catch { /* The registry records the lifecycle without engine output. */ }
       if (this.owner.stopping) break;
+      if (!signal.aborted || this.engineCleanupFailed) this.recycleAfterDrain = false;
       if (this.engineCleanupFailed) {
         this.stateAs('failed');
         await new Promise(resolve => this.owner.lifecycle.signal.addEventListener('abort', resolve, { once: true }));
@@ -267,7 +271,7 @@ export class EngineWorker {
 
   resume() {
     this.paused = false;
-    if (this.yielding) return;
+    if (this.yielding || this.recycleAfterDrain) return;
     if (this.state === 'draining') this.stateAs('ready');
     else if (this.state === 'failed' && !this.engineCleanupFailed) this.reset();
   }
@@ -329,13 +333,18 @@ export class EngineWorker {
       res.writeHead(200, { 'content-type': response.headers.get('content-type') ?? 'application/octet-stream', 'cache-control': 'no-store' });
       await pipeline(Readable.fromWeb(response.body), res, { signal });
     } catch (err) {
-      // Aborting the HTTP stream does not prove the GPU stopped computing.
+      // The engine may keep computing after a client disconnects. Refuse
+      // new leases, but give other readers on this process time to finish.
       if (signal.aborted && !cycle.signal.aborted && !controller.signal.aborted && cycle === this.cycle && !this.owner.stopping) {
-        this.reset();
+        this.recycleAfterDrain = true;
+        this.stateAs('draining');
       }
       throw err;
     } finally {
       this.active.delete(envelope.leaseId);
+      if (this.recycleAfterDrain && !this.active.size && this.state === 'draining' && cycle === this.cycle && !this.owner.stopping) {
+        this.reset();
+      }
       this.owner.changed();
     }
   }

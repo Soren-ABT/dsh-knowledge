@@ -3,6 +3,7 @@ import { ResearchScheduler } from '../src/tool-knowledge/research-scheduler.js'
 import { researchCheckpoint } from '../src/tool-knowledge/research-checkpoint.js'
 import { activityFor } from '../src/tool-knowledge/research-activity.js'
 import { render } from '../src/tool-knowledge/research-tool.js'
+import { ResearchOutputLimit } from '../src/tool-knowledge/research.js'
 import type { InferenceUsage } from '../src/knowledge/research-journal.js'
 
 afterEach(() => vi.useRealTimers())
@@ -68,3 +69,56 @@ it('keeps the original eight minutes and credit disposition when replay cannot d
   expect(render(report)).toContain('One research credit recorded.')
   expect(render(report)).not.toContain('No research credit was used.')
 })
+
+it('keeps generation time for a metered truncated step as well as its retry', async () => {
+  vi.useFakeTimers()
+  const scheduler = new ResearchScheduler(1)
+  const signal = new AbortController().signal
+  const record = vi.fn()
+  const attempt = scheduler.request(signal, async (_signal, report) => {
+    await new Promise(resolve => setTimeout(resolve, 12000))
+    report({ queueMs: 2000, inputTokens: 100, outputTokens: 200 })
+    throw new ResearchOutputLimit()
+  }, record)
+  const rejected = expect(attempt).rejects.toBeInstanceOf(ResearchOutputLimit)
+  await vi.advanceTimersByTimeAsync(12000)
+  await rejected
+  const retry = scheduler.request(signal, async (_signal, report) => {
+    await new Promise(resolve => setTimeout(resolve, 5000))
+    report({ inputTokens: 150, outputTokens: 100 })
+    return 'complete'
+  }, record)
+  await vi.advanceTimersByTimeAsync(5000)
+  expect(await retry).toBe('complete')
+  expect(record.mock.calls.flat()).toEqual([
+    { queueMs: 2000, inferenceMs: 10000, inputTokens: 100, outputTokens: 200 },
+    { queueMs: 0, inferenceMs: 5000, inputTokens: 150, outputTokens: 100 },
+  ])
+})
+
+it('excludes fresh access checks from inference and records no dispatch after a denial', async () => {
+  vi.useFakeTimers()
+  const scheduler = new ResearchScheduler(1)
+  const signal = new AbortController().signal
+  const record = vi.fn()
+  const decide = vi.fn(async () => new Promise<void>(resolve => setTimeout(resolve, 3000)))
+  const denied = scheduler.request(signal, decide, record, async () => { throw Error('access changed') })
+  await expect(denied).rejects.toThrow('access changed')
+  expect(decide).not.toHaveBeenCalled()
+  const served = scheduler.request(signal, decide, record,
+    async () => new Promise<void>(resolve => setTimeout(resolve, 11000)))
+  await vi.advanceTimersByTimeAsync(14000)
+  await served
+  expect(record.mock.calls.flat()).toEqual([
+    { dispatched: false, queueMs: 0, inferenceMs: null },
+    { queueMs: 0, inferenceMs: 3000 },
+  ])
+})
+
+it.each(['Saved research source access changed.', 'Research was cancelled. No credit was used.'])(
+  'keeps the reason when replay of an uncredited investigation is withheld (%s)', reason => {
+    const report = activityFor(undefined, 'call').result({ status: 'unavailable', elapsedMs: 100,
+      usageRecorded: false, plan: [], findings: [], steps: [], gaps: [reason] })
+    expect(report.timeline.map(item => item.response)).toEqual([reason])
+    expect(render(report)).toContain('No research credit was used.')
+  })

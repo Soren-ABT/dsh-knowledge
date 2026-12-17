@@ -150,15 +150,18 @@ export class ArtifactRepository {
     }
   }
 
-  private async boundedRead(path: string, maxBytes: number): Promise<Buffer> {
+  private async boundedRead(path: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
+    signal?.throwIfAborted()
     const size = (await stat(path)).size
     if (size > maxBytes) throw new Error('artifact exceeds read limit')
-    const bytes = await readFile(path)
+    const bytes = await readFile(path, { signal })
+    signal?.throwIfAborted()
     if (bytes.byteLength > maxBytes) throw new Error('artifact exceeds read limit')
     return bytes
   }
 
-  async load(baseId: string, documentId: string, info: DocumentProcessingInfo): Promise<ParsedDocument> {
+  async load(baseId: string, documentId: string, info: DocumentProcessingInfo, signal?: AbortSignal): Promise<ParsedDocument> {
+    signal?.throwIfAborted()
     const key = this.key(baseId, documentId, info.revision)
     if (info.artifactId !== key) throw new Error('artifact does not belong to document')
     if (this.root === undefined) {
@@ -167,9 +170,9 @@ export class ArtifactRepository {
       return structuredClone(value.output.document)
     }
     const dir = this.path(key)
-    const manifest = JSON.parse((await this.boundedRead(join(dir, 'manifest.json'), 1024 * 1024)).toString()) as Manifest
+    const manifest = JSON.parse((await this.boundedRead(join(dir, 'manifest.json'), 1024 * 1024, signal)).toString()) as Manifest
     if (manifest.version !== 1 || manifest.baseId !== baseId || manifest.documentId !== documentId || manifest.info.revision !== info.revision) throw new Error('invalid artifact manifest')
-    const bytes = await this.boundedRead(join(dir, 'document.json'), MAX_MANIFEST_BYTES)
+    const bytes = await this.boundedRead(join(dir, 'document.json'), MAX_MANIFEST_BYTES, signal)
     if (digest(bytes) !== manifest.documentHash) throw new Error('artifact checksum mismatch')
     const parsed = JSON.parse(bytes.toString()) as ParsedDocument
     if (parsed.schemaVersion !== 1 || parsed.sourceHash !== info.sourceHash || !Array.isArray(parsed.blocks) || typeof parsed.text !== 'string') throw new Error('invalid parsed document')

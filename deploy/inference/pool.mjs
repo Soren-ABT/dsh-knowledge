@@ -134,6 +134,7 @@ export class Pool {
         devices.add(device);
       }
       return { id: value.id, epoch: value.epoch, state: value.state, devices: value.devices, sha256: value.sha256, ...modelSpec(value),
+        recycling: value.recycling === true && ['draining', 'starting', 'warming'].includes(value.state),
         active: integer(value.active, 0, value.slots, 'invalid_active_slots'),
         activeTokens: integer(value.activeTokens, 0, value.kvTokens, 'invalid_active_tokens'),
         imageTokens: integer(value.imageTokens ?? 0, 0, 4_194_304, 'invalid_image_budget') };
@@ -191,7 +192,7 @@ export class Pool {
     for (const lease of worker.reservations.values()) lease.controller.abort(new HttpError(503, reason));
   }
 
-  candidates(job, now, includeBusy = false) {
+  candidates(job, now, capacity = 'available', reservedWorker) {
     const { request } = job;
     const fallback = request.policy === 'fallback' && !request.revision && now >= job.fallbackAt
       ? (this.config.fallbacks.get(request.model) ?? []).filter(model => !request.allowedFallbacks || request.allowedFallbacks.includes(model)) : [];
@@ -200,7 +201,9 @@ export class Pool {
     for (const manager of this.managers.values()) {
       if (manager.expired) continue;
       for (const worker of manager.workers.values()) {
-        if (worker.state !== 'ready' || worker.quarantined) continue;
+        if (worker === reservedWorker) continue;
+        const recovering = worker.recycling && capacity === 'renew';
+        if (!recovering && (worker.state !== 'ready' || worker.quarantined)) continue;
         const tier = tiers.indexOf(worker.model);
         if (tier < 0 || (request.revision && worker.revision !== request.revision) ||
             [...request.required].some(cap => !worker.capabilities.includes(cap))) continue;
@@ -209,7 +212,10 @@ export class Pool {
         const active = Math.max(worker.active, reserved.length);
         const used = Math.max(worker.activeTokens, reserved.reduce((sum, lease) => sum + lease.tokens, 0));
         if (tokens > worker.contextTokens || tokens > worker.kvTokens) continue;
-        if (!includeBusy && (active >= worker.slots || tokens + used > worker.kvTokens)) continue;
+        const busy = active >= worker.slots || tokens + used > worker.kvTokens;
+        if (capacity === 'available' && busy) continue;
+        if (capacity === 'renew' && request.priority === 'interactive' && !recovering &&
+            !(busy && reserved.some(lease => lease.priority === 'background'))) continue;
         options.push({ worker, tokens, tier, load: active / worker.slots });
       }
     }
@@ -245,6 +251,21 @@ export class Pool {
     if (error) job.reject(error);
   }
 
+  // A stream of small chats can keep a large prompt from ever fitting
+  // even after its turn comes due. Drain just one matching worker until
+  // the oldest eligible background request fits. Other rigs remain usable.
+  researchTurn(now) {
+    if (this.interactiveBurst < 8 || this.backgroundActive >= this.config.backgroundSlots) return;
+    for (const job of this.queued) {
+      if (job.request.priority !== 'background' ||
+          (this.activeByUser.get(job.request.user) ?? 0) >= this.config.activePerUser) continue;
+      const candidate = this.candidates(job, now);
+      if (candidate) return { job, candidate };
+      const waiting = this.candidates(job, now, 'any');
+      if (waiting) return { job, reservedWorker: waiting.worker };
+    }
+  }
+
   tick() {
     if (this.closed) return;
     const now = performance.now();
@@ -252,26 +273,37 @@ export class Pool {
       if (!manager.expired && manager.expiresAt <= now) this.expire(manager, 'worker_heartbeat_expired');
     }
     for (const job of [...this.queued]) {
+      // Research and chat share a worker. Keep a chat's queue allowance
+      // intact while research occupies a compatible worker. A busy unrelated
+      // model, lost worker or ordinary chat burst cannot renew that allowance.
+      if (job.request.priority === 'interactive' &&
+          (this.activeByUser.get(job.request.user) ?? 0) < this.config.activePerUser && this.candidates(job, now, 'renew')) {
+        job.expires = now + this.config.queueTimeoutMs;
+      }
       if (job.expires > now) continue;
-      // A planner action may wait behind a long interactive response. Extend
-      // only for a compatible, healthy fleet and keep ordinary timeouts intact.
-      if (job.request.priority === 'background' && this.config.backgroundSlots > 0 && this.candidates(job, now, true)) {
+      if (job.request.priority === 'background' && this.config.backgroundSlots > 0 && this.candidates(job, now, 'renew')) {
         job.expires = now + this.config.queueTimeoutMs;
       } else this.remove(job, new HttpError(503, 'queue_timeout'));
     }
     while (this.queued.length) {
+      const turn = this.researchTurn(now);
+      if (turn?.candidate) {
+        this.admit(turn.job, turn.candidate, now);
+        continue;
+      }
       const oldest = new Set();
       const eligible = [];
       for (const job of this.queued) {
         const { user, priority } = job.request;
         if (oldest.has(user) || (this.activeByUser.get(user) ?? 0) >= this.config.activePerUser ||
-            (priority === 'background' && this.backgroundActive >= this.config.backgroundSlots)) continue;
-        const candidate = this.candidates(job, now);
+            (priority === 'background' && (this.backgroundActive >= this.config.backgroundSlots ||
+              (turn && this.backgroundActive + 1 === this.config.backgroundSlots)))) continue;
+        const candidate = this.candidates(job, now, 'available', turn?.reservedWorker);
         if (!candidate) continue;
         oldest.add(user);
         eligible.push({ job, candidate });
       }
-      const prefer = this.interactiveBurst >= 8 ? 'background' : 'interactive';
+      const prefer = 'interactive';
       eligible.sort((a, b) => Number(b.job.request.priority === prefer) - Number(a.job.request.priority === prefer) ||
         (this.activeByUser.get(a.job.request.user) ?? 0) - (this.activeByUser.get(b.job.request.user) ?? 0) ||
         a.job.now - b.job.now);
@@ -285,7 +317,7 @@ export class Pool {
     const { user, priority } = job.request;
     const controller = new AbortController();
     const lease = {
-      id: randomUUID(), worker, tokens, controller, queueMs: now - job.now,
+      id: randomUUID(), worker, tokens, priority, controller, queueMs: now - job.now,
       signal: AbortSignal.any([job.signal, controller.signal]),
       release: (interrupted = false) => {
         if (!worker.reservations.delete(lease.id)) return;

@@ -1,5 +1,5 @@
 import { MAX_RESEARCH_EVENTS } from './research-limits.js'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { documentPage, libraryPage, readerCatalog } from './catalog.js'
 import { chatReaderPattern, splitChatReaderRequired, verifyChatReader, type ChatReader } from '../knowledge/auth/chat-reader.js'
 import type { SessionUser } from '../knowledge/auth/session.js'
@@ -234,10 +234,14 @@ export function indexHandler(ctx: Context) {
     const llm = ctx.get('llm')
     if (!harness && (!route || !llm)) return connection.send({ kind: 'unconfigured' })
     if (durableReader && watch.presenceRun) {
+      // Apply router fairness to the authenticated reader across all their
+      // chats. Keep the account name and directory ID out of model payloads.
+      const { user } = durableReader
+      const principal = createHash('sha256').update(JSON.stringify([user.kind, user.directory?.userSid ?? user.id])).digest('hex')
       return durable.handle(connection, {
         ...req, turnId: watch.presenceRun, reader: durableReader, allowedBases: baseIds,
         markRunning: () => { presence.research(req.session) },
-      }, signal, check, modelDecisions(llm!, route!))
+      }, signal, check, modelDecisions(llm!, route!, principal))
     }
     if (!presence.claim(req.session)) return connection.send({ kind: 'duplicate' })
     connection.send({ kind: 'approve', harness })

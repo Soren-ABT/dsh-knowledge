@@ -91,7 +91,7 @@ export function activityFor(session: unknown, callId: string) {
       append?.(session, recordType, { ...common, started, status: 'running', preview, timeline: item ? [item] : [] })
     },
     result(report: ResearchReport) {
-      if (report.usageRecorded === false) {
+      if (report.status === 'complete' && report.usageRecorded === false) {
         timeline.push({ kind: 'review', request: 'Record research usage', response: 'Research completed. The usage log could not confirm the credit.', passages: [] })
       }
       if (report.gaps.length && !timeline.some(item => item.kind === 'review')) {

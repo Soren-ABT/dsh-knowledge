@@ -154,7 +154,7 @@ export function planner(config) {
           headers: {
             'content-type': 'application/json',
             authorization: 'Bearer ' + secret,
-            'x-inference-user': 'knowledge-planner',
+            'x-inference-user': options.plannerPrincipal ? 'research-' + options.plannerPrincipal : 'knowledge-planner',
             'x-inference-capabilities': 'research',
             'x-inference-policy': 'pinned',
             'x-inference-priority': 'background',

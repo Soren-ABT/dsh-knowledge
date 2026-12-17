@@ -1,6 +1,7 @@
 import { configure } from './infrastructure.mjs';
 import { once } from 'node:events';
-import { Readable } from 'node:stream';
+import { request as http } from 'node:http';
+import { request as https } from 'node:https';
 import { pipeline } from 'node:stream/promises';
 import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
@@ -65,7 +66,7 @@ async function shownStream(response, res, notice, signal) {
   async function write(value) {
     if (!res.write(value)) await once(res, 'drain', { signal });
   }
-  for await (const chunk of response.body) {
+  for await (const chunk of response) {
     signal.throwIfAborted();
     buffer += decoder.write(Buffer.from(chunk));
     let separator;
@@ -79,7 +80,7 @@ async function shownStream(response, res, notice, signal) {
           const value = JSON.parse(data);
           if (Array.isArray(value.choices) && value.choices.some(choice => object(choice?.delta))) {
             await write(`data: ${JSON.stringify({ id: value.id, object: 'chat.completion.chunk', created: value.created,
-              model: response.headers.get('x-inference-model'), choices: [{ index: 0, delta: { role: 'assistant', content: notice }, finish_reason: null }] })}\n\n`);
+              model: response.headers['x-inference-model'], choices: [{ index: 0, delta: { role: 'assistant', content: notice }, finish_reason: null }] })}\n\n`);
             disclosed = true;
           }
         }
@@ -95,7 +96,7 @@ async function shownStream(response, res, notice, signal) {
 async function boundedCompletion(response) {
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of response.body) {
+  for await (const chunk of response) {
     bytes += chunk.byteLength;
     if (bytes > 16_777_216) fail(502, 'inference_response_too_large');
     chunks.push(chunk);
@@ -103,8 +104,20 @@ async function boundedCompletion(response) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
-async function discard(response) {
-  await response.body?.cancel().catch(() => {});
+// fetch hides informational responses. Use the same HTTP 102 handshake
+// as the indexer so a queued request gets a fresh budget on admission.
+function chatResponse(endpoint, headers, body, signal, timer) {
+  return new Promise((resolve, reject) => {
+    const sendRequest = endpoint.protocol === 'https:' ? https : http;
+    const req = sendRequest(endpoint, { method: 'POST', headers: {
+      ...headers, 'x-inference-queue-progress': '1',
+    }, signal }, resolve);
+    req.on('error', reject);
+    req.on('information', info => {
+      if (info.statusCode === 102 && !signal.aborted) timer.refresh();
+    });
+    req.end(JSON.stringify(body));
+  });
 }
 
 export async function startForeground(input) {
@@ -112,7 +125,7 @@ export async function startForeground(input) {
   if (!loopback(config.host ?? '127.0.0.1') || !identifier(config.userKey)) {
     throw Error('Foreground requires a literal loopback and a server-assigned workspace user key');
   }
-  const endpoint = `${origin(config.routerOrigin)}/v1/chat/completions`;
+  const endpoint = new URL('/v1/chat/completions', origin(config.routerOrigin));
   const [providerToken, routerToken] = await Promise.all([readSecret(config.providerSecret), readSecret(config.routerSecret)]);
   if (providerToken === routerToken) throw Error('Use distinct provider and router credentials');
   const maxBytes = integer(config.maxRequestBytes ?? 1_048_576, 1024, 16_777_216, 'invalid_request_size');
@@ -129,8 +142,6 @@ export async function startForeground(input) {
     }
     if (req.method !== 'POST' || req.url !== '/v1/chat/completions') fail(404, 'not_found');
     const downstream = disconnected(res);
-    const deadline = AbortSignal.timeout(timeout);
-    const signal = AbortSignal.any([downstream, deadline, lifecycle.signal]);
     const body = await json(req, maxBytes);
     const selected = models.get(body.model);
     if (!selected) fail(400, 'unknown_foreground_model');
@@ -145,44 +156,49 @@ export async function startForeground(input) {
       'x-inference-policy': selected.approved ? 'fallback' : 'pinned' };
     if (selected.approved) headers['x-inference-fallback-models'] = selected.approved.join(',');
     if (selected.revision) headers['x-inference-revision'] = selected.revision;
+    const deadline = new AbortController();
+    const signal = AbortSignal.any([downstream, deadline.signal, lifecycle.signal]);
+    const timer = setTimeout(() => deadline.abort(), timeout);
+    timer.unref();
+    res.once('close', () => clearTimeout(timer));
     let response;
     try {
-      response = await fetch(endpoint, { method: 'POST', headers, body: JSON.stringify(request), redirect: 'error', signal });
+      response = await chatResponse(endpoint, headers, request, signal, timer);
     } catch {
       if (downstream.aborted) return;
-      if (deadline.aborted) fail(504, 'inference_timeout');
+      if (deadline.signal.aborted) fail(504, 'inference_timeout');
       fail(502, 'inference_unavailable');
     }
-    if (!response.ok || !response.body) {
-      const status = response.status;
-      await discard(response);
+    if (response.statusCode !== 200) {
+      const status = response.statusCode;
+      response.destroy();
       if (status === 503) {
         return send(res, 503, { error: { type: 'inference_error', code: 'model_unavailable',
           message: selected.approved ? 'The preferred model and approved local alternatives are busy or unavailable.' : 'The selected model is busy or unavailable. Keep this model to wait again, or select its local fallback option when available.' } });
       }
       fail([400, 413, 429, 504].includes(status) ? status : 502, 'inference_request_failed');
     }
-    const actual = response.headers.get('x-inference-model');
-    const revision = response.headers.get('x-inference-revision');
+    const actual = response.headers['x-inference-model'];
+    const revision = response.headers['x-inference-revision'];
     const fallback = actual !== selected.model;
     if (!identifier(actual) || !identifier(revision) || (selected.revision && revision !== selected.revision) ||
-        response.headers.get('x-inference-fallback') !== String(fallback) || (fallback && !selected.approved?.includes(actual))) {
-      await discard(response);
+        response.headers['x-inference-fallback'] !== String(fallback) || (fallback && !selected.approved?.includes(actual))) {
+      response.destroy();
       fail(502, 'unexpected_inference_model');
     }
     const forwarded = Object.fromEntries(responseHeaders.flatMap(key => {
-      const value = response.headers.get(key);
-      return value === null ? [] : [[key, value]];
+      const value = response.headers[key];
+      return value === undefined ? [] : [[key, value]];
     }));
     const notice = fallback ? fallbackNotice(actual, revision) : '';
     if (request.stream) {
-      if (!/^text\/event-stream(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) {
-        await discard(response);
+      if (!/^text\/event-stream(?:\s*;|$)/i.test(response.headers['content-type'] ?? '')) {
+        response.destroy();
         fail(502, 'invalid_inference_stream');
       }
       res.writeHead(200, { ...forwarded, 'content-type': 'text/event-stream', 'cache-control': 'no-store', 'x-accel-buffering': 'no' });
       res.flushHeaders();
-      if (!notice) return pipeline(Readable.fromWeb(response.body), res, { signal });
+      if (!notice) return pipeline(response, res, { signal });
       return shownStream(response, res, notice, signal);
     }
     const completion = await boundedCompletion(response);

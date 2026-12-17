@@ -8,6 +8,7 @@ import { researchJournalPayload, researchProgress, type ResearchJournalPayload, 
 import { notConfirmed } from './research-credit.js'
 import { runResearch, type Decide, type ResearchReport } from './research.js'
 import { ResearchScheduler } from './research-scheduler.js'
+import { researchRead, ResearchReadTimeout } from './research-read.js'
 
 const expired = (entry: ResearchJournalEntry) => entry.deadline > 0 && Date.now() >= entry.deadline
 const stopped = 'Research was cancelled. No credit was used.'
@@ -171,7 +172,7 @@ export class IndexResearchJobs {
         }
         // Do not silently narrow a previously approved selection. Otherwise
         // delivery can reject a report that has already consumed a credit.
-        await this.requireSelection(input, payload.bases, signal)
+        await researchRead(signal, active => this.requireSelection(input, payload.bases, active))
         const pending: ResearchProgress[] = []
         if (!payload.events.length) pending.push({ preview: 'Planning on the indexing server…' })
         let recheck: (() => Promise<void>) | undefined
@@ -179,7 +180,8 @@ export class IndexResearchJobs {
           question: input.question, baseIds: payload.bases, maxSteps: input.maxSteps,
           agentId: input.session, placement: 'indexer', reader: input.reader.user, signal,
           retainDeliveryCheck: verify => { recheck = verify },
-          schedule: (signal, call) => this.planner.request(signal, call, sample => journal.recordResearchCall(entry.id, sample)),
+          schedule: (signal, call, authorize) => this.planner.request(signal, call,
+            sample => journal.recordResearchCall(entry.id, sample), authorize),
           activity: preview => {
             active.activity = { preview }
             changed()
@@ -204,7 +206,7 @@ export class IndexResearchJobs {
             },
           },
         }, decide)
-        if (report.status === 'complete') await this.requireSelection(input, payload.bases, signal)
+        if (report.status === 'complete') await researchRead(signal, active => this.requireSelection(input, payload.bases, active))
         await recheck?.()
         if (expired(entry)) throw new Error('Research deadline expired.')
         signal.throwIfAborted()
@@ -213,7 +215,7 @@ export class IndexResearchJobs {
         save(report.status)
       } finally { release() }
     }
-    active.done = run().catch(() => {
+    active.done = run().catch(error => {
       // Process shutdown leaves the last committed step available to the
       // same freshly authenticated reader. Logout, denial and Stop close it.
       if (this.service.serviceSignal.aborted) return
@@ -225,6 +227,7 @@ export class IndexResearchJobs {
         ? stopped
         : expired(entry)
           ? 'The approved research deadline expired.'
+          : error instanceof ResearchReadTimeout ? error.message
           : 'Research stopped before it could finish. Continue with ordinary knowledge search.')
       try { save(active.cancel.signal.aborted ? 'cancelled' : 'unavailable') } catch { active.failed = true }
     }).finally(() => {
@@ -297,7 +300,7 @@ export class IndexResearchJobs {
     if (!this.service.isEnabled() || enabled.length !== payload.bases.length) return false
     const omitted = this.service.omittedFor(input.session)
     const ids = [...new Set(sources.map(source => source.documentId))]
-    const allowed = await this.service.filterDocumentIds(input.reader.user, ids, signal, true)
+    const allowed = await researchRead(signal, active => this.service.filterDocumentIds(input.reader.user, ids, active, true))
     return sources.every(source => allowed.has(source.documentId) && !omitted.has(source.chunkId)
       && this.service.researchEvidenceStamp(source.documentId) === source.stamp
       && this.service.chunkAtIndex(source.documentId, source.index)?.id === source.chunkId)

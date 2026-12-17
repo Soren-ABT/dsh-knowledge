@@ -87,7 +87,7 @@ async function run({ id, question }, library, api, config, log) {
     ...(reader && { reader, placement: 'indexer' }),
     // Reuse the indexer's per-call watchdog and validate each checkpoint.
     // The trial is deliberately stateless across cases and has no ledger.
-    schedule: (signal, request) => scheduler.request(signal, request, sample => calls.push(sample)),
+    schedule: (signal, request, authorize) => scheduler.request(signal, request, sample => calls.push(sample), authorize),
     checkpoint: { deadline: 0, save: state => api.researchCheckpoint.parse(state) },
     progress(_preview, step) {
       if (!step) return

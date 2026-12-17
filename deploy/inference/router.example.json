@@ -20,7 +20,7 @@
   "limits": {
     "heartbeatTimeoutMs": 10000,
     "queueTimeoutMs": 30000,
-    "queueLimit": 64,
+    "queueLimit": 16,
     "queuePerUser": 4,
     "activePerUser": 2,
     "backgroundSlots": 1,

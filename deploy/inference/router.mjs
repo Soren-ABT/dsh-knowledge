@@ -21,7 +21,7 @@ function configureLimits(config) {
     queueTimeoutMs: integer(limits.queueTimeoutMs ?? 30_000, 100, 600_000, 'invalid_queue_timeout'),
     generateTimeoutMs: integer(limits.generateTimeoutMs ?? 300_000, 100, 3_600_000, 'invalid_generation_timeout'),
     fallbackAfterMs: integer(limits.fallbackAfterMs ?? 2500, 0, 600_000, 'invalid_fallback_delay'),
-    queueLimit: integer(limits.queueLimit ?? 64, 0, 1024, 'invalid_queue_limit'),
+    queueLimit: integer(limits.queueLimit ?? 16, 0, 1024, 'invalid_queue_limit'),
     queuePerUser: integer(limits.queuePerUser ?? 4, 0, 128, 'invalid_per_user_queue_limit'),
     activePerUser: integer(limits.activePerUser ?? 2, 1, 64, 'invalid_per_user_active_limit'),
     backgroundSlots: integer(limits.backgroundSlots ?? 1, 0, 64, 'invalid_background_slots'),
@@ -190,9 +190,9 @@ export async function startRouter(config) {
     let lease;
     let generation;
     try {
-      // Only the internal planner opts in to 102 Processing. Keep the
-      // provider watchdog separate from waiting for a healthy busy worker.
-      const notify = input.priority === 'background' && req.headers['x-inference-queue-progress'] === '1'
+      // Only clients that understand queue progress opt in. A final pulse
+      // on admission starts their full generation allowance.
+      const notify = req.headers['x-inference-queue-progress'] === '1'
         ? () => { if (!res.destroyed && !res.headersSent) res.writeProcessing(); } : undefined;
       const queuePulse = notify ? setInterval(notify, 3000) : undefined;
       try {

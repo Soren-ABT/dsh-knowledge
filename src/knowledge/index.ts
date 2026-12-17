@@ -9538,10 +9538,11 @@ export class KnowledgeService extends Service {
 
   /** The viewer walks neighboring windows of one immutable publication.
    * Limit the combined source strings independently of the document-row LRU. */
-  private async storedText(doc: KnowledgeDocument): Promise<PassageText> {
+  private async storedText(doc: KnowledgeDocument, signal?: AbortSignal): Promise<PassageText> {
     if (doc.rawText !== undefined) return { text: doc.rawText }
     if (doc.processing) {
-      const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
+      const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing, signal).catch(() => undefined)
+      signal?.throwIfAborted()
       if (parsed && (!doc.contentHash || sha256(parsed.text) === doc.contentHash)) return { text: parsed.text }
     }
     return passageText(this.requireStore().listChunksByDoc(doc.id, undefined, 0, false), doc.contentHash)
@@ -9555,7 +9556,7 @@ export class KnowledgeService extends Service {
     return source.text
   }
 
-  private async citationTextSource(header: DocumentHeader): Promise<PassageText & { revision: string }> {
+  private async citationTextSource(header: DocumentHeader, signal?: AbortSignal): Promise<PassageText & { revision: string }> {
     const store = this.requireStore()
     const prune = () => pruneBoundedCache(this.citationTextSources, entry => entry.text.length * 2 + 256,
       { maxEntries: 8, maxBytes: 256 * 1024 * 1024, ttlMs: 120_000 })
@@ -9567,7 +9568,8 @@ export class KnowledgeService extends Service {
     }
     const doc = store.getDocument(header.id)
     if (!doc) throw new NotFoundError('document not found')
-    const source = await this.storedText(doc)
+    const source = await this.storedText(doc, signal)
+    signal?.throwIfAborted()
     const current = documentHeaderById(store, doc.id)
     if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
     const published = documentRevision(doc)
@@ -9590,12 +9592,14 @@ export class KnowledgeService extends Service {
 
   async getCitationText(documentId: string, options: {
     page?: number; chunkId?: string; quote?: string; quoteHint?: string; excerpt?: string; quoteOnly?: boolean; before?: number; after?: number; revision?: string
-  }): Promise<CitationTextWindow> {
+  }, signal?: AbortSignal): Promise<CitationTextWindow> {
+    signal?.throwIfAborted()
     this.citationBackfill.foreground()
     const store = this.requireStore()
     const doc = documentHeaderById(store, documentId)
     if (!doc) throw new NotFoundError('document not found')
-    const { text: source, revision, approximate } = await this.citationTextSource(doc)
+    const { text: source, revision, approximate } = await this.citationTextSource(doc, signal)
+    signal?.throwIfAborted()
     const { before, after, chunkId } = options
     const adjacent = before !== undefined || after !== undefined
     const offset = before ?? after
@@ -9611,7 +9615,8 @@ export class KnowledgeService extends Service {
     const chunk = !adjacent && chunkId ? store.getChunk(chunkId, false) : undefined
     const loadProjection = async () => {
       if (!doc.processing) return undefined
-      const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing).catch(() => undefined)
+      const parsed = await this.artifacts.load(doc.baseId, doc.id, doc.processing, signal).catch(() => undefined)
+      signal?.throwIfAborted()
       const current = documentHeaderById(store, documentId)
       if (!current || !samePublication(doc, current)) throw new ConflictError('This source changed. Reload the citation.')
       return parsed

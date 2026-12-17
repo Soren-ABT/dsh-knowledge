@@ -1015,6 +1015,54 @@ describe('model-facing knowledge tool contracts', () => {
     await expect(pending).rejects.toThrow('user cancelled')
   })
 
+  it('bounds a stalled durable search after waiting longer than five minutes in the planner queue', async () => {
+    vi.useFakeTimers()
+    const search = vi.spyOn(harness.knowledge, 'search').mockImplementation(() => new Promise(() => {}))
+    try {
+      const pending = runResearch(harness.knowledge, {
+        question: 'invoice', signal, baseIds: [harness.primaryBase.id],
+        checkpoint: { deadline: 0, save: () => {} },
+        schedule: async (active, call, authorize) => {
+          await new Promise(resolve => setTimeout(resolve, 480_000))
+          await authorize(active)
+          return call(active, () => {})
+        },
+      }, async () => ({ name: 'search_library', args: { query: 'needle', plan: ['find'] } }))
+      await vi.advanceTimersByTimeAsync(480_000)
+      const execution = search.mock.calls[0]?.[1]
+      expect(execution?.deadlineAt).toBe(Date.now() + 300_000)
+      expect(execution?.signal?.aborted).toBe(false)
+      await vi.advanceTimersByTimeAsync(300_001)
+      expect(execution?.signal?.aborted).toBe(true)
+      expect(await pending).toMatchObject({ status: 'unavailable', gaps: [expect.stringMatching(/timed out/)] })
+      expect(search).toHaveBeenCalledTimes(1)
+    } finally {
+      search.mockRestore()
+      vi.useRealTimers()
+    }
+  })
+
+  it('propagates Stop into a pending quotation read even when its adapter does not settle', async () => {
+    const controller = new AbortController()
+    const read = vi.spyOn(harness.knowledge, 'getCitationText').mockImplementation(() => new Promise(() => {}))
+    try {
+      const pending = runResearch(harness.knowledge, {
+        question: 'invoice', signal: controller.signal, baseIds: [harness.primaryBase.id],
+      }, async turn => !turn.plan.length
+        ? { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+        : { name: 'finish_research', args: { gaps: [], findings: [
+          { source: 'S1', claim: 'Policy', quote: 'needle invoice policy' },
+        ] } })
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+      const active = read.mock.calls[0]?.[2]
+      controller.abort(new Error('reader stopped'))
+      await expect(pending).rejects.toThrow('reader stopped')
+      expect(active?.aborted).toBe(true)
+    } finally {
+      read.mockRestore()
+    }
+  })
+
   it('retains mounted originals and document tool links across a library rebuild', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'kb-rebuild-'))
     onTestFinished(() => rm(dir, { recursive: true, force: true }))

@@ -8,6 +8,7 @@ import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
 import { citationOf, clipRange } from './render.js'
 import type { ResearchCheckpoint } from './research-checkpoint.js'
+import { researchRead, ResearchReadTimeout } from './research-read.js'
 import { incompleteTableSource, tableHeading } from './research-table.js'
 import { connectedQuote, namedContext, precedingExchange } from './research-prose.js'
 
@@ -126,9 +127,9 @@ function finding(value: unknown, sources: Map<string, Source>, service: Knowledg
 }
 
 async function verifiedWindow(service: KnowledgeService, row: ResearchFinding, signal: AbortSignal) {
-  const window = await untilAbort(service.getCitationText(row.documentId, {
+  const window = await researchRead(signal, active => service.getCitationText(row.documentId, {
     chunkId: row.chunkId, quoteOnly: true, quote: row.quote,
-  }), signal).catch(() => undefined)
+  }, active).catch(() => undefined))
   return !!window?.focus && !window.approximate
 }
 
@@ -175,7 +176,8 @@ export async function runResearch(service: KnowledgeService, input: {
   retainDeliveryCheck?: (check: () => Promise<void>) => void
   progress?: (preview: string, step?: ResearchStep) => void
   activity?: (preview: string) => void
-  schedule?: <T>(signal: AbortSignal, call: (active: AbortSignal, usage: Meter) => Promise<T>) => Promise<T>
+  schedule?: <T>(signal: AbortSignal, call: (active: AbortSignal, usage: Meter) => Promise<T>,
+    authorize: (active: AbortSignal) => Promise<void>) => Promise<T>
   presence?: { decide<T>(signal: AbortSignal, call: (active: AbortSignal) => Promise<T>): Promise<T> }
 }, decide?: Decide): Promise<ResearchReport> {
   const { question, limit, scope, bases } = researchRequest(service, input)
@@ -218,11 +220,11 @@ export async function runResearch(service: KnowledgeService, input: {
       throw new Error('Research stopped because the selected sources or their access changed. Start a new search.')
     }
   }
-  const recheck = async () => {
+  const recheck = async (current = signal) => {
     check()
     if (input.reader && sources.size) {
       const ids = [...new Set([...sources.values()].map(source => source.hit.docId))]
-      const allowed = await service.filterDocumentIds(input.reader, ids, signal, true)
+      const allowed = await researchRead(current, active => service.filterDocumentIds(input.reader, ids, active, true))
       if (!ids.every(id => allowed.has(id))) throw new Error('Research source access changed.')
       check()
     }
@@ -231,7 +233,7 @@ export async function runResearch(service: KnowledgeService, input: {
   if (resume?.sources.length) {
     if (!input.reader) throw new Error('Reader authorization is required to resume research.')
     const ids = [...new Set(resume.sources.map(source => source.documentId))]
-    const allowed = await service.filterDocumentIds(input.reader, ids, signal, true)
+    const allowed = await researchRead(signal, active => service.filterDocumentIds(input.reader, ids, active, true))
     for (const source of resume.sources) {
       if (!allowed.has(source.documentId) || service.researchEvidenceStamp(source.documentId) !== source.stamp) {
         throw new Error('Research source access changed.')
@@ -365,16 +367,16 @@ export async function runResearch(service: KnowledgeService, input: {
       // the captured publications immediately before every model request.
       const request = (active: AbortSignal, usage?: Meter) => {
         queued = false
+        active.throwIfAborted()
         check()
-        if (!input.reader) return decide(turn, active, onOutput, usage)
-        return recheck().then(() => {
-          active.throwIfAborted()
-          check()
-          return decide(turn, active, onOutput, usage)
-        })
+        return decide(turn, active, onOutput, usage)
       }
-      const dispatch = input.schedule ?? input.presence?.decide.bind(input.presence)
-      action = await untilAbort(dispatch ? dispatch(signal, request) : request(signal), signal)
+      const authorized = async (active: AbortSignal) => {
+        if (input.reader) await recheck(active)
+        return request(active)
+      }
+      action = await untilAbort(input.schedule ? input.schedule(signal, request, recheck) :
+        input.presence ? input.presence.decide(signal, authorized) : authorized(signal), signal)
     } catch (error) {
       await recheck()
       if ((error instanceof ResearchOutputLimit || sources.size > 0) && !retriedLimit && !signal.aborted &&
@@ -539,25 +541,30 @@ export async function runResearch(service: KnowledgeService, input: {
         const guards = new Map<string, () => boolean>()
         // Research always compares the query to the full authorized vector
         // scope, independently of any lexical matches.
-        const result = await untilAbort(search({ query, baseIds: bases, topK: 6, mode: 'hybrid' }, {
-          focus: false,
+        const result = await researchRead(signal, (active, deadlineAt) => search({ query, baseIds: bases, topK: 6, mode: 'hybrid' }, {
+          focus: false, deadlineAt,
           onVectorScan: count => {
+            if (active.aborted) return
             scans.set(query, count)
             const checked = [...scans.values()].reduce((n, value) => n + value, 0)
             status(`Searching “${query}” · ${checked.toLocaleString('en')} vector comparisons across ${queries.length === 1 ? 'this search' : 'these searches'}`)
           },
           ...(input.reader && { freshPermissions: true, rerank: 'skip' as const }),
-          signal, omitted: service.omittedFor(input.agentId),
+          signal: active, omitted: service.omittedFor(input.agentId),
           accepts: id => {
             if (!guards.has(id)) guards.set(id, service.documentReadGuard(id))
             return guards.get(id)!()
           },
-        }), signal)
-        const allowed = input.reader ? await service.filterDocumentIds(input.reader, result.hits.map(hit => hit.docId), signal, true) : undefined
+        }))
+        const allowed = input.reader ? await researchRead(signal, active =>
+          service.filterDocumentIds(input.reader, result.hits.map(hit => hit.docId), active, true)) : undefined
         return { result, guards, allowed }
       }))
       await recheck()
       if (signal.aborted) return stopped('Research time limit reached.')
+      if (searches.every(item => item.status === 'rejected' && item.reason instanceof ResearchReadTimeout)) {
+        return stopped(new ResearchReadTimeout().message)
+      }
       // Collect in request order so completion timing never changes a source handle.
       for (const [index, search] of searches.entries()) {
         const query = queries[index]!

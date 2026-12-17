@@ -1,8 +1,8 @@
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
 import type { InferenceUsage, ResearchCall } from '../knowledge/research-journal.js'
 
-// One turn in the FIFO buys one model call. Retrieval, user confirmation,
-// source checks between calls and writing the final report hold no slot.
+// Each turn covers a fresh access check and one model call. Only the
+// latter counts towards provider usage. Retrieval holds no planner slot.
 export class ResearchScheduler {
   private readonly slots: Capacity
 
@@ -12,13 +12,14 @@ export class ResearchScheduler {
   }
 
   async request<T>(signal: AbortSignal, call: (signal: AbortSignal, usage: (sample: InferenceUsage) => void) => Promise<T>,
-    record: (sample: ResearchCall) => void) {
+    record: (sample: ResearchCall) => void, authorize?: (signal: AbortSignal) => Promise<void>) {
     const entered = performance.now()
     const release = await this.slots.acquire(1, signal).catch(error => {
       record({ dispatched: false, queueMs: Math.round(performance.now() - entered), inferenceMs: null })
       throw error
     })
-    const started = performance.now()
+    const queueMs = Math.round(performance.now() - entered)
+    let started: number | undefined
     let sample: InferenceUsage = {}
     const watchdog = new AbortController()
     const timer = setTimeout(() => watchdog.abort(new DOMException('Planner did not respond', 'TimeoutError')), 300_000)
@@ -29,6 +30,12 @@ export class ResearchScheduler {
       // A busy queue cannot expire another investigation. A hung provider
       // still has a finite per-call limit after acquiring the planner lane.
       const active = AbortSignal.any([signal, watchdog.signal])
+      if (authorize) {
+        await untilAbort(authorize(active), active)
+        active.throwIfAborted()
+        timer.refresh()
+      }
+      started = performance.now()
       const result = await untilAbort(call(active, usage => {
         if (usage.queued) timer.refresh()
         sample = { ...sample, ...usage }
@@ -38,10 +45,15 @@ export class ResearchScheduler {
     } finally {
       clearTimeout(timer)
       release()
-      const elapsed = Math.round(performance.now() - started)
+      const elapsed = started === undefined ? 0 : Math.round(performance.now() - started)
       const router = Math.min(elapsed, sample.queueMs ?? 0)
+      // The provider can finish and report usage even when the resulting
+      // action is rejected (for example, at the output limit). Pair those
+      // generated tokens with the time they actually took.
+      const timed = completed || sample.outputTokens !== undefined
       record({
-        ...sample, queueMs: Math.round(started - entered) + router, inferenceMs: completed ? elapsed - router : null,
+        ...sample, ...(started === undefined && { dispatched: false }),
+        queueMs: queueMs + router, inferenceMs: timed ? elapsed - router : null,
       })
     }
   }

@@ -4,7 +4,60 @@ import { join } from 'node:path';
 import { claimForOcr } from '../gpu-handoff.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { localOrigin } from '../http.mjs';
+import { chatRequest, Pool } from '../pool.mjs';
 import { fixture, firstEvent, head, post, until } from './harness.mjs';
+
+function singleWorker(t, slots = 1) {
+  const pool = new Pool({ queueLimit: 16, queuePerUser: 2, backgroundQueueLimit: 16, backgroundSlots: 1,
+    activePerUser: 1, queueTimeoutMs: 30000, heartbeatTimeoutMs: 30000, fallbackAfterMs: 0 });
+  t.after(() => pool.close());
+  pool.update('one', { epoch: 'current', seq: 1, workers: [{ id: 'worker', epoch: 'instance', devices: ['gpu0'],
+    state: 'ready', model: 'large', revision: 'v1', sha256: '0'.repeat(64), capabilities: ['research'],
+    slots, active: 0, activeTokens: 0, contextTokens: 4096, kvTokens: 4096 }] });
+  const order = [];
+  function acquire(user, priority = 'interactive', tokens = 1024) {
+    const req = chatRequest({ model: 'large', messages: [{ role: 'user', content: 'Hello' }] },
+      { 'x-inference-user': user, 'x-inference-priority': priority });
+    req.input = tokens - req.output;
+    return pool.acquire(req, AbortSignal.timeout(5000)).then(lease => {
+      order.push(user);
+      return lease;
+    });
+  }
+  return { pool, acquire, order };
+}
+
+test('a full 16-request queue interleaves research after eight chats and rejects only overflow', async t => {
+  const { pool, acquire, order } = singleWorker(t);
+  const first = await acquire('first-plan', 'background');
+  const queued = [acquire('next-plan', 'background'), ...Array.from({ length: 15 }, (_, i) => acquire('reader-' + i))];
+  assert.equal(pool.status().queued, 16);
+  await assert.rejects(acquire('overflow'), { code: 'queue_full' });
+  const ready = Promise.all(queued.map(async op => (await op).release()));
+  first.release();
+  await ready;
+  assert.equal(order.indexOf('next-plan'), 9);
+  assert.equal(order.length, 17);
+  assert.equal(pool.status().queued, 0);
+});
+
+test('an overdue large planner prompt gets room despite staggered short chats', async t => {
+  const { pool, acquire, order } = singleWorker(t, 2);
+  const running = [await acquire('reader-0'), await acquire('reader-1')];
+  const large = acquire('planner', 'background', 3500);
+  const chats = Array.from({ length: 7 }, (_, i) => acquire('reader-' + (i + 2)));
+  for (const next of chats.slice(0, 6)) {
+    running.shift().release();
+    running.push(await next);
+  }
+  running.shift().release();
+  assert.equal(pool.status().active, 1);
+  assert.equal(pool.status().queued, 2);
+  running.shift().release();
+  (await large).release();
+  (await chats.at(-1)).release();
+  assert.deepEqual(order.slice(-2), ['planner', 'reader-8']);
+});
 
 test('a shared GPU drains its current stream, yields to OCR and rejoins after OCR releases it', async t => {
   const app = await fixture(t, { secondProfile: 'large' });
@@ -173,6 +226,48 @@ test('active client cancellation recycles the engine before admitting a new gene
   });
   assert.match(await (await app.request('another')).text(), /\[DONE\]/);
   assert.equal((await app.status()).metrics.cancelled, 1);
+});
+
+test('a planner on another slot cannot extend the per-user wait when a slot is free', async t => {
+  const app = await fixture(t, { limits: { queueTimeoutMs: 150 } });
+  app.firstConfig.profiles.large.slots = 3;
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const reader = await firstEvent(await app.request('reader', 'hold'));
+  const planner = await firstEvent(await app.request('planner', 'hold', { headers: { 'x-inference-priority': 'background' } }));
+  const waiting = app.request('reader');
+  assert.equal((await app.request('other')).status, 200);
+  assert.equal((await waiting).status, 503);
+  assert.match(await reader.end(), /\[DONE\]/);
+  assert.match(await planner.end(), /\[DONE\]/);
+});
+
+test('Stop on a shared process lets the other reader finish before recycling the engine', async t => {
+  const app = await fixture(t, { limits: { queueTimeoutMs: 250 } });
+  app.firstConfig.profiles.large.slots = 2;
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const before = (await app.state('first')).epoch;
+  const abort = new AbortController();
+  const stopped = await firstEvent(await app.request('reader', 'hold', { signal: abort.signal }));
+  const other = await firstEvent(await app.request('planner', 'hold', { headers: { 'x-inference-priority': 'background' } }));
+  const waiting = app.request('next-reader');
+  await until(async () => (await app.status()).queued === 1);
+  const cancelled = assert.rejects(stopped.end());
+  abort.abort();
+  await cancelled;
+  const result = await other.end();
+  assert.match(result, /\[DONE\]/);
+  assert.doesNotMatch(result, /error/);
+  await until(async () => {
+    const state = await app.state('first');
+    return state?.epoch !== before && state?.state === 'ready';
+  });
+  const next = await waiting;
+  assert.equal(next.status, 200);
+  assert.match(await next.text(), /\[DONE\]/);
+  const { metrics } = await app.status();
+  assert.deepEqual([metrics.completed, metrics.cancelled, metrics.failed], [2, 1, 0]);
 });
 
 test('acknowledged drain immediately routes the next turn to a ready replica', async t => {

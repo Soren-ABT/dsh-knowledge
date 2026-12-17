@@ -1700,7 +1700,7 @@ async function dispatchRoute(
           page: strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX),
           chunkId, before, after, revision: query.get('revision') ?? undefined,
           quoteOnly: query.get('quoteOnly') === '1', quote: exactCitationQuery(query), excerpt: query.get('excerpt') ?? undefined, quoteHint: query.get('quoteHint')?.slice(0, 1_000),
-        })
+        }, disconnect)
         return { ...result, title: safeSourceText(result.title) }
       }
       if (segments[2] === 'citation-view' && method === 'GET') {

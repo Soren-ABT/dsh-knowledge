@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { certificate } from './certificate.mjs'
 import { mkdtemp, writeFile, rm, mkdir, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -18,32 +18,6 @@ async function temporary(t) {
   const dir = await mkdtemp(join(tmpdir(), 'kb-test-'))
   t.after(() => rm(dir, { recursive: true, force: true, maxRetries: 4 }))
   return dir
-}
-function certificate(dir) {
-  const certFile = join(dir, 'test.pem'),
-    keyFile = join(dir, 'key.pem')
-  execFileSync(
-    'openssl',
-    [
-      'req',
-      '-x509',
-      '-newkey',
-      'rsa:2048',
-      '-nodes',
-      '-days',
-      '1',
-      '-subj',
-      '/CN=localhost',
-      '-addext',
-      'subjectAltName=IP:127.0.0.1,DNS:localhost,DNS:research.example.org',
-      '-keyout',
-      keyFile,
-      '-out',
-      certFile,
-    ],
-    { stdio: 'ignore' },
-  )
-  return { certFile, keyFile, caFile: certFile }
 }
 async function fixture(t, handler) {
   const server = createServer(handler)
