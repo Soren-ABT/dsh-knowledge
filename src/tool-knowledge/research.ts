@@ -10,7 +10,7 @@ import { citationOf, clipRange } from './render.js'
 import type { ResearchCheckpoint } from './research-checkpoint.js'
 import { researchRead, ResearchReadTimeout } from './research-read.js'
 import { incompleteTableSource, tableHeading } from './research-table.js'
-import { connectedQuote, namedContext, precedingExchange } from './research-prose.js'
+import { connectedQuote, dialogueContext, namedContext, precedingExchange } from './research-prose.js'
 
 export interface ResearchFinding {
   claim: string
@@ -469,9 +469,11 @@ export async function runResearch(service: KnowledgeService, input: {
         const related = selected.filter(item => item !== row && item.source === row.source)
         if (row.tableHeading) continue
         const source = sources.get(row.source)!
-        const quote = connectedQuote(source.hit.text, source.ranges, row.quote, related.map(other => other.quote))
+        const others = related.map(other => other.quote)
+        const quote = connectedQuote(source.hit.text, source.ranges, row.quote, others)
           ?? precedingExchange(source.hit.text, source.ranges, row.quote,
-            [row.claim, ...related.map(item => item.claim)], [row.quote, ...related.map(item => item.quote)])
+            [row.claim, ...related.map(item => item.claim)], [row.quote, ...others])
+          ?? dialogueContext(source.hit.text, source.ranges, row.quote, row.claim, others)
           ?? namedContext(source.hit.text, source.ranges, row.quote, question, row.claim)
         const extended = quote && finding({ ...row, quote }, sources, service)
         if (!extended) continue

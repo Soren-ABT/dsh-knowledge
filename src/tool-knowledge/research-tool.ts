@@ -170,6 +170,9 @@ export function render(report: ResearchReport, origin?: string, includeUsage = t
     ...(includeUsage ? [report.usageRecorded ? 'One research credit recorded.' :
       report.status !== 'complete' ? 'No research credit was used.' : 'Research completed. The usage log could not confirm the credit.'] : []),
     'Use only facts supported by these quotations. Cite each claim with the supplied source references. Keep the answer focused. Omit extra background, motives, causes and gaps unless needed and supported.',
+    ...(report.findings.some(row => row.tableHeading) ? [
+      'S numbers identify excerpts. Use a table number only if printed in the source. Otherwise name the measure. Match each value to its row, column, unit and date.',
+    ] : []),
     report.status === 'complete' ? 'Begin with the direct answer.' :
       'Answer only the parts established by the quotations. If the requested relationship is missing, say so. When the inputs support a conditional calculation, give it with the assumption stated. Never turn a near match or a search hypothesis into the answer.',
     // Free-form review notes may contain guesses and provisional handles
@@ -180,24 +183,27 @@ export function render(report: ResearchReport, origin?: string, includeUsage = t
   const truncated = 'Some details were omitted for length. Narrow the question for more evidence.'
   let remaining = SEARCH_RENDER_MAX_TOKENS - estimateContextTokens([...lines, truncated].join('\n\n'))
   let omitted = false
-  const labeled = new Set<string>()
-  const evidence = answerFindings(report).map(row => {
-    const heading = row.tableHeading && !labeled.has(row.chunkId)
-      ? 'Table heading (source text) ' + JSON.stringify(row.tableHeading) + '\n' : ''
-    if (heading) labeled.add(row.chunkId)
-    return heading + '[' + row.source + '] ' + row.citation
-  })
-  // The activity log retains search history. Sending its provisional source
-  // numbers and guesses to the answering model would mix them with evidence.
-  for (const line of [...evidence, ...retrievedLinks(report, origin)]) {
+  function append(line: string) {
     const cost = estimateContextTokens('\n\n' + line)
     if (cost > remaining) {
       omitted = true
-      continue
+      return false
     }
     remaining -= cost
     lines.push(line)
+    return true
   }
+  // Label the first row that actually fits, even if we skipped an earlier one.
+  let labeled: string | undefined
+  for (const row of answerFindings(report)) {
+    const heading = row.tableHeading && labeled !== row.chunkId
+      ? 'Table heading (source text) ' + JSON.stringify(row.tableHeading) + '\n' : ''
+    if (append(heading + '[' + row.source + '] ' + row.citation)) {
+      labeled = row.tableHeading ? row.chunkId : undefined
+    }
+  }
+  // Only verified excerpts receive references. Search previews stay in the log.
+  for (const link of retrievedLinks(report, origin)) append(link)
   // The review step keeps the planner draft for inspection. The final
   // model receives the checked evidence and makes its own calculation.
   if (omitted) lines.push(truncated)

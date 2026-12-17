@@ -1148,6 +1148,25 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.findings[0]?.citation).toContain('> ' + cause + ' ' + end)
   })
 
+  it('rechecks the speaker and the selected sentence as a single clickable passage', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-speaker-'))
+    onTestFinished(() => rm(dir, { recursive: true, force: true }))
+    const { ctx, knowledge, primaryBase: base } = await mountHarness({ chunkStorePath: join(dir, 'chunks.sqlite') })
+    onTestFinished(() => ctx.fiber.dispose())
+    const origin = vi.spyOn(knowledge, 'citationOrigin').mockReturnValue('https://library.test')
+    onTestFinished(() => { origin.mockRestore() })
+    const quote = 'It takes half an hour.'
+    const speech = '“The crossing,” said the captain, “is open. ' + quote + '”'
+    await knowledge.addFileDocument({ baseId: base.id, fileName: 'Ferry.txt', contentBase64: Buffer.from(speech).toString('base64') })
+    await knowledge.waitForIdle()
+    const report = await runResearch(knowledge, { question: 'How long is the crossing?', signal, baseIds: [base.id] },
+      async turn => !turn.plan.length ? { name: 'search_library', args: { query: 'crossing', plan: ['Duration'] } } :
+        { name: 'finish_research', args: { gaps: [], findings: [{ source: 'S1', claim: 'Half an hour', quote }] } })
+    expect(report.findings[0]?.quote).toBe(speech)
+    expect(report.findings[0]?.citation).toContain('excerpt=0-' + speech.length)
+    expect(renderResearch(report)).toContain('> ' + speech)
+  })
+
   it('keeps table headings with verified rows without widening the citation or repeating headers', async () => {
     const { knowledge } = harness
     const base = await knowledge.createBase({ name: 'Capacity' })
@@ -1164,12 +1183,28 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.findings.map(row => row.tableHeading)).toEqual(rows.map(() => 'SITE TOTAL CAPACITY STAFF SEATS'))
     const rendered = renderResearch(report)
     expect(rendered.match(/STAFF SEATS/g)).toHaveLength(1)
+    expect(rendered).toContain('S numbers identify excerpts.')
     expect(rendered.match(/^\[S\d+\]/gm)).toEqual(['[S1]', '[S2]'])
     expect(report.findings.map(row => row.source)).toEqual(['S1', 'S1'])
     expect(rendered).not.toContain('Finished evidence review')
     expect(rendered).toContain('> North Hall\n> 120\n> 3')
     expect(rendered).not.toMatch(/Annex|Balcony/)
     expect(renderResearch(report, undefined, false)).not.toContain('credit')
+    const limited = renderResearch({ ...report, findings: [
+      { ...report.findings[0]!, citation: 'x'.repeat(50_000) }, report.findings[1]!,
+    ] })
+    expect(limited).toContain('Some details were omitted')
+    expect(limited).not.toContain('[S1]')
+    expect(limited).toContain('SITE TOTAL CAPACITY STAFF SEATS"\n[S2]')
+    expect(limited).toContain('> South Hall')
+    const interleaved = renderResearch({ ...report, findings: [
+      report.findings[0]!, { ...report.findings[0]!, chunkId: 'another', tableHeading: 'SITE VISITORS' }, report.findings[1]!,
+    ] })
+    expect(interleaved.match(/Table heading .+/g)).toEqual([
+      'Table heading (source text) "SITE TOTAL CAPACITY STAFF SEATS"',
+      'Table heading (source text) "SITE VISITORS"',
+      'Table heading (source text) "SITE TOTAL CAPACITY STAFF SEATS"',
+    ])
   })
 
   it('requests a missing table row from the planner before handing off a comparison', async () => {
