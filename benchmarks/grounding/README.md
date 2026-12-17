@@ -11,6 +11,8 @@ The development suite contains 150 questions. The local probe tests retrieval an
 
 **Edition correction for P14.** The original question names a Marmot. In the selected edition, the Dormouse takes the puppet's wrist and diagnoses donkey fever. Keep the original wording and the same passage for regression comparisons. Give credit for a supported diagnosis with an explicit qualification about the name. A different translation cannot be inferred from this edition. The first trial found the diagnosis and flagged the mismatch. Record its original partial status separately.
 
+**Conditional figures.** The drive's fees apply to the initial event. For a question about the first sold-out event, check the maximum under the documented initial price and stated staffing. Credit an answer that gives that calculation conditionally and explains that a later event could have another price. There is no evidence that a sellout took place. Keep the planner's gap designation separate from the accuracy of that calculation.
+
 ## Reproduce locally
 
 Use the repository's Node version and installed dependencies. The reference setup uses Python 3, ReportLab, the DejaVu fonts at the paths in [prepare.py](prepare.py) and Poppler's pdftotext. Run from the checkout root. Use a fresh directory outside every indexed folder.
