@@ -4,14 +4,14 @@ This is an isolated test deployment. Keep credentials, data, access URLs, instal
 
 ## Services and startup
 
-| Order | Ubuntu guest | Persistent work | Delay before next guest |
+| Order | Ubuntu container | Persistent work | Delay before next guest |
 | --- | --- | --- | --- |
-| 1 | Files | Original Wikipedia tree with its manifest, original Aster PDFs | 15 seconds |
-| 2 | Inference | Strata, local Qwen4 35B A3B IQ4_XS on the 12 GiB device | 75 seconds |
-| 3 | Index | Knowledge, durable import journal, OCR, search, embedding workers and document serving on the 16 GiB A2 | 60 seconds |
-| 4 | Harness | DSH web, chat-only plugin, local service connections | Last |
+| 1 | Files (103) | Original Wikipedia tree with its manifest, original Aster PDFs | 15 seconds |
+| 2 | Inference (100) | Strata, local Qwen4 35B A3B IQ4_XS on the 12 GiB device | 75 seconds |
+| 3 | Index (102) | Knowledge, durable import journal, OCR, search, embedding workers and document serving on the 16 GiB A2 | 60 seconds |
+| 4 | Harness (101) | DSH web, chat-only plugin, local service connections | Last |
 
-All four guests have start-at-boot enabled. A host unit prepares NVIDIA devices before Proxmox starts guests. Guest delays are minimum spacing, not readiness guarantees. Check that device indices, permissions and driver versions still match after any kernel or driver update. Keep reconnecting service connections and verify the application paths, including authenticated chat, after boot. A laptop browser tunnel is independent and must reconnect after disconnection.
+The numbers identify the current Proxmox lab only. Verify the role and devices before administering any guest. The separate KVM performance comparison remains open. All four guests have start-at-boot enabled. A host unit prepares NVIDIA devices before Proxmox starts guests. Guest delays are minimum spacing, not readiness guarantees. Check that device indices, permissions and driver versions still match after any kernel or driver update. Keep reconnecting service connections and verify the application paths, including authenticated chat, after boot. A laptop browser tunnel is independent and must reconnect after disconnection.
 
 The file guest supplies a checked copy to the indexer. The indexer owns raw storage, publication revisions, document permissions and indexing. Chat receives bounded evidence and references. Both sidebar views request data through the same public origin and forward to the index service. The lab uses loopback forwarding and a local account. It does not qualify a shared multi-user deployment, domain login, public exposure, or disaster recovery.
 

@@ -16,11 +16,11 @@ These checkboxes track full acceptance. See [implementation and evidence](IMPLEM
 
 ## P0. Prove the existing split before changing it
 
-- [ ] **D01** **Platform** — Reproduce two isolated DSH profiles on the laptop, then on Ubuntu KVM guests 101 and 102. Add inference guest 103. Document virtual bridges, private DNS or fixed addresses, gateway access, service accounts and persistent mounts. Keep administration off the employee network.
+- [ ] **D01** **Platform** — Reproduce two isolated DSH profiles on the laptop, then on separate Ubuntu KVM guests for web and indexing. Add a dedicated inference guest. Use role names and verify guest IDs against the target inventory. The running four-container lab has a different layout, described in [Lab handoff](LAB-HANDOFF.md). Document virtual bridges, private DNS or fixed addresses, gateway access, service accounts and persistent mounts. Keep administration off the employee network.
 - [ ] **D02** **Web** — Configure the common HTTPS origin, chat streaming and the direct KB route. Connect the two private sockets through an authenticated encrypted tunnel. Confirm the private network does not depend on the employee-facing network for internal traffic.
 - [ ] **D03** **Knowledge** — Upload a harmless PDF through the panel. Trace upload, index, search, indexed text, original bytes and quote boxes. Confirm the Harness application receives authorized evidence only. Document how ordinary attachments differ.
 - [ ] **D04** **Operations** — Stop and restore the tunnel, indexer and inference worker separately. Verify useful errors, successful reconnection, preserved job state and no duplicate research charge.
-- [ ] **D05** **Performance** — Compare the same engine and workload on bare metal, in VM 103 and in its container. Log GPU mapping, CPU allocation, RAM, VRAM, cold and warm time to first token, prefill and decode rates, p95 wait and failures under simultaneous chat and OCR.
+- [ ] **D05** **Performance** — Compare the same engine and workload on bare metal, in the dedicated inference VM and in its container. Log GPU mapping, CPU allocation, RAM, VRAM, cold and warm time to first token, prefill and decode rates, p95 wait and failures under simultaneous chat and OCR.
 
 **Exit evidence** — A repeatable three-guest test, a routing trace and a measured baseline. Flag any missing hardware or tenant checks explicitly.
 
