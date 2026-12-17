@@ -46,6 +46,8 @@ The inputs are [Alice’s Adventures in Wonderland](https://www.gutenberg.org/eb
 
 Use a dedicated local inference instance. Set `KB_TRIAL_ORIGIN` to its loopback HTTP origin including port, `KB_TRIAL_MODEL` to the served model and `KB_TRIAL_TOKEN_FILE` to its local credential file. Use the embedding cache setting above to exercise both search methods. Without an encoder the planner can mark results partial.
 
+To exercise the split indexer's reader path, set `KB_TRIAL_READER=1` for the trial. This uses a read-only fixture identity in the disposable library, fresh document visibility checks and hybrid retrieval without the optional reranking pass. Only the cached embedding model is required in this mode. The journal records which mode ran. Keep this comparison separate from both the reranked trial and live sign-in testing.
+
 ```bash
 node benchmarks/grounding/trials.mjs "$fixture" "$fixture/trial-1.jsonl" A02 C01 D01 G01
 python3 benchmarks/grounding/check_trials.py "$fixture" "$fixture/trial-1.jsonl" "$fixture/run-1.json.expected.json"

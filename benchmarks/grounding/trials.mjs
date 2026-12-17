@@ -84,6 +84,7 @@ async function run({ id, question }, library, api, config, log) {
   const time = () => Math.round(performance.now() - start)
   const report = await api.runResearch(service, {
     question, agentId: 'test-' + id, baseIds: [base.id], maxSteps: 16, signal: service.serviceSignal,
+    ...(reader && { reader, placement: 'indexer' }),
     // Reuse the indexer's per-call watchdog and validate each checkpoint.
     // The trial is deliberately stateless across cases and has no ledger.
     schedule: (signal, request) => scheduler.request(signal, request, sample => calls.push(sample)),
@@ -111,6 +112,9 @@ async function run({ id, question }, library, api, config, log) {
 }
 
 const [root, output, ...ids] = process.argv.slice(2)
+const reader = process.env.KB_TRIAL_READER === '1'
+  ? { id: 'fixture', name: 'Fixture reader', kind: 'local', groups: [], permissions: ['read'] }
+  : undefined
 const config = {
   origin: process.env.KB_TRIAL_ORIGIN, tokenFile: process.env.KB_TRIAL_TOKEN_FILE, model: process.env.KB_TRIAL_MODEL,
 }
@@ -125,7 +129,7 @@ await withLibrary(resolve(root), async ({ service, base, cases, mode, home, mode
   const prompts = new Map(cases.map(({ id, question }) => [id, { id, question }]))
   if (ids.some(id => !prompts.has(id))) throw Error('Unknown question ID')
   const scheduler = new api.ResearchScheduler(1)
-  await log({ stage: 'start', mode, encoder, reranker, model: config.model, ids, schedule: 'per-call' })
+  await log({ stage: 'start', mode, encoder, reranker, reader: !!reader, model: config.model, ids, schedule: 'per-call' })
   let consecutiveFailures = 0
   for (const id of ids) {
     console.error(id, 'start')
@@ -141,4 +145,4 @@ await withLibrary(resolve(root), async ({ service, base, cases, mode, home, mode
       throw Error('Three consecutive trials could not produce answers. Check the local service before continuing.')
     }
   }
-})
+}, reader)

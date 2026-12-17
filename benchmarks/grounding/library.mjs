@@ -8,11 +8,13 @@ import { buildCases } from './cases.mjs'
 
 // Use a process of its own. No library, model or chat settings are shared
 // with a running Harness. Only the PDFs and synthetic drive are imported.
-export async function withLibrary(root, run) {
+export async function withLibrary(root, run, reader) {
   const modelCache = process.env.KB_GROUNDING_MODEL_CACHE
   const mode = modelCache ? 'hybrid' : 'lexical'
   const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
-  const reranker = 'Xenova/bge-reranker-base'
+  // Authorized indexer research uses hybrid retrieval without a second
+  // ranking pass. Exercise that path independently of the plugin default.
+  const reranker = modelCache && !reader ? 'Xenova/bge-reranker-base' : null
   const home = await mkdtemp(join(tmpdir(), 'kb-evidence-'))
   process.env.DSH_HOME = home
   process.env.DSH_KNOWLEDGE_IDLE_OCR = '0'
@@ -25,13 +27,13 @@ export async function withLibrary(root, run) {
     if (modelCache) {
       // A fresh profile may otherwise start trials while the default local
       // reranker is still installing, changing retrieval partway through.
-      await Promise.all([model, reranker].map(id => cp(join(modelCache, id),
+      await Promise.all([model, reranker].filter(Boolean).map(id => cp(join(modelCache, id),
         join(home, 'cache/dsh-knowledge/local-models', id), { recursive: true, preserveTimestamps: true })))
     }
     const cases = await buildCases(root, home)
     fiber = await ctx.plugin(KnowledgeService, {
       embeddingProvider: modelCache ? 'local' : 'none', embeddingModel: modelCache ? model : '',
-      rerankModel: modelCache ? 'local:' + reranker : '',
+      authMode: reader ? 'local' : 'none', rerankModel: reranker ? 'local:' + reranker : '',
       localEmbeddingDevice: 'cpu', chunkStorePath: join(home, 'store.sqlite'), documentProcessorProvider: 'builtin',
       searchMode: mode, chunkSize: 1000, chunkOverlap: 120, smartChunk: true, chunkSeparator: '\n\n',
       imageCaptionProvider: 'off', semanticChunk: false, siblingChunks: 1,
@@ -47,12 +49,15 @@ export async function withLibrary(root, run) {
     console.error('Indexed documents', docs.length, 'passages', docs.reduce((n,d) => n + d.chunkCount, 0))
     if (docs.length !== 96 + pdfs.size) throw Error('Incomplete fixture import')
     if (modelCache) {
-      const probe = await service.search({ query: 'public access', baseIds: [base.id], topK: 6, mode }, { focus: false })
-      if (!probe.retrieval?.lexical.succeeded || !probe.retrieval.vector.succeeded || !probe.rerank?.applied)
+      const request = { query: 'public access', baseIds: [base.id], topK: 6, mode }
+      const probe = reader
+        ? await service.searchAuthorized(reader, request, { focus: false, freshPermissions: true, rerank: 'skip' })
+        : await service.search(request, { focus: false })
+      if (!probe.hits.length || !probe.retrieval?.lexical.succeeded || !probe.retrieval.vector.succeeded ||
+          (reranker && !probe.rerank?.applied))
         throw Error('Hybrid preflight failed. Check the local encoder and reranker. ' + (probe.rerank?.error?.code ?? ''))
     }
-    return await run({ service, docs, cases, base, home, mode, model: modelCache ? model : null,
-      reranker: modelCache ? reranker : null })
+    return await run({ service, docs, cases, base, home, mode, model: modelCache ? model : null, reranker })
   } finally {
     await fiber?.dispose()
     await rm(home, { recursive: true, force: true })
