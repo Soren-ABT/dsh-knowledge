@@ -1,10 +1,23 @@
 import { expect, it } from 'vitest'
-import { connectedQuote, precedingExchange } from '../src/tool-knowledge/research-prose.js'
+import { connectedQuote, namedContext, precedingExchange } from '../src/tool-knowledge/research-prose.js'
 
 const first = 'The review was complete.'
 const second = 'The lights came on.'
 const link = ' She pressed the switch. '
 const text = first + link + second
+
+it('keeps the named subject of the requested action only within adjacent visible prose', () => {
+  const introduction = 'Morgan was on duty.'
+  const source = first + ' ' + introduction + link + second
+  const restore = (body: string, start = 0, claim = 'Morgan turned on the lights.') =>
+    namedContext(body, [{ start, end: body.length }], second, 'What did Morgan do?', claim)
+  expect(restore(source)).toBe(introduction + link + second)
+  expect(restore(source, source.indexOf('Morgan') + 1)).toBeUndefined()
+  expect(restore(source.replace(link, '\n\n' + link))).toBeUndefined()
+  expect(restore(source.replace(link, link + first + ' '))).toBeUndefined()
+  expect(restore(source, 0, 'Someone touched a switch.')).toBeUndefined()
+  expect(restore(source + second)).toBeUndefined()
+})
 
 it('can restore a short exchange establishing a missing detail, with no added text', () => {
   const question = '“What was in the parcel?” asked the clerk.'

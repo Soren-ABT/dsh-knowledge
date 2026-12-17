@@ -9,7 +9,7 @@ import type { SearchHit } from '../knowledge/types.js'
 import { citationOf, clipRange } from './render.js'
 import type { ResearchCheckpoint } from './research-checkpoint.js'
 import { incompleteTableSource, tableHeading } from './research-table.js'
-import { connectedQuote, precedingExchange } from './research-prose.js'
+import { connectedQuote, namedContext, precedingExchange } from './research-prose.js'
 
 export interface ResearchFinding {
   claim: string
@@ -465,6 +465,7 @@ export async function runResearch(service: KnowledgeService, input: {
         const quote = connectedQuote(source.hit.text, source.ranges, row.quote, related.map(other => other.quote))
           ?? precedingExchange(source.hit.text, source.ranges, row.quote,
             [row.claim, ...related.map(item => item.claim)], [row.quote, ...related.map(item => item.quote)])
+          ?? namedContext(source.hit.text, source.ranges, row.quote, question, row.claim)
         const extended = quote && finding({ ...row, quote }, sources, service)
         if (!extended) continue
         const valid = await verifiedWindow(service, extended, signal)

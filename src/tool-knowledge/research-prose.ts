@@ -1,3 +1,5 @@
+const structuralBreak = /\n\s*\n|\t|\f|\||\n\s*(?:[#>*-]|\d+[.)])\s/u
+
 /** Restore a short passage between selected sentences of the same paragraph.
  * Only consider text already shown in one continuous range. The caller must
  * verify the result as a fresh citation, including the viewer coordinates. */
@@ -20,12 +22,45 @@ export function connectedQuote(
   const gap = text.slice(previousEnd, start)
   if (!/\p{L}/u.test(gap) || !/[.!?。！？][”’"']?\s*$/u.test(gap)) return
   // Don't join headings, lists, tabular records, or independent paragraphs.
-  if (/\n\s*\n|\t|\f|\||\n\s*(?:[#>*-]|\d+[.)])\s/u.test(gap)) return
+  if (structuralBreak.test(gap)) return
   const result = text.slice(previousEnd, end).trimStart()
   if (result.length <= 600) return result
 }
 
 const terms = (s: string) => new Set(s.toLowerCase().match(/\p{L}{5,}/gu))
+
+/** A short quote may explain what happened without naming the subject.
+ * Require the same name in the question, the proposed claim and the
+ * immediately preceding prose. Never cross a paragraph or a hidden gap. */
+export function namedContext(
+  text: string, ranges: ReadonlyArray<{ start: number; end: number }>,
+  current: string, question: string, claim: string,
+): string | undefined {
+  const start = text.indexOf(current)
+  if (start <= 0 || start !== text.lastIndexOf(current) || current.includes('\n\n')) return
+  const range = ranges.find(r => r.start <= start && r.end >= start + current.length)
+  if (!range) return
+  const words = terms(current)
+  const subject = terms(question)
+  const names = new Set((claim.match(/(?<!\p{L})\p{Lu}\p{L}{4,}/gu) ?? [])
+    .map(name => name.toLowerCase()).filter(name => subject.has(name) && !words.has(name)))
+  if (!names.size) return
+  const end = start + current.length
+  const from = Math.max(range.start, start - 360, end - 600)
+  const before = text.slice(from, start)
+  if (!/[.!?。！？]\s+$/u.test(before)) return
+  // Use only complete sentences. Drop the first fragment if the window
+  // starts within a sentence, even when that fragment mentions a name.
+  const sentences = before.trimEnd().split(/(?<=[.!?。！？])\s+/u)
+  let offset = start
+  for (const sentence of sentences.slice(-2).reverse()) {
+    offset = text.lastIndexOf(sentence, offset - 1)
+    if (offset < from || (offset === from && (from > 0 || sentence.startsWith('…')))) return
+    const prefix = text.slice(offset, start)
+    if (structuralBreak.test(prefix)) return
+    if ([...terms(sentence)].some(word => names.has(word))) return text.slice(offset, end)
+  }
+}
 
 /** A short reply may make sense only with its question. For an ensuing
  * action, require the question to supply a missing detail of the claim
