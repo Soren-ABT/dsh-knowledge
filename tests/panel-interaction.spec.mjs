@@ -20,6 +20,7 @@ beforeAll(async () => {
         import { KnowledgePanel, SidebarKnowledgeAction } from './src/ui/client/KnowledgeSection'
         import { CreateBaseDialog } from './src/ui/client/dialogs'
         import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
+        import { ResearchUsage } from './src/ui/client/ResearchUsage'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         import { installWorkingCollapse } from './src/ui/client/working-collapse'
         window.installWorking = () => installWorkingCollapse({
@@ -46,6 +47,10 @@ beforeAll(async () => {
           <div data-shell-overlay=""><KnowledgePanel store={store} api={api} t={t} /></div>
         </>))
         let models
+        window.showResearch = (api, rows) => {
+          models = createRoot(document.body.appendChild(document.createElement('div')))
+          flushSync(() => models.render(<ResearchUsage api={api} rows={rows} t={key => en[key]} />))
+        }
         window.showCreate = (allowed, onCreate, onClose, sharepointSettings) => {
           models ??= createRoot(document.body.appendChild(document.createElement('div')))
           flushSync(() => models.render(<CreateBaseDialog groups={[]} canConfigureSharePoint={allowed} sharepointSettings={sharepointSettings}
@@ -62,6 +67,37 @@ beforeAll(async () => {
     define: { 'process.env.NODE_ENV': '"production"' },
   })
   fixture = result.outputFiles[0].text
+})
+
+it('opens per-reader usage on demand, pages through older work and drops late responses after switching users', async () => {
+  const request = vi.fn()
+  let finish
+  request.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+  const measured = { elapsedMs: 480000, reservedSteps: 2, calls: 2, meteredCalls: 2,
+    inputTokens: 700, outputTokens: 100, totalTokens: 800, minutesPerToken: 0.01, minutesPerCredit: 8 }
+  const completed = { id: 'one', startedAt: 500, ...measured, outcome: 'complete' }
+  request.mockResolvedValueOnce({ items: [completed], next: 'older' })
+    .mockResolvedValueOnce({ items: [{ ...completed, id: 'two', outcome: 'cancelled' }] })
+  page.window.showResearch({ researchRuns: request }, ['Alice', 'Bob'].map(userId =>
+    ({ userId, ...measured, lastAt: 1000, completed: 1, cancelled: 0, partial: 0, unavailable: 0 })))
+  const button = label => [...doc.querySelectorAll('button')].find(b => b.textContent === label)
+  expect(request).not.toHaveBeenCalled()
+  button('Alice').click()
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(1))
+  button('Bob').click()
+  const history = () => doc.querySelector('table[aria-label="Bob"] tbody tr')
+  await vi.waitFor(() => expect(history()?.cells[1].textContent).toBe('Complete'))
+  expect(request.mock.calls[0][2].aborted).toBe(true)
+  finish({ items: [] })
+  expect(history().cells[2].textContent).toBe('1')
+  expect(history().cells[3].textContent).toBe('8.00')
+  expect(history().cells[10].textContent).toBe('800')
+  button('Older runs').click()
+  await vi.waitFor(() => expect(history()?.cells[1].textContent).toBe('Canceled'))
+  expect(history().cells[2].textContent).toBe('0')
+  expect(request.mock.calls.at(-1).slice(0, 2)).toEqual(['Bob', 'older'])
+  button('Close').click()
+  await vi.waitFor(() => expect(history()).toBeNull())
 })
 
 it('keeps working details until enabled and ignores a late config read after a newer save', async () => {

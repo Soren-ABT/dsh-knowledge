@@ -30,11 +30,12 @@ export type ResearchOutcome = 'complete' | 'partial' | 'unavailable' | 'cancelle
 
 export interface ResearchJournal {
   researchTotals(): import('./research-work.js').ResearchTotals[]
+  researchRuns(userId: string, before?: string): import('./research-work.js').ResearchPage
   recordResearchCall(id: string, sample: ResearchCall): void
   researchJob(id: string): ResearchJournalEntry | undefined
   researchByStop(digest: string): ResearchJournalEntry | undefined
   bindResearchStop(id: string, digest: string): void
   admitResearchJob(job: Pick<ResearchJournalEntry, 'id' | 'owner' | 'fingerprint' | 'deadline' | 'stopDigest'>, payload: string, now: number, decision: 'confirm' | 'decline'): boolean
-  saveResearchJob(id: string, payload: string, now: number, finish?: ResearchOutcome): boolean
+  saveResearchJob(id: string, payload: string, now: number, finish?: ResearchOutcome, reservedSteps?: number): boolean
   pruneResearchJobs(now: number): void
 }

@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatPresence } from '../src/knowledge/chat-presence.js'
 import { ChunkDatabase } from '../src/knowledge/chunkdb.js'
@@ -212,9 +213,10 @@ it('attributes eight minutes across restart, separates uncredited time and exclu
     db.close()
     db = new ChunkDatabase(path)
     expect(db.admitResearchJob(job, '{}', 5000, 'confirm')).toBe(false)
-    expect(db.saveResearchJob(job.id, '{}', 480_100, 'complete')).toBe(true)
+    expect(db.saveResearchJob(job.id, '{}', 480_100, 'complete', 1)).toBe(true)
     expect(db.saveResearchJob(job.id, '{}', 500_100, 'complete')).toBe(false)
-    expect(db.researchTotals()[0]).toMatchObject({ elapsedMs: 480000, minutesPerCredit: 8, minutesPerToken: 0.01 })
+    expect(db.researchTotals()[0]).toMatchObject({ elapsedMs: 480000, minutesPerCredit: 8, minutesPerToken: 0.01,
+      totalTokens: 800, reservedSteps: 1 })
     db.admitResearchJob({ ...job, id: 'second' }, '{}', 100, 'confirm')
     db.recordResearchCall('second', { queueMs: 5000, inferenceMs: 3000 })
     db.saveResearchJob('second', '{}', 60100, 'partial')
@@ -223,6 +225,12 @@ it('attributes eight minutes across restart, separates uncredited time and exclu
     db.admitResearchJob({ ...job, id: 'declined', owner: 'c' }, '{}', 800, 'decline')
     db.recordResearch('old-credit', 'a', 10)
     db.pruneResearchJobs(100_000_000)
+    expect(db.researchRuns('a').items).toMatchObject([
+      { id: 'first', outcome: 'complete', elapsedMs: 480000, minutesPerToken: 0.01, totalTokens: 800,
+        reservedSteps: 1, inferenceMs: 150000, queueMs: 20000 },
+      { id: 'second', outcome: 'partial', elapsedMs: 60000, minutesPerToken: null, totalTokens: null, reservedSteps: null },
+    ])
+    expect(db.researchRuns('c').items).toEqual([])
     expect(db.researchTotals()).toMatchObject([
       { userId: 'a', elapsedMs: 540000, minutesPerCredit: 8, minutesPerToken: 0.01,
         completed: 1, partial: 1, queueMs: 25000, inferenceMs: 153000, meteredCalls: 1, calls: 2 },
@@ -256,4 +264,61 @@ it('persists one completion per run without billing a replay or creating an acco
     db.close()
     await rm(directory, { recursive: true, force: true })
   }
+})
+
+it('pages only the selected reader’s terminal jobs through tied timestamps and newer arrivals', () => {
+  const db = new ChunkDatabase(':memory:')
+  try {
+    const admit = (id: string, owner: string) => {
+      db.admitResearchJob({ id, owner, fingerprint: 'fp', deadline: 0 }, '{"private":"draft"}', 100, 'confirm')
+    }
+    for (let i = 0; i < 27; i++) {
+      const id = String(i).padStart(64, '0')
+      admit(id, 'a')
+      db.recordResearchCall(id, { queueMs: 100, inferenceMs: 2000, inputTokens: 30, outputTokens: 20 })
+      db.saveResearchJob(id, '{"private":"report"}', 9000, 'complete', 1)
+    }
+    admit('pending', 'a')
+    admit('other', 'b')
+    db.saveResearchJob('other', '{}', 9000, 'partial', 1)
+    const first = db.researchRuns('a')
+    expect(first.items).toHaveLength(25)
+    expect(first.next).toBe(first.items.at(-1)!.id)
+    expect(JSON.stringify(first)).not.toContain('private')
+    expect(first.items[0]).toMatchObject({ inputTokens: 30, outputTokens: 20, totalTokens: 50, tokensPerSecond: 10 })
+    expect(db.researchRuns('b', first.next).items).toEqual([])
+    db.recordResearchCall('pending', { queueMs: 0, inferenceMs: 1000, inputTokens: 10, outputTokens: 20 })
+    db.saveResearchJob('pending', '{}', 9500, 'cancelled', 2)
+    const second = db.researchRuns('a', first.next)
+    expect(second.items).toHaveLength(2)
+    expect(second.next).toBeUndefined()
+    expect(new Set([...first.items, ...second.items].map(row => row.id)).size).toBe(27)
+    expect(db.researchRuns('a').items[0]).toMatchObject({ outcome: 'cancelled', reservedSteps: 2, calls: 1,
+      minutesPerToken: null, tokensPerSecond: null })
+    expect(db.researchTotals()[0]).toMatchObject({ completed: 27, cancelled: 1, tokensPerSecond: 10, reservedSteps: 29 })
+  } finally { db.close() }
+})
+
+it('upgrades an older ledger once without guessing prior steps or losing saved charges', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'kb-history-'))
+  const path = join(dir, 'chunks.db')
+  try {
+    const original = new ChunkDatabase(path)
+    try {
+      original.admitResearchJob({ id: 'old', owner: 'a', fingerprint: 'fp', deadline: 0 }, '{}', 0, 'confirm')
+      original.recordResearchCall('old', { queueMs: 3, inferenceMs: 100, inputTokens: 10, outputTokens: 8 })
+      original.saveResearchJob('old', '{}', 480000, 'complete')
+    } finally { original.close() }
+    const legacy = new DatabaseSync(path)
+    try { legacy.exec('ALTER TABLE research_work DROP COLUMN reserved_steps') } finally { legacy.close() }
+    for (let i = 0; i < 2; i++) {
+      const current = new ChunkDatabase(path)
+      try {
+        expect(current.researchRuns('a').items).toMatchObject([
+          { outcome: 'complete', elapsedMs: 480000, reservedSteps: null, totalTokens: 18 },
+        ])
+        expect(current.researchUsage()).toMatchObject([{ userId: 'a', runs: 1 }])
+      } finally { current.close() }
+    }
+  } finally { await rm(dir, { recursive: true, force: true }) }
 })

@@ -81,7 +81,7 @@ export class IndexResearchJobs {
       if (!saved) return 'unknown'
       const now = Date.now()
       saved.report = { ...unavailable(stopped), ...elapsed(entry, now) }
-      journal.saveResearchJob(entry.id, JSON.stringify(saved), now, 'cancelled')
+      journal.saveResearchJob(entry.id, JSON.stringify(saved), now, 'cancelled', saved.checkpoint?.step)
     }
     const row = journal.researchJob(entry.id)
     if (!row?.finished) return 'unknown'
@@ -154,7 +154,7 @@ export class IndexResearchJobs {
       const now = Date.now()
       if (finish && payload.report) Object.assign(payload.report, elapsed(entry, now))
       const validated = researchJournalPayload.parse(payload)
-      if (!journal.saveResearchJob(entry.id, JSON.stringify(validated), now, finish)) {
+      if (!journal.saveResearchJob(entry.id, JSON.stringify(validated), now, finish, validated.checkpoint?.step)) {
         throw new Error('Research checkpoint is no longer active.')
       }
       changed()

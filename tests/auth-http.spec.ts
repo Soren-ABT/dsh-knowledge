@@ -563,6 +563,10 @@ describe('HTTP authentication and ACLs (AD mock)', () => {
     service.recordCompletedResearch(run.runId, run.userId())
     service.chatPresence.end(session)
     expect((await call(root, 'GET', '/usage', { cookie })).status).toBe(403)
+    const history = '/usage/research?userId=alice'
+    expect((await call(root, 'GET', history, { cookie })).status).toBe(403)
+    expect((await call(root, 'GET', history + '&before=invalid', { cookie: admin })).status).toBe(400)
+    expect((await call(root, 'GET', history, { cookie: admin })).body.value).toEqual({ items: [] })
     const usage = await call(root, 'GET', '/usage', { cookie: admin })
     expect(usage.body.value).toMatchObject({ research: { completed: 1, uniqueUsers: 1, unattributed: 0,
       users: [{ userId: 'alice', runs: 1 }] } })

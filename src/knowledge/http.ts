@@ -964,12 +964,19 @@ async function dispatchRoute(
     if (typeof body.active !== 'boolean') throw new InvalidRequestError('active must be a boolean')
     return body.active ? service.beginInteractiveEmbedding() : service.endInteractiveEmbedding()
   }
-  // /usage and /usage/timeseries — admin metering. The default permission map
-  // already requires `settings`, but keep the guard explicit: this data spans
-  // every user and base, and a future read-only route edit must not expose it.
+  // Usage overview, research history and time series share an admin check.
+  // Keep it explicit because the data spans every user and base.
   if (segments[0] === 'usage' && method === 'GET') {
     if (!user.permissions.includes('settings')) throw new AuthError(403, 'forbidden', 'Usage data requires the settings permission')
     if (segments.length === 1) return service.usageOverview()
+    if (segments.length === 2 && segments[1] === 'research') {
+      const userId = query.get('userId')
+      const before = query.get('before') ?? undefined
+      if (!userId || userId.length > 512 || (before !== undefined && !/^[a-f0-9]{64}$/.test(before))) {
+        throw new InvalidRequestError('Provide a user ID and a valid research cursor.')
+      }
+      return service.researchJournal?.researchRuns(userId, before) ?? { items: [] }
+    }
     if (segments.length === 2 && segments[1] === 'timeseries') {
       const rawDays = query.get('days')
       const days = rawDays === null ? 30 : Number(rawDays)

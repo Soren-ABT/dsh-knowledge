@@ -988,6 +988,12 @@ export class KnowledgeApi {
     return this.call('GET', '/usage')
   }
 
+  researchRuns(userId: string, before?: string, signal?: AbortSignal): Promise<import('../../knowledge/research-work.js').ResearchPage> {
+    const params = new URLSearchParams({ userId })
+    if (before) params.set('before', before)
+    return this.call('GET', '/usage/research?' + params, undefined, 60_000, signal)
+  }
+
   setUserControls(userId: string, controls: { disabled?: boolean; storageLimitBytes?: number | null }): Promise<unknown> {
     return this.call('PATCH', `/admin/users/${encodeURIComponent(userId)}`, controls)
   }

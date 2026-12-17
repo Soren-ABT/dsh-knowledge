@@ -254,6 +254,8 @@ export type KnowledgeKey =
   | 'usageService'
   | 'usageReadOnly'
   | 'usageResearch' | 'usageResearchers' | 'usageUnknownResearch' | 'usageResearchHint' | 'usageLastResearch'
+  | 'workHistory' | 'workStarted' | 'workSteps' | 'workCredits' | 'workTotal' | 'workOlder' | 'workNewer'
+  | 'workComplete' | 'workPartial' | 'workCancelled' | 'workUnavailable'
   | 'workMinutes' | 'workCredit' | 'workToken' | 'workQueue' | 'workBusy' | 'workCalls' | 'workInput' | 'workOutput' | 'workOutcomes' | 'workRate' | 'workHint'
   | 'usage' | 'usageHint' | 'usageUsers' | 'usageSearches' | 'usageTokens' | 'usageStorageGb' | 'usageAvgLatency'
   | 'usageUser' | 'usageLastSeen' | 'usageStorageShare' | 'usageActivityByUser' | 'usageDailySearches'
@@ -982,6 +984,8 @@ export const zh: Record<KnowledgeKey, string> = {
   usage: '用量', usageHint: '按用户汇总的搜索计量与存储估算（仅管理员可见）。',
   usageResearch: '深度研究次数', usageResearchers: '研究用户数', usageUnknownResearch: '未关联用户的研究',
   usageLastResearch: '最近完成时间', usageResearchHint: '只有已完成的深度研究才计入点数。',
+  workHistory: '查看研究记录', workStarted: '开始时间', workSteps: '已预留步骤', workCredits: '点数', workTotal: '已计量词元',
+  workOlder: '较早记录', workNewer: '较新记录', workComplete: '完成', workPartial: '部分完成', workCancelled: '已取消', workUnavailable: '不可用',
   workMinutes: '总分钟数', workCredit: '分钟/点数', workToken: '分钟/词元', workQueue: '排队分钟', workBusy: '估计推理分钟',
   workCalls: '已计量/调用', workInput: '输入词元', workOutput: '输出词元', workOutcomes: '完成/部分/取消/失败', workRate: '输出词元/秒',
   workHint: '索引服务器自确认到结束的时间包含部分和取消的研究。每点时间只计算已完成的计时研究。词元比率只使用计量完整的研究。推理时间扣除已知等待时间，并非硬件利用率。',
@@ -1724,6 +1728,8 @@ export const en: Record<KnowledgeKey, string> = {
   usage: 'Usage', usageHint: 'Search metering and estimated storage per user. Visible to administrators only.',
   usageResearch: 'Deep research runs', usageResearchers: 'Research users', usageUnknownResearch: 'Unattributed runs',
   usageLastResearch: 'Last completed', usageResearchHint: 'Each completed investigation uses one credit. Partial and canceled runs use none.',
+  workHistory: 'View research runs', workStarted: 'Started', workSteps: 'Steps reserved', workCredits: 'Credits', workTotal: 'Measured tokens',
+  workOlder: 'Older runs', workNewer: 'Newer runs', workComplete: 'Complete', workPartial: 'Partial', workCancelled: 'Canceled', workUnavailable: 'Unavailable',
   workMinutes: 'Total min', workCredit: 'Min/credit', workToken: 'Min/token', workQueue: 'Queued min', workBusy: 'Est. inference min',
   workCalls: 'Metered/calls', workInput: 'Input tokens', workOutput: 'Output tokens', workOutcomes: 'Complete / partial / canceled / failed', workRate: 'Output tokens/s',
   workHint: 'Timed index jobs include all work from confirmation to finish. Minutes per credit use completed jobs only. Token rates use fully metered jobs. Inference time excludes known queue delays and estimates GPU time.',

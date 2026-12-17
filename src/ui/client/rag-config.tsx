@@ -13,6 +13,8 @@ import { remainingEdits } from './settings-draft.js'
 import { watchLocalModel, KnowledgeApi } from './api.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeAuthEvent, KnowledgeConfig, LocalModelStatus, ModelSuggestions, SearchMode, UsageOverview, UsageOverviewUser, UsageTimeseriesPoint } from './api.js'
 import { accentSoft, C, style } from './theme.js'
+import { ResearchUsage } from './ResearchUsage.js'
+import { usageTableHead, usageTableHeadRight, usageTableCell, usageTableCellRight } from './usage-table.js'
 import { IconRefresh } from './icons.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import { OcrInstallCard } from './OcrInstallCard.js'
@@ -922,7 +924,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             {accountError && <div role="alert" style={style.error}>{accountError}</div>}
             {usageState === 'loading' && <div style={style.empty}>{t('usageLoading')}</div>}
             {usageState === 'error' && <div style={style.error}>{t('usageLoadFailed')}</div>}
-            {usageState === 'ready' && usageOverview !== null && usageBody(usageOverview, usageSeries, t, toggleUser, updatingUser, props.currentUserId)}
+            {usageState === 'ready' && usageOverview !== null && usageBody(usageOverview, usageSeries, t, api, toggleUser, updatingUser, props.currentUserId)}
             {authEvents.length > 0 && (
               <div style={{ marginTop: 18 }}>
                 <h3 style={{ fontSize: 14, fontWeight: 600, margin: '0 0 8px', color: C.text }}>{t('usageSignIns')}</h3>
@@ -1225,17 +1227,6 @@ const usageChartCard: React.CSSProperties = {
   border: `1px solid ${C.border}`, borderRadius: 10, background: C.surface2, padding: 12, minWidth: 0,
 }
 const usageChartTitle: React.CSSProperties = { fontSize: 12, fontWeight: 600, marginBottom: 10, lineHeight: 1.4 }
-const usageTableHead: React.CSSProperties = {
-  padding: '6px 8px', borderBottom: `1px solid ${C.border}`, color: C.muted, fontWeight: 600,
-  textAlign: 'left', whiteSpace: 'nowrap',
-}
-const usageTableHeadRight: React.CSSProperties = { ...usageTableHead, textAlign: 'right' }
-const usageTableCell: React.CSSProperties = {
-  padding: '7px 8px', borderBottom: `1px solid ${C.border}`, verticalAlign: 'middle', maxWidth: 200,
-}
-const usageTableCellRight: React.CSSProperties = {
-  ...usageTableCell, textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap',
-}
 const usageChartEmpty: React.CSSProperties = { fontSize: 12, color: C.muted, padding: '12px 0' }
 
 function formatUsageCount(value: number): string {
@@ -1395,7 +1386,7 @@ function usageSparkline(series: UsageTimeseriesPoint[], t: Translate): JSX.Eleme
 
 /** Totals, per-user table and the three charts. A plain function (not a
  *  component) so it stays a pure projection of the two admin responses. */
-function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: Translate, onToggleUser: (userId: string, disabled: boolean) => void, busy: boolean, currentUserId?: string): JSX.Element {
+function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: Translate, api: KnowledgeApi, onToggleUser: (userId: string, disabled: boolean) => void, busy: boolean, currentUserId?: string): JSX.Element {
   const research = overview.research
   if (overview.users.length === 0 && !research?.completed && !research?.work?.length) return <div style={style.empty}>{t('usageEmpty')}</div>
   const avgMs = overview.totals.searches === 0 ? 0 : Math.round(overview.totals.totalMs / overview.totals.searches)
@@ -1424,30 +1415,7 @@ function usageBody(overview: UsageOverview, series: UsageTimeseriesPoint[], t: T
 
       {research && <div style={{ overflowX: 'auto', marginBottom: 14 }}>
         <p style={{ color: C.muted, fontSize: 12 }}>{t('usageResearchHint')}</p>
-        {research.work && research.work.length > 0 && <>
-          <p style={{ color: C.muted, fontSize: 12 }}>{t('workHint')}</p>
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12, whiteSpace: 'nowrap', marginBottom: 12 }}>
-            <thead><tr>
-              <th scope="col" style={usageTableHead}>{t('usageUser')}</th>
-              {(['workMinutes', 'workOutcomes', 'workCredit', 'workQueue', 'workBusy', 'workCalls', 'workInput',
-                'workOutput', 'workToken', 'workRate'] as const).map(label =>
-                <th scope="col" key={label} style={usageTableHeadRight}>{t(label)}</th>)}
-            </tr></thead>
-            <tbody>{research.work.map(row => <tr key={row.userId}>
-              <td style={usageTableCell}>{row.userId}</td>
-              <td style={usageTableCellRight}>{(row.elapsedMs / 60000).toFixed(2)}</td>
-              <td style={usageTableCellRight}>{[row.completed, row.partial, row.cancelled, row.unavailable].join(' / ')}</td>
-              <td style={usageTableCellRight}>{row.minutesPerCredit?.toFixed(2) ?? '—'}</td>
-              <td style={usageTableCellRight}>{(row.queueMs / 60000).toFixed(2)}</td>
-              <td style={usageTableCellRight}>{row.inferenceMs == null ? '—' : (row.inferenceMs / 60000).toFixed(2)}</td>
-              <td style={usageTableCellRight}>{row.meteredCalls} / {row.calls}</td>
-              <td style={usageTableCellRight}>{row.inputTokens?.toLocaleString() ?? '—'}</td>
-              <td style={usageTableCellRight}>{row.outputTokens?.toLocaleString() ?? '—'}</td>
-              <td style={usageTableCellRight}>{row.minutesPerToken?.toPrecision(3) ?? '—'}</td>
-              <td style={usageTableCellRight}>{row.tokensPerSecond?.toFixed(2) ?? '—'}</td>
-            </tr>)}</tbody>
-          </table>
-        </>}
+        {!!research.work?.length && <ResearchUsage rows={research.work} api={api} t={t} />}
         {research.users.length > 0 && <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 12 }}>
           <thead><tr>
             <th scope="col" style={usageTableHead}>{t('usageUser')}</th>

@@ -126,7 +126,8 @@ test('16 concurrent readers have distinct planner allowances on a multi-slot eng
     const { work, completed } = (await service.usageOverview()).research
     assert.equal(completed, 16)
     assert.equal(work.length, 16)
-    assert.ok(work.every(user => user.completed === 1 && user.meteredCalls === 2))
+    assert.ok(work.every(user => user.completed === 1 && user.meteredCalls === 2 &&
+      user.reservedSteps === 2 && user.totalTokens === 24))
     const { metrics } = await app.status()
     assert.equal(metrics.completed, 32)
     assert.equal(metrics.failed, 0)

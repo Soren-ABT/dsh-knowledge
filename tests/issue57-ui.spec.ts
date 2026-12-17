@@ -1,3 +1,5 @@
+import * as usageTable from '../src/ui/client/usage-table.js'
+import { ResearchUsage } from '../src/ui/client/ResearchUsage.js'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
@@ -42,6 +44,8 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
     './settings-draft.js': settingsDraft,
     './api.js': { watchLocalModel: () => () => {}, permanentRequestFailure },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
+    './usage-table.js': usageTable,
+    './ResearchUsage.js': { ResearchUsage },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
     './OcrInstallCard.js': { OcrInstallCard: () => null },
     './working-collapse-model.js': { WORKING_CONFIG_EVENT: 'dsh-knowledge:config-changed' },

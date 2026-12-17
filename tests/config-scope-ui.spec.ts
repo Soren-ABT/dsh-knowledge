@@ -3,6 +3,8 @@
  * retrieval defaults next to a base's overrides, expose the search mode, and
  * keep the vector similarity threshold visible even when reranking is off.
  */
+import * as usageTable from '../src/ui/client/usage-table.js'
+import { ResearchUsage } from '../src/ui/client/ResearchUsage.js'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
@@ -49,6 +51,8 @@ function renderer(exportName: string, props: Record<string, unknown>, watch: typ
     './api.js': { watchLocalModel: watch, KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
+    './usage-table.js': usageTable,
+    './ResearchUsage.js': { ResearchUsage },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
     './OcrInstallCard.js': { OcrInstallCard: () => null },
     './working-collapse-model.js': { WORKING_CONFIG_EVENT: 'dsh-knowledge:config-changed' },

@@ -19,7 +19,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { ResearchCall, ResearchJournalEntry, ResearchOutcome } from './research-journal.js'
-import { installResearchWork, recordCall, researchTotals } from './research-work.js'
+import { installResearchWork, recordCall, researchRuns, researchTotals } from './research-work.js'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
 import { LexicalReader } from './lexical-reader.js'
 import { BestScores, cosineFloat32, hamming, magnitude, signBits, VectorCache } from './vector-cache.js'
@@ -756,14 +756,19 @@ export class ChunkDatabase implements RetrievalLane {
 
   researchTotals() { return researchTotals(this.db) }
 
+  researchRuns(userId: string, before?: string) { return researchRuns(this.db, userId, before) }
+
   recordResearchCall(id: string, call: ResearchCall) { recordCall(this.db, id, call) }
 
-  saveResearchJob(id: string, payload: string, now: number, finish?: ResearchOutcome): boolean {
+  saveResearchJob(id: string, payload: string, now: number, finish?: ResearchOutcome, reservedSteps?: number): boolean {
     if (Buffer.byteLength(payload) > 1_048_576) throw new Error('Research checkpoint exceeds the storage limit.')
     this.db.exec('BEGIN IMMEDIATE')
     try {
       const result = this.db.prepare(`UPDATE research_job SET payload = ?, updated_at = ?, finished = ?
         WHERE id = ? AND finished = 0 RETURNING owner`).get(payload, now, finish ? 1 : 0, id) as { owner: string } | undefined
+      if (result && reservedSteps !== undefined) {
+        this.db.prepare('UPDATE research_work SET reserved_steps=? WHERE run_id=?').run(reservedSteps, id)
+      }
       if (result && finish) {
         if (finish === 'complete') this.recordResearch(id, result.owner, now)
         this.db.prepare('UPDATE research_work SET ended_at=?, outcome=? WHERE run_id=? AND ended_at IS NULL')
