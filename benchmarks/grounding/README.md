@@ -59,6 +59,16 @@ For an independent character-level cross-check install pypdfium2 in the evaluati
 
 Every case starts a fresh investigation. The trial compiles the actual planner entry points, calls the local model, reopens returned excerpts, renders original PDF pages and requests a final answer based on the report. It uses the indexer's per-call scheduler and validates each checkpoint without persisting it. The journal separates research and answer records and includes measured call times and available token counts. The evaluator sees the scoring key independently. The trial does not exercise Harness sessions, approval, accounting, browser controls or persistence across restarts. Use the live qualification for those checks. An answer still needs review for correctness, supporting context, exact highlighted words and complete citations.
 
+## Compare retrieval and citation coverage
+
+Run `python3 -B benchmarks/grounding/trace_coverage.py "$fixture/trial-1.jsonl" "$fixture/run-1.json.expected.json"` for a local comparison of all planned cases. The script reads the evaluation inventory only after generation. Each count requires all references for that question.
+
+- `preview` looks for each reference phrase in a search or read preview with the matching title. The UI shortens text and can repeat a filename across folders. A missing preview leaves open whether the model saw more context.
+- `selected` requires the matching verified internal quotation, original page number for a PDF or full fixture path for drive text, and the reference phrase. `citedLocator` additionally requires a citation handle in the final answer.
+- `citedDocument` requires an internally verified quotation from each expected document with a handle in the answer. This is the broadest check.
+
+Use these diagnostics together with the original-page tests and human review. A good answer can use a different quotation. A poor answer can cite all the right books and still confuse the episodes. Keep incomplete and failed attempts in the denominator. The [recorded reader trial](LOCAL-TRIAL.md) is an example.
+
 ## Held-out evaluation
 
 After development use the frozen set of 50 Wikipedia tasks and 15 additional questions across new scenes, tables and a separate folder tree. Only the runner reads prompts. Keep answer keys, scoring notes and source hashes offline, excluded from retrieval and inference. Verify article versions against the frozen snapshot. Report changes in the corpus separately. For any item used to tune the system retain the original regression and draw an independently verified replacement for the final blind trial. The release target remains 50/50 on Wikipedia plus a reviewed result for each additional task.

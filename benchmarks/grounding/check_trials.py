@@ -6,7 +6,7 @@ import sys
 from verify_boxes import covered, geometry
 
 
-def inspect(root, records, expected):
+def group_trials(records, expected):
     header, *events = records
     planned = header.get("ids", [])
     if header.get("stage") != "start" or not planned or len(set(planned)) != len(planned):
@@ -21,6 +21,14 @@ def inspect(root, records, expected):
         if stage in group:
             raise ValueError("Repeated result for " + row["id"])
         group[stage] = row
+    for key, group in groups.items():
+        if "research" in group and group["research"]["question"] != by_id[key]["question"]:
+            raise ValueError("Unexpected prompt for " + key)
+    return by_id, groups
+
+
+def inspect(root, records, expected):
+    by_id, groups = group_trials(records, expected)
     results = []
     for key, group in groups.items():
         gold = by_id[key]
@@ -28,8 +36,6 @@ def inspect(root, records, expected):
         if not investigation or not answer or set(group) != {"research", "answer"}:
             results.append((key, ["incomplete trial"]))
             continue
-        if investigation["question"] != gold["question"]:
-            raise ValueError("Unexpected prompt for " + key)
         warnings = []
         report = investigation["report"]
         if report["status"] != "complete":

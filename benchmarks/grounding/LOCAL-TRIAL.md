@@ -51,6 +51,20 @@ The following runs used the indexer's per-call scheduler with a 16-decision cap.
 - An unused heading in the 18-case G03 report overlapped shifted copies of the year labels in the PDF text layer. The numeric rows were correct. Keep the geometry failure in the record. The viewer now withholds the ambiguous highlight. A page without a precise highlight is still a failed exact selection.
 - Comparison results vary. C05 can substitute a quality such as courage for an object someone already owned. C06 can drift to another episode and C13 can omit one book. Preserve reasonable alternative interpretations, inspect the actual evidence for each requested work and require a meaningful comparison. In the 18-case check, C13 failed before retrieval because the model repeatedly sent a malformed plan. The next version retries with a single model-selected query.
 
+## Where evidence appeared in the 150-case reader run
+
+An offline replay of the journal at `5c7425a` checked the recorded prompts against the case generator. Each column counts questions covering every prescribed reference, using [the trace definitions](README.md#compare-retrieval-and-citation-coverage). The checks are independent. Previews can be shorter than the text available to the planner.
+
+| Material | Questions | Preview phrases | Selected phrases | Cited phrases | Cited documents |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Individual novels | 45 | 43 | 38 | 38 | 44 |
+| Comparisons | 15 | 6 | 2 | 2 | 15 |
+| Census | 30 | 30 | 30 | 29 | 30 |
+| Nested drive | 60 | 58 | 50 | 50 | 58 |
+| Total | 150 | 137 | 120 | 119 | 147 |
+
+The three missing document sets were D03, P07 and D27. Look at the evidence before attributing a miss to the retriever, planner or writer. All 15 comparisons cited every required book, but only two used all the reference phrases. Review alternative scenes against the exact relationship asked for. These counts cannot establish overall answer accuracy or replace original highlight checks. Keep this baseline distinct from the subsequent eight-question subset and the untouched Wikipedia qualification.
+
 ## Local checkpoint
 
 Across the two full passes and five targeted runs, the 150 development questions generated 427 attempts. There were 424 final answers, two original timeouts and one unavailable plan. This accounting excludes pilot runs. Repeated questions are regressions and cannot be counted as independent accuracy tests.
