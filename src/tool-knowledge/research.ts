@@ -285,6 +285,28 @@ export async function runResearch(service: KnowledgeService, input: {
     const item = sources.get(source)
     return item?.ranges.some(({ start, end }) => item.hit.text.slice(start, end).includes(quote))
   })
+  // A malformed correction must not discard a previous exact match.
+  // Rebuild citations from current sources and check them again. Never
+  // recover a draft, award a credit, or continue past a cancellation.
+  const incomplete = async (reason: string) => {
+    const report = stopped(reason)
+    if (!matchedQuotes?.length || signal.aborted) return report
+    await recheck()
+    for (const { source, quote } of matchedQuotes) {
+      const row = finding({ source, quote, claim: quote }, sources, service)
+      if (!row || !await verifiedWindow(service, row, signal)) continue
+      await recheck()
+      if (signal.aborted) return stopped(reason)
+      report.findings.push(row)
+    }
+    await recheck()
+    if (signal.aborted) return stopped(reason)
+    for (const row of report.findings) {
+      log('verify', 'Recheck previous excerpt', 'Matched the quotation in ' + shortTitle(sources.get(row.source)!.hit.documentTitle),
+        [passage(sources.get(row.source)!, row.quote)])
+    }
+    return report
+  }
   let rejectedQuery = resume?.rejectedQuery
   let retrievalGap = resume?.retrievalGap ?? false
   let invalidDecisions = resume?.invalidDecisions ?? 0
@@ -363,14 +385,14 @@ export async function runResearch(service: KnowledgeService, input: {
           : 'The model did not complete the previous action. Use the collected passages. Finish with verified findings and any essential gaps in one tool call.'
         continue
       }
-      return stopped(signal.aborted ? 'Research time limit reached.' : 'The selected model could not complete the research step.')
+      return signal.aborted ? stopped('Research time limit reached.') : incomplete('The selected model could not complete the research step.')
     } finally { clearInterval(waiting) }
     await recheck()
     feedback = !plan.length
       ? 'Return ONE search_library call. Include query (a string) and plan (an array of strings). Put extra searches in followUps in that same call.'
       : 'Return exactly one supplied tool call with JSON arguments. Keep extra searches in followUps in that call.'
     if (++invalidDecisions > 2 && (!action || !object(action.args))) {
-      return stopped('The chat model did not return a valid tool call. Try a model with tool support or run separate ordinary searches.')
+      return incomplete('The chat model did not return a valid tool call. Try a model with tool support or run separate ordinary searches.')
     }
     if (!action || !object(action.args)) continue
     const { name, args } = action
@@ -416,18 +438,18 @@ export async function runResearch(service: KnowledgeService, input: {
       if (rejected.length) {
         // Tell a small planner which entries need work. Repeating an invalid
         // finish for the whole step budget cannot supply any new evidence.
-        matchedQuotes = matched
+        if (matched.length) matchedQuotes = matched
         feedback = 'Could not verify findings at positions ' + rejected.join(', ') +
           ' (counting from 1). ' + (matched.length ? 'Resubmit relevant matchedQuotes with claims. ' : '') + corrections.join('. ') +
           '. Preserve punctuation, each full quantity and units. Report a gap if unresolved.'
         if (step < limit - 1 && invalidDecisions < 3) continue
-        if (!findings.length) return stopped('No proposed quotation could be verified against the retrieved passages.')
+        if (!findings.length) return incomplete('No proposed quotation could be verified against the retrieved passages.')
         gaps.push('Some proposed findings were excluded because their quotations could not be verified.')
       }
-      const incomplete = !gaps.length && incompleteTableSource(findings, sources)
-      if (incomplete) {
+      const missingRow = !gaps.length && incompleteTableSource(findings, sources)
+      if (missingRow) {
         matchedQuotes = matched
-        feedback = 'A claim about ' + incomplete + ' mentions a table row missing from its quotes. ' +
+        feedback = 'A claim about ' + missingRow + ' mentions a table row missing from its quotes. ' +
           'Include a separate finding for each required row, even with the same source handle. Reuse relevant matchedQuotes.'
         if (step < limit - 1 && invalidDecisions < 3) continue
         gaps.push('A table comparison could not be verified for every named row.')
@@ -466,7 +488,7 @@ export async function runResearch(service: KnowledgeService, input: {
         && refs.every(ref => findings.some(row => row.source === ref))
       if (answer && !gaps.length && !supported) {
         matchedQuotes = matched
-        feedback = 'Cite your answer using [S1] style references to sources in your verified findings.'
+        feedback = 'Omit the draft answer. Submit only findings with verified quotations and any essential gaps.'
         if (step < limit - 1) continue
         gaps.push('The summary did not reference the verified findings.')
       }
@@ -604,5 +626,5 @@ export async function runResearch(service: KnowledgeService, input: {
     }
   }
   await recheck()
-  return stopped('The step limit was reached before a verified answer was returned.')
+  return incomplete('The step limit was reached before a verified answer was returned.')
 }

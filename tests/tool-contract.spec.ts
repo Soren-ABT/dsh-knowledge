@@ -1236,6 +1236,30 @@ describe('model-facing knowledge tool contracts', () => {
     expect(report.gaps.join(' ')).toContain('excluded')
   })
 
+  it.each([true, false])('reopens earlier matches after malformed corrections, viewer still matches = %s', async matches => {
+    const { knowledge, primaryBase } = harness
+    const checked = vi.spyOn(knowledge, 'getCitationText')
+    onTestFinished(() => checked.mockRestore())
+    const quote = 'needle invoice policy'
+    const report = await runResearch(knowledge, { question: 'invoice', baseIds: [primaryBase.id], signal },
+      async turn => {
+        if (!turn.plan.length) return { name: 'search_library', args: { query: 'needle', plan: ['find'] } }
+        if (turn.feedback) {
+          if (!matches) checked.mockRejectedValue(new Error('Page unavailable'))
+          return undefined
+        }
+        return { name: 'finish_research', args: { gaps: [], answer: 'Unsupported [S9]', findings: [
+          { source: 'S1', quote, claim: 'A speculative interpretation' },
+          { source: 'S9', quote: 'not a match', claim: 'Bad' },
+        ] } }
+      })
+    expect(checked).toHaveBeenCalledTimes(2)
+    expect(report.status).toBe('partial')
+    expect(report.answer).toBeUndefined()
+    expect(report.findings.map(row => row.quote)).toEqual(matches ? [quote] : [])
+    expect(JSON.stringify(report)).not.toMatch(/speculative|Unsupported|not a match/)
+  })
+
   it('allows sixteen decisions, identifies repeated searches and keeps the last decision for review', async () => {
     const remaining: number[] = []
     const retries: string[] = []
@@ -1269,7 +1293,10 @@ describe('model-facing knowledge tool contracts', () => {
     const evidence = { findings: [{ claim: 'claim', quote: 'quote', source: 'S1' }], gaps: ['missing fact'] }
     for (const [provider, answer] of [['configured', 'Uncited'], ['configured', 'Wrong [S9]'], ['other', 'Uncited']] as const) {
       const args = { ...evidence, answer }
-      const decide = modelDecisions({ async *stream() {
+      const decide = modelDecisions({ async *stream(options) {
+        const finish = options.tools?.find(t => t.name === 'finish_research')
+        expect(finish?.parameters).toHaveProperty('properties.findings')
+        expect(finish?.parameters).not.toHaveProperty('properties.answer')
         yield { type: 'block-end', index: 0, block: { type: 'tool-call', id: ToolCallId('finish'),
           name: 'finish_research', arguments: JSON.stringify(args) } }
         yield { type: 'finish', reason: { kind: 'tool-calls' } }
