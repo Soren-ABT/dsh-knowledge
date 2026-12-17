@@ -1,4 +1,5 @@
 import { MAX_RESEARCH_EVENTS } from './research-limits.js'
+import { researchRead } from './research-read.js'
 import { createHash, randomBytes } from 'node:crypto'
 import { documentPage, libraryPage, readerCatalog } from './catalog.js'
 import { chatReaderPattern, splitChatReaderRequired, verifyChatReader, type ChatReader } from '../knowledge/auth/chat-reader.js'
@@ -222,8 +223,8 @@ export function indexHandler(ctx: Context) {
       return connection.send({ kind: 'committed' })
     }
     const candidates = researchRequest(service, { ...req, reader }).bases
-    const baseIds = reader ? (await Promise.all(candidates.map(async id =>
-      await service.canAccessBase(reader, id, signal, true) ? id : undefined))).filter(id => id !== undefined) : candidates
+    const baseIds = reader ? (await researchRead(signal, active => Promise.all(candidates.map(async id =>
+      await service.canAccessBase(reader, id, active, true) ? id : undefined)))).filter(id => id !== undefined) : candidates
     check()
     const indexerOnly = process.env.DSH_KNOWLEDGE_INDEXER_ONLY === '1'
     const durableReader = indexerOnly ? watch.reader : undefined

@@ -1,4 +1,5 @@
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
+import { researchRead } from './research-read.js'
 import type { InferenceUsage, ResearchCall } from '../knowledge/research-journal.js'
 
 // Each turn covers a fresh access check and one model call. Only the
@@ -22,28 +23,26 @@ export class ResearchScheduler {
     let started: number | undefined
     let sample: InferenceUsage = {}
     const watchdog = new AbortController()
-    const timer = setTimeout(() => watchdog.abort(new DOMException('Planner did not respond', 'TimeoutError')), 300_000)
-    timer.unref()
+    let timer: NodeJS.Timeout | undefined
     let completed = false
     try {
+      if (authorize) await researchRead(signal, authorize)
       signal.throwIfAborted()
       // A busy queue cannot expire another investigation. A hung provider
       // still has a finite per-call limit after acquiring the planner lane.
       const active = AbortSignal.any([signal, watchdog.signal])
-      if (authorize) {
-        await untilAbort(authorize(active), active)
-        active.throwIfAborted()
-        timer.refresh()
-      }
+      timer = setTimeout(() => watchdog.abort(new DOMException('Planner did not respond', 'TimeoutError')), 300_000)
+      timer.unref()
       started = performance.now()
       const result = await untilAbort(call(active, usage => {
-        if (usage.queued) timer.refresh()
+        if (usage.queued && !active.aborted) timer?.refresh()
         sample = { ...sample, ...usage }
       }), active)
       completed = true
       return result
     } finally {
       clearTimeout(timer)
+      timer = undefined
       release()
       const elapsed = started === undefined ? 0 : Math.round(performance.now() - started)
       const router = Math.min(elapsed, sample.queueMs ?? 0)

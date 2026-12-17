@@ -72,6 +72,30 @@ test('DSH-shaped choices wait by default, expose approved fallback, and keep a f
   assert.equal((await post(`${app.address}/v1/workers/first/slot/drain`, app.statusOnly.value, {})).status, 401);
 });
 
+test('foreground Stop preserves a second stream and a waiter even with a long heartbeat interval', async t => {
+  const app = await fixture(t, { manager: { heartbeatMs: 1000 },
+    limits: { heartbeatTimeoutMs: 2500, queueTimeoutMs: 150 } });
+  app.firstConfig.profiles.large.slots = 2;
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const address = await foreground(t, app.folder, app.address, app.client);
+  const abort = new AbortController();
+  const chat = await firstEvent(await completion(address, 'local-chat', {
+    signal: abort.signal, body: { messages: [{ role: 'user', content: 'hold' }] },
+  }));
+  const research = await firstEvent(await app.request('planner', 'hold', { headers: { 'x-inference-priority': 'background' } }));
+  const next = app.request('next-reader');
+  await until(async () => (await app.status()).queued === 1);
+  const stopped = assert.rejects(chat.end());
+  abort.abort();
+  await stopped;
+  assert.match(await research.end(), /\[DONE\]/);
+  const result = await next;
+  assert.equal(result.status, 200);
+  assert.match(await result.text(), /\[DONE\]/);
+  assert.equal((await app.status()).metrics.cancelled, 1);
+});
+
 test('the employee allowlist blocks an otherwise eligible router alternative before dispatch', async t => {
   const app = await fixture(t, { limits: { queueTimeoutMs: 210 } });
   await app.register(app.firstConfig);

@@ -106,6 +106,7 @@ export class Pool {
     this.activeByUser = new Map();
     this.backgroundActive = 0;
     this.interactiveBurst = 0;
+    this.reservation = undefined;
     this.schedule = setInterval(() => this.tick(), 50);
     this.schedule.unref();
     this.closed = false;
@@ -214,8 +215,11 @@ export class Pool {
         if (tokens > worker.contextTokens || tokens > worker.kvTokens) continue;
         const busy = active >= worker.slots || tokens + used > worker.kvTokens;
         if (capacity === 'available' && busy) continue;
-        if (capacity === 'renew' && request.priority === 'interactive' && !recovering &&
+        if (capacity === 'renew' && request.priority === 'interactive' && !recovering && worker !== this.reservation?.reservedWorker &&
             !(busy && reserved.some(lease => lease.priority === 'background'))) continue;
+        if (capacity === 'any' && job === this.reservation?.job && worker === this.reservation.reservedWorker) {
+          return { worker, tokens, tier, load: active / worker.slots };
+        }
         options.push({ worker, tokens, tier, load: active / worker.slots });
       }
     }
@@ -247,6 +251,7 @@ export class Pool {
     const index = this.queued.indexOf(job);
     if (index < 0) return;
     this.queued.splice(index, 1);
+    if (job === this.reservation?.job) this.reservation = undefined;
     job.signal.removeEventListener('abort', job.cancel);
     if (error) job.reject(error);
   }
@@ -287,6 +292,7 @@ export class Pool {
     }
     while (this.queued.length) {
       const turn = this.researchTurn(now);
+      this.reservation = turn?.reservedWorker ? turn : undefined;
       if (turn?.candidate) {
         this.admit(turn.job, turn.candidate, now);
         continue;
@@ -303,8 +309,7 @@ export class Pool {
         oldest.add(user);
         eligible.push({ job, candidate });
       }
-      const prefer = 'interactive';
-      eligible.sort((a, b) => Number(b.job.request.priority === prefer) - Number(a.job.request.priority === prefer) ||
+      eligible.sort((a, b) => Number(b.job.request.priority === 'interactive') - Number(a.job.request.priority === 'interactive') ||
         (this.activeByUser.get(a.job.request.user) ?? 0) - (this.activeByUser.get(b.job.request.user) ?? 0) ||
         a.job.now - b.job.now);
       const next = eligible[0];
@@ -334,7 +339,9 @@ export class Pool {
     this.activeByUser.set(user, (this.activeByUser.get(user) ?? 0) + 1);
     if (priority === 'background') {
       this.backgroundActive += 1;
-      this.interactiveBurst = 0;
+      // A short investigation admitted elsewhere must not consume the
+      // turn of a larger investigation waiting for a particular worker.
+      if (!this.reservation) this.interactiveBurst = 0;
     } else {
       this.interactiveBurst = Math.min(8, this.interactiveBurst + 1);
     }

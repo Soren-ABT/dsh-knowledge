@@ -7,16 +7,16 @@ import { localOrigin } from '../http.mjs';
 import { chatRequest, Pool } from '../pool.mjs';
 import { fixture, firstEvent, head, post, until } from './harness.mjs';
 
-function singleWorker(t, slots = 1) {
-  const pool = new Pool({ queueLimit: 16, queuePerUser: 2, backgroundQueueLimit: 16, backgroundSlots: 1,
+function singleWorker(t, slots = 1, backgroundSlots = 1) {
+  const pool = new Pool({ queueLimit: 16, queuePerUser: 2, backgroundQueueLimit: 16, backgroundSlots,
     activePerUser: 1, queueTimeoutMs: 30000, heartbeatTimeoutMs: 30000, fallbackAfterMs: 0 });
   t.after(() => pool.close());
   pool.update('one', { epoch: 'current', seq: 1, workers: [{ id: 'worker', epoch: 'instance', devices: ['gpu0'],
     state: 'ready', model: 'large', revision: 'v1', sha256: '0'.repeat(64), capabilities: ['research'],
     slots, active: 0, activeTokens: 0, contextTokens: 4096, kvTokens: 4096 }] });
   const order = [];
-  function acquire(user, priority = 'interactive', tokens = 1024) {
-    const req = chatRequest({ model: 'large', messages: [{ role: 'user', content: 'Hello' }] },
+  function acquire(user, priority = 'interactive', tokens = 1024, model = 'large') {
+    const req = chatRequest({ model, messages: [{ role: 'user', content: 'Hello' }] },
       { 'x-inference-user': user, 'x-inference-priority': priority });
     req.input = tokens - req.output;
     return pool.acquire(req, AbortSignal.timeout(5000)).then(lease => {
@@ -41,8 +41,11 @@ test('a full 16-request queue interleaves research after eight chats and rejects
   assert.equal(pool.status().queued, 0);
 });
 
-test('an overdue large planner prompt gets room despite staggered short chats', async t => {
-  const { pool, acquire, order } = singleWorker(t, 2);
+test('a large planner prompt keeps its turn across staggered short chats and another busy rig', async t => {
+  const { pool, acquire, order } = singleWorker(t, 2, 2);
+  pool.update('two', { epoch: 'current', seq: 1, workers: [{ id: 'small', epoch: 'other', devices: ['gpu1'],
+    state: 'ready', model: 'small', revision: 'v1', sha256: '1'.repeat(64), capabilities: ['research'],
+    slots: 1, active: 0, activeTokens: 0, contextTokens: 2048, kvTokens: 2048 }] });
   const running = [await acquire('reader-0'), await acquire('reader-1')];
   const large = acquire('planner', 'background', 3500);
   const chats = Array.from({ length: 7 }, (_, i) => acquire('reader-' + (i + 2)));
@@ -50,9 +53,14 @@ test('an overdue large planner prompt gets room despite staggered short chats', 
     running.shift().release();
     running.push(await next);
   }
+  (await acquire('other-plan', 'background', 512, 'small')).release();
   running.shift().release();
   assert.equal(pool.status().active, 1);
   assert.equal(pool.status().queued, 2);
+  const waiting = pool.queued.find(job => job.request.user === 'reader-8');
+  waiting.expires = 0;
+  pool.tick();
+  assert.ok(waiting.expires > 0);
   running.shift().release();
   (await large).release();
   (await chats.at(-1)).release();

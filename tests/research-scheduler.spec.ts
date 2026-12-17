@@ -115,6 +115,22 @@ it('excludes fresh access checks from inference and records no dispatch after a 
   ])
 })
 
+it('bounds a stalled access check before the planner watchdog starts', async () => {
+  vi.useFakeTimers()
+  const scheduler = new ResearchScheduler(1)
+  const signal = new AbortController().signal
+  const record = vi.fn()
+  const decide = vi.fn(async () => 'completed')
+  const timed = scheduler.request(signal, decide, record, () => new Promise(() => {}))
+  const rejected = expect(timed).rejects.toThrow('checking library evidence')
+  const next = scheduler.request(signal, decide, record)
+  await vi.advanceTimersByTimeAsync(300001)
+  await rejected
+  expect(await next).toBe('completed')
+  expect(decide).toHaveBeenCalledTimes(1)
+  expect(record.mock.calls[0][0]).toEqual({ dispatched: false, queueMs: 0, inferenceMs: null })
+})
+
 it.each(['Saved research source access changed.', 'Research was cancelled. No credit was used.'])(
   'keeps the reason when replay of an uncredited investigation is withheld (%s)', reason => {
     const report = activityFor(undefined, 'call').result({ status: 'unavailable', elapsedMs: 100,

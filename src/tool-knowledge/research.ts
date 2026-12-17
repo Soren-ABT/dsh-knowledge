@@ -361,6 +361,7 @@ export async function runResearch(service: KnowledgeService, input: {
       } catch { clearInterval(waiting) }
     }, 3000)
     waiting.unref()
+    let dispatched = false
     try {
       signal.throwIfAborted()
       // Presence may invoke the callback again after a disconnect. Check
@@ -369,6 +370,7 @@ export async function runResearch(service: KnowledgeService, input: {
         queued = false
         active.throwIfAborted()
         check()
+        dispatched = true
         return decide(turn, active, onOutput, usage)
       }
       const authorized = async (active: AbortSignal) => {
@@ -378,6 +380,9 @@ export async function runResearch(service: KnowledgeService, input: {
       action = await untilAbort(input.schedule ? input.schedule(signal, request, recheck) :
         input.presence ? input.presence.decide(signal, authorized) : authorized(signal), signal)
     } catch (error) {
+      // A failed reader check cannot be repaired by asking the model to
+      // regenerate. Preserve the original cause and the remaining retry.
+      if (!dispatched && input.schedule) throw error
       await recheck()
       if ((error instanceof ResearchOutputLimit || sources.size > 0) && !retriedLimit && !signal.aborted &&
           turn.remaining > 1 && (!input.checkpoint?.deadline || input.checkpoint.deadline - Date.now() > 5_000)) {

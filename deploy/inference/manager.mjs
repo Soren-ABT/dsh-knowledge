@@ -89,8 +89,13 @@ export async function startManager(config) {
         return write;
       },
       changed() {
+        if (dirty || owner.stopping) return;
         dirty = true;
-        if (owner.stopping || heartbeatTask || heartbeatTimer) return;
+        if (heartbeatTask) return;
+        // Coalesce changes but publish them ahead of the idle heartbeat.
+        // In particular the router needs to see a draining worker before
+        // waiters time out during a cancellation.
+        clearTimeout(heartbeatTimer);
         heartbeatTimer = setTimeout(publish, 10);
       },
     };
@@ -173,6 +178,7 @@ export async function startManager(config) {
       send(res, 200, { ...worker.snapshot(), snapshot: snapshot() });
     });
     const processes = [...workers.values()].map(worker => worker.supervise());
+    clearTimeout(heartbeatTimer);
     publish();
     return { server, close() {
       if (closing) return closing;
