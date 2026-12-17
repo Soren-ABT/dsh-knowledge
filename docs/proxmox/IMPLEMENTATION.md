@@ -51,4 +51,27 @@ An additional Chromium trial logged two synthetic employees in and out in the sa
 
 The standalone page also reuses the existing indexed text and original viewers. A Linux Chromium trial searched a synthetic PDF, opened the matching indexed text, switched to the rendered original and closed back to the search results. The isolated CLI trial installed the bridge package into a disposable 0.2.2-rc.5 web profile and reached the authentication boundary. The local development SDK links point at rc.4. The staged runtime uses a separate rc.5 lock and was exercised outside the checkout. A signed-in, end-to-end employee Harness trial is still required.
 
+## Shared inference and measurement checks
+
+The development run used Node 24.22.3 on Linux. See [the queue and research contract](../../deploy/RESEARCH.md) and [the master checklist](MASTER-CHECKLIST.md) for the live checks. These preliminary reviews identified problems and do not count toward the clean release streak.
+
+| Area | Reproduction or observation | Regression check |
+| --- | --- | --- |
+| Busy worker | A foreground turn returned HTTP 503 behind an active planner. Extending the queue alone still left a short generation budget. | Use a 150 ms queue, 350 ms hold and a 400 ms response with a 650 ms adapter budget. The answer must stream to completion. |
+| Stop | Cancelling one generation returned a worker error to the other reader sharing that process. A queued reader could also time out before a recycle heartbeat. | Stop through the foreground adapter. Let the other stream finish, recycle and warm the engine, then admit the waiting reader. Exercise a 1,000 ms heartbeat and 150 ms queue. |
+| Fair turns | Staggered short requests could occupy enough KV capacity to prevent a longer one from ever fitting. A second rig could consume the first rig's turn. | After eight chats, preserve capacity for a 3,500-token request on a 4,096-token worker while a second rig accepts an independent investigation. Preserve normal per-reader limits. |
+| User attribution | Shared planner identity could pool distinct users under one queue allowance. | Run 16 signed-in fixture readers through the private bridge with 16 simulated engine slots. Expect 16 completed investigations, 32 metered calls and exactly 16 credits. |
+| Reader checks | Rechecking a source after waiting in the queue could inflate inference time. A hung search or quote lookup could keep a job open. | Bound each read. Stop during quotation lookup. Denial adds no model call. Test an eight-minute wait before an unresponsive lookup. |
+| Accounting | Output-limit retries lost their time estimate. A withheld replay could display a false completion warning. | Retain timed attempts, keep the actual replay reason and verify the ledger before and after reopening SQLite. |
+
+On the local router revision `61a46e9`, the six targeted mixed-workload regressions passed on three consecutive executions. The fixed capacity fixture ran 20 synthetic requests at concurrency six for each configuration. All 60 completed without errors or fallback.
+
+| Simulated workers | Simulated rigs | Peak simultaneous turns | Queue p95 | Arrival to first token p95 | Admission to first token p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 1 | 612 ms | 614 ms | 2 ms |
+| 2 | 2 | 2 | 375 ms | 376 ms | 2 ms |
+| 4 | 2 | 4 | 104 ms | 105 ms | 3 ms |
+
+The engines emitted fixed synthetic text. D27 still requires physical workers, realistic prompt lengths and actual generation. Keep the lab running until the owner finishes the demo. Confirm which live services route through the pool and which connect directly to Strata before applying these results to the lab.
+
 For an independent run check out this exact candidate, build from source, run the commands above and continue with the [review agreement](REVIEW.md). Track each finding once by observable effect. A confirmed bug resets the two-round clean count. Treat blocked infrastructure tests as unverified.
