@@ -18,7 +18,7 @@
 import { hasOnnxArtifacts } from './onnx-cache.js'
 import { parentPort } from 'node:worker_threads'
 import { join } from 'node:path'
-import { applyModelHost } from './local-model-runtime.js'
+import { applyModelHost, onnxThreadOptions } from './local-model-runtime.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
@@ -112,6 +112,7 @@ async function createRunner(
   if (!forceDownload && !await hasOnnxArtifacts(join(cacheDir, modelId))) {
     throw new Error('Local model cache is incomplete. Download the model from settings.')
   }
+  const options = { dtype: 'q8', ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS) }
   const tf = await loadTransformers()
   applyModelHost(tf.env, hfEndpoint)
   tf.env.cacheDir = cacheDir
@@ -143,12 +144,12 @@ async function createRunner(
         // "Unsupported pipeline"). Download through the primitive loaders
         // instead — AutoModel/AutoTokenizer exist in every version — then
         // run the cross-encoder manually below.
-        const downloadedModel = await tf.AutoModel.from_pretrained(modelId, { dtype: 'q8', progress_callback: progressCallback })
+        const downloadedModel = await tf.AutoModel.from_pretrained(modelId, { ...options, progress_callback: progressCallback })
         try { await tf.AutoTokenizer.from_pretrained(modelId, { progress_callback: progressCallback }) }
         finally { await downloadedModel.dispose?.() }
       } else {
         const downloadedPipeline = await tf.pipeline(task, modelId, {
-          dtype: 'q8',
+          ...options,
           progress_callback: progressCallback,
         })
         await downloadedPipeline.dispose?.()
@@ -178,7 +179,7 @@ async function createRunner(
   loadStartedAt = Date.now()
   post({ type: 'progress', id, modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   if (task === 'reranking') {
-    const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { dtype: 'q8', local_files_only: true })
+    const model = await tf.AutoModel.from_pretrained(join(cacheDir, modelId), { ...options, local_files_only: true })
     const tokenizer = await tf.AutoTokenizer.from_pretrained(join(cacheDir, modelId), { local_files_only: true })
     post({ type: 'progress', id, modelId, status: 'ready', progress: 100, message: '', runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
     return {
@@ -218,7 +219,7 @@ async function createRunner(
       dispose: async (): Promise<void> => { await model.dispose?.() },
     }
   }
-  const pipeline = await tf.pipeline(task, join(cacheDir, modelId), { dtype: 'q8', local_files_only: true }) as
+  const pipeline = await tf.pipeline(task, join(cacheDir, modelId), { ...options, local_files_only: true }) as
     | (((text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>) & { dispose?(): Promise<void> })
     | (((query: string, texts: string[], options?: Record<string, unknown>) => Promise<Array<{ score: number }>>) & { dispose?(): Promise<void> })
   const embed = pipeline as (text: string | string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>

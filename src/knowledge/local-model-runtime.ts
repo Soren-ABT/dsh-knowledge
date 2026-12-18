@@ -6,6 +6,15 @@ export const LOCAL_MODEL_RUNTIME = Object.freeze({
   onnxruntime: '1.30.0',
 } as const)
 
+// Only the Node worker uses these settings. Accelerator pools have their
+// own per-lane limits. Leave thread selection to ONNX unless configured.
+export function onnxThreadOptions(value: string | undefined) {
+  if (!value?.trim() || value.trim() === '0') return {}
+  if (!/^[1-9]\d{0,2}$/.test(value.trim()) || Number(value) > 256)
+    throw new Error('DSH_KNOWLEDGE_ONNX_THREADS must be an integer from 0 to 256')
+  return { session_options: { intraOpNumThreads: Number(value) } }
+}
+
 // Transformers keeps the remote host on its process-wide environment.
 // Capture the original once, before either worker applies a mirror.
 const defaultHosts = new WeakMap<object, string | undefined>()

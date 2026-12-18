@@ -6,7 +6,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { getLocalEmbeddingReadiness, setLocalModelCacheDir } from '../src/knowledge/embed.js'
 import { registerCustomLocalReranker, resetRerankCacheStatus, assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel, cancelLocalModelDownload, listLocalModels, hasActiveLocalRerankDownload } from '../src/knowledge/localModels.js'
 import { rerankArtifactKey } from '../src/knowledge/model-fingerprint.js'
-import { applyModelHost, LOCAL_MODEL_RUNTIME } from '../src/knowledge/local-model-runtime.js'
+import { applyModelHost, LOCAL_MODEL_RUNTIME, onnxThreadOptions } from '../src/knowledge/local-model-runtime.js'
+
+it('keeps ONNX defaults unless the operator sets a valid CPU thread limit', () => {
+  for (const value of [undefined, '', '0']) expect(onnxThreadOptions(value)).toEqual({})
+  expect(onnxThreadOptions(' 8 ')).toEqual({ session_options: { intraOpNumThreads: 8 } })
+  for (const value of ['1.5', '-1', '257', '2cores']) expect(() => onnxThreadOptions(value)).toThrow(/ONNX_THREADS/)
+})
 
 describe('local model runtime upgrade readiness', () => {
   let root: string

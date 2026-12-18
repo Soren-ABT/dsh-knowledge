@@ -6,6 +6,13 @@ needs a trusted Python interpreter and a Qwen3-Embedding-0.6B IR with its
 tokenizer. Single-device settings `igpu`, `npu` and `cpu` exclude the discrete
 GPU. The explicit `cpu` setting uses the Node ONNX worker.
 
+For a CPU worker sharing a machine with chat, set `DSH_KNOWLEDGE_ONNX_THREADS`
+before starting the service. Values from 1 through 256 set the number of
+threads used within an ONNX operation. Zero or an unset value keeps the
+[ONNX Runtime default](https://onnxruntime.ai/docs/performance/tune-performance/threading.html).
+Compare indexing throughput and interactive search latency under the same
+load. The setting leaves GPU and OpenVINO lane scheduling unchanged.
+
 ## Binding models to workers
 
 The service binds the accelerator pool to its configured default Qwen3 model,
