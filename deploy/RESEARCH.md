@@ -36,3 +36,11 @@ The answer model sees verified excerpts. When numbers come from an identifiable 
 The [grounding trial](../benchmarks/grounding/README.md) exercises the planner and the reader using a private test library. An isolated trial has no billing or user session. Its report and UI qualification are tracked separately.
 
 Run `node_modules/.bin/vitest run tests/tool-contract.spec.ts -t 'durable standalone research'` on a host with Unix socket support. The fixture uses a deterministic planner, the real private socket and a reopened SQLite store. It covers transport interruption, ordered replay, duplicate and conflicting requests, explicit cancellation, fresh-reader recovery, the retained step budget, publication withdrawal, and a single credit across replay. The restart fixture reuses in-memory base catalog metadata while reopening SQLite. It does not qualify browser recovery, crash during a filesystem fault, live source revocation or Windows deployment.
+
+## Reading and limits
+
+The planner can use `read_source` on an existing handle with a relative passage offset, a one-based PDF page or `page: -1` for the last indexed passage. Numbered lookups use the published page mapping. A page printed in the running header can differ from the physical PDF page. An unmapped page produces a gap. The final indexed passage may be earlier than a trailing blank page.
+
+The private planner budgets 65,536 units per call including an 8,192-token completion allowance. Its conservative admission estimate uses the serialized UTF-8 byte length of messages and tools plus message overhead. When necessary it shortens previews, retains the question and source handles and marks the shortened input. The original evidence remains available to reopen. Keep the actual engine's tokenizer and context settings aligned with the router. A narrower worker may cap output further.
+
+A rejected oversized question consumes no inference call. Oversized or duplicate actions cannot execute a partial tool instruction. A truncated completion can be retried within the existing research step limit. The foreground alias has independent [chat limits](inference/FOREGROUND.md#context-and-deadlines).

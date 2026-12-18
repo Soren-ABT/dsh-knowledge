@@ -6,6 +6,8 @@ test('preserves table cell boundaries and skips partial-word lookalikes', () => 
   assert.equal(citationSpan('Berkshire    100\nShire    100', 'Shire 100'), 'Shire    100')
   assert.equal(citationSpan('fictional', 'fiction'), undefined)
   assert.equal(citationSpan('123,400   88', '123,40'), undefined)
+  assert.equal(citationSpan('Jan 3, 1998—Decided Jan 4', 'Decided Jan 4'), 'Decided Jan 4')
+  assert.equal(citationSpan('Jan 3, 1998—Decided—Filed Jan 4', 'Decided—Filed Jan 4'), 'Decided—Filed Jan 4')
 })
 
 test('widens an ambiguous phrase to one identifiable occurrence, or declines it', () => {

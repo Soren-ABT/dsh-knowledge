@@ -3,13 +3,13 @@ import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fakeDomain } from '../../scripts/benchmark-domain.mjs'
-import { KnowledgeService } from '../../lib/knowledge/index.js'
 import { buildCases } from './cases.mjs'
 import { verifyArticles } from './topics.mjs'
 
 // Use a process of its own. No library, model or chat settings are shared
-// with a running Harness. Keep the two development corpora independent.
-export async function withLibrary(root, run, reader, { topics = false } = {}) {
+// with a running Harness. Keep the development corpora independent.
+export async function withLibrary(root, run, reader, { topics = false, inventory, plugin } = {}) {
+  const KnowledgeService = plugin ?? (await import('../../lib/knowledge/index.js')).KnowledgeService
   const modelCache = process.env.KB_GROUNDING_MODEL_CACHE
   const mode = modelCache ? 'hybrid' : 'lexical'
   const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
@@ -31,7 +31,7 @@ export async function withLibrary(root, run, reader, { topics = false } = {}) {
       await Promise.all([model, reranker].filter(Boolean).map(id => cp(join(modelCache, id),
         join(home, 'cache/dsh-knowledge/local-models', id), { recursive: true, preserveTimestamps: true })))
     }
-    const library = topics ? await verifyArticles(root) : undefined
+    const library = inventory ?? (topics ? await verifyArticles(root) : undefined)
     const cases = library?.cases ?? await buildCases(root, home)
     fiber = await ctx.plugin(KnowledgeService, {
       embeddingProvider: modelCache ? 'local' : 'none', embeddingModel: modelCache ? model : '',
@@ -55,7 +55,7 @@ export async function withLibrary(root, run, reader, { topics = false } = {}) {
     console.error('Indexed documents', docs.length, 'passages', docs.reduce((n,d) => n + d.chunkCount, 0))
     if (docs.length !== (library?.articles.length ?? 96 + pdfs.size)) throw Error('Incomplete fixture import')
     if (modelCache) {
-      const request = { query: topics ? 'learning' : 'public access', baseIds: [base.id], topK: 6, mode }
+      const request = { query: library?.probe ?? (topics ? 'learning' : 'public access'), baseIds: [base.id], topK: 6, mode }
       const probe = reader
         ? await service.searchAuthorized(reader, request, { focus: false, freshPermissions: true, rerank: 'skip' })
         : await service.search(request, { focus: false })

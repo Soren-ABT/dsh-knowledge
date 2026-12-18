@@ -91,3 +91,27 @@ as an explicitly documented validation step.
 
 The maintainer performs npm publication and GitHub Release creation manually.
 A pull request must not add credentials or publish from an untrusted context.
+
+## How to review a change
+
+Start with a reproducible user action. Trace the input through the reader,
+storage and model boundary to the displayed answer. Include what happens
+on cancellation, retry and reload. Give each finding a location, observed
+impact and a failing example. Separate release blockers from style suggestions.
+
+For retrieval changes, keep grading data separate from indexed documents.
+Report missing evidence and unrelated hits separately. A correct title does
+not prove the passage reached the reader. Confirm the quotation, page and
+highlight, then check whether the answer covers every part of the question.
+Record which checks used a simulated provider or a substitute OCR engine.
+
+For maintainability, look for existing helpers before introducing another
+limit, parser or state machine. Keep one owner for each deadline and explain
+how it interacts with upstream deadlines. Check the cost of work repeated
+per chunk, per token or per queue tick. Verify that a test fails for the
+original behavior and keep useful negative controls.
+
+Useful review references include the [code review skill](https://github.com/awesome-skills/code-review-skill),
+[OpenHands simplification guide](https://github.com/OpenHands/extensions/blob/main/skills/code-simplifier/SKILL.md)
+and [Google's reviewer guide](https://google.github.io/eng-practices/review/reviewer/looking-for.html).
+Reading these references requires no installation.

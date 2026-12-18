@@ -1,5 +1,35 @@
 # Grounding a research answer
 
+## Public records
+
+The separate [public-records trial](record-questions.tsv) uses ten PDFs and one HTML chapter from the [edition manifest](records.tsv). Its sixteen development questions cover U.S. Reports, an opinion and dissents, archived statutory sections, city landmarks, a presidential proclamation and a National Archives chronology. Use these records for historical reading comprehension. They do not establish current law.
+
+Prepare a directory outside the checkout. The download is explicit and no documents, answer keys or run logs are sent to an inference provider. Use Python 3.10 or later, pypdfium2, Poppler and the Tesseract English data files. From the repository root, run
+
+```bash
+fixture=$(mktemp -d)
+node build.mjs
+python3 -B benchmarks/grounding/prepare_records.py "$fixture/source" --cpu-ocr
+KB_RECORDS_ROOT="$fixture/source" KB_RECORDS_RESULT="$fixture/report.json" \
+  node_modules/.bin/vitest run --maxWorkers=1 benchmarks/grounding/records.test.mjs
+python3 -B benchmarks/grounding/check_records.py "$fixture/source" "$fixture/report.json"
+```
+
+Use a new report path for every run. A hash mismatch requires review of the edition and answer key before scoring. The manifest alone determines the import list. The local OCR adapter supplies full-page Tesseract text for scanned PDFs by digest. The normal importer, chunk store, reader permissions, search and both citation services still run. This isolates the recognition engine for machines without a GPU. Qualify managed Ovis recognition separately. The default lexical run uses no model. Set `KB_GROUNDING_MODEL_CACHE` as described below only for a separately labeled hybrid trial.
+
+The hybrid reader uses the local embedding model and skips reranking, matching the indexer's research path. The checker compares PDFium character centers to every requested quote. It also reports Poppler word differences separately because a single word box can include punctuation or an adjacent clause. Neither check grades a generated answer.
+
+Read the scores in order.
+
+1. **Direct** requires every locator in the first six returned passages including their visible context. A filename alone earns no credit.
+2. **With follow-ups** adds the short queries fixed in advance in the question table. The follow-ups are scripted and are measured separately.
+3. **Covered** scores the evidence the research planner actually receives. A scripted planner replays the same queries through the research loop, expands a clipped lead passage, and follows explicit last-page requests in the first result. When four or more hits in a follow-up belong to the leading PDF it also checks that file's opening page. Only titles and handles from the searches are available for navigation. Grade this independently, since a search can return a neighboring passage that never makes it into the model's preview.
+4. **Viewer checks** verify the literal excerpt in the internal copy. For PDFs the original must open on the expected physical page, render an image and return highlight boxes. The reference page is withheld from the viewer. This check uses the expected locator independently of the hit score. Visual alignment still needs inspection.
+
+For the live answer trial, submit only the question column. Require all supporting facts, correct arithmetic, appropriate uncertainty and precise citations. Keep the prompts and transcripts separate from the source directory. Record wrong-page and irrelevant evidence even for a correct conclusion.
+
+## Original development suite
+
 The development suite contains 150 questions. The local probe tests retrieval and the two source viewers without an inference provider. It cannot certify generated answers. Keep model runs, source checks and human judgments in separate columns.
 
 The [case-by-case reader review](READER-REVIEW.md) scores one complete local run. It distinguishes finding a document from selecting the necessary passage and using it correctly. See the [trial history](LOCAL-TRIAL.md) for subsequent repairs and the limits of offline replay.

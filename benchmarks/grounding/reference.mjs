@@ -29,9 +29,20 @@ export function citationSpan(chunk, locator) {
     }
     const part = norm(slice(0))
     const at = part.indexOf(target)
-    if (at < 0 || /[\p{L}\p{N}]/u.test(part.slice(0, at) + part.slice(at + target.length))) continue
+    // A PDF can join clauses with an em dash and no spaces. Exclude the
+    // preceding clause's last token, which can be half a date or amount.
+    const clause = at > 0 && part[at - 1] === '—' && /^\p{L}/u.test(target)
+    if (at < 0 || (!clause && /[\p{L}\p{N}]/u.test(part.slice(0, at))) ||
+        /[\p{L}\p{N}]/u.test(part.slice(at + target.length))) continue
     for (let width = 0; width <= 6; width++) {
-      const value = slice(width)
+      let value = slice(width)
+      if (!width && clause) {
+        // Offset in normalized text can differ from the original UTF-16
+        // offset. Find the separator immediately before the target clause.
+        const boundary = [...words[i][0].matchAll(/—/gu)].find(m => norm(value.slice(m.index + 1)).startsWith(target))
+        if (!boundary) continue
+        value = value.slice(boundary.index + 1)
+      }
       const marker = norm(value)
       if (unique(source, marker)) return value
     }

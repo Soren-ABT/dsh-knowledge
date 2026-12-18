@@ -41,7 +41,7 @@ function action(name: string, description: string, properties: Record<string, un
   return { name, description, parameters: { type: 'object', additionalProperties: false, properties, required } }
 }
 
-const read = action('read_source', 'Read a larger passage from a source handle. Use offset to move by passages (zero expands this one), or page to jump within that document.',
+const read = action('read_source', 'Expand a clipped result before reporting missing facts. Use offset to move by passages (zero expands this one). For repeated fragments check the title and dates on page 1. For an ending use page -1.',
   { source: handle, offset: { type: 'integer', minimum: -2, maximum: 2 },
     page: { type: 'integer', minimum: -1, description: 'PDF page counting from 1, or -1 for the last indexed passage. Omit offset.' },
     focus: { ...string, maxLength: 200 } }, ['source'])

@@ -45,6 +45,7 @@ Bring project manuals, papers, and team wikis into DSH. In chat, you can search 
 | Read scans and complex PDFs | Use local OCR for scanned PDFs. For tables, equations, or multi-column layouts, choose cloud or self-hosted MinerU. Results with structured source information can point back to a page and region. [MinerU setup](./docs/mineru-self-hosted.md) |
 | Find an exact term or a related idea | Use keywords for identifiers and terminology, vectors for paraphrases, or hybrid search to combine both. Filter by document, title, source, or update time and optionally rerank the results. |
 | Check a citation | Each hit includes the document title and chunk position. Read the surrounding passage or follow a citation to its source block when structured parsing is available. Recall Test shows scores and timing and lets you copy a citation. |
+| Follow a long investigation | The private planner can shorten previews and reopen passages by source handle. Check reported gaps before relying on a result. The chat adapter reports the available output budget. |
 | Choose what reaches the model | Enable the bases available to chat. Automatic retrieval can supply evidence before an answer and carry the topic into a follow-up. Under Global defaults → Advanced Settings, you can turn off the request to cite auto-retrieved sources. The evidence keeps its source labels and untrusted-content notice. Explicit searches can target selected bases and include citations. |
 
 ## Install and try it
