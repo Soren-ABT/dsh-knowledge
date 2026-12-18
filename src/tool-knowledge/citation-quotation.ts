@@ -1,10 +1,36 @@
+import { splitsNumber } from '../../shared/quantity-boundaries.mjs'
 import { excerptRange, withExcerpt } from '../knowledge/citations.js'
 import type { PassageSource } from './citation-passages.js'
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 const fold = (text: string) => text.replace(/\s+/gu, ' ').trim()
-const words = (text: string) => new Set(text.toLowerCase().match(/[\p{L}\p{N}]+/gu))
-const common = new Set('that this with from have were will about which would their there these those they been when'.split(' '))
+// Fold sentence capitalization while preserving abbreviations such as MW and mW.
+const words = (text: string) => (text.match(/[\p{L}\p{N}]+/gu) ?? [])
+  .map(word => /^\p{Lu}\p{Ll}{2,}$/u.test(word) ? word.toLowerCase() : word)
+const common = new Set(('a an the as at be by for in is of on to was and are has had did do does it '
+  + 'that this with from have were will about which would their there these those they been when given apply').split(' '))
+const negative = /\b(?:no|not|none|never|neither|nor|without|cannot)\b|n['’]t\b/iu
+
+export function samePolarity(claim: string, text: string, at?: number): boolean {
+  const sentence = at === undefined ? text : sentences.segment(text).containing(at)?.segment
+  return !!sentence && negative.test(claim) === negative.test(sentence)
+}
+
+// Use the same boundaries as the viewer. Signs, currency, scale and unit
+// case belong to the quantity even when the source contains extra spaces.
+function quantities(text: string): string {
+  const values: string[] = []
+  let end = 0
+  for (const number of text.matchAll(/\p{N}+(?:[.,]\p{N}+)*/gu)) {
+    let start = number.index!
+    if (start < end) continue
+    end = start + number[0].length
+    while (splitsNumber(text, start)) start--
+    while (splitsNumber(text, end)) end++
+    values.push(text.slice(start, end).replace(/\s+/gu, ''))
+  }
+  return values.join('\n')
+}
 
 /** Keep a stored quotation inert even when it contains source tags, images,
  * HTML, literal pipes or Markdown from a retrieved web page. */
@@ -30,9 +56,10 @@ export function excerptText(source: PassageSource): string | undefined {
  * the reader received. Keep ambiguous matches as navigation links. */
 export function sentenceForTag(source: PassageSource, crops: readonly PassageSource[], claim: string): PassageSource {
   if (source.research || source.quoted || !claim || new URL(source.href).searchParams.has('excerpt')) return source
-  const anchors = [...words(claim)].filter(word => word.length >= 4 && !common.has(word))
-  const numbers = claim.replace(/^\s*\d+[.)]\s+/, '').match(/\d+(?:[.,]\d+)*/g) ?? []
-  if (!anchors.length) return source
+  const prose = claim.replaceAll('**', '').replace(/^\s*\d+[.)]\s+/, '')
+  const anchors = words(prose).filter(word => /\p{L}/u.test(word) && !common.has(word.toLowerCase()))
+  if (new Set(anchors.filter(word => word.length >= 4)).size < 2) return source
+  const amounts = quantities(prose)
   const candidates = new Map<string, PassageSource>()
   for (const crop of source.passage ? [source] : crops) {
     if (crop.href !== source.href || !crop.passage || crop.passage.length > 16000) continue
@@ -41,13 +68,11 @@ export function sentenceForTag(source: PassageSource, crops: readonly PassageSou
       if (text.length < 12 || text.length > 480 || !/[.!?。！？]["'”’)]?$/u.test(text)) continue
       if (crop.visible && !crop.visible.some(part => part.includes(fold(text)))) continue
       const tokens = words(text)
-      const shared = anchors.filter(word => tokens.has(word))
-      // A name, number or coincidental date on its own isn't enough.
-      if (shared.filter(word => /\p{L}/u.test(word)).length < 2) continue
-      if (numbers.length) {
-        const values = new Set(text.match(/\d+(?:[.,]\d+)*/g))
-        if (numbers.some(number => !values.has(number))) continue
-      }
+      // Match the anchors in order. A bag of shared words can reverse
+      // the roles of two people mentioned in the same sentence.
+      let at = -1
+      if (anchors.some(word => (at = tokens.indexOf(word, at + 1)) < 0) || !samePolarity(prose, text)) continue
+      if (amounts && amounts !== quantities(text)) continue
       const start = (crop.offset ?? 0) + index + segment.indexOf(text)
       const href = withExcerpt(crop.href, { start, end: start + text.length })
       if (href !== crop.href) candidates.set(href, { ...crop, href })

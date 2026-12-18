@@ -1,6 +1,7 @@
 import { citationCells, locateCitationText } from '../knowledge/citation-text.js'
 import { quoteAtLabel } from '../knowledge/inline-quote.js'
 import { withExcerpt } from '../knowledge/citations.js'
+import { samePolarity } from './citation-quotation.js'
 
 export interface PassageSource {
   href: string
@@ -38,8 +39,8 @@ function match(source: PassageSource, phrase: string) {
   }
 }
 
-// Resolve verbatim spans only. On a paraphrase accept a contiguous run
-// of actual source words, never a date or number by itself.
+// Unquoted text must match the whole claim. Matching only its last few
+// words can discard a different person, amount or negation.
 export function preciseSource(sources: PassageSource[], source: PassageSource, before: string, after: string, documents?: ReadonlySet<string>) {
   const related = sources.filter(s => s.passage && (documents ? documents.has(s.doc) : s.doc === source.doc && s.research === source.research))
   const block = before.trim().startsWith('>') ? before.trim().slice(1).trim().replaceAll('**', '') : undefined
@@ -58,24 +59,20 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
     return hits.length === 1 ? { ...hits[0]!, quoted: true } : source
   }
   if (source.research || documents) return source
-  const words = fold(before.replaceAll('**', '').replace(/[\s(,.:;-]+$/, '')).split(' ').slice(-36)
-  if (words.length < 4) return source
-  const passages = related.map(s => ({ source: s, text: fold(s.passage!) }))
-  for (let start = 0; start <= words.length - 4; start++) {
-    const phrase = words.slice(start).join(' ')
-    if (phrase.length < 18 || !/\p{L}{3,}.*\p{L}{3,}/u.test(phrase)) continue
-    const hits = passages.flatMap(({ source, text }) => {
-      // Unquoted prose may start mid-sentence. Match a capitalized
-      // opening word but preserve symbols, abbreviations and the rest.
-      let at = text.indexOf(phrase)
-      if (at < 0 && /^\p{Lu}\p{Ll}{3,}\s/u.test(phrase)) {
-        const initial = phrase[0]!.toLowerCase()
-        if (initial.length === 1) at = text.indexOf(initial + phrase.slice(1))
-      }
-      if (at < 0) return []
-      return match(source, text.slice(at, at + phrase.length)) ?? []
-    })
-    if (hits.length) return hits.every(hit => hit.href === hits[0]!.href) ? hits[0]! : source
-  }
-  return source
+  const phrase = fold(before.replaceAll('**', '').replace(/^\s*(?:[-+*]|\d+[.)])\s+/, '').replace(/[\s(,.:;]+$/, ''))
+  if (phrase.length < 18 || phrase.length > 600 || phrase.split(' ').length < 4 || !/\p{L}{3,}.*\p{L}{3,}/u.test(phrase)) return source
+  const hits = related.flatMap(item => {
+    const text = fold(item.passage!)
+    // Unquoted prose may start mid-sentence. Match a capitalized
+    // opening word but preserve symbols, abbreviations and the rest.
+    let at = text.indexOf(phrase)
+    if (at < 0 && /^\p{Lu}\p{Ll}{3,}\s/u.test(phrase)) {
+      const initial = phrase[0]!.toLowerCase()
+      if (initial.length === 1) at = text.indexOf(initial + phrase.slice(1))
+    }
+    if (at < 0 || /[\p{L}\p{N}]/u.test(text[at - 1] ?? '') || /[\p{L}\p{N}]/u.test(text[at + phrase.length] ?? '')) return []
+    if (!samePolarity(phrase, text, at)) return []
+    return match(item, text.slice(at, at + phrase.length)) ?? []
+  })
+  return hits.length && hits.every(hit => hit.href === hits[0]!.href) ? hits[0]! : source
 }

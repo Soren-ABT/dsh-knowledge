@@ -87,6 +87,39 @@ describe('shared chat citations', () => {
     }
   })
 
+  it.each([
+    ['The north office received final approval on Monday.', 'The north office did not receive final approval on Monday.'],
+    ['The north office never received final approval on Monday.', 'The north office received final approval on Monday.'],
+    ['No deliveries were received on Monday.', 'Deliveries were received on Monday.'],
+    ['The disapproval was recorded on Monday.', 'Approval was recorded on Monday.'],
+    ['Rosa thanked Omar after the vote.', 'Omar thanked Rosa after the vote.'],
+    ['The north office received final approval on Monday.', 'The south office received final approval on Monday.'],
+    ['Final approval went to the north office.', 'Final approval was given to the south office.'],
+    ['The permit lists a maximum output of 20 MW.', 'The maximum output is 20 mW.'],
+    ['The MW output limit is 20.', 'The mW output limit is 20.'],
+    ['Sales revenue rose by 15%.', 'Sales revenue rose by $15.'],
+    ['The reported net change was −12 units.', 'The net change was 12 units.'],
+    ['The grant was $30 for the entire project.', 'The grant was $50 for the entire project.'],
+  ])('keeps the source link without inferring support from "%s" for "%s"', async (text, claim) => {
+    const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
+      text, { start: 0, end: text.length }, { href: href(0), label: files[0] })
+    for (const provider of ['combined', 'split']) {
+      const { streamed } = await run([question, ...read(0, 'knowledge_search', result)], claim + ' [K1]', [text], provider, true)
+      expect(streamed).toBe(claim + ' ' + link(0) + '\n\n**Sources**\n\n- ' + link(0))
+    }
+  })
+
+  it.each(['combined', 'split'])('keeps matching quantities and exact negative quotes precise on %s', async provider => {
+    const facts = ['The permit lists a maximum output of 20 MW.', 'The permit was not renewed on Tuesday.']
+    const hits = facts.map((text, i) => portableEvidence('[source: demo; docId=doc-' + i + '; chunkId=passage-' + i + '; chunkIndex=0; title=Notice]',
+      text, { start: 0, end: text.length }, { href: href(i), label: files[i] }))
+    const { streamed } = await run([question, ...read(0, 'knowledge_search', hits.join('\n\n'))],
+      'The maximum output is **20 MW**. [K1]\n“' + facts[1] + '” [K2]', facts, provider, true)
+    expect(streamed).toContain('> “' + facts[0] + '”')
+    expect(streamed.match(/was not renewed/g)).toHaveLength(1)
+    facts.forEach((text, i) => expect(streamed).toContain('excerpt=0-' + text.length + '#page=' + (i + 1)))
+  })
+
   it('adds a quotation from a supplied link without activating Markdown inside retrieved text', async () => {
     const text = 'Shipping rules require a [form](https://invalid.example) and [K2].'
     const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
