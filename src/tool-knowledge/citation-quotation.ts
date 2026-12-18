@@ -4,19 +4,30 @@ import type { PassageSource } from './citation-passages.js'
 
 const sentences = new Intl.Segmenter(undefined, { granularity: 'sentence' })
 const fold = (text: string) => text.replace(/\s+/gu, ' ').trim()
-// Fold sentence capitalization while preserving abbreviations such as MW and mW.
-const words = (text: string) => (text.match(/[\p{L}\p{N}]+/gu) ?? [])
-  .map(word => /^\p{Lu}\p{Ll}{2,}$/u.test(word) ? word.toLowerCase() : word)
 const common = new Set(('a an the as at be by for in is of on to was and are has had did do does it '
   + 'that this with from have were will about which would their there these those they been when given apply').split(' '))
-const negative = /\b(?:no|not|none|never|neither|nor|without|cannot)\b|n['’]t\b/iu
+// Fold sentence capitalization while preserving abbreviations such as MW and mW.
+const anchors = (text: string) => (text.match(/[\p{L}\p{N}]+/gu) ?? [])
+  .filter(word => !common.has(word.toLowerCase()))
+  .map(word => /^\p{Lu}\p{Ll}{2,}$/u.test(word) ? word.toLowerCase() : word)
+const clauseBreak = /[;；，—]|[,:](?!\s*\p{N})|\b(?:and|but|or|yet|while|whereas|when|which|that)\b/iu
+const qualifiers = new Set(('no not none never neither nor without cannot '
+  + 'false falsely untrue incorrect incorrectly inaccurate wrongly wrong misleading '
+  + 'deny denies denied disputed unconfirmed unlikely uncertain possible possibly '
+  + 'if unless only except provided might could would').split(' '))
+const qualification = (text: string) => (text.toLowerCase().match(/\p{L}+(?:['’]\p{L}+)*/gu) ?? [])
+  .filter(word => qualifiers.has(word) || /n['’]t$/u.test(word)).join(' ')
 // Removing "was ... by" can reverse the role of two otherwise identical
 // names. Keep the link without inferring a quote across that change.
 const passiveAgent = /\b(?:is|are|was|were|be|being|been|got)\s+(?:[\p{L}'’-]+\s+){1,3}by\b/iu
 
-export function samePolarity(claim: string, text: string, at?: number): boolean {
-  const sentence = at === undefined ? text : sentences.segment(text).containing(at)?.segment
-  return !!sentence && negative.test(claim) === negative.test(sentence)
+// Both a literal substring and a paraphrase can omit a denial or condition.
+// Compare all the qualifiers, including when the claim itself is negative.
+export function sameQualifiers(claim: string, text: string, at?: number): boolean {
+  if (at === undefined) return qualification(claim) === qualification(text)
+  const sentence = sentences.segment(text).containing(at)
+  return !!sentence && at + claim.length <= sentence.index + sentence.segment.length
+    && qualification(claim) === qualification(sentence.segment)
 }
 
 // Use the same boundaries as the viewer. Signs, currency, scale and unit
@@ -60,8 +71,9 @@ export function excerptText(source: PassageSource): string | undefined {
 export function sentenceForTag(source: PassageSource, crops: readonly PassageSource[], claim: string): PassageSource {
   if (source.research || source.quoted || !claim || new URL(source.href).searchParams.has('excerpt')) return source
   const prose = claim.replaceAll('**', '').replace(/^\s*\d+[.)]\s+/, '')
-  const anchors = words(prose).filter(word => /\p{L}/u.test(word) && !common.has(word.toLowerCase()))
-  if (new Set(anchors.filter(word => word.length >= 4)).size < 2) return source
+  const terms = anchors(prose)
+  if (new Set(terms.filter(word => word.length >= 4 && /\p{L}/u.test(word))).size < 2) return source
+  const sequence = ' ' + terms.join(' ') + ' '
   const amounts = quantities(prose)
   const candidates = new Map<string, PassageSource>()
   for (const crop of source.passage ? [source] : crops) {
@@ -70,11 +82,10 @@ export function sentenceForTag(source: PassageSource, crops: readonly PassageSou
       const text = segment.trim()
       if (text.length < 12 || text.length > 480 || !/[.!?。！？]["'”’)]?$/u.test(text)) continue
       if (crop.visible && !crop.visible.some(part => part.includes(fold(text)))) continue
-      const tokens = words(text)
-      // Match the anchors in order. A bag of shared words can reverse
-      // the roles of two people mentioned in the same sentence.
-      let at = -1
-      if (anchors.some(word => (at = tokens.indexOf(word, at + 1)) < 0) || !samePolarity(prose, text)) continue
+      // Only common words may separate the anchors. Keep dates and amounts
+      // with their subject, even if another clause has the same verb.
+      if (!text.split(clauseBreak).some(part => (' ' + anchors(part).join(' ') + ' ').includes(sequence))) continue
+      if (!sameQualifiers(prose, text)) continue
       if (passiveAgent.test(prose) !== passiveAgent.test(text)) continue
       if (amounts && amounts !== quantities(text)) continue
       const start = (crop.offset ?? 0) + index + segment.indexOf(text)

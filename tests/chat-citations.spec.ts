@@ -91,6 +91,17 @@ describe('shared chat citations', () => {
     ['The north office received final approval on Monday.', 'The north office did not receive final approval on Monday.'],
     ['The north office never received final approval on Monday.', 'The north office received final approval on Monday.'],
     ['No deliveries were received on Monday.', 'Deliveries were received on Monday.'],
+    ['It is false that permit renewal takes effect in March.', 'Permit renewal takes effect in March.'],
+    ['It is false that the permit was not renewed in March.', 'The permit was not renewed in March.'],
+    ['Officials denied that permit renewal takes effect in March.', 'Permit renewal takes effect in March.'],
+    ['The claim that permit renewal takes effect in March is incorrect.', 'Permit renewal takes effect in March.'],
+    ['Permit renewal takes effect in March only if the fee is paid.', 'Permit renewal takes effect in March.'],
+    ['The permit was renewed in March and the license was issued in April.', 'The permit was renewed in April.'],
+    ['The permit was renewed in March, while the license was issued in April.', 'The permit was renewed in April.'],
+    ['The permit was renewed; in April the license was issued.', 'The permit was renewed in April.'],
+    ['The permit was renewed in March for a project starting in April.', 'The permit was renewed in April.'],
+    ['The permit was renewed and the license was issued on April 15.', 'The permit was renewed on April 15.'],
+    ['The permit was renewed and the license was issued in 2026.', 'The permit was renewed in 2026.'],
     ['The disapproval was recorded on Monday.', 'Approval was recorded on Monday.'],
     ['Rosa thanked Omar after the vote.', 'Omar thanked Rosa after the vote.'],
     ['Rosa was thanked by Omar after the vote.', 'Rosa thanked Omar after the vote.'],
@@ -109,6 +120,30 @@ describe('shared chat citations', () => {
       const { streamed } = await run([question, ...read(0, 'knowledge_search', result)], claim + ' [K1]', [text], provider, true)
       expect(streamed).toBe(claim + ' ' + link(0) + '\n\n**Sources**\n\n- ' + link(0))
     }
+  })
+
+  it.each(['combined', 'split'])('keeps exact inline quotes and facts from a single clause precise on %s', async provider => {
+    const denial = 'It is false that permit renewal takes effect in March.'
+    const fact = 'The permit was renewed in March'
+    const sentence = fact + ' and the license was issued on April 15, 2026.'
+    const text = denial + ' ' + sentence
+    const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
+      text, { start: 0, end: text.length }, { href: href(0), label: files[0] })
+    const history = [question, ...read(0, 'knowledge_search', result)]
+    const phrase = 'permit renewal takes effect in March'
+    const inline = await run(history, 'The notice disputes “' + phrase + '” [K1].', [text], provider, true)
+    const start = text.indexOf(phrase)
+    expect(inline.streamed).toContain('excerpt=' + start + '-' + (start + phrase.length))
+    expect(inline.streamed).not.toContain('> “')
+    for (const claim of [denial.slice(0, -1), fact]) {
+      const { streamed } = await run(history, claim + '. [K1]', [text], provider, true)
+      const at = text.indexOf(claim)
+      expect(streamed).toContain('> “' + claim + '”')
+      expect(streamed).toContain('excerpt=' + at + '-' + (at + claim.length))
+    }
+    const paraphrase = await run(history, 'License issued April 15, 2026. [K1]', [text], provider, true)
+    expect(paraphrase.streamed).toContain('> “' + sentence + '”')
+    expect(paraphrase.streamed).toContain('excerpt=' + text.indexOf(sentence) + '-' + text.length)
   })
 
   it.each(['combined', 'split'])('keeps matching quantities and exact negative quotes precise on %s', async provider => {

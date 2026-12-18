@@ -1,7 +1,7 @@
 import { citationCells, locateCitationText } from '../knowledge/citation-text.js'
 import { quoteAtLabel } from '../knowledge/inline-quote.js'
 import { withExcerpt } from '../knowledge/citations.js'
-import { samePolarity } from './citation-quotation.js'
+import { sameQualifiers } from './citation-quotation.js'
 
 export interface PassageSource {
   href: string
@@ -71,7 +71,7 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
       if (initial.length === 1) at = text.indexOf(initial + phrase.slice(1))
     }
     if (at < 0 || /[\p{L}\p{N}]/u.test(text[at - 1] ?? '') || /[\p{L}\p{N}]/u.test(text[at + phrase.length] ?? '')) return []
-    if (!samePolarity(phrase, text, at)) return []
+    if (!sameQualifiers(phrase, text, at)) return []
     return match(item, text.slice(at, at + phrase.length)) ?? []
   })
   return hits.length && hits.every(hit => hit.href === hits[0]!.href) ? hits[0]! : source
