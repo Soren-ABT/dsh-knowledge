@@ -42,6 +42,15 @@ it('does not retrieve passages matching only the conversational framing', async 
   expect((await db.lexical('please can you tell me about axolotls?', ['work'], 6)).hits).toHaveLength(0)
 })
 
+it('does not let a mid-word acronym suppress the subject of a question', async () => {
+  const docs = ['Northlake appeals are heard by the regional court.', 'The broadcast reports an appeal to the court.']
+  db.putChunks(docs.map((text, i) => ({ text, id: 'law' + i, docId: 'law' + i, baseId: 'law', index: 0 })))
+  const query = 'Which court hears Northlake appeals in DC?'
+  expect((await db.lexical(query, ['law'], 4)).hits[0]?.id).toBe('law0')
+  db.putChunks([{ id: 'law2', docId: 'law2', baseId: 'law', index: 0, text: 'The appeals court in DC.' }])
+  expect((await db.lexical(query, ['law'], 4)).hits.map(row => row.id)).toEqual(['law2'])
+})
+
 it('distinguishes a dated decision from an often repeated running header', async () => {
   const header = 'Marchfield Planning Board'
   const records = Array.from({ length: 30 }, (_, i) => ({

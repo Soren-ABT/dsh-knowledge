@@ -1,3 +1,7 @@
+// Keep question filler out of both lexical ranking and Recall Test previews.
+export const QUESTION_WORDS: ReadonlySet<string> = new Set(('about also and are can could did does earliest find for from have hey how just latest like please soonest '
+  + 'search should tell that the their them they this what when where which who will with would you your').split(' '))
+
 // Query cleanup may remove "when" before retrieval. Carry just this intent
 // bit, never the user's unfiltered conversation, into the lexical reader.
 export function asksForTime(query: string): boolean {

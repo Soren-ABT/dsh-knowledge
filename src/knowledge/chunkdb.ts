@@ -26,7 +26,7 @@ import { BestScores, cosineFloat32, hamming, magnitude, signBits, VectorCache } 
 import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { normalizeBm25, searchTextOf } from './retrieval.js'
-import { asksForTime, datedEventMatcher, namedSubjectMatcher, nearbyEvidence, stripQuestionSuffixes } from './keyword-evidence.js'
+import { asksForTime, datedEventMatcher, namedSubjectMatcher, nearbyEvidence, QUESTION_WORDS, stripQuestionSuffixes } from './keyword-evidence.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -189,10 +189,6 @@ const SHORT_FUNCTION_WORDS = new Set([
   'a', 'an', 'am', 'as', 'at', 'be', 'by', 'do', 'go', 'if', 'in', 'is', 'it',
   'he', 'me', 'my', 'of', 'on', 'or', 'so', 'to', 'uh', 'um', 'up', 'us', 'we',
 ])
-
-// Filler must not drown out a name in a long natural-language request.
-const QUESTION_WORDS = new Set(('about also and are can could did does earliest find for from have hey how just latest like please soonest '
-  + 'search should tell that the their them they this what when where which who will with would you your').split(' '))
 
 // The substring lane is OR-based. Searching for "please" or "you" there
 // can fill all six places even when the topic itself has no matches.
@@ -2124,16 +2120,24 @@ export class ChunkDatabase implements RetrievalLane {
       }
     }
     const matchQuery = matchTerms.map(term => `"${term.replaceAll('"', '""')}"`).join(' OR ')
-    const likeFilters = allPredicates(`(c.search_text LIKE ? ESCAPE '\\')`, shortTerms.length)
     const terms = wordTerms([...matchTerms, ...rankedNames])
+    // A short acronym in a question can match inside an unrelated word
+    // (DC in "broadcast"). Such a hit would suppress the relaxed search.
+    // Retain substring semantics for terse filters, codes and mixed scripts.
+    const acronym = shortTerms.length === 1 && /^[A-Z]{2}$/.test(shortTerms[0]) && terms.length >= 3
+      && /\?/.test(query) && matchTerms.every(t => /^[a-z]+$/i.test(t))
+    const shortFilters = acronym
+      ? "(' ' || lower(c.search_text) || ' ') GLOB ?"
+      : allPredicates(`(c.search_text LIKE ? ESCAPE '\\')`, shortTerms.length)
+    const shortParams = acronym ? ['*[^a-z0-9_]' + shortTerms[0].toLowerCase() + '[^a-z0-9_]*'] : shortTerms.map(toLikePattern)
     const words = terms.map(term => '"' + term + '"').join(' OR ')
     const timing = filter?.timing || asksForTime(query)
     const pool = words && limit > 0 && (timing || terms.length > 1) ? Math.max(160, limit) : limit
     // Both pools share the same snapshot and apply scope, exclusions and
     // short identifiers before LIMIT. Carry only row keys through the sort.
     const statement = (strict: boolean) => {
-      const predicate = strict && likeFilters ? ' AND ' + likeFilters : ''
-      const suffix = [...(strict ? shortTerms.map(toLikePattern) : []), limit]
+      const predicate = strict && shortFilters ? ' AND ' + shortFilters : ''
+      const suffix = [...(strict ? shortParams : []), limit]
       const trigram = (expression: string) => `SELECT c.fts_rowid AS rid, bm25(chunk_fts) AS r
         FROM chunk_fts JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
         WHERE ${scopeSql} AND chunk_fts MATCH ${expression}${predicate} ORDER BY r LIMIT ?`
