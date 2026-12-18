@@ -4,6 +4,18 @@ The development suite contains 150 questions. The local probe tests retrieval an
 
 The [case-by-case reader review](READER-REVIEW.md) scores one complete local run. It distinguishes finding a document from selecting the necessary passage and using it correctly. See the [trial history](LOCAL-TRIAL.md) for subsequent repairs and the limits of offline replay.
 
+## Watch each run in Harness
+
+Use the live Harness for every model trial in the current qualification, including retries. The offline commands below document earlier component runs. Keep the running deployment and the local checkout separate in the results.
+
+1. Use the owner's authenticated Harness client. Pass its session RPC function to [visible_session](live_harness.py) with the configured workspace, a unique attempt ID, a short neutral subject and either `Chat` or `Deep`. DSH exposes `session/list` with an `_request` argument and the other session calls with `request`. The helper waits for the exact projected title, such as **KB BI04 · Chat · Pollen and seeds**.
+2. Refresh the reader through the normal client and use `submit` with that session ID, the question and the local time zone. Handle research confirmation in the named session. Wait for completion before the next case unless testing concurrency. Keep the session available for replay. If submission is interrupted, inspect that session before retrying.
+3. Record the session and request IDs, turn outcome, duration, progress events, credit and answer privately. Verify quoted text, the internal location and any original PDF highlight. A title in the session list proves discoverability. Check rendering separately in a browser.
+
+The [everyday questions](topics.tsv) add six psychology and six biology cases outside the 150 and the blind evaluations. Only the question goes to the model. Keep the rubrics and locators outside the index. The [article inventory](articles.tsv) pins the reference edition and includes distractors. Use `verifyArticles` in [topics.mjs](topics.mjs) on the reference copies before scoring. Allow other supporting passages after checking them. Count a qualified answer as complete only if it covers all necessary facts with support. Record the original research status independently.
+
+## Development suite
+
 | Cases | Count | Task |
 | --- | ---: | --- |
 | A01–A15, O01–O15, P01–P15 | 45 | Find specific details in each of three novels |

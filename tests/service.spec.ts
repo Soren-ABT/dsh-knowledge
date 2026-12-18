@@ -18,6 +18,7 @@ import type { SearchHit, SearchResult } from '../src/knowledge/types.js'
 import type { Store } from '../src/knowledge/store.js'
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import { KnowledgeApi } from '../src/ui/client/api.js'
+import { setAddressResolver } from '../src/knowledge/net.js'
 import { buildAutoRetrieveMessage } from '../src/tool-knowledge/index.js'
 
 const DEFAULT_CONFIG: Config = {
@@ -2127,7 +2128,18 @@ describe('KnowledgeService', () => {
       .rejects.toThrow(/invalid URL/)
   })
 
+  // These tests stub HTTP. Local DNS delays must not leave a refresh
+  // pending until the next test has installed its own fetch stub.
+  function resolveFixtureHost() {
+    setAddressResolver(async host => {
+      if (host !== 'example.com') throw new Error('Unexpected fixture host')
+      return [{ address: '93.184.216.34', family: 4 }]
+    })
+    onTestFinished(() => setAddressResolver(undefined))
+  }
+
   it('releases pending and new renames when a URL refresh pauses', async () => {
+    resolveFixtureHost()
     const fetchMock = vi.fn(async () => new Response('first version', { headers: { 'content-type': 'text/plain' } }))
     vi.stubGlobal('fetch', fetchMock)
     const service = await mountService()
@@ -2156,6 +2168,7 @@ describe('KnowledgeService', () => {
   })
 
   it('reads a live webpage only on request and keeps the indexed version intact', async () => {
+    resolveFixtureHost()
     const fetchMock = vi.fn(async () => new Response('<h1>Notice</h1><p>Initial date</p>', { headers: { 'content-type': 'text/html' } }))
     vi.stubGlobal('fetch', fetchMock)
     try {
@@ -2180,6 +2193,7 @@ describe('KnowledgeService', () => {
   })
 
   it('snapshots a URL and refreshes it when the page changes (public host via mocked fetch)', async () => {
+    resolveFixtureHost()
     let page = '<html><head><title>Live Page</title></head><body><p>first version text</p></body></html>'
     const fetchMock = vi.fn(async () => new Response(page, { headers: { 'content-type': 'text/html; charset=utf-8' } }))
     vi.stubGlobal('fetch', fetchMock)
@@ -2269,6 +2283,7 @@ describe('KnowledgeService', () => {
   })
 
   it('schedules the first refresh from the URL fetch even after a later rename', async () => {
+    resolveFixtureHost()
     const ctx = new Context()
     onTestFinished(() => ctx.fiber.dispose())
     const service = await mountService(ctx)
@@ -2322,6 +2337,7 @@ describe('KnowledgeService', () => {
   })
 
   it('checks the current per-base URL refresh settings and skips recently checked content', async () => {
+    resolveFixtureHost()
     vi.useFakeTimers()
     const fetchMock = vi.fn(async (url: string) => new Response(`<p>Content of ${url}</p>`, { headers: { 'content-type': 'text/html' } }))
     vi.stubGlobal('fetch', fetchMock)
@@ -2370,6 +2386,7 @@ describe('KnowledgeService', () => {
   })
 
   it('cancels a pending URL body on plugin disposal', async () => {
+    resolveFixtureHost()
     const ctx = new Context()
     ctx.provide('webServer', fakeWebServer())
     const fiber = await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)

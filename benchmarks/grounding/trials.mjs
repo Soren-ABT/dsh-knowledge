@@ -112,6 +112,7 @@ async function run({ id, question }, library, api, config, log) {
 }
 
 const [root, output, ...ids] = process.argv.slice(2)
+const topics = process.env.KB_TRIAL_TOPICS === '1'
 const reader = process.env.KB_TRIAL_READER === '1'
   ? { id: 'fixture', name: 'Fixture reader', kind: 'local', groups: [], permissions: ['read'] }
   : undefined
@@ -129,7 +130,7 @@ await withLibrary(resolve(root), async ({ service, base, cases, mode, home, mode
   const prompts = new Map(cases.map(({ id, question }) => [id, { id, question }]))
   if (ids.some(id => !prompts.has(id))) throw Error('Unknown question ID')
   const scheduler = new api.ResearchScheduler(1)
-  await log({ stage: 'start', mode, encoder, reranker, reader: !!reader, model: config.model, ids, schedule: 'per-call' })
+  await log({ stage: 'start', corpus: topics ? 'topics' : 'mixed', mode, encoder, reranker, reader: !!reader, model: config.model, ids, schedule: 'per-call' })
   let consecutiveFailures = 0
   for (const id of ids) {
     console.error(id, 'start')
@@ -145,4 +146,4 @@ await withLibrary(resolve(root), async ({ service, base, cases, mode, home, mode
       throw Error('Three consecutive trials could not produce answers. Check the local service before continuing.')
     }
   }
-}, reader)
+}, reader, { topics })
