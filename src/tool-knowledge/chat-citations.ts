@@ -89,6 +89,6 @@ export function registerChatCitations(ctx: Context): void {
   }
   ctx.on('llm/stream', (options, next) => {
     if (options.purpose !== undefined) return next()
-    return citeChat(options, next(), knowledge.citationOrigin(), read)
+    return citeChat(options, next(), knowledge.citationOrigin(), read, true)
   })
 }

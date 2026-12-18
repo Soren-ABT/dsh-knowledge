@@ -38,6 +38,73 @@ async function run(messages: unknown[], response: string, passages?: string[], p
 }
 
 describe('shared chat citations', () => {
+  it.each(['combined', 'split'])('renders a quoted passage once from a search tag on %s', async provider => {
+    const phrase = 'The north office received final approval on Monday.'
+    const text = 'Other business.\n' + phrase + '\nThe south office is closed.'
+    const hit = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
+      text, { start: 16, end: text.length }, { href: href(0), label: files[0] })
+    const history = [question, ...read(0, 'knowledge_search', hit)]
+    const { streamed } = await run(history, 'Final approval was given Monday. [K1]\n\nApproval was final on Monday. [K1]', [text], provider, true)
+    expect(streamed).toContain('> “' + phrase + '” [' + files[0] + '](')
+    expect(streamed.split(phrase)).toHaveLength(2)
+    expect(streamed).not.toContain('Other business')
+    expect(streamed).not.toContain('south office')
+    expect(streamed).toContain('excerpt=16-' + (16 + phrase.length))
+    expect(streamed.match(/\*\*Sources\*\*/g)).toHaveLength(1)
+  })
+
+  it.each(['combined', 'split'])('expands grouped research tags into distinct exact quotations on %s', async provider => {
+    const quotes = ['Access starts on Monday.', 'The first delivery is on Tuesday.']
+    const content = quotes.map((quote, i) => '[S' + (i + 1) + '] ' + link(i).replace('#page', '&excerpt=0-' + quote.length + '#page') +
+      '\n> ' + quote).join('\n\n')
+    const history = [question, ...read(0, 'knowledge_research', content)]
+    const { streamed } = await run(history, 'Delivery follows access [S1, S2].', quotes, provider, true)
+    expect(streamed).toContain('Delivery follows access [' + files[0] + '](')
+    quotes.forEach((quote, i) => expect(streamed).toContain('> “' + quote + '” [' + files[i] + ']('))
+    expect(streamed).not.toContain('[S1')
+    expect(streamed).not.toContain('[K1')
+  })
+
+  it('keeps formatted quotations precise and does not quote a second time', async () => {
+    const text = 'The clearance takes effect on May 16, 2026.'
+    const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
+      text, { start: 0, end: text.length }, { href: href(0), label: files[0] })
+    const draft = '“The clearance takes effect on **May 16, 2026**” [K1].'
+    const { streamed } = await run([question, ...read(0, 'knowledge_search', result)], draft, undefined, 'split', true)
+    expect(streamed).toContain('excerpt=0-' + (text.length - 1))
+    expect(streamed.match(/clearance takes effect/g)).toHaveLength(1)
+  })
+
+  it('leaves ambiguous, unrelated or unsupported claims without a generated quote', async () => {
+    const text = 'The first shipment arrived in April. The next shipment arrived in June.'
+    const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
+      text, { start: 0, end: text.length }, { href: href(0), label: files[0] })
+    for (const line of ['A shipment arrived [K1]', 'Weather is sunny [K1]', '“The shipment arrived in July.” [K1]',
+      'First shipment arrived in 2007 [K1]']) {
+      const { streamed } = await run([question, ...read(0, 'knowledge_search', result)], line, undefined, 'split', true)
+      expect(streamed).not.toContain('> “')
+      expect(streamed).not.toContain('excerpt=')
+    }
+  })
+
+  it('adds a quotation from a supplied link without activating Markdown inside retrieved text', async () => {
+    const text = 'Shipping rules require a [form](https://invalid.example) and [K2].'
+    const result = portableEvidence('[source: demo; docId=doc-0; chunkId=passage-0; chunkIndex=0; title=Notice]',
+      text, { start: 0, end: text.length }, { href: href(0), label: files[0] })
+    const { streamed } = await run([question, ...read(0, 'knowledge_search', result)],
+      'Shipping rules apply. ' + link(0), undefined, 'split', true)
+    expect(streamed).toContain('> “Shipping rules require a \\[form\\]')
+    expect(streamed).not.toContain('[form](')
+    expect(streamed).not.toContain('[K2]')
+    expect(streamed).toContain('excerpt=0-' + text.length)
+  })
+
+  it('keeps grouped tags literal inside prose quotations, code, and external links', async () => {
+    const input = 'They wrote “[K1, K2]”. ' + '\x60[K1, K2]\x60 [K1, K2](https://example.com)'
+    const result = await run([question, ...read(0, 'knowledge_search', link(0) + '\n' + link(1))],
+      input, undefined, 'split', true)
+    expect(result.streamed).toContain(input)
+  })
   it('outputs one source list when the model copies the interface subheadings', async () => {
     const history = [question, ...read(0, 'knowledge_search'), ...read(1, 'knowledge_search')]
     const { streamed } = await run(history,

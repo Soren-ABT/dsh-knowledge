@@ -46,7 +46,13 @@ export function preciseSource(sources: PassageSource[], source: PassageSource, b
   const literal = quoteAtLabel(before, after) ?? block
   if (literal) {
     // Case is part of the evidence, especially for units such as MW and mW.
-    const found = related.flatMap(s => match(s, literal) ?? [])
+    let found = related.flatMap(s => match(s, literal) ?? [])
+    // Prefer literal source punctuation. Models often emphasize just the
+    // date or amount inside a quotation with a pair of Markdown delimiters.
+    if (!found.length && literal.includes('**')) {
+      const plain = literal.replace(/\*\*([^*\n]+)\*\*/gu, '$1')
+      if (plain !== literal) found = related.flatMap(s => match(s, plain) ?? [])
+    }
     // Overlapping search crops can resolve to the same publication and span.
     const hits = [...new Map(found.map(hit => [hit.href, hit])).values()]
     return hits.length === 1 ? { ...hits[0]!, quoted: true } : source

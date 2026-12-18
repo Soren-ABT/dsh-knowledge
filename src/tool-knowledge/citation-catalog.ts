@@ -1,5 +1,6 @@
 import type { GenerateOptions } from '@deepseek-ai/dsh-llm'
-import { quotation, quotationLineEnd } from '../knowledge/inline-quote.js'
+import { quotation, quotationLineEnd, quoteAtLabel } from '../knowledge/inline-quote.js'
+import { excerptText, quotedText, sentenceForTag } from './citation-quotation.js'
 import { noteEvidence, preciseSource, type PassageReader, type PassageSource as Source } from './citation-passages.js'
 import { excerptRange, parseOriginalSourceUrl } from '../knowledge/citations.js'
 
@@ -65,6 +66,8 @@ export class CitationCatalog {
   private copiedGroup = false
   private copiedReference = false
   private readonly citedClaims = new Set<string>()
+  private readonly shownQuotes = new Set<string>()
+  private readonly lineQuotes = new Map<string, Source>()
   private fence = ''
   private hasBody = false
   get hasReferences(): boolean {
@@ -284,6 +287,7 @@ export class CitationCatalog {
         if (take < 320) take = 640
       }
       const raw = this.pending.slice(0, take)
+      this.lineQuotes.clear()
       let resolved = this.resolve(raw)
       // A unique literal blockquote can link to its exact span even if the
       // model omitted a handle. Preserve all prose and unmatched quotes.
@@ -310,6 +314,16 @@ export class CitationCatalog {
         }
       }
       out += resolved
+      if (this.lineQuotes.size && !this.fence && !/^ {0,3}>|^ {4}|^\t|^\s*\||\|.*\|/m.test(raw)) {
+        const marker = /^(\s*(?:[-+*]|\d+[.)])\s+)/.exec(raw)
+        const indent = ' '.repeat(marker?.[1]?.length ?? 0)
+        for (const [href, source] of this.lineQuotes) {
+          const text = excerptText(source)
+          if (!text || this.shownQuotes.has(href)) continue
+          this.shownQuotes.add(href)
+          out = out.trimEnd() + '\n\n' + indent + '> “' + quotedText(text) + '” ' + markdown(source) + '\n\n'
+        }
+      }
       this.pending = this.pending.slice(take)
     }
     return out
@@ -365,6 +379,19 @@ export class CitationCatalog {
       }
     }
     return restore(this.resolveText(masked, restore))
+  }
+
+  private cite(source: Source, before: string, after: string): Source {
+    const pool = this.findingGroups.get(source) ?? [...this.sources, ...this.crops]
+    let hit = preciseSource(pool, source, before, after)
+    if (this.linkQuotes) {
+      const supplied = quoteAtLabel(before, after) || /^\s*>/.test(before)
+      if (!supplied && !hit.quoted) hit = sentenceForTag(hit, this.crops, before)
+      if (hit.quoted || supplied) this.shownQuotes.add(hit.href)
+      else this.lineQuotes.set(hit.href, hit)
+    }
+    this.used.set(hit.href, hit)
+    return hit
   }
 
   private resolveText(line: string, restore = (text: string) => text): string {
@@ -440,13 +467,9 @@ export class CitationCatalog {
       previousLink = at + full.length
       const source = this.sources.find(item => item.href === href)
       if (!source || line.slice(0, at).split('`').length % 2 === 0) return full
-      const hit = preciseSource([...this.sources, ...this.crops], source, restore(before), restore(line.slice(at + full.length)))
-      if (/^[SK]\d+$/i.test(label)) {
-        this.used.set(hit.href, hit)
-        return markdown(hit)
-      }
-      this.used.set(hit.href, hit)
-      if (!hit.quoted) return full
+      const hit = this.cite(source, restore(before), restore(line.slice(at + full.length)))
+      if (/^[SK]\d+$/i.test(label)) return markdown(hit)
+      if (!hit.quoted && (!this.linkQuotes || hit.href === href)) return full
       return label === source.label ? markdown(hit) : '[' + label + '](' + hit.href + ')'
     })
     // A model may wrap a handle in a copied search label, or
@@ -461,6 +484,10 @@ export class CitationCatalog {
         const index = this.sources.findIndex(item => item.doc === doc && item.chunk === chunk && item.label === title)
         return index < 0 ? full : '[K' + (index + 1) + ']'
       })
+    // Expand grouped references before resolving S handles. Never treat a
+    // bare number, a quoted marker or a Markdown link as an evidence tag.
+    line = line.replace(/\[((?:[KS][1-9]\d{0,5}\s*[,;，、]\s*){1,15}[KS][1-9]\d{0,5})\](?!\()/gi,
+      (_, group: string) => group.split(/\s*[,;，、]\s*/u).map(key => '[' + key + ']').join(' '))
     if (this.researchHandles.size) {
       line = line.replace(/\*\*(S[1-9]\d{0,5})\*\*(?=\s)/g, (full, ref) =>
         this.researchHandles.get(ref) == null ? full : '[' + ref + ']')
@@ -557,6 +584,7 @@ export class CitationCatalog {
     if (/^ {0,3}>/.test(line)) this.blockquote = (this.blockquote + ' ' + restore(line.trimStart().slice(1).trim())).trim().slice(0, 601)
     else if (line.trim()) this.blockquote = ''
     let previous = 0
+    let lastClaim = ''
     const resolved = line.replace(handles, (full, number: string, at: number) => {
       const source = this.sources[Number(number) - 1]
       const segment = line.slice(previous, at)
@@ -564,9 +592,10 @@ export class CitationCatalog {
       previous = at + full.length
       if (!source) return ''
       if (inline.has(source) && /\]\(https?:\/\/[^\s)]+\/knowledge\/documents\/[^\s)]+\)\s*$/.test(segment)) return ''
-      const hit = preciseSource(this.findingGroups.get(source) ?? [...this.sources, ...this.crops], source, restore(before), restore(line.slice(previous)))
-      this.used.set(hit.href, hit)
-      return markdown(hit)
+      // Consecutive tags share the claim, never the other tag's quote.
+      const claim = restore(before)
+      if (claim.trim()) lastClaim = quoteAtLabel(claim, '') ? '' : claim
+      return markdown(this.cite(source, claim.trim() ? claim : lastClaim, restore(line.slice(previous))))
     })
     const clean = collapseCopies(resolved, this.used).replace(/\s*\(p\.\s*\d+,\s*\)/gi, '')
     // Restore the normal quote + inline link layout for a standalone

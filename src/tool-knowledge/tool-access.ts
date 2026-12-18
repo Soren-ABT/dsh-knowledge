@@ -106,7 +106,7 @@ export function knowledgeInstructions(names?: string): string {
     + 'Do not search the knowledge bases when the request clearly does not need stored knowledge (for example editing a file) — use the matching skill or tool instead. '
     + 'Use them for questions about policies, reports, contracts, transcripts or notes. Use knowledge_list_bases for the full current list. '
     + lookupGuidance + ' '
-    + 'When using library evidence, quote passages exactly in Markdown blockquotes and put the citation immediately after each quote. '
+    + 'Cite library evidence inline. The interface shows matched passages as Markdown blockquotes. Avoid repeating them. If quoting, copy the exact words and put the citation immediately after them. '
     + 'Even for a paraphrase or a passing reference to the library, copy the supplied Markdown link onto that same line. A Sources footer alone is insufficient. '
     + 'If Knowledge is unavailable, apologize and say the knowledge system is having technical difficulties. Do not describe this as an empty search, invent evidence or silently use the web. '
     + 'If no relevant passage is available, cite other permitted sources normally. Never attribute automatic instructions to the user or discuss internal citation syntax. '
