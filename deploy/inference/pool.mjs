@@ -95,7 +95,21 @@ export function chatRequest(body, headers) {
   const input = estimate === undefined
     ? Buffer.byteLength(JSON.stringify([body.messages, body.tools ?? []])) - encodedImageBytes + 32 * body.messages.length
     : integer(Number(estimate), 1, 4_194_304, 'invalid_input_tokens');
-  return { model: body.model, revision, required, user, policy, allowedFallbacks, priority, input, output, images, engineBody };
+  const context = integer(Number(headers['x-inference-context-window'] ?? 4_194_304), 1, 4_194_304, 'invalid_context_window');
+  if (input >= context) fail(400, 'context_length_exceeded');
+  return { model: body.model, revision, required, user, policy, allowedFallbacks, priority, input, context, output, images, engineBody };
+}
+
+function compatible(request, worker) {
+  return (!request.revision || worker.revision === request.revision) &&
+    [...request.required].every(cap => worker.capabilities.includes(cap));
+}
+
+// A worker's permanent limits can bound a completion. Other active leases
+// are temporary, so wait for them instead of shortening a reader's answer.
+function outputLimit(request, worker) {
+  const context = Math.min(request.context, worker.contextTokens, worker.kvTokens);
+  return Math.min(request.output, context - request.input - worker.imageTokens * request.images);
 }
 
 export class Pool {
@@ -193,11 +207,32 @@ export class Pool {
     for (const lease of worker.reservations.values()) lease.controller.abort(new HttpError(503, reason));
   }
 
+  tiers(request, allowFallback) {
+    const fallback = allowFallback && request.policy === 'fallback' && !request.revision
+      ? (this.config.fallbacks.get(request.model) ?? []).filter(model => !request.allowedFallbacks || request.allowedFallbacks.includes(model)) : [];
+    return [request.model, ...fallback];
+  }
+
+  fitsKnownProfile(request) {
+    // Include warming profiles and any later authorized fallback. An absent
+    // model is an availability problem and keeps its ordinary queue deadline.
+    const tiers = this.tiers(request, true);
+    const tooSmall = new Set();
+    for (const manager of this.managers.values()) {
+      if (manager.expired) continue;
+      for (const worker of manager.workers.values()) {
+        if (!tiers.includes(worker.model) || !compatible(request, worker)) continue;
+        if (outputLimit(request, worker) > 0) return true;
+        tooSmall.add(worker.model);
+      }
+    }
+    if (tiers.every(model => tooSmall.has(model))) return false;
+    return undefined;
+  }
+
   candidates(job, now, capacity = 'available', reservedWorker) {
     const { request } = job;
-    const fallback = request.policy === 'fallback' && !request.revision && now >= job.fallbackAt
-      ? (this.config.fallbacks.get(request.model) ?? []).filter(model => !request.allowedFallbacks || request.allowedFallbacks.includes(model)) : [];
-    const tiers = [request.model, ...fallback];
+    const tiers = this.tiers(request, now >= job.fallbackAt);
     const options = [];
     for (const manager of this.managers.values()) {
       if (manager.expired) continue;
@@ -206,31 +241,34 @@ export class Pool {
         const recovering = worker.recycling && capacity === 'renew';
         if (!recovering && (worker.state !== 'ready' || worker.quarantined)) continue;
         const tier = tiers.indexOf(worker.model);
-        if (tier < 0 || (request.revision && worker.revision !== request.revision) ||
-            [...request.required].some(cap => !worker.capabilities.includes(cap))) continue;
-        const tokens = request.input + request.output + worker.imageTokens * request.images;
+        if (tier < 0 || !compatible(request, worker)) continue;
+        const output = outputLimit(request, worker);
+        if (output < 1) continue;
+        const tokens = request.input + output + worker.imageTokens * request.images;
         const reserved = [...worker.reservations.values()];
         const active = Math.max(worker.active, reserved.length);
         const used = Math.max(worker.activeTokens, reserved.reduce((sum, lease) => sum + lease.tokens, 0));
-        if (tokens > worker.contextTokens || tokens > worker.kvTokens) continue;
         const busy = active >= worker.slots || tokens + used > worker.kvTokens;
         if (capacity === 'available' && busy) continue;
         if (capacity === 'renew' && request.priority === 'interactive' && !recovering && worker !== this.reservation?.reservedWorker &&
             !(busy && reserved.some(lease => lease.priority === 'background'))) continue;
         if (capacity === 'any' && job === this.reservation?.job && worker === this.reservation.reservedWorker) {
-          return { worker, tokens, tier, load: active / worker.slots };
+          return { worker, tokens, output, tier, load: active / worker.slots };
         }
-        options.push({ worker, tokens, tier, load: active / worker.slots });
+        options.push({ worker, tokens, output, tier, load: active / worker.slots });
       }
     }
-    return options.sort((a, b) => a.tier - b.tier || a.load - b.load || (a.worker.lastUsed ?? 0) - (b.worker.lastUsed ?? 0))[0];
+    return options.sort((a, b) => a.tier - b.tier || b.output - a.output ||
+      a.load - b.load || (a.worker.lastUsed ?? 0) - (b.worker.lastUsed ?? 0))[0];
   }
 
-  acquire(request, signal) {
+  acquire(request, signal, arrivedAt = performance.now()) {
     if (this.closed) fail(503, 'router_stopping');
     signal.throwIfAborted();
     const now = performance.now();
-    const job = { request, signal, now, expires: now + this.config.queueTimeoutMs, fallbackAt: now + this.config.fallbackAfterMs };
+    // Report arrival to admission, but start the wait and fallback clocks
+    // only once the complete request is eligible for scheduling.
+    const job = { request, signal, arrivedAt, now, expires: now + this.config.queueTimeoutMs, fallbackAt: now + this.config.fallbackAfterMs };
     return new Promise((resolve, reject) => {
       Object.assign(job, { resolve, reject, cancel: () => this.remove(job, signal.reason) });
       // Give an admitted request a zero queue allowance when queueing is disabled.
@@ -278,15 +316,23 @@ export class Pool {
       if (!manager.expired && manager.expiresAt <= now) this.expire(manager, 'worker_heartbeat_expired');
     }
     for (const job of [...this.queued]) {
+      // Once a prompt has fit a profile, losing that replica is an
+      // availability change. Keep waiting within the existing deadline.
+      job.fitsProfile ??= this.fitsKnownProfile(job.request);
+      if (job.fitsProfile === false) {
+        this.remove(job, new HttpError(400, 'context_length_exceeded'));
+        continue;
+      }
       // Research and chat share a worker. Keep a chat's queue allowance
       // intact while research occupies a compatible worker. A busy unrelated
       // model, lost worker or ordinary chat burst cannot renew that allowance.
-      if (job.request.priority === 'interactive' &&
-          (this.activeByUser.get(job.request.user) ?? 0) < this.config.activePerUser && this.candidates(job, now, 'renew')) {
+      const { user, priority } = job.request;
+      const belowUserLimit = (this.activeByUser.get(user) ?? 0) < this.config.activePerUser;
+      if (belowUserLimit && priority === 'interactive' && this.candidates(job, now, 'renew')) {
         job.expires = now + this.config.queueTimeoutMs;
       }
       if (job.expires > now) continue;
-      if (job.request.priority === 'background' && this.config.backgroundSlots > 0 && this.candidates(job, now, 'renew')) {
+      if (belowUserLimit && priority === 'background' && this.config.backgroundSlots > 0 && this.candidates(job, now, 'renew')) {
         job.expires = now + this.config.queueTimeoutMs;
       } else this.remove(job, new HttpError(503, 'queue_timeout'));
     }
@@ -318,11 +364,12 @@ export class Pool {
     }
   }
 
-  admit(job, { worker, tokens }, now) {
+  admit(job, { worker, tokens, output }, now) {
     const { user, priority } = job.request;
     const controller = new AbortController();
+    const admittedAt = performance.now();
     const lease = {
-      id: randomUUID(), worker, tokens, priority, controller, queueMs: now - job.now,
+      id: randomUUID(), worker, tokens, output, priority, controller, admittedAt, queueMs: admittedAt - job.arrivedAt,
       signal: AbortSignal.any([job.signal, controller.signal]),
       release: (interrupted = false) => {
         if (!worker.reservations.delete(lease.id)) return;

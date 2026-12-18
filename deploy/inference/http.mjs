@@ -55,6 +55,19 @@ export async function json(req, maxBytes = 1024 * 1024) {
   return value;
 }
 
+export async function completionBytes(body, signal, limitCode = 'worker_response_too_large') {
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of body) {
+    signal.throwIfAborted();
+    bytes += chunk.byteLength;
+    if (bytes > 16_777_216) fail(502, limitCode);
+    chunks.push(chunk);
+  }
+  signal.throwIfAborted();
+  return Buffer.concat(chunks, bytes);
+}
+
 export function send(res, status, data, headers = {}) {
   if (!res.destroyed && !res.writableEnded) {
     res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', ...headers });

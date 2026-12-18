@@ -2,11 +2,10 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { bearer, disconnected, fail, identifier, integer, object } from './http.mjs';
+import { bearer, completionBytes, disconnected, fail, identifier, integer, object } from './http.mjs';
 import { modelSpec } from './pool.mjs';
 import { artifactSpec } from './weights.mjs';
 import { ocrRequested, tryInference } from './gpu-handoff.mjs';
@@ -94,7 +93,7 @@ export class EngineWorker {
       throw Error('OCR sharing requires one device and an absolute lock path');
     }
     this.yielding = false;
-    this.recycleAfterDrain = false;
+    this.recycleAfterDrain = undefined;
     this.port = config.port;
     this.asset = owner.asset;
     this.profile = owner.profiles.get(config.profile);
@@ -110,7 +109,7 @@ export class EngineWorker {
   snapshot() {
     const { model, revision, slots, contextTokens, kvTokens, capabilities, imageTokens } = this.profile;
     return { id: this.id, cleanupFailed: this.engineCleanupFailed === true, epoch: this.epoch, devices: this.devices, state: this.state, active: this.active.size,
-      recycling: this.recycleAfterDrain && !this.paused && !this.yielding && !this.owner.stopping,
+      recycling: Boolean(this.recycleAfterDrain) && !this.paused && !this.yielding && !this.owner.stopping,
       sha256: this.profile.asset.sha256, activeTokens: [...this.active.values()].reduce((sum, lease) => sum + lease.tokens, 0),
       model, revision, slots, contextTokens, kvTokens, capabilities, imageTokens };
   }
@@ -177,10 +176,12 @@ export class EngineWorker {
         signal.throwIfAborted();
         childExited.signal.throwIfAborted();
         readyAt = performance.now();
-        this.recycleAfterDrain = false;
+        this.recycleAfterDrain = undefined;
+        this.stopFailedEngine = stop;
         this.stateAs(this.paused || this.yielding ? 'draining' : 'ready');
         await done;
       } finally {
+        this.stopFailedEngine = undefined;
         this.stateAs('starting');
         signal.removeEventListener('abort', stop);
         await stop();
@@ -236,7 +237,7 @@ export class EngineWorker {
       let stable = false;
       try { stable = await this.runSharedCycle(this.profile, signal); } catch { /* The registry records the lifecycle without engine output. */ }
       if (this.owner.stopping) break;
-      if (!signal.aborted || this.engineCleanupFailed) this.recycleAfterDrain = false;
+      if (!signal.aborted || this.engineCleanupFailed) this.recycleAfterDrain = undefined;
       if (this.engineCleanupFailed) {
         this.stateAs('failed');
         await new Promise(resolve => this.owner.lifecycle.signal.addEventListener('abort', resolve, { once: true }));
@@ -310,7 +311,10 @@ export class EngineWorker {
     }
     if (this.state !== 'ready' || this.paused || this.owner.stopping) fail(503, 'worker_unavailable');
     if (!identifier(envelope.leaseId) || !object(envelope.request) || envelope.request.model !== this.profile.model) fail(400, 'invalid_generation_request');
-    const tokens = integer(envelope.tokens, 1, this.profile.contextTokens, 'invalid_token_budget');
+    const tokens = integer(envelope.tokens, 1, Math.min(this.profile.contextTokens, this.profile.kvTokens), 'invalid_token_budget');
+    const output = integer(envelope.request.max_completion_tokens ?? envelope.request.max_tokens, 1, tokens - 1, 'invalid_token_budget');
+    // Older version 1 routers only sent the combined reservation.
+    if (envelope.inputTokens !== undefined && envelope.inputTokens !== tokens - output) fail(400, 'invalid_token_budget');
     if (this.active.size >= this.profile.slots || this.snapshot().activeTokens + tokens > this.profile.kvTokens) fail(429, 'worker_busy');
     if (this.seenLeases.has(envelope.leaseId)) fail(409, 'duplicate_lease');
     this.seenLeases.add(envelope.leaseId);
@@ -320,7 +324,8 @@ export class EngineWorker {
     const cycle = this.cycle;
     this.active.set(envelope.leaseId, lease);
     this.owner.changed();
-    const signal = AbortSignal.any([disconnected(res), controller.signal, cycle.signal, AbortSignal.timeout(this.owner.generationTimeoutMs)]);
+    const deadline = AbortSignal.timeout(this.owner.generationTimeoutMs);
+    const signal = AbortSignal.any([disconnected(res), controller.signal, cycle.signal, deadline]);
     try {
       const response = await fetch(this.url, {
         method: 'POST', headers: { 'content-type': 'application/json', ...this.owner.engineHeaders },
@@ -330,20 +335,40 @@ export class EngineWorker {
         await response.body?.cancel();
         fail(502, 'engine_rejected_generation');
       }
-      res.writeHead(200, { 'content-type': response.headers.get('content-type') ?? 'application/octet-stream', 'cache-control': 'no-store' });
-      await pipeline(Readable.fromWeb(response.body), res, { signal });
+      // Keep the status open until the first SSE byte or a complete JSON
+      // response, so a stalled generation can still return HTTP 504.
+      const chunks = envelope.request.stream ? response.body : [await completionBytes(response.body, signal)];
+      res.setHeader('content-type', response.headers.get('content-type') ?? 'application/octet-stream');
+      res.setHeader('cache-control', 'no-store');
+      // A pipeline destroys the downstream socket on an upstream error.
+      // That looks like a user cancellation and resets the crash counter
+      // before the supervisor observes the child exit. Let the HTTP handler
+      // close a failed response after we have classified the interruption.
+      for await (const chunk of chunks) {
+        signal.throwIfAborted();
+        if (!res.write(chunk)) await once(res, 'drain', { signal });
+      }
+      signal.throwIfAborted();
+      res.end();
     } catch (err) {
-      // The engine may keep computing after a client disconnects. Refuse
-      // new leases, but give other readers on this process time to finish.
-      if (signal.aborted && !cycle.signal.aborted && !controller.signal.aborted && cycle === this.cycle && !this.owner.stopping) {
-        this.recycleAfterDrain = true;
+      // The socket can close before the process exits. Withhold new work
+      // immediately, then let the supervisor count the failure after drain.
+      const lostConnection = !signal.aborted && err instanceof TypeError && err.cause !== undefined;
+      const interrupted = signal.aborted || err?.code === 'worker_response_too_large';
+      if ((lostConnection || interrupted) && this.stopFailedEngine && !cycle.signal.aborted &&
+          !controller.signal.aborted && cycle === this.cycle && !this.owner.stopping) {
+        // Client or size-limit cancellations may leave the engine computing.
+        // A later cancellation must not turn a failure into a planned reset.
+        if (lostConnection) this.recycleAfterDrain = this.stopFailedEngine;
+        else this.recycleAfterDrain ??= () => this.reset();
         this.stateAs('draining');
       }
+      if (deadline.aborted && signal.reason === deadline.reason) fail(504, 'generation_timeout');
       throw err;
     } finally {
       this.active.delete(envelope.leaseId);
       if (this.recycleAfterDrain && !this.active.size && this.state === 'draining' && cycle === this.cycle && !this.owner.stopping) {
-        this.reset();
+        this.recycleAfterDrain();
       }
       this.owner.changed();
     }

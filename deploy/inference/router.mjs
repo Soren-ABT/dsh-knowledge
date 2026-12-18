@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { StringDecoder } from 'node:string_decoder';
 import { pathToFileURL } from 'node:url';
-import { authorize, authenticated, bearer, disconnected, fail, HttpError, identifier, integer, json, listen, object, origin,
+import { authorize, authenticated, bearer, completionBytes, disconnected, fail, HttpError, identifier, integer, json, listen, object, origin,
   readSecret, requestJson, runCli, send } from './http.mjs';
 import { chatRequest, Pool } from './pool.mjs';
 
@@ -63,16 +63,9 @@ async function streamCompletion(upstream, res, model, signal, sample) {
 }
 
 async function wholeCompletion(upstream, signal) {
-  const chunks = [];
-  let bytes = 0;
-  for await (const chunk of upstream.body) {
-    signal.throwIfAborted();
-    bytes += chunk.byteLength;
-    if (bytes > 16_777_216) fail(502, 'worker_response_too_large');
-    chunks.push(chunk);
-  }
+  const payload = await completionBytes(upstream.body, signal);
   let value;
-  try { value = JSON.parse(Buffer.concat(chunks)); } catch { fail(502, 'invalid_worker_response'); }
+  try { value = JSON.parse(payload); } catch { fail(502, 'invalid_worker_response'); }
   if (!object(value) || value.error || !Array.isArray(value.choices)) fail(502, 'worker_generation_failed');
   return value;
 }
@@ -196,30 +189,35 @@ export async function startRouter(config) {
         ? () => { if (!res.destroyed && !res.headersSent) res.writeProcessing(); } : undefined;
       const queuePulse = notify ? setInterval(notify, 3000) : undefined;
       try {
-        lease = await pool.acquire(input, signal);
+        lease = await pool.acquire(input, signal, started);
         notify?.();
-      } finally { clearInterval(queuePulse); }
-      const admitted = performance.now();
-      sample.queueMs = lease.queueMs;
+      } finally {
+        clearInterval(queuePulse);
+        sample.queueMs = lease?.queueMs ?? performance.now() - started;
+        if (!res.destroyed) res.setHeader('x-inference-queue-ms', String(Math.round(sample.queueMs)));
+      }
       const { worker } = lease;
       const { manager } = worker;
       const peer = services.get(manager.id);
       sample.fallback = worker.model !== input.model;
       generation = AbortSignal.any([lease.signal, AbortSignal.timeout(limits.generateTimeoutMs)]);
+      const outputKey = input.engineBody.max_completion_tokens === undefined ? 'max_tokens' : 'max_completion_tokens';
       const upstream = await fetch(`${peer.origin}/v1/workers/${worker.id}/generate`, {
         method: 'POST',
         headers: { ...bearer(peer.controlToken), 'content-type': 'application/json' },
         body: JSON.stringify({ version: 1, leaseId: lease.id, managerEpoch: manager.epoch, workerEpoch: worker.epoch,
-          tokens: lease.tokens, request: { ...input.engineBody, model: worker.model } }),
+          tokens: lease.tokens, inputTokens: lease.tokens - lease.output,
+          request: { ...input.engineBody, model: worker.model, [outputKey]: lease.output } }),
         redirect: 'error',
         signal: generation,
       });
       if (!upstream.ok || !upstream.body) {
         await upstream.body?.cancel();
+        if (upstream.status === 504) fail(504, 'generation_timeout');
         fail(502, 'worker_rejected_generation');
       }
       const headers = { 'x-inference-model': worker.model, 'x-inference-revision': worker.revision,
-        'x-inference-fallback': String(sample.fallback), 'x-inference-queue-ms': String(Math.round(lease.queueMs)) };
+        'x-inference-fallback': String(sample.fallback), 'x-inference-max-output-tokens': String(lease.output) };
       if (input.engineBody.stream) {
         if (!/^text\/event-stream(?:\s*;|$)/i.test(upstream.headers.get('content-type') ?? '')) {
           await upstream.body.cancel();
@@ -236,7 +234,7 @@ export async function startRouter(config) {
       result = 'completed';
       if (sample.firstToken !== undefined) {
         sample.arrivalTtftMs = sample.firstToken - started;
-        sample.admittedTtftMs = sample.firstToken - admitted;
+        sample.admittedTtftMs = sample.firstToken - lease.admittedAt;
       }
     } catch (err) {
       if (signal.aborted) { result = 'cancelled'; return; }

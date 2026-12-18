@@ -35,3 +35,11 @@ Run [`../foreground.mjs`](../foreground.mjs) beside each pre-provisioned employe
 Size `contextWindow` and `maxTokens` for the approved primary model, and configure the engine and router consistently. Flexible turns keep the requested context and capability requirements, so a smaller fallback worker can still be ineligible for a long context or a required tool. Profile users only see the aliases configured by the operator. Govern which other providers are present or configurable in managed profiles using existing Harness deployment controls.
 
 Verify locally with `node --test deploy/tests/foreground.test.mjs deploy/inference/test/*.test.mjs`. The tests exercise real private HTTP connections with simulated workers and DSH-shaped requests. They check model discovery, server-bound workspace identity, pinned waiting, explicit fallback, selected-model disclosure, tool replay, employee-level approved alternatives and read-only router status. Qualify the model picker and rendered notice in the deployed Harness build, with its actual provider and engine profiles, before making the route available to employees.
+
+## Context and deadlines
+
+The adapter supplies the selected alias's `contextWindow` to the router. Keep requests within the alias's configured `maxTokens`. Clients can read `x-inference-max-output-tokens` to see the actual ceiling after the router accounts for input, tools, images and worker capacity. Shorten the input or start a new conversation on `context_length_exceeded`.
+
+`timeoutMs` limits silence (default 360,000 ms). Queue notifications, response headers and arriving bytes renew it. `maxDurationMs` limits the entire upstream call including queueing (default 3,600,000 ms, maximum 86,400,000 ms). A timed-out buffered response returns HTTP 504. An open stream ends without a success marker. The router and engine enforce their own independent generation deadlines.
+
+Size timeouts from sustained slow runs, including prefill and tool calls. Peak decode rate multiplied by seconds remaining gives an optimistic ceiling. It cannot guarantee completion, especially when several readers share a worker.

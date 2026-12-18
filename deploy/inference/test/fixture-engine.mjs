@@ -17,10 +17,24 @@ createServer(async (req, res) => {
   const request = JSON.parse(Buffer.concat(chunks));
   if (request.model !== model) { res.writeHead(400).end(); return; }
   const content = request.messages[0]?.content;
-  const completion = `${label}/${device}`;
+  const completion = content === 'echo-budget' ? JSON.stringify(request) : `${label}/${device}`;
   const usage = { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 };
+  if (content === 'one-token' && request.max_tokens === 1) {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ model, choices: [{ message: { role: 'assistant', content: 'The' }, finish_reason: 'length' }],
+      usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 } }));
+    return;
+  }
   if (!request.stream) {
     res.writeHead(200, { 'content-type': 'application/json' });
+    if (content === 'stall-mid-body') {
+      res.write('{');
+      return;
+    }
+    if (content === 'oversized-mid-body') {
+      res.write(Buffer.alloc(16_777_217, ' '));
+      return;
+    }
     if(request.tools?.[0]?.function?.name==='lookup_plan'){
       res.end(JSON.stringify({model,choices:[{message:{role:'assistant',tool_calls:[{id:'plan',type:'function',function:{name:'lookup_plan',arguments:'{}'}}]},finish_reason:'tool_calls'}],usage}))
       return
@@ -29,6 +43,10 @@ createServer(async (req, res) => {
     return;
   }
   res.writeHead(200, { 'content-type': 'text/event-stream' });
+  if (content === 'stall-before-body') {
+    res.flushHeaders();
+    return;
+  }
   const send = (delta, finish_reason = null) => res.write(`data: ${JSON.stringify({ id: 'test', object: 'chat.completion.chunk', created: 1, model, choices: [{ index: 0, delta, finish_reason }] })}\n\n`);
   if (request.tools?.some(tool => tool.function.name === 'search_library')) {
     // Hold the first planner slot until the test has placed the other requests.
@@ -49,6 +67,10 @@ createServer(async (req, res) => {
   send(content === 'crash' ? { tool_calls: [{ index: 0, id: 'fixture', type: 'function', function: { name: 'record', arguments: '{}' } }] } : { content: completion });
   const timer = setTimeout(() => {
     if (content === 'crash') process.exit(3);
+    if (content === 'socket-loss') {
+      res.destroy();
+      return;
+    }
     send({ content: ' done' });
     send({}, 'stop');
     res.end(`data: ${JSON.stringify({ model, choices: [], usage })}\n\ndata: [DONE]\n\n`);

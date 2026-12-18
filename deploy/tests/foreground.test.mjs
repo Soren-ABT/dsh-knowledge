@@ -14,11 +14,12 @@ const notices = {
   small: '*Local fallback: `small` (v1).*\n\n',
 };
 
-async function foreground(t, folder, address, routerSecret, fallbackModels = ['small']) {
+async function foreground(t, folder, address, routerSecret, fallbackModels = ['small'], options = {}) {
   const file = join(folder, `foreground-${fallbackModels.join('-')}.key`);
   await writeFile(file, provider);
   const app = await startForeground({ port: 0, userKey: 'employee-workspace-73', providerSecret: { file }, routerSecret,
-    routerOrigin: address, models: { 'local-chat': { name: 'Large', model: 'large', revision: 'v1', contextWindow: 32768, maxTokens: 2048, fallbackModels } } });
+    routerOrigin: address, models: { 'local-chat': { name: 'Large', model: 'large', revision: 'v1', contextWindow: 32768, maxTokens: 2048, fallbackModels } },
+    ...options });
   t.after(() => app.close());
   return localOrigin(app.server);
 }
@@ -106,17 +107,132 @@ test('the employee allowlist blocks an otherwise eligible router alternative bef
   const held = await firstEvent(await app.request('other-employee', 'hold'));
   const response = await completion(address, 'local-chat-allow-fallback');
   assert.equal(response.status, 503);
+  assert.ok(Number(response.headers.get('x-inference-queue-ms')) >= 210);
   assert.equal((await app.status()).metrics.fallback, 0);
   assert.match(await held.end(), /\[DONE\]/);
 });
 
-test('foreground uses only the provisioned identity and preserves tool calls while disclosing fallback', async t => {
+test('manager deadlines return 504 before the first event or a complete JSON response and recycle the worker', async t => {
+  const app = await fixture(t, { manager: { generationTimeoutMs: 250 }, limits: { generateTimeoutMs: 2000 } });
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const address = await foreground(t, app.folder, app.address, app.client);
+  for (const [stream, content] of [[true, 'stall-before-body'], [false, 'stall-mid-body']]) {
+    const before = await app.state('first');
+    const result = await completion(address, 'local-chat', { body: { stream, messages: [{ role: 'user', content }] } });
+    assert.equal(result.status, 504);
+    assert.match(result.headers.get('x-inference-queue-ms'), /^\d+$/);
+    assert.equal((await result.json()).error.code, 'inference_timeout');
+    await until(async () => {
+      const current = await app.state('first');
+      return current?.state === 'ready' && current.epoch !== before.epoch;
+    });
+  }
+  const status = await app.status();
+  assert.deepEqual([status.active, status.metrics.failed, status.metrics.cancelled], [0, 2, 0]);
+  const next = await completion(address, 'local-chat', { body: { stream: false } });
+  assert.equal(next.status, 200);
+  assert.match(await next.text(), /large-v1/);
+});
+
+test('the configured window and worker image budget limit streamed and buffered output', async t => {
+  const app = await fixture(t);
+  await app.register(app.firstConfig);
+  await app.waitReady('first');
+  const image = 'data:image/png;base64,AA==';
+  const messages = [{ role: 'user', content: [{ type: 'image_url', image_url: { url: image } }] }];
+  const input = Buffer.byteLength(JSON.stringify([messages, []])) - image.length + 32 + 1024;
+  const address = await foreground(t, app.folder, app.address, app.client, [], {
+    models: { chat: { name: 'Chat', model: 'large', revision: 'v1', contextWindow: input + 65, maxTokens: 256 } },
+  });
+  for (const limits of [{ stream: true, max_tokens: 256 }, { stream: false, max_completion_tokens: 120 }]) {
+    const result = await completion(address, 'chat', { body: { messages, ...limits },
+      headers: { 'x-inference-context-window': '32768', 'x-inference-input-tokens': '1' } });
+    assert.equal(result.status, 200);
+    assert.equal(result.headers.get('x-inference-max-output-tokens'), '65');
+    assert.match(await result.text(), /large-v1/);
+  }
+  const oversized = await completion(address, 'chat', { body: { messages: [{ role: 'user', content: 'a'.repeat(input + 65) }] } });
+  assert.equal(oversized.status, 400);
+  assert.equal((await oversized.json()).error.code, 'context_length_exceeded');
+});
+
+async function scriptedRouter(t, handler, options = {}) {
   const folder = await mkdtemp(join(tmpdir(), 'foreground-fixture-'));
   t.after(() => rm(folder, { recursive: true, force: true }));
   const routerFile = join(folder, 'router.key');
   await writeFile(routerFile, upstream);
+  const mock = createServer(handler);
+  await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => mock.close(resolve)));
+  return foreground(t, folder, localOrigin(mock), { file: routerFile }, ['small'], options);
+}
+
+const responseHeaders = { 'content-type': 'text/event-stream', 'x-inference-model': 'large',
+  'x-inference-revision': 'v1', 'x-inference-fallback': 'false' };
+const event = 'data: {"choices":[{"index":0,"delta":{"content":"part"}}]}\n\n';
+
+test('steady data keeps pinned and fallback streams alive beyond the idle timeout', async t => {
+  const address = await scriptedRouter(t, (req, res) => {
+    req.resume();
+    const fallback = req.headers['x-inference-policy'] === 'fallback';
+    res.writeHead(200, fallback ? { ...responseHeaders, 'x-inference-model': 'small', 'x-inference-fallback': 'true' } : responseHeaders);
+    let sent = 0;
+    const interval = setInterval(() => {
+      res.write(event);
+      if (++sent === 8) res.end('data: [DONE]\n\n');
+    }, 75);
+    res.once('close', () => clearInterval(interval));
+  }, { timeoutMs: 300, maxDurationMs: 2500 });
+  await Promise.all(['local-chat', 'local-chat-allow-fallback'].map(async choice => {
+    const result = await completion(address, choice);
+    const text = await result.text();
+    assert.match(text, /\[DONE\]/);
+    assert.equal(text.match(/"part"/g)?.length, 8);
+    assert.equal(text.includes('Local fallback'), choice.endsWith('-allow-fallback'));
+  }));
+});
+
+test('queue pulses and steady data cannot extend the total deadline', async t => {
+  const address = await scriptedRouter(t, (req, res) => {
+    req.resume();
+    const queued = req.headers['x-inference-policy'] === 'pinned';
+    if (!queued) res.writeHead(200, responseHeaders);
+    let sent = 0;
+    const interval = setInterval(() => {
+      if (queued) res.writeProcessing();
+      else res.write(event);
+      if (++sent === 12) {
+        if (queued) res.writeHead(200, responseHeaders);
+        res.end('data: [DONE]\n\n');
+      }
+    }, 75);
+    res.once('close', () => clearInterval(interval));
+  }, { timeoutMs: 300, maxDurationMs: 600 });
+  const waiting = completion(address, 'local-chat');
+  const streaming = await firstEvent(await completion(address, 'local-chat-allow-fallback'));
+  await assert.rejects(streaming.end());
+  const result = await waiting;
+  assert.equal(result.status, 504);
+  assert.equal((await result.json()).error.code, 'inference_timeout');
+});
+
+test('stalls abort an open stream and return a timeout before a buffered response is sent', async t => {
+  const address = await scriptedRouter(t, (req, res) => {
+    req.resume();
+    res.writeHead(200, responseHeaders);
+    res.write(req.headers['x-inference-policy'] === 'pinned' ? event : '{');
+  }, { timeoutMs: 300 });
+  const stream = await firstEvent(await completion(address, 'local-chat'));
+  await assert.rejects(stream.end());
+  const result = await completion(address, 'local-chat-allow-fallback', { body: { stream: false } });
+  assert.equal(result.status, 504);
+  assert.equal((await result.json()).error.code, 'inference_timeout');
+});
+
+test('foreground uses only the provisioned identity and preserves tool calls while disclosing fallback', async t => {
   const seen = [];
-  const mock = createServer(async (req, res) => {
+  const address = await scriptedRouter(t, async (req, res) => {
     const blocks = [];
     for await (const data of req) blocks.push(data);
     const body = JSON.parse(Buffer.concat(blocks));
@@ -127,9 +243,6 @@ test('foreground uses only the provisioned identity and preserves tool calls whi
     res.write(`data: ${event.slice(0, 17)}`);
     setTimeout(() => res.end(`${event.slice(17)}\n\ndata: [DONE]\n\n`), 10);
   });
-  await new Promise(resolve => mock.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise(resolve => mock.close(resolve)));
-  const address = await foreground(t, folder, localOrigin(mock), { file: routerFile });
   const response = await completion(address, 'local-chat-allow-fallback', {
     headers: { 'x-inference-user': 'other-user', 'x-inference-priority': 'background', 'x-inference-revision': 'spoofed' },
     body: { user: 'other-user', messages: [
@@ -145,6 +258,7 @@ test('foreground uses only the provisioned identity and preserves tool calls whi
   assert.equal(events[1].choices[0].delta.tool_calls[0].id, 'test-tool');
   assert.equal(seen.length, 1);
   const inbound = seen[0];
+  assert.equal(inbound.headers['x-inference-context-window'], '32768');
   assert.equal(inbound.headers.authorization, `Bearer ${upstream}`);
   assert.equal(inbound.headers['x-inference-user'], 'employee-workspace-73');
   assert.equal(inbound.headers['x-inference-fallback-models'], 'small');
