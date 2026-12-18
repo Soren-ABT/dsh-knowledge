@@ -108,14 +108,26 @@ export function normalizeBm25(raw: number): number {
 
 export const RRF_K = 60
 
-/** A complete reference number is stronger evidence than the same short
- * prefix followed by a different number. Only use this for a lookup whose
- * entire query is an identifier. Keep the semantic lane for related text. */
+const referenceCode = /^\p{L}[\p{L}\p{N}]{0,15}[-/]\d{2,16}(?:[-/][\p{L}\p{N}]{1,16}){0,3}$/u
+const compounds = /[\p{L}\p{N}_]+(?:[-/][\p{L}\p{N}_]+)+/gu
+
+/** A complete reference number is stronger evidence than a similar prefix. */
 export function referenceMatcher(query: string): ((chunk: KnowledgeChunk) => boolean) | undefined {
-  if (!/^\p{L}[\p{L}\p{N}]{0,15}[-/]\d{2,16}(?:[-/][\p{L}\p{N}]{1,16}){0,3}$/u.test(query)) return
-  const identifier = /[\p{L}\p{N}_]+(?:[-/][\p{L}\p{N}_]+)+/gu
+  if (!referenceCode.test(query)) return
   const expected = query.toLowerCase()
-  return chunk => (searchTextOf(chunk).match(identifier) ?? []).some(value => value.toLowerCase() === expected)
+  return chunk => (searchTextOf(chunk).match(compounds) ?? []).some(value => value.toLowerCase() === expected)
+}
+
+/** A descriptive query can still name a single record. Do not pick a side
+ * in comparisons, or treat a code buried in a path as a requested record. */
+export function queryReferenceMatcher(query: string) {
+  const references = new Set<string>()
+  for (const { 0: value, index } of query.matchAll(compounds)) {
+    if (!referenceCode.test(value) || /[-/]/.test(query[index - 1] ?? '') ||
+        /[-/]/.test(query[index + value.length] ?? '')) continue
+    references.add(value.toLowerCase())
+  }
+  if (references.size === 1) return referenceMatcher([...references][0]!)
 }
 
 /**

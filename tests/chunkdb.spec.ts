@@ -20,6 +20,27 @@ const openSeeded = (): ChunkDatabase => {
 afterEach(() => {})
 
 describe('ChunkDatabase lexical lane', () => {
+  it('keeps a specific record in a question about many almost identical records', async () => {
+    const db = open()
+    try {
+      db.putChunks([
+        ...Array.from({ length: 50 }, (_, i) => ({
+          id: 'other' + i, baseId: 'b', docId: 'd' + i, index: 0,
+          text: 'XR-' + (5400 + i) + ' handover date and cost of handover.',
+        })),
+        { id: 'receipt', baseId: 'b', docId: 'target', index: 0, text: 'XR-540 was handed over on June 5.' },
+        { id: 'related', baseId: 'b', docId: 'policy', index: 0, text: 'XR-540 opens six days after handover.' },
+      ])
+      const query = 'XR-540 handover date'
+      const found = await db.lexical(query, ['b'], 2, { focus: true })
+      expect(found.hits.map(row => row.id).sort()).toEqual(['receipt', 'related'])
+      const scoped = await db.lexical(query, ['b'], 3, { excludeDocIds: ['target'] })
+      expect(scoped.hits.map(row => row.id)).not.toContain('receipt')
+      expect(scoped.hits[0]?.id).toBe('related')
+      expect(scoped.hits).toHaveLength(3)
+    } finally { db.close() }
+  })
+
   it('preserves underscores in identifiers and rebuilds the early tokenizer on upgrade', async () => {
     const db = open()
     try {

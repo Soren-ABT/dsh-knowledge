@@ -7,7 +7,7 @@ import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed
 import { assertSearchScope } from './search-scope.js'
 import { cosineFloat32, magnitude } from './vector-cache.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, mmrTarget, normalizeBm25, rankWithLanes, reciprocalRankFusion, referenceMatcher, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { maximalMarginalRelevance, mmrTarget, normalizeBm25, queryReferenceMatcher, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
 import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
 import { SearchReranker, type ResultPolicy } from './search-rerank.js'
 import type { Store } from './store.js'
@@ -351,7 +351,7 @@ export class KnowledgeSearch {
         // nearby terms. Compare raw BM25 before normalization hides gaps.
         const peak = Math.max(0, ...lex.hits.map(hit => hit.wordScore ?? 0))
         const cutoff = Math.max(2, peak * 0.8)
-        const matchesId = referenceMatcher(query)
+        const matchesId = queryReferenceMatcher(query)
         const literalOrder = lex.hits.filter(hit => matchesId ? matchesId(hit) : (hit.wordScore ?? 0) >= cutoff).map(hit => hit.id)
         // When the entire lexical lane matches an ID, keep its extra vote.
         // Otherwise a near miss at vector rank 1 beats an exact match at lexical rank 2.

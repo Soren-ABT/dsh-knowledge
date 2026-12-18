@@ -8,6 +8,7 @@ import {
   rankWithLanes,
   reciprocalRankFusion,
   referenceMatcher,
+  queryReferenceMatcher,
   tokenize,
 } from '../src/knowledge/retrieval.js'
 import { normalize } from '../src/knowledge/embed.js'
@@ -21,6 +22,18 @@ it('keeps complete reference numbers distinct from similar codes and free text',
     expect(matches({ ...chunk, text })).toBe(false)
   for (const value of ['2026-01-11', 'find XR-472', 'March', 'Release 3', 'A + 32'])
     expect(referenceMatcher(value)).toBeUndefined()
+})
+
+it('uses descriptive wording around one complete ID without choosing between different records', () => {
+  const chunk = { id: 'a', baseId: 'b', docId: 'c', index: 2, text: 'Job XR-472.' }
+  for (const query of ['XR-472 date', 'Did (xr-472) open?', 'XR-472 and xr-472']) {
+    const matches = queryReferenceMatcher(query)
+    expect(matches?.(chunk)).toBe(true)
+    expect(matches?.({ ...chunk, text: 'Job XR-4721.' })).toBe(false)
+  }
+  for (const query of ['XR-472 and XR-471', '/XR-472/receipt', '2026-12-17', 'XR-472C', 'Open date']) {
+    expect(queryReferenceMatcher(query)).toBeUndefined()
+  }
 })
 
 describe('tokenize', () => {

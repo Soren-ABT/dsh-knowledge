@@ -1524,6 +1524,31 @@ describe('local-path import source tracking', () => {
     } finally { await closeStore(service); await rm(dir, { recursive: true, force: true }) }
   })
 
+  it('keeps the requested record in hybrid results when other records have the exact action wording', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    onTestFinished(async () => { await closeStore(service); await rm(dir, { recursive: true, force: true }) })
+    // The receipt uses different words. A vector search alone prefers the other policies.
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      const { input } = JSON.parse(init.body)
+      return Response.json({ data: input.map((line: string, index: number) => ({
+        index, embedding: line.includes('handed over') ? [0, 1] : [1, 0],
+      })) })
+    }))
+    onTestFinished(() => { vi.unstubAllGlobals() })
+    const { id: baseId } = await service.createBase({ name: 'Facilities', config: { embeddingProvider: 'openai',
+      embeddingBaseUrl: 'https://fixture.test', embeddingModel: 'fixture' } })
+    const target = await service.addTextDocument({ baseId, title: 'Receipt', content: 'XR-540 was handed over on June 5.' })
+    for (let i = 0; i < 9; i++) {
+      await service.addTextDocument({ baseId, title: 'Schedule ' + i, content: 'XR-' + (5400 + i) + ' handover date.' })
+    }
+    const query = 'XR-540 handover date'
+    const result = await service.search({ query, baseId, mode: 'hybrid', topK: 3 }, { focus: false })
+    expect(result.retrieval?.vector.succeeded).toBe(true)
+    expect(result.hits[0]?.docId).toBe(target.id)
+    expect(result.hits).toHaveLength(3)
+  })
+
   it('drops retired lexical passages while a hybrid query is waiting for its vector', async () => {
     const dir = await tempDir()
     const service = await mount(dir)
