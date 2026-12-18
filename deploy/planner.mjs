@@ -4,6 +4,8 @@ import { readFile } from 'node:fs/promises'
 import { request as plain } from 'node:http'
 import { request as secure } from 'node:https'
 
+const MAX_ACTION_CHARACTERS = 48_000
+
 export function serviceOrigin(value) {
   const url = new URL(value)
   if (
@@ -88,17 +90,22 @@ export async function readAction(res, onOutput) {
       const text = delta.reasoning_content ?? delta.reasoning ?? delta.content
       if (typeof text === 'string') count += text.length
       for (const call of delta.tool_calls ?? []) {
-        if (call.index !== 0 || typeof (call.function?.arguments ?? '') !== 'string') {
-          // Some engines emit several calls despite parallel_tool_calls=false.
-          // Consume the bounded stream for usage, but never execute a prefix.
-          invalid = call.index > 0 ? 'multiple calls' : 'malformed call'
-        }
+        // Consume the bounded stream for usage without retaining invalid
+        // actions or executing a prefix, even with parallel_tool_calls=false.
         if (invalid) continue
-        name += call.function?.name ?? ''
+        const namePart = call.function?.name ?? ''
         const fragment = call.function?.arguments ?? ''
-        args += fragment
+        if (call.index !== 0 || typeof namePart !== 'string' || typeof fragment !== 'string') {
+          invalid = call.index > 0 ? 'multiple calls' : 'malformed call'
+          continue
+        }
         count += fragment.length
-        if (args.length > 48_000 || name.length > 128) throw Error('Planner action too long')
+        if (args.length + fragment.length > MAX_ACTION_CHARACTERS || name.length + namePart.length > 128) {
+          invalid = 'oversized call'
+          continue
+        }
+        name += namePart
+        args += fragment
       }
       if (count) onOutput(count)
       if (choice.finish_reason) finish = choice.finish_reason
@@ -173,7 +180,7 @@ export function planner(config) {
         // arguments, source text or the model's private reasoning.
         if (!options.signal?.aborted) {
           const known = ['Expected one planner action', 'Incomplete planner response', 'Unexpected planner data',
-            'Planner action too long', 'Planner stream exceeds the response limit']
+            'Planner stream exceeds the response limit']
           console.warn('Knowledge planner request failed', known.includes(error.message) ? error.message :
             error instanceof SyntaxError ? 'invalid frame' : 'transport or endpoint error')
         }
@@ -191,7 +198,8 @@ export function planner(config) {
       if (
         calls?.length !== 1 ||
         !options.tools.some((t) => t.name === calls[0]?.function?.name) ||
-        typeof calls[0].function.arguments !== 'string'
+        typeof calls[0].function.arguments !== 'string' ||
+        calls[0].function.arguments.length > MAX_ACTION_CHARACTERS
       ) {
         // Use the same invalid-decision path as the in-process planner.
         // It sends corrective feedback and bounds retries, even on step 1.

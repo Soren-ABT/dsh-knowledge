@@ -1,5 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { listen, localOrigin } from '../inference/http.mjs'
 import { planner, readAction } from '../planner.mjs'
 import { fixture } from '../inference/test/harness.mjs'
 
@@ -27,6 +31,42 @@ test('streaming exposes counts and one complete tool action, never private model
   await assert.rejects(readAction([batch], () => {}), {
     code: 'INVALID_PLANNER_ACTION', reason: 'multiple calls', usage: { prompt_tokens: 130, completion_tokens: 22 },
   })
+})
+
+test('an oversized streamed action yields a correctable decision and preserves usage', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'planner-fixture-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const tokenFile = join(dir, 'router.key')
+  await writeFile(tokenFile, 'fixture')
+  const args = JSON.stringify({ query: 'Aster' }).padEnd(48_000)
+  let attempts = 0
+  const router = await listen({}, 0, (req, res) => {
+    req.resume()
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const send = fn => res.write('data: ' + JSON.stringify({
+      choices: [{ delta: { tool_calls: [{ index: 0, function: fn }] } }],
+    }) + '\n\n')
+    send({ name: 'search_library', arguments: args })
+    // A complete, valid JSON prefix must never execute if more data follows.
+    if (++attempts === 1) send({ arguments: ' ' })
+    res.end('data: {"choices":[{"delta":{},"finish_reason":"tool_calls"}]}\n\n' +
+      'data: {"choices":[],"usage":{"prompt_tokens":130,"completion_tokens":400}}\n\ndata: [DONE]\n\n')
+  })
+  t.after(() => new Promise(resolve => router.close(resolve)))
+  const service = planner({ origin: localOrigin(router), model: 'fixture', tokenFile })
+  const usage = []
+  const decide = () => Array.fromAsync(service.stream({
+    provider: 'private-router', model: 'fixture', signal: AbortSignal.timeout(4000),
+    onOutput: () => {}, onUsage: sample => usage.push(sample), maxTokens: 8192,
+    system: 'Plan a search', messages: [{ role: 'user', content: [{ text: 'Aster' }] }],
+    tools: [{ name: 'search_library', description: 'Search', parameters: { type: 'object' } }],
+  }))
+  assert.deepEqual(await decide(), [{ type: 'finish', reason: { kind: 'stop' } }])
+  assert.deepEqual(usage, [{ inputTokens: 130, outputTokens: 400 }])
+  const retry = await decide()
+  assert.equal(retry[0].block.arguments, args)
+  assert.equal(retry[1].reason.kind, 'tool-calls')
+  assert.equal(attempts, 2)
 })
 
 test('KB planning runs on the same local worker pool as interactive chat', async (t) => {

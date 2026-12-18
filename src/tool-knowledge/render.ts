@@ -370,7 +370,7 @@ export function clipRange(text: string, query: string, maxTokens: number): Clipp
   return best
 }
 
-function cropAroundRange(text: string, focus: { start: number; end: number } | undefined, length: number): ClippedRange {
+export function cropAroundRange(text: string, focus: { start: number; end: number } | undefined, length: number): ClippedRange {
   if (length <= 0) return { text: '', start: 0, end: 0 }
   if (length >= text.length) return { text, start: 0, end: text.length }
   let start = 0

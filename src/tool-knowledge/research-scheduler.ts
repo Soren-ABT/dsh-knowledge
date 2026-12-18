@@ -1,4 +1,5 @@
 import { Capacity, untilAbort } from '../knowledge/shared-work.js'
+import { ResearchContextLimit } from './research-context.js'
 import { researchRead } from './research-read.js'
 import type { InferenceUsage, ResearchCall } from '../knowledge/research-journal.js'
 
@@ -22,6 +23,7 @@ export class ResearchScheduler {
     const queueMs = Math.round(performance.now() - entered)
     let started: number | undefined
     let sample: InferenceUsage = {}
+    let admitted = false
     const watchdog = new AbortController()
     let timer: NodeJS.Timeout | undefined
     let completed = false
@@ -35,11 +37,22 @@ export class ResearchScheduler {
       timer.unref()
       started = performance.now()
       const result = await untilAbort(call(active, usage => {
-        if (usage.queued && !active.aborted) timer?.refresh()
+        if (active.aborted || !timer) return
+        if (usage.queued) {
+          // Queue pulses carry cumulative wait time. Replays and late
+          // pulses must not keep an unresponsive generation alive.
+          const delay = usage.queueMs
+          if (admitted || delay === undefined || !Number.isSafeInteger(delay) || delay <= (sample.queueMs ?? -1)) return
+          timer.refresh()
+        } else admitted = true
         sample = { ...sample, ...usage }
       }), active)
       completed = true
       return result
+    } catch (error) {
+      // A step was reserved, but context preparation failed before llm.stream.
+      if (error instanceof ResearchContextLimit) started = undefined
+      throw error
     } finally {
       clearTimeout(timer)
       timer = undefined

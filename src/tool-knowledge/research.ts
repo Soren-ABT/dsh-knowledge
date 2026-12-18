@@ -8,7 +8,8 @@ import { ensureWellFormed, snapSliceEnd } from '../knowledge/text-safety.js'
 import type { SearchHit } from '../knowledge/types.js'
 import { citationOf, clipRange } from './render.js'
 import type { ResearchCheckpoint } from './research-checkpoint.js'
-import { researchRead, ResearchReadTimeout } from './research-read.js'
+import { passageOnPage, researchRead, ResearchReadTimeout } from './research-read.js'
+import { ResearchContextLimit } from './research-context.js'
 import { incompleteTableSource, tableHeading } from './research-table.js'
 import { connectedQuote, dialogueContext, namedContext, precedingExchange } from './research-prose.js'
 
@@ -384,6 +385,7 @@ export async function runResearch(service: KnowledgeService, input: {
       // regenerate. Preserve the original cause and the remaining retry.
       if (!dispatched && input.schedule) throw error
       await recheck()
+      if (error instanceof ResearchContextLimit) return incomplete(error.message)
       if ((error instanceof ResearchOutputLimit || sources.size > 0) && !retriedLimit && !signal.aborted &&
           turn.remaining > 1 && (!input.checkpoint?.deadline || input.checkpoint.deadline - Date.now() > 5_000)) {
         retriedLimit = true
@@ -617,12 +619,20 @@ export async function runResearch(service: KnowledgeService, input: {
           : 'Use an integer offset from -2 to 2. Zero expands this passage, 1 reads the next passage.'
         continue
       }
-      const index = source.hit.index + offset
+      const page = args.page
+      if (page !== undefined && (args.offset !== undefined || typeof page !== 'number' || !Number.isSafeInteger(page) ||
+          (page < 1 && page !== -1))) {
+        feedback = 'Use a PDF page starting at 1 or -1 for the last indexed passage. Omit offset when using page.'
+        continue
+      }
       const focus = text(args.focus, 200) ?? question
       input.progress?.('Reading ' + shortTitle(source.hit.documentTitle))
-      const chunk = index >= 0 ? service.chunkAtIndex(source.hit.docId, index) : undefined
+      const relative = source.hit.index + offset
+      const chunk = page !== undefined ? passageOnPage(service, source.hit.docId, page)
+        : relative >= 0 ? service.chunkAtIndex(source.hit.docId, relative) : undefined
+      const index = page === undefined ? relative : chunk?.index
       const previous = chunk && [...sources.values()].find(entry => entry.hit.chunkId === chunk.id)
-      const id = chunk && chunk.index === index && add({ ...chunk, chunkId: chunk.id,
+      const id = chunk && chunk.index === index && chunk.docId === source.hit.docId && add({ ...chunk, chunkId: chunk.id,
         documentTitle: source.hit.documentTitle, score: 0 }, source.current, focus, true)
       const read = id && sources.get(id)
       // Bring the requested text to the end of the evidence list without
@@ -633,10 +643,11 @@ export async function runResearch(service: KnowledgeService, input: {
       }
       const unchanged = read && read === previous
       const suffix = unchanged ? ' · already in evidence' : ''
-      log('read', focus, read ? `${shortTitle(read.hit.documentTitle)} · passage ${index + 1}${suffix}` : 'Passage unavailable.',
+      log('read', focus, read ? `${shortTitle(read.hit.documentTitle)} · passage ${read.hit.index + 1}${suffix}` : 'Passage unavailable.',
         read ? [passage(read)] : [])
       invalidDecisions = 0
-      steps.push(`Read ${source.id} at offset ${offset} — ${id || 'unavailable'}${suffix}`)
+      const location = page === undefined ? 'offset ' + offset : page === -1 ? 'last indexed passage' : 'PDF page ' + page
+      steps.push(`Read ${source.id} at ${location} — ${id || 'unavailable'}${suffix}`)
       feedback = undefined
     }
   }

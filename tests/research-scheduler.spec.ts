@@ -4,6 +4,7 @@ import { researchCheckpoint } from '../src/tool-knowledge/research-checkpoint.js
 import { activityFor } from '../src/tool-knowledge/research-activity.js'
 import { render } from '../src/tool-knowledge/research-tool.js'
 import { ResearchOutputLimit } from '../src/tool-knowledge/research.js'
+import { ResearchContextLimit } from '../src/tool-knowledge/research-context.js'
 import type { InferenceUsage } from '../src/knowledge/research-journal.js'
 
 afterEach(() => vi.useRealTimers())
@@ -39,6 +40,27 @@ it('waits through a long router queue and times out a stalled generation separat
   expect(record).toHaveBeenCalledWith(expect.objectContaining({ queueMs: 450000, inferenceMs: null }))
 })
 
+it.each(['stale', 'after admission'])('ignores %s queue notices when bounding a stalled generation', async scenario => {
+  vi.useFakeTimers()
+  const scheduler = new ResearchScheduler(1)
+  const record = vi.fn()
+  let pulse!: (value: InferenceUsage) => void
+  const task = scheduler.request(new AbortController().signal, async (_signal, report) => {
+    pulse = report
+    return new Promise(() => {})
+  }, record)
+  const rejected = expect(task).rejects.toMatchObject({ name: 'TimeoutError' })
+  await vi.advanceTimersByTimeAsync(100_000)
+  pulse({ queued: true, queueMs: 100_000 })
+  if (scenario === 'after admission') pulse({ queueMs: 100_000 })
+  await vi.advanceTimersByTimeAsync(250_000)
+  pulse({ queued: true, queueMs: scenario === 'stale' ? 100_000 : 350_000 })
+  await vi.advanceTimersByTimeAsync(50_001)
+  expect(record).toHaveBeenCalledWith(expect.objectContaining({ queueMs: 100_000, inferenceMs: null }))
+  await rejected
+  expect(vi.getTimerCount()).toBe(0)
+})
+
 it('meters canceled local waits without counting an engine call or blocking the next investigation', async () => {
   vi.useFakeTimers()
   const scheduler = new ResearchScheduler(1)
@@ -68,6 +90,22 @@ it('keeps the original eight minutes and credit disposition when replay cannot d
   expect(report.elapsedMs).toBe(480000)
   expect(render(report)).toContain('One research credit recorded.')
   expect(render(report)).not.toContain('No research credit was used.')
+})
+
+it('counts only the local wait when a reserved step exceeds context before dispatch', async () => {
+  vi.useFakeTimers()
+  const scheduler = new ResearchScheduler(1)
+  const signal = new AbortController().signal
+  const record = vi.fn()
+  const first = scheduler.request(signal, () => new Promise(resolve => setTimeout(resolve, 5000)), () => {})
+  const limit = new ResearchContextLimit()
+  const rejected = expect(scheduler.request(signal, async () => { throw limit }, record)).rejects.toBe(limit)
+  const next = scheduler.request(signal, async () => 'next', () => {})
+  await vi.advanceTimersByTimeAsync(5000)
+  await Promise.all([first, rejected])
+  expect(record).toHaveBeenCalledWith({ dispatched: false, queueMs: 5000, inferenceMs: null })
+  expect(await next).toBe('next')
+  expect(vi.getTimerCount()).toBe(0)
 })
 
 it('keeps generation time for a metered truncated step as well as its retry', async () => {

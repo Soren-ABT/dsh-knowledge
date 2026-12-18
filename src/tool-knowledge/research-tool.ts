@@ -12,6 +12,9 @@ import { ResearchOutputLimit, researchRequest, runResearch, type Decide, type Re
 import { activityFor } from './research-activity.js'
 import { toolOutput } from './tool-schemas.js'
 import { knowledgeSkill } from './knowledge-skill.js'
+import { PLANNER_OUTPUT_TOKENS, privatePlannerInput } from './research-context.js'
+
+const MAX_ACTION_CHARACTERS = 48_000
 
 const instructions = [
   knowledgeSkill,
@@ -38,8 +41,10 @@ function action(name: string, description: string, properties: Record<string, un
   return { name, description, parameters: { type: 'object', additionalProperties: false, properties, required } }
 }
 
-const read = action('read_source', 'Read a larger passage at a source handle such as S1. Offset is a relative chunk index from -2 to 2. Zero expands the same passage.',
-  { source: handle, offset: { type: 'integer', minimum: -2, maximum: 2 }, focus: { ...string, maxLength: 200 } }, ['source'])
+const read = action('read_source', 'Read a larger passage from a source handle. Use offset to move by passages (zero expands this one), or page to jump within that document.',
+  { source: handle, offset: { type: 'integer', minimum: -2, maximum: 2 },
+    page: { type: 'integer', minimum: -1, description: 'PDF page counting from 1, or -1 for the last indexed passage. Omit offset.' },
+    focus: { ...string, maxLength: 200 } }, ['source'])
 const finish = action('finish_research', 'Finish once the question is resolved or no more evidence is available. Prioritize coverage across the requested works. Give one finding per necessary excerpt with a verbatim quote.',
   { findings: { type: 'array', maxItems: 8, items: { type: 'object', additionalProperties: false,
     properties: { source: handle, claim: { ...string, maxLength: 600 }, quote: { ...string, maxLength: 600,
@@ -87,15 +92,28 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route, pl
     const request = single
       ? { ...turn, feedback: 'Retry the initial search with just one query. Omit plan and followUps on this retry.' }
       : turn
+    const text = route.provider === 'private-router' ? privatePlannerInput(request, instructions, tools) : JSON.stringify(request)
     const assembled = new BlockAssembler()
     let finished = false
+    let closedCall = false
+    let argumentLength = 0
     for await (const chunk of llm.stream({
       provider: route.provider, model: route.model, signal, system: instructions, tools,
       ...(route.provider === 'private-router' && onOutput && { onOutput, onUsage, plannerPrincipal }),
-      maxTokens: 8192,
-      messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(request) }] }],
+      maxTokens: PLANNER_OUTPUT_TOKENS,
+      messages: [{ role: 'user', content: [{ type: 'text', text }] }],
     })) {
       signal.throwIfAborted()
+      // The general assembler ignores repeated closes for the same index.
+      // A planner response must contain exactly one bounded action even if
+      // a provider reuses an index or replaces the accumulated arguments.
+      if (chunk.type === 'tool-call-delta') {
+        argumentLength += chunk.argumentsDelta.length
+        if (closedCall || argumentLength > MAX_ACTION_CHARACTERS) return
+      } else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call') {
+        if (closedCall || chunk.block.arguments.length > MAX_ACTION_CHARACTERS) return
+        closedCall = true
+      }
       assembled.push(chunk)
       if (chunk.type === 'finish') { finished = true; break }
     }
@@ -105,7 +123,7 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route, pl
     if (!finished || !['tool-calls', 'stop'].includes(assembled.finish.kind)) throw new Error('Incomplete model response')
     const calls = assembled.blocks().filter(b => b.type === 'tool-call')
     const call = calls[0]
-    if (!call || calls.length !== 1 || !tools.some(tool => tool.name === call.name) || call.arguments.length > 48_000) return
+    if (!call || calls.length !== 1 || !tools.some(tool => tool.name === call.name)) return
     let args: unknown
     try { args = JSON.parse(call.arguments) } catch { return }
     if (single && args && typeof args === 'object' && 'query' in args && typeof args.query === 'string') {
