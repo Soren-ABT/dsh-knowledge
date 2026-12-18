@@ -16,9 +16,12 @@ export function recallExcerpt(text: string, query: string) {
     terms.add(term)
   }
   if (!terms.size) return
-  // A soft line break in a PDF is not a sentence boundary. Replace each
-  // code unit in place so CRLF and Unicode text keep their original offsets.
-  const lines = text.replace(/[\r\n]/g, ' ')
+  // Join soft PDF line wraps, but not separate paragraphs or list items.
+  // Keep all UTF-16 offsets stable, including CRLF.
+  const lines = text.replace(/\r\n|[\r\n]/g, (gap, at) => {
+    const next = text.slice(at + gap.length, at + gap.length + 64)
+    return /^[ \t]*(?:[\r\n]|(?:[-+*•]|\d+[.)])\s)/u.test(next) ? gap : ' '.repeat(gap.length)
+  })
   let best: { start: number; end: number; score: number } | undefined
   for (const { segment, index } of sentences.segment(lines)) {
     const phrase = segment.trim()

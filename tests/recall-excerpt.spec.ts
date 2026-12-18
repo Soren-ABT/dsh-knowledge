@@ -22,3 +22,10 @@ it('preserves CJK offsets and skips unrelated or ambiguous matches', () => {
   expect(recallExcerpt('Safety approved. Safety approved.', 'safety')).toBeUndefined()
   expect(recallExcerpt('The date was ' + 'late '.repeat(140), 'date')).toBeUndefined()
 })
+
+it('selects a matching list item even when the full list exceeds the excerpt budget', () => {
+  const item = '- (b) The new cart carries refrigerated supplies.'
+  const text = 'Items:\r\n - (a) ' + 'Packaging '.repeat(75) + '\r\n    ' + item + '\r\n    - (c) Supplies remain in storage.'
+  const range = recallExcerpt(text, 'refrigerated supplies')
+  expect(text.slice(range?.start, range?.end)).toBe(item)
+})
