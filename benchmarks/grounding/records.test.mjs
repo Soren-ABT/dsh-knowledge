@@ -6,7 +6,7 @@ import { KnowledgeService, serializeContextWindow } from '../../src/knowledge/in
 import * as ovis from '../../src/knowledge/ovis.js'
 import { runResearch } from '../../src/tool-knowledge/research.js'
 import { withLibrary } from './library.mjs'
-import { norm } from './reference.mjs'
+import { hasLocator } from './reference.mjs'
 import { viewerChecks } from './viewers.mjs'
 
 // The test loads TypeScript directly to supply scan transcripts. Its worker
@@ -115,6 +115,23 @@ async function readPages(service, question, trace) {
   return { requests, visible }
 }
 
+function coverage(source, id, hits, follow, visible) {
+  const contains = hit => hit.id === id && hasLocator(hit.text, source.locator)
+  return {
+    rank: hits.findIndex(contains) + 1,
+    follow: follow.some(contains),
+    planner: visible.some(row => row.title === source.file && hasLocator(row.text, source.locator)),
+  }
+}
+
+test('a larger number in the same document cannot satisfy any retrieval stage', () => {
+  const source = { file: 'estimate.pdf', locator: '20 percent' }
+  const other = { id: 'doc', title: source.file, text: 'The return is 120 percent.' }
+  const match = { ...other, text: 'The return is 20 percent.' }
+  expect(coverage(source, 'doc', [other, match], [other], [other])).toEqual({ rank: 2, follow: false, planner: false })
+  expect(coverage(source, 'doc', [other], [match], [match])).toEqual({ rank: 0, follow: true, planner: true })
+})
+
 const directory = process.env.KB_RECORDS_ROOT
 if (directory) test('retrieve public records and check both viewers without passing the target page', async () => {
   const root = resolve(directory)
@@ -139,7 +156,7 @@ if (directory) test('retrieve public records and check both viewers without pass
           title: hit.documentTitle, index: hit.index, page: hit.sourceSpans?.[0]?.pageIndex, preview: hit.text.slice(0, 125),
         })) })
         return result.hits.map(hit => ({
-          id: hit.docId, text: norm(hit.contextWindow ? serializeContextWindow(hit.contextWindow) : hit.text),
+          id: hit.docId, text: hit.contextWindow ? serializeContextWindow(hit.contextWindow) : hit.text,
         }))
       }
       for (const { id, question, followUps, sources } of cases) {
@@ -151,10 +168,7 @@ if (directory) test('retrieve public records and check both viewers without pass
         const checks = []
         for (const source of sources) {
           const docId = docMap.get(join(root, source.file)).id
-          const contains = hit => hit.id === docId && hit.text.includes(norm(source.locator))
-          checks.push({ ...await evidence(source), rank: hits.findIndex(contains) + 1,
-            follow: follow.some(contains),
-            planner: visible.some(row => row.title === source.file && norm(row.text).includes(norm(source.locator))) })
+          checks.push({ ...await evidence(source), ...coverage(source, docId, hits, follow, visible) })
         }
         rows.push({ id, mode, checks, trace, requests })
       }

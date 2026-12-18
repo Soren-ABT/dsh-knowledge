@@ -1,6 +1,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { hasLocator } from './reference.mjs'
 
 const editions = {
   A: 'Alice’s Adventures in Wonderland', O: 'The Wonderful Wizard of Oz', P: 'The Adventures of Pinocchio',
@@ -21,7 +22,7 @@ async function literature(root, add) {
   }
   for (const [id, locator, question, expected] of await table('literature.tsv')) {
     const { file, text } = pages.get(id[0])
-    const page = text.findIndex(p => p.includes(locator.toLowerCase())) + 1
+    const page = text.findIndex(p => hasLocator(p, locator)) + 1
     if (!page) throw Error('Missing passage for ' + id)
     const source = { file, page, locator }
     editionsById.set(id, source)

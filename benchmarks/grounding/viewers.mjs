@@ -14,10 +14,9 @@ export function viewerChecks({ service, docs, root, home, pageHints = false }) {
     const key = JSON.stringify([file, page, locator])
     if (cache.has(key)) return cache.get(key)
     const entry = { file, page, locator, internal: false, original: null }
-    const passage = service.listChunks(doc.id).find(c => norm(c.text).includes(norm(locator)))
-    if (passage) {
+    for (const passage of service.listChunks(doc.id)) {
       const literal = citationSpan(passage.text, locator)
-      if (!literal) return entry
+      if (!literal) continue
       entry.literal = literal
       const opts = { chunkId: passage.id, quote: literal, quoteOnly: true }
       const text = await service.getCitationText(doc.id, opts)
@@ -37,6 +36,7 @@ export function viewerChecks({ service, docs, root, home, pageHints = false }) {
         entry.rects = view.boxes
         entry.location = { page: view.page + 1, boxes: view.boxes.length, kind: view.kind, reason: view.reason }
       }
+      break
     }
     cache.set(key, entry)
     return entry

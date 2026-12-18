@@ -5,7 +5,7 @@ import { appendFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { serializeContextWindow } from '../../lib/knowledge/index.js'
 import { withLibrary } from './library.mjs'
-import { norm } from './reference.mjs'
+import { hasLocator } from './reference.mjs'
 import { viewerChecks } from './viewers.mjs'
 
 const root = resolve(process.argv[2])
@@ -64,7 +64,7 @@ await withLibrary(root, async ({ service, docs, cases, home, mode, model, rerank
       const check = await evidence(source)
       const path = join(source.file.startsWith('drive/') ? home : root, source.file)
       const includes = hit => hit.docId === docMap.get(path).id &&
-        norm(hit.contextWindow ? serializeContextWindow(hit.contextWindow) : hit.text).includes(norm(source.locator))
+        hasLocator(hit.contextWindow ? serializeContextWindow(hit.contextWindow) : hit.text, source.locator)
       checks.push({ ...check, rank: hits.findIndex(includes) + 1, follow: follow.some(includes) })
     }
     const row = { id: test.id, question: test.question, mode, elapsedMs, checks }
