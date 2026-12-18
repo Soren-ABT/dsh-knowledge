@@ -784,6 +784,98 @@ describe('autoRetrieveBackground', () => {
     expect(response).not.toMatch(/train|waiting time/i)
   })
 
+  const orderHits = [
+    hit('PX-348 is due on Tuesday.', 0.99),
+    hit('PX-347 is due on Friday.', 0.82),
+    hit('Staff can work remotely on Mondays.', 0.8),
+  ]
+
+  it.each([
+    'When is it due?', 'When is that due?', 'When’s this due?', 'What is its status?',
+    'How long will that take?', 'When will it arrive?', 'When is it supposed to arrive?',
+    '它什么时候到期？', '那个什么时候到期？', '那它什么时候到期呢？', 'それはいつですか？', '그건 언제인가요?',
+  ])('keeps the exact order as the subject of %s', async question => {
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: orderHits.length, reranked: false, elapsedMs: 0, hits: orderHits,
+    }))
+    const knowledge = stubKnowledge({ search })
+    const ask = (text: string, history: string[]) => buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, history)
+    const subject = 'Order PX-347'
+    const result = await ask(question, [subject])
+    expect(result?.message.content[0].text).toContain('PX-347')
+    expect(result?.message.content[0].text).not.toMatch(/PX-348|remotely/)
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ queries: ['order PX-347'] }), expect.anything())
+    const next = await ask('When?', [subject, question])
+    expect(next?.message.content[0].text).toContain('PX-347')
+    expect(next?.message.content[0].text).not.toMatch(/PX-348|remotely/)
+  })
+
+  it.each([
+    'Is it possible to work remotely?', 'Is it OK to work remotely?', 'Is it true that staff work remotely?',
+    'Does that policy allow remote work?', 'Is there a way to work remotely?',
+  ])('does not search for a previous order when asked %s', async question => {
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: orderHits.length, reranked: false, elapsedMs: 0, hits: orderHits,
+    }))
+    const result = await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), question, undefined, ['Order PX-347'])
+    expect(result?.message.content[0].text).toContain('work remotely')
+    expect(result?.message.content[0].text).not.toContain('PX-')
+    expect(search).toHaveBeenCalledWith(expect.not.objectContaining({ queries: expect.anything() }), expect.anything())
+  })
+
+  it.each([
+    'when can it open?', 'when can they open?', 'what about that one?', "what's the earliest it can open?",
+    'How soon could this reopen?', 'Can they resume?', 'Where did it move?', 'Can I reschedule it?',
+    'When will they be able to open?',
+  ])('requires the previous project for %s even when another project ranks higher', async question => {
+    const hits = [hit('Birch can open in April.', 0.99), hit('Aster can open in May.', 0.8)]
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits }),
+    })
+    const ask = (text: string, history: string[]) => buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, history)
+    const result = await ask(question, ['Aster'])
+    expect(result?.message.content[0].text).toContain('Aster')
+    expect(result?.message.content[0].text).not.toContain('Birch')
+    const next = await ask('When?', ['Aster', question])
+    expect(next?.message.content[0].text).toContain('Aster')
+    expect(next?.message.content[0].text).not.toContain('Birch')
+  })
+
+  it.each(['What about that shuttle?', 'Where is that shuttle stop?', 'Can the shuttle do it?',
+    '其它班车呢？', 'このバスはいつですか？', '그 버스는 언제인가요?'])(
+    'respects a newly named subject in %s', async question => {
+      const hits = [hit('PX-347 is due today.', 0.99), hit('Shuttle 班车 バス 버스 departs at noon.', 0.8)]
+      const search = vi.fn(async (): Promise<SearchResult> => ({
+        query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits,
+      }))
+      const result = await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), question, undefined, ['Order PX-347'])
+      expect(result?.message.content[0].text).toContain('departs at noon')
+      expect(result?.message.content[0].text).not.toContain('PX-347')
+      expect(search).toHaveBeenCalledWith(expect.not.objectContaining({ queries: expect.anything() }), expect.anything())
+    })
+
+  it('remembers the new subject for the next bare question after a topic change', async () => {
+    let hits: SearchResult['hits'] = []
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits,
+    }))
+    const knowledge = stubKnowledge({ search })
+    const agent = stubAgent()
+    const ask = (text: string) => retrieveForTurn(knowledge, agent, text, new AbortController().signal)
+    await ask('Order PX-347')
+    hits = orderHits
+    const changed = await ask('Is it possible to work remotely?')
+    expect(changed?.message.content[0].text).toContain('work remotely')
+    changed!.commit()
+    hits = [...orderHits, hit('Contractors can work remotely on Fridays.', 0.75)]
+    const next = await ask('When?')
+    expect(next?.message.content[0].text).toContain('work remotely on Fridays')
+    expect(next?.message.content[0].text).not.toContain('PX-')
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      queries: [expect.stringContaining('work remotely')],
+    }), expect.anything())
+  })
+
   it('keeps only the latest exact record through a chain of short questions', async () => {
     let hits: SearchResult['hits'] = []
     const knowledge = stubKnowledge({

@@ -324,6 +324,30 @@ describe('auto retrieval through the real SQLite lane', () => {
     } finally { await close() }
   })
 
+  it('keeps the requested order until the user asks about remote work', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Manuals' })
+      for (const content of ['Order PX-348 is due on Tuesday.', 'Order PX-347 is due on Friday.',
+        'Staff can work remotely on Mondays.']) {
+        await service.addTextDocument({ baseId: base.id, title: content, content })
+      }
+      const order = 'Order PX-347'
+      const remote = 'Is it possible to work remotely?'
+      const ask = async (question: string, history: string[]) =>
+        textOf(await buildAutoRetrieveMessage(service, agent() as never, question, undefined, history))
+      for (const question of ['When is it due?', 'When is that due?']) {
+        const result = await ask(question, [order])
+        expect(result).toContain('PX-347 is due on Friday')
+        expect(result).not.toMatch(/PX-348|remotely/)
+      }
+      for (const result of [await ask(remote, [order]), await ask('When?', [order, remote])]) {
+        expect(result).toContain('work remotely on Mondays')
+        expect(result).not.toContain('PX-')
+      }
+    } finally { await close() }
+  })
+
   it('keeps short codes separate from greetings and history across scripts', async () => {
     const { service, close } = await mountService()
     try {

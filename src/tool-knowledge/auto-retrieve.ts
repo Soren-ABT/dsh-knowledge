@@ -6,7 +6,7 @@ import { asksForTime } from '../knowledge/keyword-evidence.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import type { SessionUser } from '../knowledge/auth/session.js'
 import {
-  AUTO_RETRIEVE_CONTEXT_TURNS, rememberedSubject, containsStrictIdentifier, matchesPassage, findNamedBase,
+  AUTO_RETRIEVE_CONTEXT_TURNS, containsStrictIdentifier, matchesPassage, findNamedBase,
   planAutoRetrieveQueries, retrievalIntent,
 } from './auto-retrieve-query.js'
 import { selectAutoRetrieveEvidence } from './auto-retrieve-selection.js'
@@ -53,7 +53,7 @@ export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRe
   // Project-123456 must not become a required record on the next turn.
   let remembered = ''
   const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable, reader,
-    request => { remembered = rememberedSubject(request) })
+    subject => { remembered = subject })
   const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
   const history = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)
   if (!history || signal.aborted) return
@@ -218,7 +218,7 @@ export async function buildAutoRetrieveMessage(
   text: string,
   signal?: AbortSignal,
   contextText?: string | readonly string[], portable = false, reader?: SessionUser,
-  remember?: (request: string) => void,
+  remember?: (subject: string) => void,
 ): Promise<AutoRetrieveBackground | undefined> {
   try {
     if (signal?.aborted) return undefined
@@ -261,8 +261,8 @@ export async function buildAutoRetrieveMessage(
 
     const now = Date.now()
     const request = namedBase?.request ?? text
-    remember?.(request)
     const queryPlan = planAutoRetrieveQueries(request, contextText)
+    remember?.(queryPlan.remembered)
     const currentQuery = queryPlan.primary
     if (currentQuery.length === 0) return undefined
     const throttled = now - history.lastInjection < AUTO_RETRIEVE_MIN_INTERVAL_MS
@@ -291,12 +291,9 @@ export async function buildAutoRetrieveMessage(
       ? (request: Parameters<KnowledgeService['search']>[0], options: Parameters<KnowledgeService['search']>[1]) =>
         knowledge.searchAuthorized(reader, request, { ...options, freshPermissions: true })
       : knowledge.search.bind(knowledge)
-    // A short subject or a code like PX-34 can require substring search.
-    // A timing word could become the only indexed term in that lookup.
-    const variant = inherited && (identifiers.length || [...inherited].length < 3) ? inherited : queryPlan.enhanced
     const searchRequest = {
       query: currentQuery,
-      ...(variant !== undefined ? { queries: [variant] } : {}),
+      ...(queryPlan.enhanced !== undefined ? { queries: [queryPlan.enhanced] } : {}),
       topK: AUTO_RETRIEVE_CANDIDATE_POOL,
       mode: 'lexical' as const,
       ...(namedBase ? { baseId: namedBase.id } : { baseIds: bases.map(base => base.id) }),

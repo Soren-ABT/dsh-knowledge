@@ -8,6 +8,9 @@ interface AutoRetrieveQueryPlan {
   readonly primary: string
   readonly enhanced?: string
   readonly subject?: string
+  readonly remembered: string
+  readonly refersBack: boolean
+  readonly identifiers: StrictIdentifier[]
 }
 
 export interface StrictIdentifier {
@@ -15,14 +18,13 @@ export interface StrictIdentifier {
   readonly kind: 'numeric' | 'compound' | 'code'
 }
 
-const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|然后|继续|呢)|第\s*[一二三四五六七八九十百千万\d]+\s*步|\b(?:that|this|it|those|these|above|previous|next|continue|then)\b/i
+const CONTINUATION = /^(?:(?:what|how) about\b|then\b|next\b|continue\b|接着|然后|继续)|呢[？?。！!]*$/iu
 // Han and kana often touch a code without whitespace. Keep letters in
 // alphabetic words and all adjacent digits inside the same identifier.
 const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}))[\p{L}\p{M}\p{N}_]/u
 
 const cjkCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]/u
 const cjkRuns = new RegExp(cjkCharacter.source + '+', 'gu')
-const pronounReference = /\b(?:it|It)\b|它|这个怎么|那个怎么/u
 const compoundTokens = /[A-Za-z0-9][A-Za-z0-9._:/-]*[A-Za-z0-9]/g
 const querySegments = new RegExp('(?:[a-z0-9]|' + cjkCharacter.source + ')+', 'giu')
 
@@ -33,19 +35,15 @@ export function planAutoRetrieveQueries(
   text: string,
   contextText: string | readonly string[] | undefined,
 ): AutoRetrieveQueryPlan {
-  const cleaned = cleanRetrieveQuery(text, true)
+  const { cleaned, identifiers, remembered, refersBack, continuation } = describeTurn(text)
   // A pronoun-only follow-up may be entirely removed by stopword cleaning
   // (for example "it?"). Keep a bounded alphanumeric/CJK form as the current
   // primary so history can augment it without replacing the user's message.
   const primary = cleaned.length > 0
     ? cleaned
     : boundQueryChars((text.match(querySegments) ?? []).join(' '), 200)
-  const topicCount = topicKeywords(retrieveKeywords(primary)).length
-  // The 40-character gate applies to the actual current message, not its
-  // punctuation/stopword-stripped search form. A long turn must never become
-  // history-dependent merely because cleaning made it look short.
-  const needsHistory = text.trim().length <= 40 && (bareQuestion(text) || FOLLOW_UP_SIGNAL.test(text) || topicCount < 2)
-  if (!needsHistory || contextText === undefined) return { primary }
+  const plan = { primary, identifiers, remembered, refersBack }
+  if ((!refersBack && !continuation) || contextText === undefined) return plan
 
   let history: string[]
   if (typeof contextText === 'string') {
@@ -60,13 +58,20 @@ export function planAutoRetrieveQueries(
   // The latest real subject wins. An earlier topic or record number must
   // not qualify evidence for a question about the one just discussed.
   for (const raw of history.reverse()) {
-    const subject = rememberedSubject(raw)
+    const previous = describeTurn(raw)
+    const subject = previous.remembered
     if (!subject) continue
-    if (subject === primary) break
+    // A named next stage can use earlier context for ranking but must
+    // never borrow a previous record code or qualify on its terms alone.
+    if (subject === primary || (!refersBack && previous.identifiers.length)) break
     const addition = boundQueryChars(subject, 200 - primary.length - 1)
-    if (addition) return { primary, enhanced: primary + ' ' + addition, subject }
+    // A timing word can become the only indexed term when searching for
+    // a short subject or record code. Search that subject separately.
+    const enhanced = refersBack && (previous.identifiers.length || [...subject].length < 3)
+      ? subject : primary + ' ' + addition
+    return { ...plan, subject, enhanced, identifiers: previous.identifiers }
   }
-  return { primary }
+  return plan
 }
 
 // Distinguish "OK, thanks" and "HI there" from "OK leave" and "zone HI".
@@ -74,19 +79,53 @@ function withoutGreeting(text: string) {
   return text.replace(/^\s*(?:HI|OK)\b(?:\s*[,!，！]\s*(?=[a-z]|[A-Z][a-z])|\s+(?=(?:there|thanks?|please|can|could|would)\b))/u, '')
 }
 
-// These ask for an attribute of a previous subject. A question particle
-// alone (停车呢) or a relative clause ("parking that ...") is insufficient.
-function bareQuestion(text: string) {
-  const words = (withoutGreeting(text).match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(' ')
-  return /^(?:and |then )?(?:when|where|why|who|how(?: long| soon| much| many| often| far)?|(?:what|which) (?:time|date|day)|what next|continue|this|that|these|those)(?: exactly| please)?$/i.test(words)
-    || /^(?:那|然后)?(?:什么时候|何时|多久|多长时间|几点|哪里|在哪里|为什么|怎么做|多少钱|继续|第[一二三四五六七八九十百千万\d]+步)(?:呢|吗)?$|^(?:いつ|どこ|언제|어디)$/u.test(words)
+const reference = /^(?:it|its|this|that|these|those|they|them|their)$/
+const auxiliary = /^(?:can|could|should|would|will|may|might|must|do|does|did|has|have|had)$/
+const qualifiers = new Set((
+  'one ones will may might must still again exactly already now today tomorrow yet '
+  + 'time date day long soon much many often far early late earliest latest soonest first '
+  + 'due overdue expected scheduled supposed allowed going able'
+).split(' '))
+
+// A short reference can include an arbitrary predicate ("can it reopen?",
+// "can I reschedule it?"). An additional noun or a determiner followed by
+// a topic ("what about that shuttle?") supplies a subject of its own.
+function englishReference(words: string[]) {
+  const terms = words.filter(word => !reference.test(word) && !RETRIEVE_STOPWORDS.has(word) && !qualifiers.has(word))
+  if (!terms.length) return true
+  if (terms.length > 1) return false
+  const index = words.indexOf(terms[0])
+  const before = words[index - 1]
+  if (/^(?:i|we|you)$/.test(before) && reference.test(words[index + 1])) return true
+  if (!words.slice(0, index).some(word => reference.test(word))) return false
+  if (/^(?:it|its|they|their|be|been)$/.test(before) || auxiliary.test(before)) return true
+  if (/^(?:this|that|these|those)$/.test(before)) return auxiliary.test(words[index - 2])
+  return before === 'to' && /^(?:expected|scheduled|supposed|allowed|going|able)$/.test(words[index - 2])
 }
 
-export function rememberedSubject(text: string): string {
-  if (text.trim().length <= 40 && (bareQuestion(text) ||
-      pronounReference.test(text) && !extractStrictIdentifiers(text).length)) return ''
-  const cleaned = cleanRetrieveQuery(text, true)
-  return topicKeywords(retrieveKeywords(cleaned)).length || extractStrictIdentifiers(cleaned).length ? cleaned : ''
+function asksAboutPrevious(text: string) {
+  const tokens = stripQuestionSuffixes(withoutGreeting(text)).toLowerCase().match(/[\p{L}\p{M}\p{N}]+/gu) ?? []
+  if (tokens.some(word => reference.test(word))) return englishReference(tokens)
+  const words = tokens.join(' ')
+  return /^(?:and |then )?(?:when|where|why|who|how(?: long| soon| much| many| often| far)?|(?:what|which) (?:time|date|day)|what next|continue)(?: exactly| please)?$/i.test(words)
+    || /^(?:那|然后|请问)?(?:它们?|这个|那个)?(?:什么时候|何时|多久|多长时间|几点|哪里|在哪里|为什么|怎么做|怎么处理|多少钱|继续|第[一二三四五六七八九十百千万\d]+步)(?:到期|到达|到|完成|开始|结束|发货)?(?:呢|吗)?$/u.test(words)
+    || /^(?:那|然后|请问)?(?:它们?|这个|那个)(?:还|又|都)?(?:有|是)?(?:什么|哪些|多少)?(?:要求|限制|条件|价格|费用|状态|进度|时间|安排|步骤)?(?:呢|吗)?$/u.test(words)
+    || /^(?:(?:これ|それ|あれ)は?)?(?:いつ|どこ)(?:ですか)?$/u.test(words)
+    || /^(?:이건|그건|저건)?\s*(?:언제|어디)(?:인가요|예요|에요)?$/u.test(words)
+}
+
+function describeTurn(text: string) {
+  // Remove impersonal framing before extracting codes ("OK" in "is it OK
+  // to ...") or remembering a generic word such as "possible" as a subject.
+  const request = text.replace(/^\s*(?:(?:is|was) it|(?:would|could|will) it be) (?:ok(?:ay)?|possible|true|safe|necessary|allowed) (?:to|that) /i, '')
+  const cleaned = cleanRetrieveQuery(request, true)
+  const identifiers = extractStrictIdentifiers(request)
+  // Apply the length gate to the full message, before removing any filler.
+  const short = text.trim().length <= 40 && !identifiers.length
+  const refersBack = short && asksAboutPrevious(request)
+  const continuation = short && !refersBack && CONTINUATION.test(request.trim())
+  const remembered = !refersBack && (identifiers.length || topicKeywords(retrieveKeywords(cleaned)).length) ? cleaned : ''
+  return { cleaned, identifiers, remembered, refersBack, continuation }
 }
 
 /** Longest explicit base name wins. CJK names use natural substring matching;
@@ -340,16 +379,10 @@ export function queryFocusRange(text: string, query: string): { start: number; e
 }
 
 export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) {
-  const currentQuery = queryPlan.primary
-  // A pronoun or an omitted subject can inherit the previous record.
-  // Always give an explicit current identifier precedence over history.
-  const currentIds = extractStrictIdentifiers(text)
-  const bare = bareQuestion(text)
-  if (bare && !queryPlan.subject) return undefined
-  const refersBack = bare || pronounReference.test(text)
-  const inherited = !currentIds.length && refersBack ? queryPlan.subject : undefined
-  const relevanceQuery = inherited ?? currentQuery
-  const identifiers = inherited ? extractStrictIdentifiers(inherited) : currentIds
+  const { identifiers, refersBack, subject, primary } = queryPlan
+  if (refersBack && !subject) return undefined
+  const inherited = refersBack ? subject : undefined
+  const relevanceQuery = inherited ?? primary
   const topicSignal = topicKeywords(retrieveKeywords(relevanceQuery))
   const hasCjkSignal = topicSignal.some(keyword => cjkCharacter.test(keyword))
   const hasWordSignal = topicSignal.some(keyword => /^[a-z]{3,}$/i.test(keyword))
@@ -358,8 +391,8 @@ export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) 
   if (!hasWordSignal && !identifiers.length && (!hasCjkSignal || runs.every(isRepetitiveRun))) return undefined
   // "then 审批" names the next stage. Require the stage in the passage
   // while keeping the same-topic budget for an explicit continuation.
-  if (queryPlan.subject && !currentIds.length && /^(?:then\b|接着|然后|继续)/i.test(text.trim())) {
-    topicSignal.push(...topicKeywords(retrieveKeywords(queryPlan.subject)))
+  if (subject && !refersBack && /^(?:then\b|接着|然后|继续)/i.test(text.trim())) {
+    topicSignal.push(...topicKeywords(retrieveKeywords(subject)))
   }
   // Two orders can share every descriptive word but need separate budgets.
   const topic = identifiers.length ? identifiers.map(id => id.kind + ':' + id.value.toLowerCase()) : topicSignal
