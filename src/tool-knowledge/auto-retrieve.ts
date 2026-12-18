@@ -264,9 +264,7 @@ export async function buildAutoRetrieveMessage(
     const prevKeywords = history.keywords
     const intent = retrievalIntent(request, queryPlan)
     if (!intent) return undefined
-    const { topicSignal, identifiers } = intent
-    // A short deictic query inherits the prior topic only for same-topic
-    // throttling; self-contained current messages never carry old topics.
+    const { topicSignal, identifiers, relevanceQuery } = intent
     const sameTopic = prevKeywords.length > 0 && topicSignal.some(keyword => prevKeywords.includes(keyword))
     if (signal?.aborted) return undefined
 
@@ -337,7 +335,6 @@ export async function buildAutoRetrieveMessage(
     // seat allocation. An old top hit can no longer consume the winner slot or
     // prevent a genuinely fresh lower-ranked delta from being injected.
     const injected = new Set([...history.chunks, ...omittedAuto])
-    const relevanceQuery = queryPlan.enhanced ?? currentQuery
     const basesById = new Map(bases.map(base => [base.id, base]))
     const nameOf = (id: string): string => basesById.get(id)?.name ?? id
     // Optional so lightweight service stubs and non-web hosts keep working;

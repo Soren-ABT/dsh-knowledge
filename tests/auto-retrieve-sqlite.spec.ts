@@ -308,6 +308,21 @@ describe('auto retrieval through the real SQLite lane', () => {
     }
   })
 
+  it('resolves a bare follow-up against the prior subject without returning it for a new topic', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Manuals' })
+      await service.addTextDocument({ baseId: base.id, title: 'Shuttle schedule', content: 'The shuttle departs at noon.' })
+      for (const name of ['Cafeteria', 'Reception', 'Gym', 'Laundry', 'Library']) {
+        await service.addTextDocument({ baseId: base.id, title: name, content: name + ' is on the second floor.' })
+      }
+      const history = ['Where is the shuttle?']
+      const question = (text: string) => buildAutoRetrieveMessage(service, agent() as never, text, undefined, history)
+      expect(textOf(await question('When?'))).toContain('departs at noon')
+      expect(await question('Parking?')).toBeUndefined()
+    } finally { await close() }
+  })
+
   it('does not mistake first place for a strong common-word follow-up', async () => {
     const mounted = await mountService()
     try {

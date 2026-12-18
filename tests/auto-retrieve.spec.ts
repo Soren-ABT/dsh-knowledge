@@ -732,6 +732,61 @@ describe('autoRetrieveBackground', () => {
     expect(second!.message.content[0].text).toContain('年假申请')
   })
 
+  it('requires a short new topic in the evidence and gives it a fresh result budget', async () => {
+    const agent = stubAgent()
+    const prior = 'reimbursement policy'
+    let hits = [hit('Reimbursement policy requires receipts.', 0.9)]
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits }),
+    })
+    const first = await buildAutoRetrieveMessage(knowledge, agent, prior)
+    expect(first).toBeDefined()
+    first!.commit()
+    hits = [
+      hit('More reimbursement policy details.', 0.95),
+      hit('Parking permits are required.', 0.85),
+      hit('Visitors park on level two.', 0.8, 'Parking'),
+    ]
+    const next = await buildAutoRetrieveMessage(knowledge, agent, 'Parking?', undefined, [prior])
+    const text = next?.message.content[0].text
+    expect(text).toContain('Parking permits')
+    expect(text).toContain('Visitors park')
+    expect(text).not.toContain('reimbursement')
+  })
+
+  it('uses the previous subject for a bare timing question only with relevant history', async () => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('The shuttle departs at noon.', 0.9)],
+    }))
+    const knowledge = stubKnowledge({ search })
+    const agent = stubAgent()
+    await buildAutoRetrieveMessage(knowledge, agent, 'When?')
+    await buildAutoRetrieveMessage(knowledge, agent, 'When?', undefined, ['Hello!'])
+    expect(search).not.toHaveBeenCalled()
+    const next = await buildAutoRetrieveMessage(knowledge, agent, 'When?', undefined, ['Where is the shuttle?'])
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ queries: ['When shuttle'] }), expect.objectContaining({ timing: true }))
+    expect(next?.message.content[0].text).toContain('departs at noon')
+  })
+
+  it.each(['Hello!', 'Hey there', 'How are you?', 'Thanks!', '你好', '谢谢'])('skips the greeting or acknowledgement %s even with history', async text => {
+    const search = vi.fn(async () => ({ query: 'q', mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
+    await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), text, undefined, ['shuttle timetable'])
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('keeps strict identifiers alongside conversational filler and mixed languages', async () => {
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0,
+        hits: [hit('错误 E-12345', 0.95), hit('错误 E-1234', 0.8)],
+      }),
+    })
+    const next = await buildAutoRetrieveMessage(knowledge, stubAgent(), 'Hey, 错误 E-1234?')
+    expect(next?.message.content[0].text).toContain('错误 E-1234')
+    expect(next?.message.content[0].text).not.toContain('E-12345')
+  })
+
   it('keeps the current query primary and adds bounded history only for a short follow-up', async () => {
     const requests: Array<Record<string, unknown>> = []
     const knowledge = stubKnowledge({

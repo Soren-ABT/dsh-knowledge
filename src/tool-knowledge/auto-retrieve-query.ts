@@ -154,6 +154,7 @@ const RETRIEVE_STOPWORDS = new Set([
   'know', 'want', 'look', 'find', 'search', 'explain', 'describe', 'me', 'you', 'my', 'your',
   'our', 'their', 'i', 'we', 'they', 'he', 'she', 'do', 'does', 'did', 'have', 'has', 'had', 'if',
   'then', 'also', 'just', 'like', 'say', 'said', 'see', 'get', 'make',
+  'hello', 'hi', 'hey', 'there', 'thanks', 'thank', 'uh', 'um',
   '请问', '帮我', '一下', '知道', '我想', '我问', '看看', '查查', '这个', '那个', '我们', '你们', '他们',
 ])
 
@@ -188,7 +189,7 @@ const RETRIEVE_GENERIC_BIGRAMS = new Set([
   '这样', '那样', '这个', '那个', '一下', '请问', '帮我', '知道', '应该', '可以', '需要',
   '好的', '收到', '谢谢', '哈哈', '嗯嗯', '呵呵', '嘻嘻', '嘿嘿', '哦哦', '啊啊', '嗯呢',
   '好吧', '是的', '没错', '对啊', '对呀', '是吗', '明白', '了解', '行吧', '算了', '没事',
-  '再见', '拜拜', '早安', '晚安', '加油', '辛苦', '感谢', '客气', '不错', '挺好',
+  '你好', '您好', '再见', '拜拜', '早安', '晚安', '加油', '辛苦', '感谢', '客气', '不错', '挺好',
 ])
 
 /** Topic signal of a query: keywords minus generic bigrams. */
@@ -294,26 +295,22 @@ export function queryFocusRange(text: string, query: string): { start: number; e
 
 export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) {
   const currentQuery = queryPlan.primary
-  // Topic signal excludes generic bigrams ('什么' shared by every question
-  // tail would otherwise make unrelated topics look like follow-ups).
-  const currentTopicSignal = topicKeywords(retrieveKeywords(currentQuery))
-  // Signal gate: a message must carry language intent or a strict identifier.
-  // Pure filler and short random digits never search; 6–32 digit ids and
-  // bounded model/version/error tokens search only through the exact-match
-  // evidence gate below.
-  const topicSignal = queryPlan.enhanced === undefined
-    ? currentTopicSignal
-    : topicKeywords(retrieveKeywords(queryPlan.enhanced))
-  const gateTopicSignal = queryPlan.enhanced !== undefined && FOLLOW_UP_SIGNAL.test(text)
-    ? topicSignal
-    : currentTopicSignal
-  const hasCjkSignal = gateTopicSignal.some(keyword => cjkCharacter.test(keyword))
-  const hasWordSignal = gateTopicSignal.some(keyword => /^[a-z]{3,}$/i.test(keyword))
+  // History can widen the candidate pool for any short turn. Only a reference
+  // back to the conversation can use it to qualify evidence and share a topic.
+  // Match bare questions on the cleaned fallback so "how are you?" stays quiet.
+  const refersBack = FOLLOW_UP_SIGNAL.test(text) || /^(?:and )?(?:when|where|why|who|how)$/i.test(currentQuery)
+  const relevanceQuery = refersBack && queryPlan.enhanced ? queryPlan.enhanced : currentQuery
+  // Generic bigrams like 什么 would make unrelated topics look like follow-ups.
+  const topicSignal = topicKeywords(retrieveKeywords(relevanceQuery))
+  // Pure filler and short random digits never search. Strict identifiers
+  // still need an exact match in the evidence.
+  const hasCjkSignal = topicSignal.some(keyword => cjkCharacter.test(keyword))
+  const hasWordSignal = topicSignal.some(keyword => /^[a-z]{3,}$/i.test(keyword))
   const identifiers = extractStrictIdentifiers(text)
   // Repetitive filler (好的好的好的, 哈哈哈哈哈) has no retrieval intent even
   // though its cross-boundary bigrams would pass the CJK-signal check above.
   const runs = currentQuery.match(cjkRuns) ?? []
   const repetitiveHan = runs.length > 0 && runs.every(isRepetitiveRun)
   if (!hasWordSignal && identifiers.length === 0 && (!hasCjkSignal || repetitiveHan)) return undefined
-  return { topicSignal, identifiers }
+  return { topicSignal, identifiers, relevanceQuery }
 }
