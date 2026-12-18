@@ -10,6 +10,9 @@ const words = (text: string) => (text.match(/[\p{L}\p{N}]+/gu) ?? [])
 const common = new Set(('a an the as at be by for in is of on to was and are has had did do does it '
   + 'that this with from have were will about which would their there these those they been when given apply').split(' '))
 const negative = /\b(?:no|not|none|never|neither|nor|without|cannot)\b|n['’]t\b/iu
+// Removing "was ... by" can reverse the role of two otherwise identical
+// names. Keep the link without inferring a quote across that change.
+const passiveAgent = /\b(?:is|are|was|were|be|being|been|got)\s+(?:[\p{L}'’-]+\s+){1,3}by\b/iu
 
 export function samePolarity(claim: string, text: string, at?: number): boolean {
   const sentence = at === undefined ? text : sentences.segment(text).containing(at)?.segment
@@ -72,6 +75,7 @@ export function sentenceForTag(source: PassageSource, crops: readonly PassageSou
       // the roles of two people mentioned in the same sentence.
       let at = -1
       if (anchors.some(word => (at = tokens.indexOf(word, at + 1)) < 0) || !samePolarity(prose, text)) continue
+      if (passiveAgent.test(prose) !== passiveAgent.test(text)) continue
       if (amounts && amounts !== quantities(text)) continue
       const start = (crop.offset ?? 0) + index + segment.indexOf(text)
       const href = withExcerpt(crop.href, { start, end: start + text.length })

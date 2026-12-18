@@ -93,6 +93,8 @@ describe('shared chat citations', () => {
     ['No deliveries were received on Monday.', 'Deliveries were received on Monday.'],
     ['The disapproval was recorded on Monday.', 'Approval was recorded on Monday.'],
     ['Rosa thanked Omar after the vote.', 'Omar thanked Rosa after the vote.'],
+    ['Rosa was thanked by Omar after the vote.', 'Rosa thanked Omar after the vote.'],
+    ['Rosa thanked Omar after the vote.', 'Rosa was thanked by Omar after the vote.'],
     ['The north office received final approval on Monday.', 'The south office received final approval on Monday.'],
     ['Final approval went to the north office.', 'Final approval was given to the south office.'],
     ['The permit lists a maximum output of 20 MW.', 'The maximum output is 20 mW.'],

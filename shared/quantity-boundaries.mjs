@@ -149,6 +149,8 @@ function splitsUnit(source, left, right, before, suffix) {
   return false
 }
 
+const namedDateEnd = /\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+\d{4}$/i
+
 // A literal substring can reverse the meaning of a number. Check both
 // edges against the original source, including signs split by PDF spacing.
 /** @param {string} source @param {number} at */
@@ -179,6 +181,15 @@ export function splitsNumber(source, at) {
   }
   const before = boundaryText(source.slice(Math.max(0, left - 4), left))
   const suffix = source.slice(right, right + 96)
+  // A date ending a sentence often runs into a numbered paragraph in
+  // flattened court records. Require both a named calendar date and a
+  // complete list marker before relaxing the split-decimal guard.
+  const stop = source[left - 1] === '.' ? left - 1 : left
+  if (/^\.\s+\d{1,3}[.)]\s+\p{L}/u.test(source.slice(stop, right + 24)) &&
+      namedDateEnd.test(prefix.endsWith('.') ? prefix.slice(0, -1) : prefix)) return false
+  // An em dash between dated clauses is not a hyphenated unit. Keep
+  // numeric ranges and signed amounts subject to the normal rules.
+  if (prefix.endsWith('—') && /^\p{Lu}\p{Ll}{2,}\b/u.test(suffix) && namedDateEnd.test(prefix.slice(0, -1))) return false
   // Inspect raised and lowered signs before NFKC makes them ordinary signs.
   if (/\p{N}$/u.test(before) && /^(?:[⁺⁻₊₋]\s*)?[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉]/u.test(suffix)) return true
   if (splitsUnit(source, left, right, before, suffix)) return true

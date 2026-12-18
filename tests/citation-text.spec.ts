@@ -14,6 +14,29 @@ it('distinguishes prose spacing from a worksheet column separator', () => {
   expect(locate('notes.xlsx, p. 1')).toEqual({ start: 0, end: 6 })
 })
 
+it('keeps a date separate from the next numbered paragraph in a PDF', () => {
+  for (const gap of [' ', '\n\n']) {
+    for (const heading of ['', 'Earlier text. '.repeat(9) + '47\n89\t']) {
+      const text = heading + 'Announced May 31, 1955.' + gap + '1. The board meets.'
+      const start = text.indexOf('May')
+      for (const quote of ['May 31, 1955.', 'May 31, 1955']) {
+        expect(locateCitationText(text, text, () => [], quote)).toEqual({ start, end: start + quote.length })
+      }
+    }
+  }
+  for (const text of ['Cost 1955. 1 dollars', 'Cost 1955. 10. Total', 'May 31, 1955. 1 percent']) {
+    expect(locateCitationText(text, text, () => [], '1955.')).toBeUndefined()
+  }
+})
+
+it('separates dated clauses without splitting a numeric range', () => {
+  const ending = 'Issued June 25, 2018'
+  const text = 'Filed May 31, 2017—' + ending
+  expect(locateCitationText(text, text, () => [], ending)).toEqual({ start: text.indexOf(ending), end: text.length })
+  const range = 'Dates May 31, 2017—2020'
+  expect(locateCitationText(range, range, () => [], '2020')).toBeUndefined()
+})
+
 it('resolves a verified quote without accepting a cut number, duplicate or stale offset', () => {
   const page = 'Notes. Approved on May 16, 2026. More notes.'
   const quote = 'Approved on May 16, 2026.'
