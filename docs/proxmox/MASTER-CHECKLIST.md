@@ -1,6 +1,6 @@
 # Knowledge project requirements and release checklist
 
-This is the working scope for the Knowledge project and its split-server demo, updated 17 December 2026. Read the [deployment backlog D00–D30](TODO.md), [qualification matrix](ACCEPTANCE.md), [implementation record](IMPLEMENTATION.md), [lab runbook](LAB-HANDOFF.md), [architecture](DESIGN.md), [Sol handoff](SOL.md) and [research contract](../../deploy/RESEARCH.md) alongside this list. A checked item requires evidence. An open item can have working code and still need live verification. Historical decisions below preserve earlier work without reviving settings the owner replaced.
+This is the working scope for the Knowledge project and its split-server demo, updated 18 December 2026. Read the [deployment backlog D00–D30](TODO.md), [qualification matrix](ACCEPTANCE.md), [implementation record](IMPLEMENTATION.md), [lab runbook](LAB-HANDOFF.md), [architecture](DESIGN.md), [Sol handoff](SOL.md) and [research contract](../../deploy/RESEARCH.md) alongside this list. A checked item requires evidence. An open item can have working code and still need live verification. Historical decisions below preserve earlier work without reviving settings the owner replaced.
 
 ## Completion gates in order
 
@@ -16,7 +16,39 @@ This is the working scope for the Knowledge project and its split-server demo, u
 - [ ] After all changes, tests, and two passes, run a **separate final GPT-6.3 Astra review at maximum reasoning**. Require a clean result. If this review fails, repair, rerun affected tests and both clean passes, then repeat the final review.
 - [ ] Publish the verified source, deployment documentation, plugin dependencies, release evidence and agent handoff to the authorized owner repository. Verify remote refs and installed version. Record any dependency or upstream maintainer decision separately. Keep installation details and private data outside public Git history.
 - [ ] Report readiness honestly. Keep tenant, physical hardware, OS, and operational qualifications open until observed. Clean reviews do not guarantee the absence of defects. The deployment readiness evidence must match the intended deployment.
-- [ ] Monitor weekly usage across work and delegated reviews. Preserve **at least 40% remaining** and leave a resumable handoff if unfinished. Stop work without shutting down infrastructure. Do not burn budget to hit a target.
+- [ ] Monitor weekly usage across work and delegated reviews. Preserve **at least 20% remaining**. Check before and after batches and leave enough margin to collect results, save progress and stop. Do not spend the allowance just to reach the limit. Leave infrastructure running.
+
+## Retrieval tuning and release plan · 18 December
+
+The target is 100% complete, supported answers with zero failures and zero substantive omissions. A qualified answer can pass when the question really has limits and all requested, knowable facts are supported. Missing an available prerequisite is a miss even if the conclusion happens to be right. For an unanswerable question, success means identifying the specific gap without filling it from memory. Report the best reproducible result and every residual failure if the target remains unmet.
+
+### Start with the first point where evidence is lost
+
+The [reviewed development baseline](../../benchmarks/grounding/READER-REVIEW.md) at `5c7425a` had 112 passes, 26 partial answers and 12 failures. It is historical. Of the 38 misses, 14 concerned individual novels, 10 compared novels, 11 used Census tables and three involved the drive. Include G04 and G21 in follow-up checks for secondary citation defects. All 15 comparisons cited every required book, but only five answered the requested relationship fully. Finding the right file alone is a weak measure of quality.
+
+1. Label the required facts, relationships, exceptions and permissible evidence for each case. Keep keys out of the model input and index. Allow different passages that directly establish the same point. Keep the first score and all retries.
+2. Trace the actual reader path for each miss. Check source availability, parsing and chunk boundaries, queries issued, candidate rank, text shown, evidence selected, reasoning, final claims, inline tags and both citation destinations. Mark missing observations as unknown. Do not infer full passage visibility from a shortened preview.
+3. Compare two settings at a time on identical development questions with the same reader, library snapshot, model, prompt, generation settings and evidence budget. Vary one factor per comparison. Keep already passing controls, distractors, semantic-only matches and no-answer cases in every batch. Recheck close results across repeated runs.
+4. Start with lexical and vector ranking weight, shortlist versus full search, result diversity, per-document limits and how many passages reach the writer. For ordinary search test the loss of meaning-only matches under a focused shortlist. Preserve full authorized vector search in Deep Research. Record the actual scoring path. Reader tools currently skip reranking and a cosine threshold does not filter rank-fused hybrid scores.
+5. Test heading-aware boundaries, table headers, dialogue turns, limited neighboring context and folder proximity on the remaining misses. Retain a passage that identifies the next document until its dependency is resolved. Exclude superseded records, repeated context and wrong entities from final support. Keep unused authorized material behind the single collapsed source list. Change embeddings or dimensions only after smaller comparisons show a retrieval gap that justifies rebuilding.
+6. When the correct evidence reached the writer, investigate interpretation, calculation or citation rendering separately. A correct answer still needs an exact supporting passage. A tag can resolve to a source without establishing the adjacent claim. Verify names, negation, date, units and exceptions as well as matching text. Never create a quote for an ambiguous passage.
+
+Report complete cases, partial cases and failures by family. Track all required evidence reaching the writer, the fraction of retained passages that contribute necessary evidence, redundant or irrelevant context tokens, supported factual claims, exact internal and original highlights, unsupported answers on no-answer cases, and median and 95th percentile time. Prefer settings that keep every necessary fact and reduce distractions. Never accept a cleaner answer that dropped a necessary exception. Preserve held-out cases until the candidate is frozen.
+
+### Independent reviews after development
+
+Use up to six agents at a time within available capacity, with non-overlapping assignments. Give each reviewer the same frozen revision, scope and scoring rules. Collect reports independently before sharing them. Rotate ownership so reviewers are independent of the implementation. This planning review does not count toward the pass streak.
+
+| Review area | Evidence required |
+| --- | --- |
+| 1. Source processing | Parsing, OCR, tables, changes to originals, cache invalidation and restart |
+| 2. Search | Exact terms, semantic-only matches, ranking, folder scope, noise and latency |
+| 3. Evidence and answers | Multi-document reasoning, alternative readings, conflicting versions, numbers and insufficient evidence |
+| 4. User experience | Visible Harness sessions, progress, inline quotations, both viewers and accessibility |
+| 5. Research operations | Fair queues, Stop, reconnect, timeouts, credit and per-user measurements |
+| 6. Deployment and maintainability | Reader isolation, connectors, service boundaries, backup, restore, portability, code clarity and test coverage |
+
+Record revision, scope, reviewed evidence, findings, reproduction, disposition, regression check and unresolved dependencies per report. Reproduce and merge duplicate findings without losing reviewer attribution. Repair confirmed issues and repeat the affected checks. Require two consecutive clean rounds across all six areas on the same candidate, then one independent whole-system review at maximum reasoning. A change resets the streak. A blocked check stays open.
 
 ## P0 — User experience, trust and evidence
 
