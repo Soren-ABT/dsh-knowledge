@@ -12,7 +12,8 @@ import { checkSession, watchSession, watchWorkspace } from './session-events.js'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
 import type { CSSProperties, DragEvent } from 'react'
-import { citationLabel, parseOriginalSourceUrl } from '../../knowledge/citations.js'
+import { citationLabel, parseOriginalSourceUrl, withExcerpt } from '../../knowledge/citations.js'
+import { recallExcerpt } from './recall-excerpt.js'
 import { serializeContextWindow } from '../../knowledge/context.js'
 import { watchLocalModel, KnowledgeApi, KnowledgeApiError, OperationUnconfirmed, permanentRequestFailure } from './api.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
@@ -2860,10 +2861,10 @@ function RecallPanel(props: {
             <span>✨ {result.hits.length} {t('recallResultsSuffix')}</span>
             <span>⏱ {result.elapsedMs}ms</span>
             {result.rerank?.status === 'applied' && <span>{t('reranked')} · {result.rerank.elapsedMs ?? 0}ms</span>}
-            {topScore !== null && <span>{t('recallTopScore')}: {Math.round(topScore * 100)}%</span>}
+            {topScore !== null && <span>{t('recallTopScore')}: {topScore.toFixed(3)}</span>}
           </div>
           {result.hits.map((hit, index) => (
-            <RecallResultCard key={hit.chunkId} hit={hit} index={index} t={t} />
+            <RecallResultCard key={hit.chunkId} hit={hit} index={index} t={t} query={result.query} />
           ))}
         </div>
       )}
@@ -2871,12 +2872,14 @@ function RecallPanel(props: {
   )
 }
 
-function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }): JSX.Element {
+function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate; query: string }): JSX.Element {
   const { hit, index, t } = props
   const target = hit.citationPath && parseOriginalSourceUrl(hit.citationPath, window.location.origin)
-  const href = target && target.documentId === hit.docId && target.chunkId === hit.chunkId
+  const path = target && target.documentId === hit.docId && target.chunkId === hit.chunkId
     && (!hit.processingRevision || target.processingRevision === hit.processingRevision)
     ? new URL(hit.citationPath!, window.location.origin).href : undefined
+  const match = useMemo(() => recallExcerpt(hit.text, props.query), [hit.text, props.query])
+  const href = path && match && target && !target.excerpt ? withExcerpt(path, match) : path
   const [expanded, setExpanded] = useState(false)
   const [copyState, setCopyState] = useState<'idle' | 'copying' | 'copied' | 'manual'>('idle')
   useEffect(() => {
@@ -2887,9 +2890,9 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
   // Keep the collapsed scan view and copied citation anchored to the
   // canonical hit. Only the explicit detail view expands into the exact
   // before → anchor → after evidence sequence used by the service.
-  const displayText = expanded && hit.contextWindow !== undefined
-    ? serializeContextWindow(hit.contextWindow)
-    : hit.text
+  let displayText = hit.text
+  if (expanded && hit.contextWindow) displayText = serializeContextWindow(hit.contextWindow)
+  if (!expanded && match) displayText = hit.text.slice(match.start, match.end).replace(/\s+/gu, ' ')
   const copy = async (): Promise<void> => {
     setCopyState('copying')
     try {
@@ -2910,7 +2913,7 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
           </span>
           <span style={{ fontSize: 12, color: C.muted, flexShrink: 0 }}>#{hit.index + 1}</span>
         </span>
-        <span style={{ fontSize: 12, color: C.muted, width: 96, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{t('recallRelevance')} {Math.round(hit.score * 100)}%</span>
+        <span style={{ fontSize: 12, color: C.muted, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{t('recallRelevance')} {hit.score.toFixed(3)}</span>
         <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t('recallCopy')} disabled={copyState === 'copying'} onClick={() => void copy()}>
           {copyState === 'copied' ? <IconCheck size={12} color={C.success} /> : '⧉'}
         </button>
@@ -2921,7 +2924,7 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate }
       <div style={{ padding: '0 10px 10px' }}>
         <p style={{
           margin: 0, fontSize: 13, color: C.muted, lineHeight: 1.6, whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-          ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
+          ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: match ? 4 : 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
         }}>{displayText}</p>
         {copyState === 'manual' && (
           <label style={{ display: 'block', fontSize: 13, marginTop: 8 }}>

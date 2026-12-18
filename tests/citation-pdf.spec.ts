@@ -10,6 +10,20 @@ import { legacyCitationPage, isPdfBytes, matchCitation, pdfPageCount, readPdfPag
 const fixture = readFileSync(fileURLToPath(new URL('./fixtures/citation-page.pdf', import.meta.url)))
 
 describe('citation PDF matching', () => {
+  it('keeps a tight quotation below punctuation from the row above', () => {
+    const line = (text: string, x: number, y: number) => ({
+      text, x, y, w: text.length * 5, h: 10,
+      glyphs: Float32Array.from([...text].flatMap((_, i) => [x + 5 * i, y, x + 5 * i + 5, y + 10])),
+    })
+    const page = { width: 100, height: 100, text: 'Above,\nSigned today.',
+      lines: [line('Above,', 5, 10), line('Signed today.', 5, 18)] }
+    const [box] = matchCitation(page, 'Signed', { explicit: true }).boxes
+    expect(box.y).toBeCloseTo(.19)
+    expect(box.y + box.h).toBeCloseTo(.28)
+    expect(box.w).toBeCloseTo(.30)
+    page.lines[0] = line('Above,', 65, 10)
+    expect(matchCitation(page, 'Signed', { explicit: true }).boxes[0].y).toBeCloseTo(.18)
+  })
   it('expires the legacy page subscription and preserves caller cancellation', async () => {
     const first = { width: 100, height: 100, lines: [], text: '', pageCount: 2 }
     const timer = new AbortController()

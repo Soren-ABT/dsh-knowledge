@@ -96,9 +96,12 @@ describe('continuous source viewer', () => {
     try {
       window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=hello#page=2')
       const button = () => [...doc.querySelectorAll('button')].find(el => el.textContent === 'Retry highlight')
-      await vi.waitFor(() => expect(button()).toBeTruthy())
-      const image = doc.querySelector('[data-kb-page="1"] img')
-      expect(image).toBeTruthy()
+      const image = await vi.waitFor(() => {
+        expect(button()).toBeTruthy()
+        const scan = doc.querySelector('[data-kb-page="1"] img')
+        expect(scan).toBeTruthy()
+        return scan
+      })
       button().click()
       await vi.waitFor(() => expect(doc.body.textContent).toContain('Locating passage'))
       expect(image.isConnected).toBe(true)
@@ -119,9 +122,12 @@ describe('continuous source viewer', () => {
     window.fetch = url => String(url).includes('quote=') ? late : ok(url)
     try {
       window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=hello#page=2')
-      await vi.waitFor(() => expect(doc.body.textContent).toContain('Locating passage'))
-      const image = doc.querySelector('[data-kb-page="1"] img')
-      expect(image).toBeTruthy()
+      const image = await vi.waitFor(() => {
+        expect(doc.body.textContent).toContain('Locating passage')
+        const scan = doc.querySelector('[data-kb-page="1"] img')
+        expect(scan).toBeTruthy()
+        return scan
+      })
       resolve({ status, ok: false, json: async () => ({ ok: false, error: {
         code: status === 429 ? 'ocr_busy' : 'forbidden', message: 'Unavailable',
       } }) })
@@ -157,6 +163,32 @@ describe('continuous source viewer', () => {
       expect(image()).toBe(first)
     } finally { close() }
   })
+
+  it('keeps loaded images ready when a slow quote lookup corrects the preview page', async () => {
+    let resolve
+    const late = new Promise(done => { resolve = done })
+    const page = { kind: 'no-match', page: 0, pageCount: 2, width: 500, height: 700,
+      revision: 'r1', imageUrl: 'page-image', boxes: [] }
+    const { window, doc, close } = browser(url => url.searchParams.has('quote') ? late : page)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=hello#page=1')
+      await vi.waitFor(() => expect(doc.images).toHaveLength(2))
+      const images = [...doc.images]
+      for (const image of images) {
+        Object.defineProperties(image, { naturalWidth: { value: 500 }, naturalHeight: { value: 700 } })
+        image.dispatchEvent(new window.Event('load'))
+      }
+      await vi.waitFor(() => expect(doc.querySelectorAll('.kb-original-placeholder').length).toBe(0))
+      resolve({ ...page, kind: 'pdf', page: 1, boxes: [{ x: .1, y: .42, w: .3, h: .03 }] })
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 2 of 2'))
+      // The page label updates before the image effects settle.
+      await new Promise(done => window.requestAnimationFrame(done))
+      expect(doc.querySelectorAll('.kb-original-placeholder').length).toBe(0)
+      expect(doc.querySelector('[data-kb-page="1"] .kb-original-box')?.style.top).toBe('42%')
+      expect(images.every(image => image.isConnected)).toBe(true)
+    } finally { close() }
+  })
+
   it.each([
     ['en', 'Original document', 'Page 2 of 3', 'Page 2 of Plan', 'Return to citation', 'Extracted text', 'Retry page'],
     ['zh', '原始文档', '第 2 页，共 3 页', '《Plan》第 2 页', '返回引用位置', '提取的文本', '重试此页'],
@@ -986,6 +1018,41 @@ describe('continuous source viewer', () => {
       await vi.waitFor(() => expect(link()).toBe('#page=9'))
       ;[...doc.querySelectorAll('button')].find(node => node.textContent === 'Extracted text').click()
       await vi.waitFor(() => expect(transcript?.get('page')).toBe('8'))
+    } finally { close() }
+  })
+
+  it('returns from a neighboring page transcript to the quoted passage in both views', async () => {
+    const queries = []
+    const { window, doc, close } = browser(url => {
+      if (url.pathname.endsWith('/citation-view')) return {
+        kind: 'pdf', page: 1, pageCount: 2, width: 500, height: 500, revision: 'r1',
+        imageUrl: 'page-image', boxes: [{ x: .1, y: .42, w: .3, h: .03 }],
+      }
+      queries.push(Object.fromEntries(url.searchParams))
+      const common = { start: 0, end: 8, total: 8, line: 1, title: 'Plan.pdf', revision: 'r1' }
+      return url.searchParams.has('chunkId') ? { ...common, text: 'a quote.', focus: { start: 2, end: 7 } }
+        : { ...common, text: 'next row', pageOffset: 0 }
+    })
+    const button = label => [...doc.querySelectorAll('button')].find(node => node.textContent === label)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&quote=quote#page=2')
+      const panel = () => doc.querySelector('.kb-original-scroll')
+      await vi.waitFor(() => expect(panel()?.scrollTop).toBeGreaterThan(0))
+      const citedTop = panel().scrollTop
+      panel().scrollTop = 0
+      panel().dispatchEvent(new window.Event('scroll'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Page 1 of 2'))
+      button('Extracted text').click()
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('next row'))
+      button('Return to citation').click()
+      await vi.waitFor(() => expect(doc.querySelector('mark.kb-cited')?.textContent).toBe('quote'))
+      expect(queries).toEqual([
+        { page: '0', processingRevision: 'v1', revision: 'r1' },
+        { page: '1', processingRevision: 'v1', revision: 'r1', chunkId: 'c1', quoteOnly: '1', quote: 'quote' },
+      ])
+      button('Back to original').click()
+      await vi.waitFor(() => expect(panel()?.scrollTop).toBeCloseTo(citedTop))
+      expect(doc.body.textContent).toContain('Page 2 of 2')
     } finally { close() }
   })
 

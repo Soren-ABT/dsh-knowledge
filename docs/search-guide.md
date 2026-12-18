@@ -94,7 +94,10 @@ appears as **Retry** with the query and an explanation. It does not spend
 another credit. The research tool reads the
 library. The chat assistant can use other available tools if your request
 allows that. Say “library only” when you want to exclude outside information.
-**Recall Test** shows matching passages and scores. Use chat for a written answer.
+**Recall Test** shows matching passages and scores. When a matching sentence
+is unique in its passage, the preview can jump to it in the internal copy
+and the original PDF. Expand the result to read the surrounding context.
+The copied citation includes the full matching chunk. Use chat for a written answer.
 
 ### Fixed multi-round search in a combined installation
 

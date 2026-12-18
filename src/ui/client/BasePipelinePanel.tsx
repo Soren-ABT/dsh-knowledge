@@ -1,3 +1,4 @@
+import { C } from './theme.js'
 import type { KnowledgeKey, Translate } from './locales.js'
 import { stageKeys } from './processing-evidence.js'
 import { checkSession } from './session-events.js'
@@ -40,15 +41,17 @@ interface PipelineSnapshot {
   active: Array<{ documentId: string; title: string; stage: string; progress?: number }>
 }
 
+const warningColor = `color-mix(in srgb, ${C.warn} 55%, ${C.text})`
+
 const bar = (value: number, color: string): JSX.Element => (
-  <div style={{ height: 7, borderRadius: 4, background: 'rgba(0,0,0,.08)', overflow: 'hidden' }}>
+  <div style={{ height: 7, borderRadius: 4, background: C.surface2, overflow: 'hidden' }}>
     <div style={{ height: '100%', width: `${Math.max(0, Math.min(100, value))}%`, background: color, transition: 'width .3s ease' }} />
   </div>
 )
 
 const Line = ({ label, detail, value, color }: { label: string; detail: string; value?: number | null; color: string }): JSX.Element => (
   <div style={{ marginBottom: 8 }}>
-    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: '#4b5563', marginBottom: 3 }}>
+    <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11.5, color: C.muted, marginBottom: 3 }}>
       <span>{label}</span><span>{detail}</span>
     </div>
     {value === null ? <progress aria-label={label} style={{ width: '100%', height: 7 }} /> : value !== undefined && bar(value, color)}
@@ -282,9 +285,9 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
   }
 
   return (
-    <div style={{ border: '1px solid #e5e7eb', borderRadius: 10, padding: '10px 12px', margin: '10px 0 12px', background: '#fbfcfe' }}>
+    <div style={{ border: `1px solid ${C.border}`, borderRadius: 10, padding: '10px 12px', margin: '10px 0 12px', background: C.surface }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-        <div style={{ fontSize: 12, fontWeight: 600, color: '#111827' }}>{t('pipelineTitle')}</div>
+        <div style={{ fontSize: 12, fontWeight: 600, color: C.text }}>{t('pipelineTitle')}</div>
         {snapshot.processing !== undefined && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
             <span
@@ -308,7 +311,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
                 onClick={() => { void setProcessing(action) }}
                 style={{
                   padding: '2px 8px', fontSize: 11, fontWeight: 600, borderRadius: 6,
-                  border: '1px solid #d1d5db', background: '#fff', color: '#374151',
+                  border: `1px solid ${C.border}`, background: C.surface2, color: C.text,
                   cursor: pausing ? 'default' : 'pointer',
                 }}
               >
@@ -328,7 +331,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
         {t('pipelineNoProgress')} <button onClick={base.retry}>{t('pipelineRetryProgress')}</button>
       </div>}
       {snapshot.processing?.paused && (
-        <div style={{ color: '#92400e', marginBottom: 8, fontSize: 12 }}>
+        <div style={{ color: warningColor, marginBottom: 8, fontSize: 12 }}>
           {phase === 'stop_failed' ? t('pipelineBlocked')
             : phase === 'draining' ? t('pipelineDraining')
             : phase === 'resuming' ? t('pipelineRestarting')
@@ -344,10 +347,10 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
         </div>
       )}
       {processingError !== null && (
-        <div style={{ marginBottom: 8, fontSize: 11.5, color: '#b91c1c' }}>{processingError}</div>
+        <div style={{ marginBottom: 8, fontSize: 11.5, color: `color-mix(in srgb, ${C.danger} 70%, ${C.text})` }}>{processingError}</div>
       )}
       {!compact && !snapshot.processing?.paused && lanes.size > 0 && (
-        <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 11, color: '#374151', marginBottom: 8 }}>
+        <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 11, color: C.text, marginBottom: 8 }}>
           {Array.from(lanes, ([name, lane]) => (
             <span key={name} title={[t('pipelineCompleted'), ...lane.reasons].join('\n')}>
               {name}{lane.workers > 1 ? ` ×${lane.workers}` : ''} · {lane.completed.toLocaleString()}
@@ -372,23 +375,23 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
       <Line label={t('pipelineParsing')} detail={parseDetail} value={parsePct} color="#f59e0b" />
       <Line label={t('pipelineEmbedding')} detail={t('pipelineVectors').replace('{vectors}', String(vectors)).replace('{chunks}', String(chunks))} value={embedPct} color="#10b981" />
       {current !== undefined && !snapshot.processing?.paused && (
-        <div style={{ fontSize: 11.5, color: '#374151', marginTop: 2 }}>
+        <div style={{ fontSize: 11.5, color: C.text, marginTop: 2 }}>
           {t('pipelineNow')} · <strong>{current.title}</strong> — {t(stages[current.stage] ?? 'stageIndexing')}{current.progress !== undefined && current.progress > 0 ? ` ${Math.round(current.progress)}%` : ''}
         </div>
       )}
       {diagnostics.map((item, index) => (
-        <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
+        <div key={index} style={{ marginTop: 8, fontSize: 12, color: warningColor }}>
           <strong>{t('pipelineScanWarning')}</strong> · {item.error}
         </div>
       ))}
       {job?.warnings?.map((warning, index) => <div key={index} role="status">{warning}</div>)}
       {snapshot.reindex?.warnings?.map((warning, index) => (
-        <div key={index} style={{ marginTop: 8, fontSize: 12, color: '#92400e' }}>
+        <div key={index} style={{ marginTop: 8, fontSize: 12, color: warningColor }}>
           <strong>{t('pipelineReindexWarning')}</strong> · {warning}
         </div>
       ))}
       {failureCount > 0 && (
-        <div style={{ marginTop: 8, fontSize: 11.5, color: '#b91c1c' }}>
+        <div style={{ marginTop: 8, fontSize: 11.5, color: `color-mix(in srgb, ${C.danger} 70%, ${C.text})` }}>
           <strong>{count(failureCount === 1 ? 'pipelineFailure' : 'pipelineFailures', failureCount)}</strong>{failureCount > 3 && ' · ' + t('pipelineFirstThree')}
           {failures.slice(0, 3).map((item, index) => (
             <div key={index} title={item.error} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>

@@ -1267,6 +1267,17 @@ describe('desktop knowledge panel (#83)', () => {
     finish()
     await vi.waitFor(() => expect(doc.body.textContent).toContain('recallEmptyTitle'))
     expect(doc.body.textContent).not.toContain('embedding_unavailable')
+    const line = 'The observer costs $710 per day.'
+    const text = 'Earlier proceedings.\n' + line + ' Next steps.'
+    search.mockResolvedValueOnce({ ...result, query: 'observer costs', hits: [{ ...result.hits[0], text }] })
+    await submit('observer costs')
+    await vi.waitFor(() => expect(doc.body.textContent).toContain(line))
+    expect(doc.body.textContent).not.toContain('Earlier proceedings.')
+    const url = new URL([...doc.links].find(a => a.textContent === 'notes.txt').href)
+    const offsets = url.searchParams.get('excerpt').split('-').map(Number)
+    expect(text.slice(...offsets)).toBe(line)
+    doc.querySelector('button[aria-label="recallExpand"]').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Earlier proceedings.'))
   })
 
   async function twoLibraries(api) {

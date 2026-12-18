@@ -304,7 +304,7 @@ function useViewerSession(): number {
   return revision
 }
 
-export function KnowledgeSource(props: SourceProps & { revision?: string; onReload?: () => void }): React.ReactElement {
+export function KnowledgeSource(props: SourceProps & { revision?: string; onReload?: () => void; onReturn?: () => void }): React.ReactElement {
   const t = React.useContext(ViewerLocale)
   const params = props.useTabInfo().tab.navigation.params
   const href = params?.href ?? ''
@@ -314,7 +314,7 @@ export function KnowledgeSource(props: SourceProps & { revision?: string; onRelo
   if (!session) return <p><a href="/knowledge/" target="_blank" rel="noreferrer">{t('viewerLogin')}</a></p>
   if (!target) return <p>{t('viewerNotDocument')}</p>
   return <TextDocument key={JSON.stringify([session, href, props.revision, attempt])}
-    target={target} title={params?.title} revision={props.revision}
+    target={target} title={params?.title} revision={props.revision} onReturn={props.onReturn}
     reload={props.onReload ?? (() => setAttempt(value => value + 1))} />
 }
 
@@ -348,8 +348,8 @@ function textReadingPosition(panel: HTMLElement): { range: Range; top: number } 
   return { range, top: range.getBoundingClientRect().top - bounds.top }
 }
 
-function TextDocument({ target, title, revision, reload }: {
-  target: CitationTarget; title?: string; revision?: string; reload: () => void
+function TextDocument({ target, title, revision, reload, onReturn }: {
+  target: CitationTarget; title?: string; revision?: string; reload: () => void; onReturn?: () => void
 }): React.ReactElement {
   const t = React.useContext(ViewerLocale)
   const [parts, setParts] = useState<CitationTextWindow[]>([])
@@ -503,7 +503,7 @@ function TextDocument({ target, title, revision, reload }: {
       <header className="kb-original-bar">
         <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{first?.title ?? title ?? t('viewerSource')}</strong>
         {first?.approximate && <span>{t('viewerApproximate')}</span>}
-        {(focus || initial.current?.pageOffset !== undefined) && <button type="button" onClick={back}>{t('viewerReturn')}</button>}
+        {(onReturn || focus || initial.current?.pageOffset !== undefined) && <button type="button" onClick={onReturn ?? back}>{t('viewerReturn')}</button>}
         {loading && <span role="status">{t('viewerLoadingText')}</span>}
         {website && <a href={website} target="_blank" rel="noreferrer" data-knowledge-source-external>{t('viewerOpenWeb')}</a>}
         {first?.publication && <a href={publishedOriginal(target, first.publication)} target="_blank" rel="noreferrer" data-knowledge-source-external style={{ marginLeft: 'auto' }}>{t(first.isWeb ? 'viewerSnapshot' : 'viewerOpenOriginal')}</a>}
@@ -571,13 +571,16 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
   const t = React.useContext(ViewerLocale)
   const [status, setStatus] = useState<'waiting' | 'loading' | 'ready' | 'error'>('waiting')
   const [attempt, setAttempt] = useState(0)
+  // A late match can move the citation to a loaded neighbor. Its image
+  // URL is unchanged, so the browser won't emit a second load event.
+  const initiallyCited = useRef(active)
   const release = useRef<() => void>(() => {})
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
     const start = async () => {
       // Let the cited page claim a slot before speculative neighbors.
-      if (!active) await Promise.resolve()
+      if (!initiallyCited.current && !attempt) await Promise.resolve()
       const free = await pageRequests.acquire(1, signal)
       if (signal.aborted) { free(); return }
       const timeout = window.setTimeout(() => { free(); setStatus('error') }, 75_000)
@@ -586,7 +589,7 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
     }
     void start().catch(() => { if (!signal.aborted) setStatus('error') })
     return () => { controller.abort(); release.current() }
-  }, [docId, revision, page, active, attempt])
+  }, [docId, revision, page, attempt])
   return (
     <>
       {(status === 'loading' || status === 'ready') && <img
@@ -780,8 +783,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   // its spacers. Retain the last position observed with the old geometry.
   const position = useRef({ top: 0, height: 0, width: 0 })
   const anchor = useRef<'citation' | number | undefined>('citation')
-  const selectPage = useCallback((page: number) => {
-    anchor.current = page
+  const selectPage = useCallback((page: number, source: 'reader' | 'citation' = 'reader') => {
+    anchor.current = source === 'citation' ? 'citation' : page
     displayPageRef.current = page
     setDisplayPageState(page)
   }, [])
@@ -912,7 +915,8 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   }
   if (view.kind === 'unsupported' || view.imageUrl === undefined || !view.revision || showText) {
     const url = new URL(params.href!, window.location.origin)
-    if (showText && view.kind !== 'unsupported' && view.kind !== 'original' && displayPage !== view.page) {
+    const readingAnotherPage = showText && view.kind !== 'unsupported' && view.kind !== 'original' && displayPage !== view.page
+    if (readingAnotherPage) {
       // A chunk or quote takes precedence over the page in the transcript.
       for (const key of ['chunk', 'quote', 'quoteHint', 'excerpt']) url.searchParams.delete(key)
     } else if (chunkId !== undefined) url.searchParams.set('chunk', chunkId)
@@ -932,7 +936,10 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
           pendingScroll.current = 'reading'
           setShowText(false)
         }}>{t('viewerBack')}</button></div>}
-        <KnowledgeSource revision={view.revision} onReload={view.revision ? () => { setShowText(false); retry() } : undefined} useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
+        <KnowledgeSource revision={view.revision}
+          onReturn={readingAnotherPage ? () => selectPage(view.page, 'citation') : undefined}
+          onReload={view.revision ? () => { setShowText(false); retry() } : undefined}
+          useTabInfo={() => ({ tab: { navigation: { params: { ...params, href: url.href } } } })} />
       </section>
     )
   }

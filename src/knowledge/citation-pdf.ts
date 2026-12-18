@@ -72,6 +72,22 @@ function normalizedLine(text: string): string {
   return foldCitationWhitespace(normalizeCitationGlyphs(text)).trim()
 }
 
+// OCR text layers can have taller glyph boxes than the spacing between
+// rows. Share the overlap with the row above so its commas and descenders
+// are not highlighted. Only consider nearby, horizontally overlapping runs.
+function separateRows(box: CitationRect, lines: PageLine[], index: number, page: PdfPageText): CitationRect {
+  let inset = 0
+  // A printed row can be composed of several runs. Keep the work bounded
+  // on pages containing thousands of cells or repeated search matches.
+  for (let i = index - 1; i >= 0 && i >= index - 8; i--) {
+    const previous = lineRect(lines[i]!.line, page)
+    if (!previous || previous.y >= box.y || previous.x >= box.x + box.w || previous.x + previous.w <= box.x) continue
+    const overlap = previous.y + previous.h - box.y
+    if (overlap > 0 && overlap < Math.min(previous.h, box.h) / 2) inset = Math.max(inset, overlap / 2)
+  }
+  return inset ? { ...box, y: box.y + inset, h: box.h - inset } : box
+}
+
 // A citation often ends halfway across a printed line. Compute its union
 // from the real character quads, never by assuming a fixed font width.
 function clippedRect(line: PdfTextLine, page: PdfPageText, start: number, end: number): CitationRect | undefined {
@@ -207,7 +223,7 @@ export function matchCitation(page: PdfPageText, chunkText: string | undefined, 
         const { line, start, end } = lines[i]!
         const rect = evidence.explicit && (range.start > start || range.end < end)
           ? clippedRect(line, page, range.start - start, range.end - start) : lineRect(line, page)
-        if (rect) boxes.push(rect)
+        if (rect) boxes.push(evidence.explicit && line.glyphs ? separateRows(rect, lines, i, page) : rect)
       }
       return boxes
     }
