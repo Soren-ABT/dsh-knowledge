@@ -297,8 +297,8 @@ export class Pool {
   // A stream of small chats can keep a large prompt from ever fitting
   // even after its turn comes due. Drain just one matching worker until
   // the oldest eligible background request fits. Other rigs remain usable.
-  researchTurn(now) {
-    if (this.interactiveBurst < 8 || this.backgroundActive >= this.config.backgroundSlots) return;
+  oldestResearch(now) {
+    if (this.backgroundActive >= this.config.backgroundSlots) return;
     for (const job of this.queued) {
       if (job.request.priority !== 'background' ||
           (this.activeByUser.get(job.request.user) ?? 0) >= this.config.activePerUser) continue;
@@ -337,7 +337,7 @@ export class Pool {
       } else this.remove(job, new HttpError(503, 'queue_timeout'));
     }
     while (this.queued.length) {
-      const turn = this.researchTurn(now);
+      const turn = this.interactiveBurst >= 8 ? this.oldestResearch(now) : undefined;
       this.reservation = turn?.reservedWorker ? turn : undefined;
       if (turn?.candidate) {
         this.admit(turn.job, turn.candidate, now);
@@ -381,14 +381,17 @@ export class Pool {
         this.tick();
       },
     };
+    // Check eligibility before charging this lease to its user and worker.
+    // A younger job can run elsewhere without restarting the oldest job's
+    // eight-chat wait, even before it has a worker reserved.
+    if (priority === 'background' && this.interactiveBurst && this.oldestResearch(now)?.job === job) {
+      this.interactiveBurst = 0;
+    }
     worker.reservations.set(lease.id, lease);
     worker.lastUsed = now;
     this.activeByUser.set(user, (this.activeByUser.get(user) ?? 0) + 1);
     if (priority === 'background') {
       this.backgroundActive += 1;
-      // A short investigation admitted elsewhere must not consume the
-      // turn of a larger investigation waiting for a particular worker.
-      if (!this.reservation) this.interactiveBurst = 0;
     } else {
       this.interactiveBurst = Math.min(8, this.interactiveBurst + 1);
     }

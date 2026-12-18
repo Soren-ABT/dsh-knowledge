@@ -31,13 +31,15 @@ function singleWorker(t, slots = 1, backgroundSlots = 1) {
 test('a full 16-request queue interleaves research after eight chats and rejects only overflow', async t => {
   const { pool, acquire, order } = singleWorker(t);
   const first = await acquire('first-plan', 'background');
-  const queued = [acquire('next-plan', 'background'), ...Array.from({ length: 15 }, (_, i) => acquire('reader-' + i))];
+  const queued = [acquire('next-plan', 'background'), acquire('last-plan', 'background'),
+    ...Array.from({ length: 14 }, (_, i) => acquire('reader-' + i))];
   assert.equal(pool.status().queued, 16);
   await assert.rejects(acquire('overflow'), { code: 'queue_full' });
   const ready = Promise.all(queued.map(async op => (await op).release()));
   first.release();
   await ready;
   assert.equal(order.indexOf('next-plan'), 9);
+  assert.equal(order.at(-1), 'last-plan');
   assert.equal(order.length, 17);
   assert.equal(pool.status().queued, 0);
 });
@@ -172,11 +174,15 @@ test('a large planner prompt keeps its turn across staggered short chats and ano
   const running = [await acquire('reader-0'), await acquire('reader-1')];
   const large = acquire('planner', 'background', 3500);
   const chats = Array.from({ length: 7 }, (_, i) => acquire('reader-' + (i + 2)));
-  for (const next of chats.slice(0, 6)) {
-    running.shift().release();
-    running.push(await next);
+  // Admit unrelated research after chats four and eight, on both sides
+  // of the point where the planner gets a worker reserved for it.
+  for (const batch of [chats.slice(0, 2), chats.slice(2, 6)]) {
+    for (const next of batch) {
+      running.shift().release();
+      running.push(await next);
+    }
+    (await acquire('other-plan', 'background', 512, 'small')).release();
   }
-  (await acquire('other-plan', 'background', 512, 'small')).release();
   running.shift().release();
   assert.equal(pool.status().active, 1);
   assert.equal(pool.status().queued, 2);
