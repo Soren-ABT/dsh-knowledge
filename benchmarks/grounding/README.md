@@ -1,5 +1,18 @@
 # Grounding a research answer
 
+## PDF scan trial
+
+Use an isolated directory of public or synthetic PDFs. Keep Wikipedia in its usual format and outside this set. Install Poppler, pypdfium2, Pillow, NumPy and ReportLab in the evaluation environment. On Linux or macOS, run the following with a new output directory.
+
+```sh
+python3 -B benchmarks/grounding/prepare_scans.py --seed 42 --output ./trial ./originals/*.pdf
+node deploy/demo.mjs --pdf-dir ./trial/pdfs --ocr-dir /path/to/test/ocr3
+```
+
+The builder rasterizes half the files with extractable text, rounded up. It applies seeded rotation and paper grain to every page of each selected document. Original inputs stay unchanged. To choose the files yourself, add one `--scan filename.pdf` per document before the input paths. A mixed PDF containing even one searchable page is eligible. The builder copies all remaining files unchanged, including existing image-only scans unless explicitly selected. The manifest records which files changed, the angles, the seed, page counts and both hashes. Index **only** the PDFs. Never index the manifest, answer key, extracted text or a second clean copy of a degraded file.
+
+Use the [local demo](../../deploy/README.md#native-trial) with real OCR. Check each selected file has no extractable text and that the library reports indexed chunks. Ask without a filename or page hint. Compare the passage in **Source** and **Original** with the known text and physical page. Inspect the overlay against the actual pixels, including the first and last word, digits, nearby lines and column boundaries. Change pages, return, then reopen the result. Record missing or ambiguous highlights separately from retrieval misses. An image-only page has no native glyphs for PDFium to grade. Use visual evidence or independent geometry for scans.
+
 ## Public records
 
 The separate [public-records trial](record-questions.tsv) uses ten PDFs and one HTML chapter from the [edition manifest](records.tsv). Its sixteen development questions cover U.S. Reports, an opinion and dissents, archived statutory sections, city landmarks, a presidential proclamation and a National Archives chronology. Use these records for historical reading comprehension. They do not establish current law.

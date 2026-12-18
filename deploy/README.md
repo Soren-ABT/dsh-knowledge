@@ -12,7 +12,15 @@ npm run test:server
 node deploy/demo.mjs
 ```
 
-Open the printed loopback URL. The demo starts with three temporary Aster documents. Ctrl+C removes the temporary library. It does not use Microsoft, require a GPU or start an employee chat service.
+Open the printed loopback URL. The default demo generates three small native Aster PDFs. Try **Recall Test**, open the matching title and switch between **Source** and **Original**. Ctrl+C removes the temporary library. The default trial runs without a GPU or an employee chat service.
+
+To try real documents, use a dedicated directory of demo PDFs. The following command replaces the examples with the PDFs directly inside that directory. For scans, point `--ocr-dir` to a **managed OvisOCR3 installation** compatible with this plugin. The demo does not download a model. Use a dedicated test installation and public or synthetic documents because this local preview has no sign-in. Never expose it through a proxy.
+
+```sh
+node deploy/demo.mjs --pdf-dir /path/to/trial/pdfs --ocr-dir /path/to/test/ocr3
+```
+
+For native PDFs omit `--ocr-dir`. For a repeatable test of skew, noise and highlighting, see the [scan preparation guide](../benchmarks/grounding/README.md#pdf-scan-trial). Keep originals and manifests outside the import directory.
 
 For persistent use, copy [kb.example.json](kb.example.json), change the home to a dedicated absolute path and run `node deploy/server.mjs /path/to/kb.json`. On Windows use a JSON path such as `C:/Knowledge/data`. Keep the profile outside source control. Open the local panel on port 8780 and complete first-run setup directly at the server. Start the server interactively for this step. The KB prints its one-time setup value only when the operator terminal is attached. Keep it out of logs shared with others. See [OneDrive](../docs/proxmox/ONEDRIVE-DEMO.md) for registration and the first folder demo. The temporary anonymous trial cannot connect OneDrive.
 
