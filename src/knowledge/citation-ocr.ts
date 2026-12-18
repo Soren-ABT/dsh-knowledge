@@ -343,24 +343,46 @@ function longestRun(wanted: readonly string[], boxes: readonly TokenBox[], selec
   return { start: start ?? -1, length, ambiguous: starts.length > 1 && start === undefined }
 }
 
+// On a skewed scan the union of a long line can overlap both adjacent
+// lines. Trim opposite corners only where every word still has at least
+// 80% of its height covered at its center. Preserve the enclosing box for
+// scrolling and for clients without angled highlights.
+function fitOcrLine(words: CitationRect[]): CitationRect {
+  const first = words[0]!
+  if (words.length === 1) return first
+  let x = first.x, y = first.y, right = x + first.w, bottom = y + first.h
+  for (const word of words) {
+    x = Math.min(x, word.x)
+    y = Math.min(y, word.y)
+    right = Math.max(right, word.x + word.w)
+    bottom = Math.max(bottom, word.y + word.h)
+  }
+  const box = { x, y, w: right - x, h: bottom - y }
+  if (words.length < 4 || box.w <= 0 || box.h <= 0) return box
+  let down = 0.75, up = 0.75
+  for (const word of words) {
+    const u = (word.x + word.w / 2 - x) / box.w
+    const above = (word.y - y + 0.1 * word.h) / box.h
+    const below = (bottom - word.y - 0.9 * word.h) / box.h
+    down = Math.min(down, above / u, below / (1 - u))
+    up = Math.min(up, above / (1 - u), below / u)
+  }
+  if (down >= 0.25 && up < 0.25) return { ...box, tilt: down }
+  if (up >= 0.25 && down < 0.25) return { ...box, tilt: -up }
+  return box
+}
+
 function boxForRun(boxes: readonly TokenBox[], start: number, length: number, expandLines = false): CitationRect[] {
   const matched = boxes.slice(start, start + length)
   const lines = expandLines ? new Set(matched.map(item => item.line)) : undefined
   const source = lines === undefined ? matched : boxes.filter(item => lines.has(item.line))
-  const byLine = new Map<number, CitationRect>()
+  const byLine = new Map<number, CitationRect[]>()
   for (const item of source.flatMap(box => box.extra ? [box, ...box.extra] : [box])) {
-    const existing = byLine.get(item.line)
-    if (existing === undefined) {
-      byLine.set(item.line, item.rect)
-      continue
-    }
-    const x = Math.min(existing.x, item.rect.x)
-    const y = Math.min(existing.y, item.rect.y)
-    const right = Math.max(existing.x + existing.w, item.rect.x + item.rect.w)
-    const bottom = Math.max(existing.y + existing.h, item.rect.y + item.rect.h)
-    byLine.set(item.line, { x, y, w: right - x, h: bottom - y })
+    const line = byLine.get(item.line)
+    if (line) line.push(item.rect)
+    else if (byLine.size < 40) byLine.set(item.line, [item.rect])
   }
-  return [...byLine.values()].slice(0, 40)
+  return [...byLine.values()].map(fitOcrLine)
 }
 
 /**

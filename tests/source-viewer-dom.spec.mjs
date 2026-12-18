@@ -164,6 +164,43 @@ describe('continuous source viewer', () => {
     } finally { close() }
   })
 
+  it.each([false, true])('keeps the cited page through OCR reflow unless the reader scrolls (%s)', async readerScroll => {
+    let resolve
+    const late = new Promise(done => { resolve = done })
+    const page = { kind: 'no-match', page: 1, pageCount: 3, width: 500, height: 800,
+      publication: 'p1', revision: 'r1', imageUrl: 'page-image', boxes: [] }
+    const { window, doc, close } = browser(url => url.searchParams.has('excerpt') ? late : page)
+    try {
+      window.show(true, '/knowledge/documents/doc/raw?chunk=c1&processingRevision=v1&excerpt=735-842#page=2')
+      await vi.waitFor(() => expect(doc.images).toHaveLength(3))
+      for (const image of doc.images) {
+        Object.defineProperties(image, { naturalWidth: { value: 500 }, naturalHeight: { value: 800 } })
+        image.dispatchEvent(new window.Event('load'))
+      }
+      await vi.waitFor(() => expect(doc.querySelectorAll('.kb-original-placeholder').length).toBe(0))
+      expect(doc.body.textContent).toContain('Page 2 of 3')
+      const panel = doc.querySelector('.kb-original-scroll')
+      const note = () => doc.querySelector('.kb-original-note')
+      Object.defineProperty(panel, 'clientHeight', { get: () => note() ? 620 : 700 })
+      // Simulate the dialog resetting its scroll offset as the OCR note appears.
+      const observer = new window.MutationObserver(() => {
+        if (!note()) return
+        observer.disconnect()
+        if (readerScroll) panel.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: -900 }))
+        panel.scrollTop = 0
+        panel.dispatchEvent(new window.Event('scroll'))
+      })
+      observer.observe(panel.parentElement, { childList: true })
+      resolve({ ...page, kind: 'scan', reason: 'OCR word boxes', boxes: [{ x: .1, y: .4, w: .2, h: .05 }] })
+      await vi.waitFor(() => expect(note()?.textContent).toBe('OCR word boxes'))
+      await vi.waitFor(() => expect(doc.body.textContent).toContain(readerScroll ? 'Page 1 of 3' : 'Page 2 of 3'))
+      expect(doc.querySelector('a[data-knowledge-source-external]').hash).toBe(readerScroll ? '#page=1' : '#page=2')
+      expect(doc.querySelector('[data-kb-page="1"] .kb-original-box')?.style.top).toBe('40%')
+      // Page 2 begins after one 800 px page, its gap and the strip padding.
+      expect(panel.scrollTop).toBeCloseTo(readerScroll ? 0 : 800 + 14 + 12 + .425 * 800 - 620 / 2)
+    } finally { close() }
+  })
+
   it('keeps loaded images ready when a slow quote lookup corrects the preview page', async () => {
     let resolve
     const late = new Promise(done => { resolve = done })

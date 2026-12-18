@@ -531,7 +531,7 @@ interface CitationViewResponse {
   pageCount: number
   width: number
   height: number
-  boxes: Array<{ x: number; y: number; w: number; h: number }>
+  boxes: Array<{ x: number; y: number; w: number; h: number; tilt?: number }>
   reason?: string
   retryable?: boolean
   imageUrl?: string
@@ -619,12 +619,19 @@ const OriginalPage = React.memo(function OriginalPage({ docId, page, revision, o
         <span
           key={index}
           className="kb-original-box"
-          style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%` }}
+          style={{ left: `${box.x * 100}%`, top: `${box.y * 100}%`, width: `${box.w * 100}%`, height: `${box.h * 100}%`,
+            clipPath: highlightClip(box.tilt) }}
         />
       ))}
     </>
   )
 })
+
+function highlightClip(tilt?: number) {
+  if (!tilt || !Number.isFinite(tilt) || Math.abs(tilt) >= 1) return
+  const left = Math.max(0, -tilt * 100), right = Math.max(0, tilt * 100)
+  return `polygon(0 ${left}%, 100% ${right}%, 100% ${100 - left}%, 0 ${100 - right}%)`
+}
 
 export function KnowledgeOriginal({ useTabInfo }: SourceProps): React.ReactElement {
   const t = React.useContext(ViewerLocale)
@@ -783,6 +790,19 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
   // its spacers. Retain the last position observed with the old geometry.
   const position = useRef({ top: 0, height: 0, width: 0 })
   const anchor = useRef<'citation' | number | undefined>('citation')
+  const settling = useRef(false)
+  const readerInput = (): void => { settling.current = false }
+  useLayoutEffect(() => {
+    // The dialog can reset scrollTop after the OCR note changes its height.
+    // Keep the citation anchored through layout and the ensuing scroll event,
+    // but let an explicit reader gesture take over immediately.
+    if ((!view?.locating && view?.kind !== 'scan') || typeof requestAnimationFrame === 'undefined') return
+    settling.current = true
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => { settling.current = false })
+    })
+    return () => { cancelAnimationFrame(frame); settling.current = false }
+  }, [view])
   const selectPage = useCallback((page: number, source: 'reader' | 'citation' = 'reader') => {
     anchor.current = source === 'citation' ? 'citation' : page
     displayPageRef.current = page
@@ -843,7 +863,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       const measured = Math.max(0, container.clientWidth - 24)
       setPageWidth(measured)
       if (!pendingScroll.current && measured === pageWidth && pageWidth > 0) {
-        if (anchor.current === 'citation' && container.clientHeight !== position.current.height) toCitation()
+        if (anchor.current === 'citation' && (settling.current || container.clientHeight !== position.current.height)) toCitation()
         else onScroll()
       }
     }
@@ -965,17 +985,17 @@ function CitationDocument({ params }: { params: OriginalParams }): React.ReactEl
       {(view.kind === 'scan' || view.kind === 'no-match') && view.reason !== undefined && (
         <p className="kb-original-note">{viewerReason(view.reason, t)}</p>
       )}
-      <div ref={scroller} className="kb-original-scroll" role="region" aria-label={t('viewerDocument')} tabIndex={0} onErrorCapture={verifySession} onScroll={event => {
+      <div ref={scroller} className="kb-original-scroll" role="region" aria-label={t('viewerDocument')} tabIndex={0} onErrorCapture={verifySession}
+        onWheel={readerInput} onPointerDown={readerInput} onKeyDown={readerInput} onScroll={event => {
         // Programmatic jumps record the actual scrollTop synchronously.
         // Only a subsequent move by the reader releases the citation anchor.
         const panel = event.currentTarget
-        if (anchor.current === 'citation' && panel.clientHeight !== position.current.height) {
+        const moved = panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop + origin.current - position.current.top) > 0.5
+        if (anchor.current === 'citation' && (panel.clientHeight !== position.current.height || (settling.current && moved))) {
           toCitation()
           return
         }
-        if (panel.clientWidth - 24 === position.current.width && Math.abs(panel.scrollTop + origin.current - position.current.top) > 0.5) {
-          anchor.current = undefined
-        }
+        if (moved) anchor.current = undefined
         onScroll()
       }}>
           {topSpacer > 0 && <div style={{ height: topSpacer }} aria-hidden />}

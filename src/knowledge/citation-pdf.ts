@@ -15,6 +15,8 @@ export interface CitationRect {
   readonly y: number
   readonly w: number
   readonly h: number
+  /** Signed vertical drop over the width, as a fraction of h. OCR only. */
+  readonly tilt?: number
 }
 
 export interface PdfTextLine {

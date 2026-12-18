@@ -119,6 +119,30 @@ describe('OCR cache language key', () => {
 })
 
 describe('citation OCR boxes', () => {
+  it.each([1, -1])('follows a tilted row without shading the neighboring row (%i)', direction => {
+    const text = 'The requested material was available today'
+    const words = text.split(' ').map((s, i) => word(s, 20 + 100 * i, 80 + direction * i * 3, 82, 14))
+    const page = parseOcrTsv(['header', ...words].join('\n'), 800, 600)
+    const [box] = matchOcrCitation(page, text, { explicit: true })
+    expect(Math.sign(box.tilt!)).toBe(direction)
+    expect(Math.abs(box.tilt!)).toBeGreaterThan(0.4)
+    for (const item of page.words) {
+      const u = (item.x + item.w / 2 - box.x) / box.w
+      const start = box.y + box.h * (direction === 1 ? u : 1 - u) * Math.abs(box.tilt!)
+      const end = start + box.h * (1 - Math.abs(box.tilt!))
+      expect(start).toBeLessThanOrEqual(item.y + item.h * 0.11)
+      expect(end).toBeGreaterThanOrEqual(item.y + item.h * 0.89)
+      expect((end - start) * 600).toBeLessThan(19)
+    }
+  })
+
+  it('keeps a horizontal row rectangular', () => {
+    const text = 'The permit is effective today'
+    const words = text.split(' ').map((s, i) => word(s, i * 90, 70, 80, 14))
+    const page = parseOcrTsv(['header', ...words].join('\n'), 600, 200)
+    expect(matchOcrCitation(page, text, { explicit: true })[0]?.tilt).toBeUndefined()
+  })
+
   it.each([['−', '500'], ['500', '%'], ['$', '-500'], ['500', '.01']])('keeps a wrapped amount together across lines %s %s', (a, b) => {
     const page = parseOcrTsv(['header', word(a, 20, 10, 40, 20, 1), word(b, 30, 60, 45, 20, 2)].join('\n'), 200, 100)
     expect(matchOcrCitation(page, '500', { explicit: true })).toEqual([])
