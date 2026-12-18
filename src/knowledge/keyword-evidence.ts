@@ -17,6 +17,59 @@ const interval = /\b(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|elev
 // incidental date in a biography. Match only around the named subject.
 const milestone = /\b(?:signed|issued|approved|scheduled|due|effective|takes? effect|expires?|starts?|opens?|begins?|completed|deadline|launch(?:ed)?)\b/i
 
+const eventWord = /^(?:announced|approved|decided|filed|issued|published|signed|effective)$/
+
+/** Repeated running headers in a long PDF often make every query term
+ * common. Prefer a date attached to the requested event on a page that
+ * also mentions the subject. An unrelated date on the page is insufficient. */
+export function datedEventMatcher(terms: ReadonlySet<string>, timing: boolean = false) {
+  const events = [...terms].filter(term => eventWord.test(term))
+  if ((!events.length && !timing) || !terms.size) return
+  const pattern = events.length ? new RegExp('\\b(?:' + events.join('|') + ')\\b', 'g') : undefined
+  return (text: string) => {
+    const lower = text.toLowerCase()
+    // The subject may be immediately followed by the date, without a
+    // verb in between. Preserve the actual lexical connection to the date.
+    if (timing) {
+      for (const match of lower.matchAll(/\b([a-z]{3,})\s+on\s+/g)) {
+        if (!terms.has(match[1]) || eventWord.test(match[1])) continue
+        const start = match.index + match[0].length
+        if (calendar.exec(lower.slice(start, start + 32))?.index === 0) return true
+      }
+    }
+    if (!pattern) return false
+    for (const match of lower.matchAll(pattern)) {
+      const following = lower.slice(match.index + match[0].length, match.index + match[0].length + 48)
+      const date = calendar.exec(following)
+      if (!date || !/^[,:\s-]*(?:(?:on|as of)\s+)?$/.test(following.slice(0, date.index))) continue
+      const nearby = lower.slice(Math.max(0, match.index - 400), match.index + 200)
+      if (nearby.match(/[\p{L}\p{M}\p{N}_]+/gu)?.some(word => terms.has(word) && !eventWord.test(word))) return true
+    }
+    return false
+  }
+}
+
+/** A shared first name or an incidental verb can outweigh a complete
+ * organization or personal name. Reward adjacent name parts, allowing
+ * a single middle name or initial, without making a name mandatory. */
+export function namedSubjectMatcher(query: string, terms: ReadonlySet<string>) {
+  const pairs = new Map<string, string>()
+  for (const match of query.matchAll(/\b([A-Z][a-z]{2,})\s+(?=([A-Z][a-z]{2,})\b)/g)) {
+    const first = match[1].toLowerCase()
+    const second = match[2].toLowerCase()
+    if (terms.has(first) && terms.has(second)) pairs.set(first, second)
+  }
+  if (!pairs.size) return
+  return (text: string) => {
+    const words = text.match(/[\p{L}\p{M}\p{N}_]+/gu) ?? []
+    return words.some((word, i) => {
+      const next = pairs.get(word.toLowerCase())
+      return next !== undefined && (words[i + 1]?.toLowerCase() === next ||
+        (/^\p{Lu}\p{L}*$/u.test(words[i + 1] ?? '') && words[i + 2]?.toLowerCase() === next))
+    })
+  }
+}
+
 /** Prefer a passage where the distinctive name and the other query terms
  * actually occur together. A date elsewhere on a long OCR page says little
  * about the entity. This is deliberately bounded to a short sentence span. */

@@ -1,11 +1,26 @@
 import { describe, expect, it } from 'vitest'
-import { asksForTime, nearbyEvidence } from '../src/knowledge/keyword-evidence.js'
+import { asksForTime, datedEventMatcher, namedSubjectMatcher, nearbyEvidence } from '../src/knowledge/keyword-evidence.js'
 import { cleanRetrieveQuery } from '../src/tool-knowledge/auto-retrieve-query.js'
 
 describe('nearby keyword evidence', () => {
   const anchors = new Set(['magnolia'])
   const words = new Set(['magnolia', 'permit'])
   const score = (text: string, timing = true) => nearbyEvidence(text, anchors, words, timing)
+
+  it('requires the requested event and its subject next to the date', () => {
+    const event = datedEventMatcher(new Set(['marsh', 'filed']))!
+    expect(event('Marsh divestment. Filed on June 25, 2001.')).toBe(true)
+    expect(event('Marsh divestment. Filed late. Reviewed June 25, 2001.')).toBe(false)
+    expect(event('Park divestment. Filed June 25, 2001.')).toBe(false)
+  })
+
+  it('recognizes a complete name through a middle name or initial', () => {
+    const matches = namedSubjectMatcher('Who approved the Robin Davis proposal?', new Set(['robin', 'davis', 'proposal']))!
+    expect(matches('Robin J. Davis')).toBe(true)
+    expect(matches('Robin Morgan Davis')).toBe(true)
+    expect(matches('Robin and Davis')).toBe(false)
+    expect(matches('Davis gave the proposal to Robin.')).toBe(false)
+  })
 
   it('preserves timing intent when question words are cleaned out', () => {
     expect(asksForTime('When’s the earliest we could start?')).toBe(true)

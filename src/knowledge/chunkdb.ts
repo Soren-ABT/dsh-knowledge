@@ -26,7 +26,7 @@ import { BestScores, cosineFloat32, hamming, magnitude, signBits, VectorCache } 
 import type { DocumentHeader } from './document-header.js'
 import { validSourceSpan } from './source-spans.js'
 import { normalizeBm25, searchTextOf } from './retrieval.js'
-import { asksForTime, nearbyEvidence, stripQuestionSuffixes } from './keyword-evidence.js'
+import { asksForTime, datedEventMatcher, namedSubjectMatcher, nearbyEvidence, stripQuestionSuffixes } from './keyword-evidence.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -133,8 +133,11 @@ function extractFtsTokens(query: string): string[] {
 function lexicalTerms(query: string) {
   const trigrams: string[] = []
   const words: string[] = []
-  // A possessive suffix isn't a mandatory single-letter identifier.
-  const cleaned = stripQuestionSuffixes(query).replace(/(\p{L})['’]s\b/gu, '$1')
+  // Strip informal openings only in question position. A code in "zone
+  // HI" or "U leave" must still participate in the short-token filter.
+  const cleaned = stripQuestionSuffixes(query)
+    .replace(/^\s*(?:[Hh]i|[Oo]k)\b[,\s!]+(?=\p{L})/u, '')
+    .replace(/\b([Cc]an|[Cc]ould|[Ww]ould|[Ww]ill)\s+u\b/g, '$1 you')
   for (const token of extractFtsTokens(cleaned)) {
     const chars = [...token]
     let cursor = 0
@@ -151,16 +154,17 @@ function lexicalTerms(query: string) {
       cursor = end
     }
   }
-  const distinct = [...new Set([...words.filter(word => [...word].length >= 3), ...trigrams])]
-  if (distinct.length > MAX_MATCH_TERMS) {
-    console.warn(`[dsh-knowledge] BM25 query exceeds the MATCH term cap; shedding the tail (${distinct.length} terms)`)
-  }
   // Use the same script boundaries for both filters, including e.g. IN报销条款.
   // In a question, "I" is usually a pronoun. Preserve short identifiers
   // in titles such as "Appendix I", and leave all-short searches alone.
   const firstPerson = /\b(?:am|can|could|did|do|have|how|may|might|must|should|shall|was|will|would|if|when|where|why|that)\s+i\b|^\s*i\s+\p{L}/iu.test(cleaned)
   const short = [...new Set(words.filter(word => [...word].length < 3 &&
     !(firstPerson && /^[iI]$/.test(word)) && !isShortFunctionWord(word)))]
+  const long = words.filter(word => [...word].length >= 3)
+  const distinct = [...new Set([...queryTerms(cleaned, long, short), ...trigrams])]
+  if (distinct.length > MAX_MATCH_TERMS) {
+    console.warn(`[dsh-knowledge] BM25 query exceeds the MATCH term cap; shedding the tail (${distinct.length} terms)`)
+  }
   // A short name in one title must not eliminate every other title in
   // a comparison. Score it as a word. Keep codes, digits, mixed scripts
   // and single-subject lookups as mandatory substring constraints.
@@ -187,9 +191,18 @@ const SHORT_FUNCTION_WORDS = new Set([
 ])
 
 // Filler must not drown out a name in a long natural-language request.
-// Keep the original trigram search intact, including mixed-script searches.
 const QUESTION_WORDS = new Set(('about also and are can could did does earliest find for from have hey how just latest like please soonest '
   + 'search should tell that the their them they this what when where which who will with would you your').split(' '))
+
+// The substring lane is OR-based. Searching for "please" or "you" there
+// can fill all six places even when the topic itself has no matches.
+// Keep bare titles, acronyms and all-filler queries intact.
+function queryTerms(query: string, words: string[], short: string[]): string[] {
+  if (!/\?|\b(?:please|could|can|tell|how|where|when|why|what|which|who)\b/i.test(query)) return words
+  const content = words.filter(word => !QUESTION_WORDS.has(word.toLowerCase()) || /^[A-Z]+$/.test(word))
+  if (!content.length && short.length) return []
+  return content.some(word => /\p{L}/u.test(word)) ? content : words
+}
 
 function wordTerms(terms: string[]): string[] {
   return [...new Set(terms.map(t => t.toLowerCase()))]
@@ -2086,7 +2099,7 @@ export class ChunkDatabase implements RetrievalLane {
       // token (a single whole-query pattern would demand a verbatim contiguous
       // substring), ordered by text length (dense chunks first) with a
       // length-based score as the relevance proxy.
-      const tokens = [...new Set(extractFtsTokens(query))]
+      const tokens = shortTerms.length ? shortTerms : [...new Set(extractFtsTokens(query))]
       if (tokens.length === 0) return { total: (await this.reader.execute(this.db, { count, deadline: deadlineAt }, signal)).total, hits: [] }
       const filters = allPredicates(`(c.search_text LIKE ? ESCAPE '\\' OR c.context LIKE ? ESCAPE '\\')`, tokens.length)
       const sql = `
@@ -2183,7 +2196,9 @@ export class ChunkDatabase implements RetrievalLane {
     const rare = new Set(rows[0]?.rare_terms?.split(' ') ?? [])
     const keywords = new Set(terms)
     const clues = new Map<ChunkRow, number>()
-    if (rare.size && (timing || keywords.size > 1 || filter?.focus)) {
+    const datedEvent = datedEventMatcher(keywords, timing)
+    const namedSubject = namedSubjectMatcher(query, keywords)
+    if (datedEvent || namedSubject || (rare.size && (timing || keywords.size > 1 || filter?.focus))) {
       for (const row of rows) {
         if (row.word_score == null) continue
         let proximity = nearbyEvidence(row.text, rare, keywords, timing)
@@ -2201,7 +2216,10 @@ export class ChunkDatabase implements RetrievalLane {
           }
         }
         if (proximity) clues.set(row, proximity)
-        row.word_score -= 4.6 * (2 * proximity + (subject ? 1 : 0))
+        // These tie-breakers change order only. Do not let them exclude a
+        // prerequisite from another document in the focused search below.
+        const relevance = Math.max(proximity, datedEvent?.(row.text) ? 3 : 0)
+        row.word_score -= 4.6 * (2 * relevance + (subject ? 1 : 0) + (namedSubject?.(row.text) ? 2 : 0))
         row.fts_score = Math.min(row.fts_score, 1.5 * row.word_score)
       }
       rows.sort((a, b) => a.fts_score - b.fts_score)
