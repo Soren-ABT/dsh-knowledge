@@ -3,7 +3,7 @@
 import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { rerankArtifactKey } from './model-fingerprint.js'
-import { applyModelHost } from './local-model-runtime.js'
+import { applyModelHost, onnxThreadOptions } from './local-model-runtime.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import { CrossEncoderResponseError, scoreCrossEncoder } from './rerank-adapter.js'
 import {
@@ -100,6 +100,9 @@ async function disposeRunner(): Promise<void> {
 }
 
 async function createRunner(request: LocalRerankRequest): Promise<Runner> {
+  // Validate before the load catch blocks. An invalid operator setting
+  // should never quarantine a good copy of the model.
+  const options = { dtype: 'q8', trust_remote_code: false, ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS) }
   const tf = await loadTransformers()
   applyModelHost(tf.env, request.hfEndpoint)
   tf.env.cacheDir = request.cacheDir
@@ -126,9 +129,8 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
     let downloadedModel: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>> | undefined
     try {
       downloadedModel = await tf.AutoModel.from_pretrained(request.modelId, {
-        dtype: 'q8',
+        ...options,
         progress_callback: progressCallback,
-        trust_remote_code: false,
       })
       await tf.AutoTokenizer.from_pretrained(request.modelId, {
         progress_callback: progressCallback,
@@ -163,7 +165,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   let model: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>>
   let tokenizer: Awaited<ReturnType<TransformersModule['AutoTokenizer']['from_pretrained']>>
   try {
-    model = await tf.AutoModel.from_pretrained(localPath, { dtype: 'q8', local_files_only: true, trust_remote_code: false })
+    model = await tf.AutoModel.from_pretrained(localPath, { ...options, local_files_only: true })
     tokenizer = await tf.AutoTokenizer.from_pretrained(localPath, { local_files_only: true, trust_remote_code: false })
   } catch (error) {
     // A cache that exists but cannot be loaded is worthless and was previously

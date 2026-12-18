@@ -75,8 +75,8 @@ function nextMessage(port, label) {
 }
 
 /** Fork one child-process bundle: one local round trip, then a clean shutdown. */
-async function smokeForkedBundle({ name, file, probe }) {
-  const child = fork(join(LIB, file), [], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced', windowsHide: true })
+async function smokeForkedBundle({ name, file, probe, env, expectReply }) {
+  const child = fork(join(LIB, file), [], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], serialization: 'advanced', windowsHide: true, env })
   try {
     const replyPromise = nextMessage(child, `${name} ${probe.operation}`)
     child.send(probe)
@@ -93,7 +93,9 @@ async function smokeForkedBundle({ name, file, probe }) {
       fail(name, `reply did not echo the request (id=${String(reply.id)}, operation=${String(reply.operation)})`)
       return
     }
-    if (reply.ok !== true) {
+    if (expectReply) {
+      expectReply(reply)
+    } else if (reply.ok !== true) {
       fail(name, `a local ${probe.operation} should succeed, got ok=false${reply.error?.code !== undefined ? ` (${reply.error.code})` : ''}`)
       return
     }
@@ -348,6 +350,22 @@ try {
     name: 'rerank-process.mjs',
     file: 'rerank-process.mjs',
     probe: { protocolVersion: PROTOCOL_VERSION, id: 1, operation: 'dispose', modelId: 'dsh-smoke/absent', cacheDir: tmp },
+  })
+  // Even on a regression this fixture takes the local-only load path.
+  const modelId = 'dsh-smoke/cached'
+  const modelDir = join(tmp, modelId, 'onnx')
+  mkdirSync(modelDir, { recursive: true })
+  const marker = join(modelDir, 'model_quantized.onnx')
+  writeFileSync(marker, 'fixture')
+  await smokeForkedBundle({
+    name: 'rerank invalid thread count',
+    file: 'rerank-process.mjs',
+    env: { ...process.env, DSH_KNOWLEDGE_ONNX_THREADS: 'invalid' },
+    probe: { protocolVersion: PROTOCOL_VERSION, id: 1, operation: 'load', modelId, cacheDir: tmp },
+    expectReply(reply) {
+      if (reply.ok !== false || !reply.error?.message?.includes('DSH_KNOWLEDGE_ONNX_THREADS') || !statSync(marker).isFile())
+        throw new Error('An invalid thread count must fail before opening or removing cached weights')
+    },
   })
   await smokeWorkerBundle({
     name: 'pdf-parse-worker.mjs',

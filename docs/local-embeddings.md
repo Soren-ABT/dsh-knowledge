@@ -8,7 +8,8 @@ GPU. The explicit `cpu` setting uses the Node ONNX worker.
 
 For a CPU worker sharing a machine with chat, set `DSH_KNOWLEDGE_ONNX_THREADS`
 before starting the service. Values from 1 through 256 set the number of
-threads used within an ONNX operation. Zero or an unset value keeps the
+threads used within an ONNX operation in both the local embedding worker and
+the local reranker. Each process has its own pool. Zero or an unset value keeps the
 [ONNX Runtime default](https://onnxruntime.ai/docs/performance/tune-performance/threading.html).
 Compare indexing throughput and interactive search latency under the same
 load. The setting leaves GPU and OpenVINO lane scheduling unchanged.
