@@ -62,6 +62,10 @@ export class CitationOcrRuntime {
   async execute(args: string[], signal?: AbortSignal, recognition = false): Promise<string> {
     signal?.throwIfAborted()
     const task = run('tesseract', args, {
+      // Page concurrency is already bounded by the two recognition slots.
+      // Extra OpenMP threads contend with embeddings and can stall a click.
+      ...(recognition && !process.env.OMP_THREAD_LIMIT
+        ? { env: { ...process.env, OMP_THREAD_LIMIT: '1' } } : {}),
       timeout: recognition ? TESSERACT_TIMEOUT_MS : TESSERACT_PROBE_TIMEOUT_MS,
       maxBuffer: recognition ? MAX_TSV_BYTES : 64 * 1024, encoding: 'utf8', killSignal: 'SIGKILL',
     })

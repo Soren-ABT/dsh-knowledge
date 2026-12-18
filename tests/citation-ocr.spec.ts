@@ -19,7 +19,10 @@ function pngHeader(width = 100, height = 100): Uint8Array {
 
 // Replace only the executable, not the child-process protocol or timeouts.
 // Node is available on every CI platform, including Windows without a shell.
-const fixture = vi.hoisted(() => ({ calls: [] as string[], closed: [] as string[], delay: '', missing: false }))
+const fixture = vi.hoisted(() => ({
+  calls: [] as string[], closed: [] as string[], delay: '', missing: false,
+  threads: [] as (string | undefined)[],
+}))
 vi.mock('node:child_process', async importOriginal => {
   const actual = await importOriginal<typeof import('node:child_process')>()
   const { promisify } = await import('node:util')
@@ -35,6 +38,7 @@ vi.mock('node:child_process', async importOriginal => {
     [promisify.custom]: (file: string, args: string[], options: import('node:child_process').ExecFileOptions) => {
       if (file !== 'tesseract') throw new Error('Unexpected test program')
       fixture.calls.push(args.join(' '))
+      fixture.threads.push((options.env ?? process.env).OMP_THREAD_LIMIT)
       const delay = fixture.delay && args.includes(fixture.delay) ? 'setTimeout(() => {}, 5000)\n' : ''
       const child = execute(process.execPath, ['-e', fixture.missing ? 'process.exit(1)' : delay + script, '--', ...args], options)
       child.child.once('close', () => fixture.closed.push(args.join(' ')))
@@ -44,7 +48,8 @@ vi.mock('node:child_process', async importOriginal => {
 })
 
 afterEach(() => {
-  fixture.calls.length = fixture.closed.length = 0
+  vi.unstubAllEnvs()
+  fixture.calls.length = fixture.closed.length = fixture.threads.length = 0
   fixture.delay = ''
   fixture.missing = false
   resetTesseractCaches()
@@ -419,6 +424,17 @@ describe('citation OCR boxes', () => {
 })
 
 describe('tesseract process gate', () => {
+  it('limits just the recognition child and respects an explicit OpenMP limit', async () => {
+    vi.stubEnv('OMP_THREAD_LIMIT', undefined)
+    const runtime = new CitationOcrRuntime()
+    await ocrPageWords(pngHeader(), 'word', ['eng'], undefined, runtime)
+    expect(fixture.threads).toEqual([undefined, '1'])
+    expect(process.env.OMP_THREAD_LIMIT).toBeUndefined()
+    vi.stubEnv('OMP_THREAD_LIMIT', '3')
+    await ocrPageWords(pngHeader(), 'word', ['eng'], undefined, runtime)
+    expect(fixture.threads.at(-1)).toBe('3')
+  })
+
   it.each(['--version', '--list-langs', 'tsv'])('drains a cancelled %s child without affecting a second mount', async stage => {
     const one = new CitationOcrRuntime()
     const two = new CitationOcrRuntime()

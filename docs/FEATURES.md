@@ -1559,9 +1559,10 @@ box per glyph and the whole CJK quote is a single token. Approximate matching to
 recognition. Explicit quotes preserve numeric signs and decimal separators.
 If recognition exceeds 6,000 words, the viewer suppresses OCR highlights
 because it cannot verify a unique match on only part of the page. Matching line boxes are normalized
-and drawn over the page image.
+and drawn over the page image. On tilted lines, the viewer trims opposing
+corners when the fitted band still covers the center of each word.
 
-Recognized pages are cached per document revision, page, and the selected
+The in-memory cache holds recognized pages per document revision, page, and the selected
 installed traineddata set (`eng`, `eng+chi_sim`, `eng+jpn`, ...) for ten minutes,
 at most 40 pages. The key is the set `ocrPageWords` actually passes to
 tesseract, and that set is recorded on the returned `OcrPage`: on a host with
@@ -1569,13 +1570,20 @@ only `eng` installed, an English and a CJK quote share one recognition; when CJK
 traineddata is installed, the CJK quote selects a different set and runs its own
 recognition. The cached value is the `OcrPage` word list, not a
 chunk-specific highlight; `matchOcrCitation` runs for each caller, so two chunks
-on one page cannot inherit each other's boxes even when their requests overlap. `tesseract`
-runs only on a citation click, through a gate of two processes and eight waiting
-requests; a request beyond that gets HTTP 429 `ocr_busy`. The `tesseract
+on one page cannot inherit each other's boxes even when their requests overlap.
+
+The SQLite store also saves successful word recognition across restarts. A
+change to a stored document invalidates its recognition generation. The idle
+worker resumes from the saved page cursor and yields to foreground work.
+Set `DSH_KNOWLEDGE_IDLE_OCR=0` to leave recognition to citation clicks.
+Both paths share two recognition slots and eight waiting requests.
+Excess requests get HTTP 429 `ocr_busy`. Each recognition process defaults
+to one OpenMP thread to reduce contention with indexing. Set
+`OMP_THREAD_LIMIT` on the service to override this default. The `tesseract
 --version` probe is cached for 60 seconds, so a host without the binary skips
 temp-file creation and process starts on every click.
 
-This is a view-time fallback, not ingestion work. Scans still take the same import
+Word recognition runs separately from ingestion. Scans still take the same import
 path and the same embeddings. Recognition can differ from the OvisOCR3 text that
 formed the chunk, so the note states that OCR word boxes are approximate. Without
 the `tesseract` binary, or when OCR cannot locate the quote, the viewer keeps the
