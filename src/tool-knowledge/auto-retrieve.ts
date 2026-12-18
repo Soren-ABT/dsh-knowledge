@@ -6,7 +6,7 @@ import { asksForTime } from '../knowledge/keyword-evidence.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import type { SessionUser } from '../knowledge/auth/session.js'
 import {
-  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, containsStrictIdentifier, matchesPassage, findNamedBase,
+  AUTO_RETRIEVE_CONTEXT_TURNS, rememberedSubject, containsStrictIdentifier, matchesPassage, findNamedBase,
   planAutoRetrieveQueries, retrievalIntent,
 } from './auto-retrieve-query.js'
 import { selectAutoRetrieveEvidence } from './auto-retrieve-selection.js'
@@ -49,9 +49,12 @@ export async function retrieveForTurn(knowledge: KnowledgeService, agent: AutoRe
   const config = knowledge.getConfig()
   if (!config.autoRetrieve || !knowledge.isEnabled() || config.autoRetrieveMode === 'manual') return
   const prior = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)?.recent ?? []
-  const remembered = cleanRetrieveQuery(text)
+  // Capture the scoped question even on a miss. A collection name like
+  // Project-123456 must not become a required record on the next turn.
+  let remembered = ''
+  const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable, reader,
+    request => { remembered = rememberedSubject(request) })
   const recent = [...prior, remembered].filter(Boolean).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
-  const result = await buildAutoRetrieveMessage(knowledge, agent, text, signal, prior, portable, reader)
   const history = retrievalHistories.get(knowledge)?.get(agent.historyId ?? agent.id)
   if (!history || signal.aborted) return
   if (!result) {
@@ -215,6 +218,7 @@ export async function buildAutoRetrieveMessage(
   text: string,
   signal?: AbortSignal,
   contextText?: string | readonly string[], portable = false, reader?: SessionUser,
+  remember?: (request: string) => void,
 ): Promise<AutoRetrieveBackground | undefined> {
   try {
     if (signal?.aborted) return undefined
@@ -257,6 +261,7 @@ export async function buildAutoRetrieveMessage(
 
     const now = Date.now()
     const request = namedBase?.request ?? text
+    remember?.(request)
     const queryPlan = planAutoRetrieveQueries(request, contextText)
     const currentQuery = queryPlan.primary
     if (currentQuery.length === 0) return undefined
@@ -264,7 +269,7 @@ export async function buildAutoRetrieveMessage(
     const prevKeywords = history.keywords
     const intent = retrievalIntent(request, queryPlan)
     if (!intent) return undefined
-    const { topicSignal, identifiers, relevanceQuery } = intent
+    const { topicSignal, identifiers, relevanceQuery, inherited } = intent
     const sameTopic = prevKeywords.length > 0 && topicSignal.some(keyword => prevKeywords.includes(keyword))
     if (signal?.aborted) return undefined
 
@@ -286,9 +291,12 @@ export async function buildAutoRetrieveMessage(
       ? (request: Parameters<KnowledgeService['search']>[0], options: Parameters<KnowledgeService['search']>[1]) =>
         knowledge.searchAuthorized(reader, request, { ...options, freshPermissions: true })
       : knowledge.search.bind(knowledge)
+    // A short subject or a code like PX-34 can require substring search.
+    // A timing word could become the only indexed term in that lookup.
+    const variant = inherited && (identifiers.length || [...inherited].length < 3) ? inherited : queryPlan.enhanced
     const searchRequest = {
       query: currentQuery,
-      ...(queryPlan.enhanced !== undefined ? { queries: [queryPlan.enhanced] } : {}),
+      ...(variant !== undefined ? { queries: [variant] } : {}),
       topK: AUTO_RETRIEVE_CANDIDATE_POOL,
       mode: 'lexical' as const,
       ...(namedBase ? { baseId: namedBase.id } : { baseIds: bases.map(base => base.id) }),
@@ -297,7 +305,8 @@ export async function buildAutoRetrieveMessage(
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
     const literal = request.trim().replace(/[!?。！？.,，]+$/u, '')
-    const exactId = identifiers.find(id => id.value === literal)
+    const exactId = identifiers.find(id => id.value === literal || id.value === currentQuery) ??
+      (inherited && identifiers.length === 1 ? identifiers[0] : undefined)
     let exactCompound = /^\p{Script=Han}{4,}$/u.test(currentQuery) ? currentQuery : undefined
     try {
       searchResult = await awaitWithSignal(

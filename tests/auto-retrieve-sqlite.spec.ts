@@ -287,6 +287,7 @@ describe('auto retrieval through the real SQLite lane', () => {
     ['年假', '年假申请需要提前三天在员工系统提交。', '年假'],
     ['年假申请', '年假申请需要提前三天在员工系统提交。', '年假申请'],
     ['E-1234', 'Fault E-1234 indicates a missing document.', 'E-1234'],
+    ['Hey, E-1234?', 'Fault E-1234 indicates a missing document.', 'E-1234'],
     ['12345678', 'Order 12345678 has arrived.', '12345678'],
     ['年假怎么申请？', '年假申请需要提前三天在员工系统提交。', '年假申请'],
     ['体检', '年度体检可在健康中心页面预约时段。', '体检'],
@@ -320,6 +321,34 @@ describe('auto retrieval through the real SQLite lane', () => {
       const question = (text: string) => buildAutoRetrieveMessage(service, agent() as never, text, undefined, history)
       expect(textOf(await question('When?'))).toContain('departs at noon')
       expect(await question('Parking?')).toBeUndefined()
+    } finally { await close() }
+  })
+
+  it('keeps short codes separate from greetings and history across scripts', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Manuals' })
+      for (const content of ['HI报销条款 甲', 'TX报销条款 乙', 'OK leave rules', 'TX leave rules', 'IT support desk',
+        'Bring it to the support desk', '停车位在东门', 'Shuttle departs at noon.', 'HR timetable.', 'Contact list.']) {
+        await service.addTextDocument({ baseId: base.id, title: content, content })
+      }
+      const ask = async (text: string) => textOf(await buildAutoRetrieveMessage(service, agent() as never, text, undefined, ['shuttle']))
+      for (const query of ['HI报销条款', 'HI 报销条款', 'HI 报销条款 in Manuals']) {
+        const result = await ask(query)
+        expect(result).toContain('甲')
+        expect(result).not.toContain('乙')
+      }
+      const leave = await ask('OK leave')
+      expect(leave).toContain('OK leave')
+      expect(leave).not.toContain('TX leave')
+      const support = await ask('IT support?')
+      expect(support).toContain('IT support')
+      expect(support).not.toMatch(/Bring it|Shuttle/)
+      expect(await ask('停车呢？')).toContain('东门')
+      const short = await buildAutoRetrieveMessage(service, agent() as never, 'What time?', undefined, ['停车'])
+      expect(textOf(short)).toContain('东门')
+      expect(await ask('Hi, when does the shuttle depart?')).toContain('departs at noon')
+      expect(await ask('What time?')).toContain('departs at noon')
     } finally { await close() }
   })
 

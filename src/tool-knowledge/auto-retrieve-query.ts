@@ -7,11 +7,12 @@ export const AUTO_RETRIEVE_CONTEXT_TURNS = 2
 interface AutoRetrieveQueryPlan {
   readonly primary: string
   readonly enhanced?: string
+  readonly subject?: string
 }
 
 export interface StrictIdentifier {
   readonly value: string
-  readonly kind: 'numeric' | 'compound'
+  readonly kind: 'numeric' | 'compound' | 'code'
 }
 
 const FOLLOW_UP_SIGNAL = /(?:那|这个|那个|它|上述|前面|后面|接着|然后|继续|呢)|第\s*[一二三四五六七八九十百千万\d]+\s*步|\b(?:that|this|it|those|these|above|previous|next|continue|then)\b/i
@@ -21,6 +22,8 @@ const IDENTIFIER_WORD_CHAR = /(?!(?:\p{Script=Han}|\p{Script=Hiragana}|\p{Script
 
 const cjkCharacter = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}ー]/u
 const cjkRuns = new RegExp(cjkCharacter.source + '+', 'gu')
+const pronounReference = /\b(?:it|It)\b|它|这个怎么|那个怎么/u
+const compoundTokens = /[A-Za-z0-9][A-Za-z0-9._:/-]*[A-Za-z0-9]/g
 const querySegments = new RegExp('(?:[a-z0-9]|' + cjkCharacter.source + ')+', 'giu')
 
 /** Current-turn-first query planning. A second history-enhanced variant is
@@ -30,7 +33,7 @@ export function planAutoRetrieveQueries(
   text: string,
   contextText: string | readonly string[] | undefined,
 ): AutoRetrieveQueryPlan {
-  const cleaned = cleanRetrieveQuery(text)
+  const cleaned = cleanRetrieveQuery(text, true)
   // A pronoun-only follow-up may be entirely removed by stopword cleaning
   // (for example "it?"). Keep a bounded alphanumeric/CJK form as the current
   // primary so history can augment it without replacing the user's message.
@@ -41,7 +44,7 @@ export function planAutoRetrieveQueries(
   // The 40-character gate applies to the actual current message, not its
   // punctuation/stopword-stripped search form. A long turn must never become
   // history-dependent merely because cleaning made it look short.
-  const needsHistory = text.trim().length <= 40 && (FOLLOW_UP_SIGNAL.test(text) || topicCount < 2)
+  const needsHistory = text.trim().length <= 40 && (bareQuestion(text) || FOLLOW_UP_SIGNAL.test(text) || topicCount < 2)
   if (!needsHistory || contextText === undefined) return { primary }
 
   let history: string[]
@@ -54,23 +57,44 @@ export function planAutoRetrieveQueries(
     history = [...contextText].slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
   }
 
-  let enhanced = primary
+  // The latest real subject wins. An earlier topic or record number must
+  // not qualify evidence for a question about the one just discussed.
   for (const raw of history.reverse()) {
-    const cleaned = cleanRetrieveQuery(raw)
-    if (cleaned.length === 0 || cleaned === primary) continue
-    const remaining = 200 - enhanced.length - 1
-    if (remaining <= 0) break
-    const addition = boundQueryChars(cleaned, remaining)
-    if (addition.length > 0) enhanced += ` ${addition}`
+    const subject = rememberedSubject(raw)
+    if (!subject) continue
+    if (subject === primary) break
+    const addition = boundQueryChars(subject, 200 - primary.length - 1)
+    if (addition) return { primary, enhanced: primary + ' ' + addition, subject }
   }
-  return enhanced !== primary ? { primary, enhanced } : { primary }
+  return { primary }
+}
+
+// Distinguish "OK, thanks" and "HI there" from "OK leave" and "zone HI".
+function withoutGreeting(text: string) {
+  return text.replace(/^\s*(?:HI|OK)\b(?:\s*[,!，！]\s*(?=[a-z]|[A-Z][a-z])|\s+(?=(?:there|thanks?|please|can|could|would)\b))/u, '')
+}
+
+// These ask for an attribute of a previous subject. A question particle
+// alone (停车呢) or a relative clause ("parking that ...") is insufficient.
+function bareQuestion(text: string) {
+  const words = (withoutGreeting(text).match(/[\p{L}\p{M}\p{N}]+/gu) ?? []).join(' ')
+  return /^(?:and |then )?(?:when|where|why|who|how(?: long| soon| much| many| often| far)?|(?:what|which) (?:time|date|day)|what next|continue|this|that|these|those)(?: exactly| please)?$/i.test(words)
+    || /^(?:那|然后)?(?:什么时候|何时|多久|多长时间|几点|哪里|在哪里|为什么|怎么做|多少钱|继续|第[一二三四五六七八九十百千万\d]+步)(?:呢|吗)?$|^(?:いつ|どこ|언제|어디)$/u.test(words)
+}
+
+export function rememberedSubject(text: string): string {
+  if (text.trim().length <= 40 && (bareQuestion(text) ||
+      pronounReference.test(text) && !extractStrictIdentifiers(text).length)) return ''
+  const cleaned = cleanRetrieveQuery(text, true)
+  return topicKeywords(retrieveKeywords(cleaned)).length || extractStrictIdentifiers(cleaned).length ? cleaned : ''
 }
 
 /** Longest explicit base name wins. CJK names use natural substring matching;
  * latin/id-like names require token boundaries so `docs` does not capture
  * `docs-private`. */
 export function findNamedBase(bases: readonly { id: string; name: string }[], text: string) {
-  const haystack = text.toLowerCase().normalize('NFC')
+  const normalized = text.normalize('NFC')
+  const haystack = normalized.toLowerCase().normalize('NFC')
   let best: { id: string; name: string; index: number } | undefined
   for (const base of bases) {
     const name = base.name.trim().toLowerCase().normalize('NFC')
@@ -83,7 +107,9 @@ export function findNamedBase(bases: readonly { id: string; name: string }[], te
   if (!best) return undefined
   // Remove only the matched occurrence before tokenizing. A second ID
   // mentioned outside the scope phrase remains mandatory in the evidence.
-  const rest = haystack.slice(0, best.index) + ' ' + haystack.slice(best.index + best.name.length)
+  // Preserve uppercase codes outside the base name.
+  const input = normalized.length === haystack.length ? normalized : haystack
+  const rest = input.slice(0, best.index) + ' ' + input.slice(best.index + best.name.length)
   // A bare number joined directly to prose (订单号12345678) can be the
   // requested record itself. Keep its exact-match requirement in that case.
   const adjacent = (haystack[best.index - 1] ?? '') + (haystack[best.index + best.name.length] ?? '')
@@ -92,13 +118,21 @@ export function findNamedBase(bases: readonly { id: string; name: string }[], te
   return { id: best.id, request: separateQuery && !attachedNumber ? rest : text }
 }
 
-/** Strict identifiers are the only non-language signal allowed to trigger an
- * automatic search. Pure numbers must be 6–32 digits; model/version/error-code
- * tokens must be 3–64 ASCII token characters and contain a digit. */
+// Uppercase codes can coincide with a greeting, pronoun or preposition.
+// Keep ambiguous ones in mixed-case questions and next to CJK text.
+function shortCode(word: string, mixedCase: boolean) {
+  return /^[A-Z]{2}$/.test(word) && word !== 'ID' && (mixedCase || !RETRIEVE_STOPWORDS.has(word.toLowerCase()))
+}
+
+/** Pure numbers must be 6–32 digits. Model/version/error-code tokens
+ * must be 3–64 ASCII token characters and contain a digit. */
 function extractStrictIdentifiers(text: string): StrictIdentifier[] {
+  text = withoutGreeting(text)
   const found: StrictIdentifier[] = []
+  const mixedCase = /[a-z]/.test(text) || cjkCharacter.test(text)
   const collect = (pattern: RegExp, kind: StrictIdentifier['kind']) => {
     for (const { 0: value, index } of text.matchAll(pattern)) {
+      if (kind === 'code' && !shortCode(value, mixedCase)) continue
       if (kind === 'compound' && (value.length < 3 || value.length > 64 || !/\d/.test(value)
         || /^\d+$/.test(value) || /^(?:(?:https?|ftp):\/\/|www\.)/i.test(value))) continue
       if (identifierBoundary(text, index - 1, kind, -1)
@@ -108,7 +142,8 @@ function extractStrictIdentifiers(text: string): StrictIdentifier[] {
   collect(/\d{6,32}/g, 'numeric')
   // Match the whole token before checking length so a long ID cannot
   // introduce a shorter prefix as a required match.
-  collect(/[A-Za-z0-9][A-Za-z0-9._:/-]*[A-Za-z0-9]/g, 'compound')
+  collect(compoundTokens, 'compound')
+  collect(/[A-Z]{2}/g, 'code')
   const seen = new Set<string>()
   return found.filter(identifier => {
     const key = `${identifier.kind}:${identifier.value.toLowerCase()}`
@@ -119,6 +154,7 @@ function extractStrictIdentifiers(text: string): StrictIdentifier[] {
 }
 
 export function containsStrictIdentifier(text: string, identifier: StrictIdentifier): boolean {
+  if (identifier.kind === 'code') return identifierIndex(text, identifier.value, identifier.kind) >= 0
   return identifierIndex(text.toLowerCase(), identifier.value.toLowerCase(), identifier.kind) >= 0
 }
 
@@ -154,7 +190,7 @@ const RETRIEVE_STOPWORDS = new Set([
   'know', 'want', 'look', 'find', 'search', 'explain', 'describe', 'me', 'you', 'my', 'your',
   'our', 'their', 'i', 'we', 'they', 'he', 'she', 'do', 'does', 'did', 'have', 'has', 'had', 'if',
   'then', 'also', 'just', 'like', 'say', 'said', 'see', 'get', 'make',
-  'hello', 'hi', 'hey', 'there', 'thanks', 'thank', 'uh', 'um',
+  'hello', 'hi', 'hey', 'ok', 'okay', 'there', 'thanks', 'thank', 'uh', 'um',
   '请问', '帮我', '一下', '知道', '我想', '我问', '看看', '查查', '这个', '那个', '我们', '你们', '他们',
 ])
 
@@ -216,18 +252,28 @@ function isRepetitiveRun(run: string): boolean {
  *  FTS lane matches CJK via trigram windows (OR'd), so splitting Chinese into
  *  space-separated bigrams would turn them into AND'd LIKE filters and make
  *  the query implausibly strict. */
-export function cleanRetrieveQuery(text: string): string {
+export function cleanRetrieveQuery(text: string, preserveCodes = false): string {
+  text = withoutGreeting(text)
   const parts: string[] = []
-  for (const segment of stripQuestionSuffixes(text).match(querySegments) ?? []) {
+  const mixedCase = /[a-z]/.test(text) || cjkCharacter.test(text)
+  const identifiers = extractStrictIdentifiers(text)
+  // Do not turn PX-347 into a standalone PX requirement when the cleaned
+  // query is remembered and used again on the next turn.
+  const compounds = new Set(identifiers.filter(id => id.kind === 'compound').map(id => id.value.toLowerCase()))
+  const query = stripQuestionSuffixes(text)
+    .replace(compoundTokens, token => compounds.has(token.toLowerCase()) ? ' ' : token)
+    .replace(/(?<=\p{Script=Han}{2})呢(?=$|[？?。，！!])/gu, '')
+  for (const segment of query.match(querySegments) ?? []) {
     if (segment.length === 0) continue
     if (/^[a-z0-9]+$/i.test(segment)) {
       const lower = segment.toLowerCase()
-      if (lower.length >= 2 && !RETRIEVE_STOPWORDS.has(lower)) parts.push(lower)
-    } else {
+      if (shortCode(segment, mixedCase) && (preserveCodes || RETRIEVE_STOPWORDS.has(lower))) parts.push(segment)
+      else if (lower.length >= 2 && !RETRIEVE_STOPWORDS.has(lower)) parts.push(lower)
+    } else if (!RETRIEVE_GENERIC_BIGRAMS.has(segment) && !isRepetitiveRun(segment)) {
       parts.push(segment)
     }
   }
-  for (const identifier of extractStrictIdentifiers(text)) {
+  for (const identifier of identifiers) {
     if (!parts.some(part => part.toLowerCase() === identifier.value.toLowerCase())) parts.push(identifier.value)
   }
   return boundQueryChars(parts.join(' '), 200)
@@ -256,7 +302,7 @@ export function matchesPassage(query: string, evidence: string, hit: { documentT
 }
 
 function sharesKeywords(query: string, hitText: string): boolean {
-  const keywords = retrieveKeywords(query)
+  const keywords = topicKeywords(retrieveKeywords(query))
   if (keywords.length === 0) return true
   const lowerHit = hitText.toLowerCase()
   return keywords.some(keyword => lowerHit.includes(keyword))
@@ -295,22 +341,27 @@ export function queryFocusRange(text: string, query: string): { start: number; e
 
 export function retrievalIntent(text: string, queryPlan: AutoRetrieveQueryPlan) {
   const currentQuery = queryPlan.primary
-  // History can widen the candidate pool for any short turn. Only a reference
-  // back to the conversation can use it to qualify evidence and share a topic.
-  // Match bare questions on the cleaned fallback so "how are you?" stays quiet.
-  const refersBack = FOLLOW_UP_SIGNAL.test(text) || /^(?:and )?(?:when|where|why|who|how)$/i.test(currentQuery)
-  const relevanceQuery = refersBack && queryPlan.enhanced ? queryPlan.enhanced : currentQuery
-  // Generic bigrams like 什么 would make unrelated topics look like follow-ups.
+  // A pronoun or an omitted subject can inherit the previous record.
+  // Always give an explicit current identifier precedence over history.
+  const currentIds = extractStrictIdentifiers(text)
+  const bare = bareQuestion(text)
+  if (bare && !queryPlan.subject) return undefined
+  const refersBack = bare || pronounReference.test(text)
+  const inherited = !currentIds.length && refersBack ? queryPlan.subject : undefined
+  const relevanceQuery = inherited ?? currentQuery
+  const identifiers = inherited ? extractStrictIdentifiers(inherited) : currentIds
   const topicSignal = topicKeywords(retrieveKeywords(relevanceQuery))
-  // Pure filler and short random digits never search. Strict identifiers
-  // still need an exact match in the evidence.
   const hasCjkSignal = topicSignal.some(keyword => cjkCharacter.test(keyword))
   const hasWordSignal = topicSignal.some(keyword => /^[a-z]{3,}$/i.test(keyword))
-  const identifiers = extractStrictIdentifiers(text)
-  // Repetitive filler (好的好的好的, 哈哈哈哈哈) has no retrieval intent even
-  // though its cross-boundary bigrams would pass the CJK-signal check above.
-  const runs = currentQuery.match(cjkRuns) ?? []
-  const repetitiveHan = runs.length > 0 && runs.every(isRepetitiveRun)
-  if (!hasWordSignal && identifiers.length === 0 && (!hasCjkSignal || repetitiveHan)) return undefined
-  return { topicSignal, identifiers, relevanceQuery }
+  // A filler-only turn can fall back to the original query during planning.
+  const runs = relevanceQuery.match(cjkRuns) ?? []
+  if (!hasWordSignal && !identifiers.length && (!hasCjkSignal || runs.every(isRepetitiveRun))) return undefined
+  // "then 审批" names the next stage. Require the stage in the passage
+  // while keeping the same-topic budget for an explicit continuation.
+  if (queryPlan.subject && !currentIds.length && /^(?:then\b|接着|然后|继续)/i.test(text.trim())) {
+    topicSignal.push(...topicKeywords(retrieveKeywords(queryPlan.subject)))
+  }
+  // Two orders can share every descriptive word but need separate budgets.
+  const topic = identifiers.length ? identifiers.map(id => id.kind + ':' + id.value.toLowerCase()) : topicSignal
+  return { topicSignal: topic, identifiers, relevanceQuery, inherited }
 }

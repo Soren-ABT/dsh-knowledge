@@ -11,6 +11,7 @@ import {
   renderKnowledgeReadResult,
   clipAroundQuery,
 } from '../src/tool-knowledge/index.js'
+import { retrieveForTurn } from '../src/tool-knowledge/auto-retrieve.js'
 import { findNamedBase } from '../src/tool-knowledge/auto-retrieve-query.js'
 import { estimateContextTokens } from '../src/knowledge/index.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
@@ -769,7 +770,77 @@ describe('autoRetrieveBackground', () => {
     expect(next?.message.content[0].text).toContain('departs at noon')
   })
 
-  it.each(['Hello!', 'Hey there', 'How are you?', 'Thanks!', '你好', '谢谢'])('skips the greeting or acknowledgement %s even with history', async text => {
+  it.each(['How long?', 'And what time?', '多久？', 'いつ？', '언제?'])('requires the latest subject for %s', async text => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 3, reranked: false, elapsedMs: 0,
+      hits: [hit('The train departs at noon.', 0.98), hit('Long waiting time.', 0.95), hit('The ferry takes 30 minutes.', 0.85)],
+    }))
+    const knowledge = stubKnowledge({ search })
+    const ask = (history: string[]) => buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, history)
+    expect(await ask([])).toBeUndefined()
+    expect(search).not.toHaveBeenCalled()
+    const response = (await ask(['train', 'Where is the ferry?']))?.message.content[0].text
+    expect(response).toContain('ferry takes 30 minutes')
+    expect(response).not.toMatch(/train|waiting time/i)
+  })
+
+  it('keeps only the latest exact record through a chain of short questions', async () => {
+    let hits: SearchResult['hits'] = []
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits }),
+    })
+    const agent = stubAgent()
+    const ask = (text: string) => retrieveForTurn(knowledge, agent, text, new AbortController().signal)
+    await ask('Order 123456')
+    await ask('PX-347')
+    await ask('When is it due?')
+    await ask('How long?')
+    hits = [hit('Order 123456 takes a week.', 0.99), hit('PX-3472 takes a day.', 0.95), hit('PX-347 takes two hours.', 0.8)]
+    const response = (await ask('When?'))?.message.content[0].text
+    expect(response).toContain('PX-347 takes two hours')
+    expect(response).not.toMatch(/123456|PX-3472/)
+    const changed = (await ask('What about order 123456?'))?.message.content[0].text
+    expect(changed).toContain('123456 takes a week')
+    expect(changed).not.toContain('PX-347')
+  })
+
+  it('remembers the subject without the collection code after a scoped miss', async () => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('The shuttle departs at noon.', 0.9)],
+    }))
+    search.mockResolvedValueOnce({ query: 'q', mode: 'lexical', total: 0, reranked: false, elapsedMs: 0, hits: [] })
+    const knowledge = stubKnowledge({ baseNames: ['Project-123456'], search })
+    const agent = stubAgent()
+    const ask = (text: string) => retrieveForTurn(knowledge, agent, text, new AbortController().signal)
+    await ask('Find the shuttle in Project-123456')
+    expect((await ask('When?'))?.message.content[0].text).toContain('departs at noon')
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ queries: ['When shuttle'] }), expect.anything())
+  })
+
+  it('does not accept the record type alone when a follow-up refers to a number', async () => {
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0,
+        hits: [hit('Order 123457 is due tomorrow.', 0.95), hit('Order 123456 is due today.', 0.7)],
+      }),
+    })
+    const result = await buildAutoRetrieveMessage(knowledge, stubAgent(), 'When is it due?', undefined, ['Order 123456'])
+    expect(result?.message.content[0].text).toContain('due today')
+    expect(result?.message.content[0].text).not.toContain('tomorrow')
+  })
+
+  it.each(['IT support?', '停车呢？', 'Parking that is free?'])('does not qualify a stale subject for %s', async text => {
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+        hits: [hit('The shuttle has a sign on it.', 0.98)],
+      }),
+    })
+    expect(await buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, ['shuttle'])).toBeUndefined()
+  })
+
+  it.each(['Hello!', 'Hey there', 'How are you?', 'Thanks!', 'OK', 'Okay!', 'OK, thanks!', 'HI there', '你好', '谢谢'])('skips the greeting or acknowledgement %s even with history', async text => {
     const search = vi.fn(async () => ({ query: 'q', mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
     await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), text, undefined, ['shuttle timetable'])
     expect(search).not.toHaveBeenCalled()
