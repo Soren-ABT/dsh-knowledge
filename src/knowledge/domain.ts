@@ -234,6 +234,12 @@ export interface ConfigOverrides {
 export const knowledgeDomainSpec = defineDomain({
   name: 'knowledge',
   version: 0,
+  // One record per file: the default single-file layout rewrote the entire
+  // knowledge.json on every putDocument. During a directory import that is
+  // two full rewrites per file and an O(N²) metadata cost; per-record makes
+  // each metadata write O(1). The storage backend bootstraps this tree from
+  // an existing knowledge.json on first open.
+  layout: 'per-record',
   global: {
     schema: z.object({
       overrides: configOverridesSchema,
