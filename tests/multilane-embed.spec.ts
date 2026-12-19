@@ -25,6 +25,7 @@ async function poolFor(lanes: string, options: {
   mainGpu?: boolean
   mainGpuMinFreeMiB?: number
   freeMainGpuMemory?: () => Promise<number>
+  releaseIdleOcr?: (stillNeeded: () => boolean) => Promise<boolean>
   cuda?: { python: string; workerPath: string; modelDir: string; batchSize?: number; workers?: number }
   warnings?: string[]
   npuAvailable?: boolean
@@ -51,6 +52,7 @@ async function poolFor(lanes: string, options: {
     // opt in with a fake query.
     mainGpuMinFreeMiB: options.mainGpuMinFreeMiB ?? 0,
     freeMainGpuMemory: options.freeMainGpuMemory,
+    releaseIdleOcr: options.releaseIdleOcr,
     npuAvailable: options.npuAvailable,
     timeoutMs: options.timeoutMs ?? 5_000,
     logger: {
@@ -837,6 +839,88 @@ describe('MultiLaneEmbedder', () => {
     await pool.embed(['text-1', 'text-2'])
     expect(batches(log).some(row => row.device === 'main')).toBe(false)
     expect(pool.status().lanes[0]?.blockedReason).toContain('4608')
+  })
+
+  it('keeps OCR warm between scans and retries a blocked CUDA backlog after idle release', async () => {
+    let free = 4568
+    const release = vi.fn(async (needed: () => boolean) => {
+      if (!needed()) return false
+      pool.setOcrActive(false, 'unknown')
+      free = 8192
+      pool.setOcrActive(false, 'cold')
+      return true
+    })
+    const { pool } = await poolFor('main,cpu:1', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => free, releaseIdleOcr: release,
+    })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      pool.setOcrActive(false, 'resident')
+      await pool.embed(['text-1'])
+      expect(pool.status().lanes[0]?.blockedReason).toContain('4608')
+      expect(release).not.toHaveBeenCalled()
+      clock.mockReturnValue(100 + MAIN_GPU_MEMORY_CACHE_MS)
+      await pool.embed(['text-2'], 'query')
+      expect(release).not.toHaveBeenCalled()
+      await pool.embed(Array.from({ length: 64 }, (_, i) => 'text-' + i))
+      await vi.waitFor(() => expect(pool.status().lanes[0]?.calibrated).toBe(true))
+      expect(release).toHaveBeenCalledTimes(1)
+      await pool.embed(['text-3'])
+      expect(pool.status().lanes[0]).toMatchObject({ backend: 'cuda', freeMiB: 8192 })
+      expect(pool.status().lanes[0]!.completed).toBeGreaterThan(0)
+    } finally { clock.mockRestore() }
+  })
+
+  it.each(['active', 'unknown', 'paused', 'failed probe', 'enough memory', 'retained'])(
+    'preserves OCR during CUDA admission when %s', async state => {
+      const release = vi.fn(async () => false)
+      const { pool } = await poolFor('main,cpu:1', {
+        cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+        mainGpuMinFreeMiB: 2048, releaseIdleOcr: release,
+        freeMainGpuMemory: async () => {
+          if (state === 'failed probe') throw new Error('no response')
+          return state === 'enough memory' ? 8192 : 4568
+        },
+      })
+      const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+      try {
+        pool.setOcrActive(state === 'active', state === 'unknown' ? 'unknown' : 'resident')
+        if (state === 'paused') pool.pauseMainGpu()
+        clock.mockReturnValue(100 + MAIN_GPU_MEMORY_CACHE_MS)
+        const work = Array.from({ length: 32 }, (_, i) => 'text-' + i)
+        await pool.embed(work)
+        await pool.embed(work)
+        expect(release).toHaveBeenCalledTimes(state === 'retained' ? 1 : 0)
+      } finally { clock.mockRestore() }
+    })
+
+  it('holds GPU-only work through OCR idle grace and still enforces the reserve after release', async () => {
+    let free = 4568
+    const release = vi.fn(async () => {
+      free = 2047
+      pool.setOcrActive(false, 'cold')
+      return true
+    })
+    const { pool, log } = await poolFor('main', {
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => free, releaseIdleOcr: release,
+    })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(100)
+    try {
+      pool.setOcrActive(false, 'resident')
+      clock.mockReturnValue(100 + MAIN_GPU_MEMORY_CACHE_MS - 200)
+      await expect(pool.embed(['text-0'], 'query')).rejects.toThrow('4608')
+      const rejected = expect(pool.embed(['text-1'])).rejects.toThrow('2047 MiB free')
+      pool.setSearchActive(true)
+      try { await expect(pool.embed(['text-2'], 'query')).rejects.toThrow('4608') }
+      finally { pool.setSearchActive(false) }
+      expect(release).not.toHaveBeenCalled()
+      clock.mockReturnValue(100 + MAIN_GPU_MEMORY_CACHE_MS)
+      await rejected
+      expect(release).toHaveBeenCalledTimes(1)
+      expect(recordedTexts(log)).toHaveLength(0)
+    } finally { clock.mockRestore() }
   })
 
   it('does not load another CUDA worker when only one fits', async () => {

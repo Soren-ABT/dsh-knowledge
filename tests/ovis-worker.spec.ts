@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ocrPdfText } from '../src/knowledge/ocr.js'
-import { disposeOvis, ocrIdleMs, ovisOcrPdfPages, resetOvisInstallCache, setOcrActivityListener } from '../src/knowledge/ovis.js'
+import { disposeOvis, ocrIdleMs, ovisOcrPdfPages, releaseIdleOvisForEmbedding, resetOvisInstallCache, setOcrActivityListener } from '../src/knowledge/ovis.js'
 
 const cleanups: Array<() => Promise<void>> = []
 
@@ -99,6 +99,7 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     try {
       await ovisOcrPdfPages(Buffer.from('scan'))
       const pid = await readFile(gate + '.started', 'utf8')
+      expect(await releaseIdleOvisForEmbedding(() => true)).toBe(false)
       await new Promise(resolve => setTimeout(resolve, 60))
       await ovisOcrPdfPages(Buffer.from('scan'))
       expect(await readFile(gate + '.started', 'utf8')).toBe(pid)
@@ -109,6 +110,43 @@ describe('shared OvisOCR3 worker lifecycle', () => {
       expect(activity).toHaveBeenLastCalledWith(false, 'resident')
       await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith(false, 'cold'), { timeout: 3000 })
     } finally { off() }
+  })
+
+  it.runIf(process.platform !== 'win32')('releases only the owning idle OCR worker for pending embeddings', async () => {
+    const root = await fakeOvisInstall()
+    const gate = join(root, 'idle')
+    await writeFile(gate + '.release', '')
+    vi.stubEnv('OVIS_TEST_GATE', gate)
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_IDLE_MS', '180000')
+    vi.stubEnv('OVIS_TEST_REPLY', JSON.stringify({ status: 'complete', pages: 1, native_pages: 0,
+      page_results: [{ page: 1, text: 'exact', method: 'ovisocr3', finish_reason: 'stop' }] }))
+    const activity = vi.fn()
+    const off = setOcrActivityListener(activity)
+    const controller = new AbortController()
+    try {
+      await ovisOcrPdfPages(Buffer.from('first'))
+      const pid = await readFile(gate + '.started', 'utf8')
+      expect(await withNativeOwner(new Map(), () => releaseIdleOvisForEmbedding(() => true))).toBe(false)
+      expect(await releaseIdleOvisForEmbedding(() => false)).toBe(false)
+      await rm(gate + '.release')
+      // Queue another scan in the gap between acquiring the slot and
+      // committing to shutdown, before OCR has published active status.
+      const release = releaseIdleOvisForEmbedding(() => true)
+      const scan = ovisOcrPdfPages(Buffer.from('second'), controller.signal)
+      void scan.catch(() => {})
+      expect(await release).toBe(false)
+      await vi.waitFor(() => expect(activity).toHaveBeenLastCalledWith(true, 'resident'))
+      expect(await releaseIdleOvisForEmbedding(() => true)).toBe(false)
+      await writeFile(gate + '.release', '')
+      await expect(scan).resolves.toHaveLength(1)
+      expect(await readFile(gate + '.started', 'utf8')).toBe(pid)
+      expect(await releaseIdleOvisForEmbedding(() => true)).toBe(true)
+      expect(activity.mock.calls.slice(-2)).toEqual([[false, 'unknown'], [false, 'cold']])
+      expect(await releaseIdleOvisForEmbedding(() => true)).toBe(false)
+      await ovisOcrPdfPages(Buffer.from('third'))
+      expect(await readFile(gate + '.started', 'utf8')).not.toBe(pid)
+    } finally { controller.abort(); off() }
   })
 
   it.runIf(process.platform === 'linux')('keeps IPC sockets short and private even under a long temporary path', async () => {

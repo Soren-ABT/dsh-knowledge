@@ -105,6 +105,14 @@ those workers cannot resume while the OCR model holds the device. Apply
 environment changes by restarting the index service. The separate
 `localWorkerIdleTimeoutMs` does not control the multi-lane CUDA pool.
 
+With a finite timeout, a service can release its own idle OvisOCR3 model
+early if a free-memory check shows that CUDA cannot take queued bulk work.
+The scheduler allows five seconds after the last scan for another document
+to arrive. Active or queued scans on any mount prevent early release, as do
+a GPU pause, a failed memory check or a query alone. Other workers can keep
+indexing during that interval. CUDA retries after confirmed OCR shutdown
+and a fresh memory check. The configured reserve still applies.
+
 OvisOCR3 performs page recognition. Tesseract supplies optional view-time
 word boxes for scans.
 

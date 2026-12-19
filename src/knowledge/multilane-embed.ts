@@ -79,6 +79,8 @@ export interface MultiLaneEmbedderOptions {
   readonly mainGpuMinFreeMiB?: number
   /** Test hook: query free GPU.1 memory in MiB (defaults to nvidia-smi). */
   readonly freeMainGpuMemory?: () => Promise<number>
+  /** Ask the owning service to release its idle OCR model under CUDA memory pressure. */
+  readonly releaseIdleOcr?: (stillNeeded: () => boolean) => Promise<boolean>
   /** Trusted host-only CUDA runtime. Never take an interpreter from API input. */
   readonly cuda?: { python: string; modelDir: string; workerPath: string; batchSize?: number; workers?: number }
   /** Explicit model directory for the discrete-GPU lane (default: `modelDir`). */
@@ -600,6 +602,7 @@ export class MultiLaneEmbedder {
   private ocrRunning = false
   private ocrAllocation: OcrAllocation = 'cold'
   private coldOcrUntil = 0
+  private idleOcrReleaseAt?: number
   private interactiveMainPaused = false
   private cpuPaused = false
   private toolWriteActive = false
@@ -752,6 +755,9 @@ export class MultiLaneEmbedder {
       && this.lanes.some(lane => lane.kind === 'igpu' && lane.enabled)
     if (this.ocrRunning === active && this.ocrAllocation === allocation && this.ocrPaused === pause && cold === (this.coldOcrUntil !== 0)) return
     this.coldOcrUntil = cold ? this.coldOcrUntil || performance.now() + 90_000 : 0
+    // Keep the model warm between nearby scans. Only a shareable, idle
+    // allocation can be reclaimed after a full memory-check interval.
+    this.idleOcrReleaseAt = share && !active ? performance.now() + MAIN_GPU_MEMORY_CACHE_MS : undefined
     this.ocrRunning = active
     this.ocrAllocation = allocation
     this.ocrPaused = pause
@@ -1361,11 +1367,42 @@ export class MultiLaneEmbedder {
         this.applyMainAdmission(lane, admission)
         if (this.disposed) return
         if (!admission.allowed || this.mainParked()) {
-          // A pool containing only a memory-blocked dGPU cannot drain any
-          // bulk request. Fail that call, but allow a later request to retry.
+          const release = this.options.releaseIdleOcr
+          const releaseAt = this.idleOcrReleaseAt
+          if (release && releaseAt !== undefined && lane.cuda && !admission.allowed && admission.freeMiB !== undefined
+            && this.needsCudaForBulk()) {
+            const remaining = releaseAt - performance.now()
+            if (remaining > 0) {
+              // Keep a GPU-only bulk call alive through the idle grace period.
+              // Other workers can continue and any new OCR or query wakes us.
+              await this.waitForWork(Math.ceil(remaining), true)
+              continue
+            }
+            // The OCR slot may take a turn of the event loop. Recheck demand
+            // and ownership before stopping anything. Never relax the reserve.
+            const needed = () => this.idleOcrReleaseAt === releaseAt && generation === this.mainGeneration && this.needsCudaForBulk()
+            try {
+              if (await release(needed)) {
+                this.mainAdmission.invalidate()
+                this.options.logger?.info?.('knowledge: released idle OvisOCR3 to retry CUDA embedding admission')
+                continue
+              }
+            } catch (error) {
+              this.options.logger?.warn(`knowledge: idle OCR release failed: ${errorMessage(error)}`)
+            }
+            if (!needed()) continue
+            // A retained or foreign model stays put until OCR activity changes.
+            this.idleOcrReleaseAt = undefined
+          }
+          // Queries cannot wait for OCR to unload on a GPU-only pool. Keep
+          // a bulk call that can still reclaim memory after search ends.
           if (!admission.allowed && !this.mainParked() && this.lanes.every(other =>
             !other.enabled || (other.kind === 'main' && other.blockedReason !== undefined))) {
-            this.failQueued(new Error(admission.blockedReason ?? 'main GPU unavailable'))
+            const error = new Error(admission.blockedReason ?? 'main GPU unavailable')
+            if (release && this.idleOcrReleaseAt !== undefined && admission.freeMiB !== undefined
+              && (this.searchPaused || this.hasPending(this.queryQueue))) {
+              for (const job of this.queryQueue.splice(0)) this.fail(job.call, error)
+            } else this.failQueued(error)
           }
           await this.waitForWork(1_000)
           continue
@@ -1555,6 +1592,11 @@ export class MultiLaneEmbedder {
 
   private hasPendingWork(): boolean {
     return this.hasPending(this.queryQueue) || this.hasPending(this.bulkQueue)
+  }
+
+  private needsCudaForBulk(): boolean {
+    return !this.disposed && !this.mainParked() && !this.cpuPaused && !this.searchPaused
+      && !this.hasPending(this.queryQueue) && this.hasPending(this.bulkQueue)
   }
 
   /** Budget for weights and scratch space before concurrently loading more

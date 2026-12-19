@@ -115,7 +115,7 @@ import {
 import { DIRECTORY_MAX_DEPTH, DIRECTORY_MAX_FILES, DirectoryFileLimitError, ManualRebuildPlan, directoryCounts, scanDirectory, treeJobCounts } from './directory-scan.js'
 import { decodeBase64, encodeUtf8, safeRawExtension, validateUploadBatch } from './upload.js'
 import { disposePdfParseWorker, extensionOf, mimeTypeForFileName, supportsDocument } from './parse.js'
-import { beginOvisChange, disposeOvis, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
+import { beginOvisChange, disposeOvis, ocrIdleMs, releaseIdleOvisForEmbedding, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
 import {
   GraphClient,
   sharePointItemDigest,
@@ -1349,6 +1349,8 @@ export class KnowledgeService extends Service {
           mainGpu: config.localEmbeddingMainGpu !== false,
           cuda,
           mainGpuMinFreeMiB: config.localEmbeddingMainGpuMinFreeMiB ?? 2048,
+          releaseIdleOcr: ocrIdleMs() === 0 ? undefined
+            : needed => withNativeOwner(this[nativeOwner], () => releaseIdleOvisForEmbedding(needed)),
           device: 'auto',
           logger: this.ctx.logger,
         })

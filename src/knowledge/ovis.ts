@@ -351,6 +351,8 @@ type ActivityListener = (active: boolean, allocation: OcrAllocation) => void | P
 // of VRAM. Transfer that allocation only between documents and after exit of
 // the previous mount's child. Requests from a single mount keep a warm model.
 const gpuSlot = new Capacity(1)
+// Includes callers waiting for the shared slot on other service mounts.
+let gpuRequests = 0
 let gpuEngine: { owner: OvisWorkers; identity: string; release(): Promise<void> } | undefined
 let releaseSharedDevice: (() => void) | undefined
 function releaseIfCold() {
@@ -416,6 +418,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
   const identity = JSON.stringify([install.python, install.modelDir, receipt])
   clearTimeout(ownerState.idleRelease)
   ownerState.activeRequests++
+  gpuRequests++
   let releaseSlot: (() => void) | undefined
   try {
     releaseSlot = await gpuSlot.acquire(1, signal)
@@ -452,6 +455,7 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
       try { publishActivity(false, currentAllocation()) } finally { releaseSlot() }
     }
     ownerState.activeRequests--
+    gpuRequests--
     if (ownerState.activeRequests === 0 && ownerState.worker) {
       // Never pin an unverified allocation after an engine failure.
       const delay = currentAllocation() === 'unknown' ? 30_000 : ocrIdleMs()
@@ -461,6 +465,25 @@ export async function ovisOcrPdfPages(bytes: Uint8Array, signal?: AbortSignal, r
       }
     }
   }
+}
+
+/** Let embedding reclaim only its own verified, idle OCR allocation. Hold
+ * the same slot as a scan through confirmed exit. A new scan can queue
+ * behind shutdown without having its lifetime or generation cancelled. */
+export async function releaseIdleOvisForEmbedding(stillNeeded: () => boolean): Promise<boolean> {
+  const owner = nativeState(OvisWorkers)
+  const engine = gpuEngine
+  if (!engine || engine.owner !== owner) return false
+  const idle = () => gpuEngine === engine && !gpuRequests && !gpuActive && !owner.changing
+    && currentAllocation() === 'resident' && ocrIdleMs() > 0
+  if (!idle()) return false
+  const unlock = await gpuSlot.acquire(1)
+  try {
+    // A scan can arrive, or the embedding queue can drain, during acquisition.
+    if (!idle() || !stillNeeded()) return false
+    await engine.release()
+    return true
+  } finally { unlock() }
 }
 
 export async function disposeOvis(): Promise<void> {
