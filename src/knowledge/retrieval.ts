@@ -6,6 +6,10 @@
  */
 
 import type { KnowledgeChunk, SearchMode } from './types.js'
+import { isShortCode, rankedQueryWords } from './lexical-query.js'
+import { refinePassages } from './han-relevance.js'
+import { coverComparison } from './comparison.js'
+import { containsStrictIdentifier, identifierFragments, rankingIdentifiers } from './identifier.js'
 
 /** The search/embedding text of a chunk: context (title/heading path) + body. */
 export function searchTextOf(chunk: KnowledgeChunk): string {
@@ -22,25 +26,31 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
   return clamp01(dot)
 }
 
-const LATIN_WORD = /[a-z0-9_]+/g
-const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+/g
+const LATIN_WORD = /[a-z0-9_]+/gi
+const CJK = /[\u3040-\u30ff\p{Script=Han}\uac00-\ud7af]+/gu
 
 /**
  * Tokenize text: latin words (lowercased) plus CJK character bigrams, with
  * single CJK chars as a fallback so short queries still match. Deterministic.
  */
 export function tokenize(text: string): string[] {
+  return splitTerms(text.toLowerCase())
+}
+
+// Retain acronym casing until query filler has been removed. Iterate over
+// Unicode code points so supplementary Han characters remain intact.
+function splitTerms(text: string): string[] {
   const tokens: string[] = []
-  const lowered = text.toLowerCase()
-  for (const match of lowered.match(LATIN_WORD) ?? []) {
+  for (const match of text.match(LATIN_WORD) ?? []) {
     if (match.length > 1) tokens.push(match)
   }
-  for (const run of lowered.match(CJK) ?? []) {
-    if (run.length === 1) {
-      tokens.push(run)
-      continue
+  for (const run of text.match(CJK) ?? []) {
+    let previous = ''
+    for (const point of run) {
+      if (previous) tokens.push(previous + point)
+      previous = point
     }
-    for (let i = 0; i < run.length - 1; i += 1) tokens.push(run.slice(i, i + 2))
+    if (previous === run) tokens.push(run)
   }
   return tokens
 }
@@ -250,11 +260,33 @@ export function rankWithLanes(query: string, candidates: readonly RankableChunk[
 
   const lexical = new Map<string, number>()
   if (mode !== 'vector') {
-    const queryTokens = tokenize(query)
+    const queryTokens = [...new Set(rankedQueryWords(splitTerms(query)).map(term => term.toLowerCase()))]
+    const identifiers = rankingIdentifiers(query)
+    const fragments = identifierFragments(identifiers)
+    const codes = queryTokens.filter(term => isShortCode(term) && !fragments.has(term))
     const scorer = buildBm25(candidates)
     for (const candidate of candidates) {
+      if (codes.length && !scorer.score(candidate.id, codes)) continue
       const score = normalizeBm25(scorer.score(candidate.id, queryTokens))
       if (score > 0) lexical.set(candidate.id, score)
+    }
+    if (lexical.size > 1 && (identifiers.length || /[\p{Script=Han}_]/u.test(query))) {
+      const ordered = candidates.filter(c => lexical.has(c.id))
+        .map(c => ({ id: c.id, text: c.text, score: lexical.get(c.id)! }))
+        .sort((a, b) => b.score - a.score)
+      const pool = ordered.slice(0, Math.max(32, poolSize))
+      const cutoff = pool.at(-1)!.score
+      for (const key of identifiers.slice(0, 8)) {
+        const match = ordered.find(c => containsStrictIdentifier(c.text, key))
+        if (match && !pool.includes(match)) pool.push(match)
+      }
+      const refined = coverComparison(query, refinePassages(query, pool, pool.length), pool.length, () => ordered)
+      // Insert winners first so stable ties retain comparison coverage.
+      // Scale the remaining BM25 results to the new cutoff for fusion.
+      const ceiling = refined.at(-1)!.score / cutoff
+      lexical.clear()
+      for (const hit of refined) lexical.set(hit.id, hit.score)
+      for (const { id, score } of ordered) if (!lexical.has(id)) lexical.set(id, Math.min(score, cutoff) * ceiling)
     }
   }
 

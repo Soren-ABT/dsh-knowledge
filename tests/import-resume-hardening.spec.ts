@@ -5,7 +5,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
@@ -265,7 +265,9 @@ describe('resume directory hardening', () => {
     if (process.platform === 'win32') return
     const { home, logs, store } = await fixture()
     const directory = join(home, 'storages', 'knowledge-resume')
-    await mkdir(directory, { recursive: true, mode: 0o755 })
+    await mkdir(directory, { recursive: true })
+    // mkdir filters its mode through the test runner's umask.
+    await chmod(directory, 0o755)
     await store.remember({ jobId: randomUUID(), kind: 'flat', baseId: 'base', path: sourcePath(home) })
     expect(logs.some(message => message.includes('accessible by group/others'))).toBe(true)
   })

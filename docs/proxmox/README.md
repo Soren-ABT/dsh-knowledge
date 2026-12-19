@@ -1,6 +1,8 @@
 # Proxmox deployment handoff
 
-[Live lab notes and test procedure](LAB-HANDOFF.md)
+[Current deployment instructions](../../deploy/README.md) · [Lab test procedure](LAB-HANDOFF.md) · [Open qualifications](IMPLEMENTATION.md)
+
+The design below records the original topology. Use the current deployment instructions for the release candidate.
 
 **Planning document • 15 December 2026 • dsh-knowledge 0.9.21 at [7d51a9f](https://github.com/averyjohnkucan-arch/dsh-knowledge/tree/7d51a9f6ba9460c07f896c19e19c39f6c3f4f4b2)**
 

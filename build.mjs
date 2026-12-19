@@ -133,6 +133,7 @@ async function compile() {
       platform: 'node',
       target: ['node20'],
       sourcemap: true,
+      sourcesContent: process.env.NODE_ENV === 'development',
       external: hostExternal,
       loader: { '.md': 'text', '.py': 'text' },
       logLevel: 'info',
@@ -178,6 +179,7 @@ async function compile() {
     platform: 'browser',
     target: ['es2020'],
     sourcemap: true,
+    sourcesContent: process.env.NODE_ENV === 'development',
     jsx: 'automatic',
     external: clientExternal,
     define: {

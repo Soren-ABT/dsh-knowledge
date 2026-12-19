@@ -1,4 +1,4 @@
-import { documentHeaderById } from './document-header.js'
+import { documentHeaderById, type DocumentHeader } from './document-header.js'
 import { clampInt } from './bounds.js'
 import { composeContextWindow } from './context.js'
 import type { RankedHit } from './retrieval.js'
@@ -12,10 +12,19 @@ export function publishedHits(store: Store, started?: string): (hit: SearchHit) 
   if (started !== undefined && store.headerGeneration?.() === started) return () => true
   return hit => {
     const live = store.getChunk(hit.chunkId, false)
-    return !!live && live.docId === hit.docId && live.baseId === hit.baseId && live.index === hit.index
-      && live.processingRevision === hit.processingRevision && live.text === hit.text
-      && live.heading === hit.heading && documentHeaderById(store, hit.docId)?.title === hit.documentTitle
+    return !!live && sameAnchor(live, hit) && sameDocument(store, documentHeaderById(store, hit.docId), hit)
   }
+}
+
+function sameAnchor(live: KnowledgeChunk, hit: SearchHit): boolean {
+  return live.docId === hit.docId && live.baseId === hit.baseId && live.index === hit.index
+    && live.processingRevision === hit.processingRevision && live.text === hit.text
+    && live.heading === hit.heading
+}
+
+function sameDocument(store: Store, doc: DocumentHeader | undefined, hit: SearchHit): boolean {
+  return doc?.baseId === hit.baseId && doc.title === hit.documentTitle && !!store.getBase(hit.baseId)
+    && (!doc.processing || doc.processing.revision === hit.processingRevision)
 }
 
 export function searchHitOf(store: Store, chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchHit | undefined {
@@ -56,26 +65,24 @@ export function attachContextWindows(
   })))
   const loaded = store.listChunksByIndexRanges(ranges)
   const byDoc = new Map<string, KnowledgeChunk[]>()
+  const anchors = new Map<string, KnowledgeChunk>()
   for (const chunk of loaded) {
     if (omitted?.has(chunk.id)) continue
+    anchors.set(chunk.id, chunk)
     const list = byDoc.get(chunk.docId) ?? []
     list.push(chunk)
     byDoc.set(chunk.docId, list)
   }
+  const documents = new Map([...byDoc.keys()].map(id => [id, documentHeaderById(store, id)]))
   const bounds = new Map([...byDoc.keys()].map(id => [id, store.chunkIndexBounds(id)]))
-  return hits.map(hit => {
+  for (const chunks of byDoc.values()) chunks.sort((a, b) => a.index - b.index)
+  return hits.flatMap(hit => {
+    // Reranking and the SQLite reader can yield during publication. Only
+    // expose evidence for a live anchor in the original library and revision.
+    const anchor = anchors.get(hit.chunkId)
+    if (!anchor || !sameAnchor(anchor, hit) || !sameDocument(store, documents.get(hit.docId), hit)) return []
     const safeRadius = radiusFor(hit)
-    const anchor: KnowledgeChunk = {
-      id: hit.chunkId,
-      docId: hit.docId,
-      baseId: hit.baseId,
-      index: hit.index,
-      text: hit.text,
-      ...(hit.sourceSpans !== undefined ? { sourceSpans: hit.sourceSpans } : {}),
-      ...(hit.processingRevision !== undefined ? { processingRevision: hit.processingRevision } : {}),
-      ...(hit.heading !== undefined ? { heading: hit.heading } : {}),
-    }
-    const neighbours = byDoc.get(hit.docId) ?? [anchor]
+    const neighbours = nearbyChunks(byDoc.get(hit.docId)!, anchor.index, safeRadius)
     const contextWindow = composeContextWindow(neighbours, anchor, {
       before: safeRadius,
       after: safeRadius,
@@ -85,18 +92,34 @@ export function attachContextWindows(
     })
     const legacy = safeRadius > 0
       ? neighbours
-        .filter(chunk => chunk.id !== anchor.id && chunk.index >= anchor.index - safeRadius && chunk.index <= anchor.index + safeRadius)
-        .sort((a, b) => a.index - b.index)
+        .filter(chunk => chunk.baseId === anchor.baseId && chunk.processingRevision === anchor.processingRevision
+          && chunk.id !== anchor.id && chunk.index >= anchor.index - safeRadius && chunk.index <= anchor.index + safeRadius)
         .map(chunk => `${chunk.heading !== undefined ? `[${chunk.heading}] ` : ''}${chunk.text}`)
         .join('\n\n')
       : ''
-    const { siblingContext: _oldSibling, contextWindow: _oldWindow, ...base } = hit
+    const { siblingContext: _oldSibling, contextWindow: _oldWindow, sourceSpans: _oldSpans, ...base } = hit
     return {
       ...base,
+      ...(anchor.sourceSpans !== undefined ? { sourceSpans: anchor.sourceSpans } : {}),
       contextWindow,
       ...(legacy.length > 0 ? { siblingContext: legacy } : {}),
     }
   })
+}
+
+/** A single long source can supply hundreds of candidate anchors. Avoid
+ * scanning all the merged ranges again for every hit in that document. */
+function nearbyChunks(chunks: KnowledgeChunk[], index: number, radius: number): KnowledgeChunk[] {
+  if (chunks.length <= radius * 2 + 1) return chunks
+  let start = 0
+  let end = chunks.length
+  while (start < end) {
+    const mid = (start + end) >>> 1
+    if (chunks[mid].index < index - radius) start = mid + 1
+    else end = mid
+  }
+  while (end < chunks.length && chunks[end].index <= index + radius) end++
+  return chunks.slice(start, end)
 }
 
 function mergeChunkRanges(

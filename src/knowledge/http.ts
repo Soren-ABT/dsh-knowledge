@@ -868,6 +868,7 @@ async function dispatchRoute(
   if (segments[0] === 'knowledge-toggle' && segments.length === 1) {
     const visibleSettings = async () => {
       const ids = service.getEnabledBaseIds()
+      if (ids === null) return { enabled: service.isEnabled(), enabledBaseIds: null, hasSelection: true }
       const enabledBaseIds = (await Promise.all(ids.map(async id =>
         await canAccessBase(service, user, id, disconnect) ? id : undefined))).filter(id => id !== undefined)
       return { enabled: service.isEnabled(), enabledBaseIds, hasSelection: ids.length > 0 }
@@ -875,10 +876,10 @@ async function dispatchRoute(
     if (method === 'GET') return visibleSettings()
     if (method === 'PUT') {
       if (body.enabled !== undefined && typeof body.enabled !== 'boolean') throw new InvalidRequestError('enabled must be a boolean')
-      const enabledBaseIds = optionalStringList(body.enabledBaseIds, 'enabledBaseIds')
+      const enabledBaseIds = body.enabledBaseIds === null ? null : optionalStringList(body.enabledBaseIds, 'enabledBaseIds')
       if (body.selected !== undefined || body.baseId !== undefined) {
         const { baseId, selected } = body
-        if (typeof baseId !== 'string' || !baseId || typeof selected !== 'boolean' || enabledBaseIds || body.enabled !== undefined) {
+        if (typeof baseId !== 'string' || !baseId || typeof selected !== 'boolean' || enabledBaseIds !== undefined || body.enabled !== undefined) {
           throw new InvalidRequestError('Provide baseId and selected together without replacement settings')
         }
         if (!(await canAccessBase(service, user, baseId, disconnect))) throw new NotFoundError('knowledge base not found')

@@ -57,6 +57,10 @@ vi.mock('node:child_process', () => ({
 
 import {
   LocalRerankError,
+  cancelLocalReranker,
+  localRerankChildIsWarm,
+  releaseLocalReranker,
+  setLocalRerankChildGoneListener,
   disposeLocalRerankProcess,
   localRerankRuntimeSnapshot,
   rerankInLocalProcess,
@@ -73,8 +77,57 @@ describe('local rerank child-process runtime', () => {
 
   afterEach(async () => {
     await disposeLocalRerankProcess()
+    setLocalRerankChildGoneListener(undefined)
     setLocalRerankIdleTimeoutMs(60_000)
     vi.useRealTimers()
+  })
+
+  it('tracks warm state per model and invalidates it when its child goes idle', async () => {
+    const gone = vi.fn()
+    setLocalRerankChildGoneListener(gone)
+    setLocalRerankIdleTimeoutMs(50)
+    await rerankInLocalProcess('test/a', 'cache', undefined, 'test', ['a'], 1000)
+    expect(localRerankChildIsWarm('test/a')).toBe(true)
+    expect(localRerankChildIsWarm('test/b')).toBe(false)
+    await releaseLocalReranker('test/b', 'cache')
+    await releaseLocalReranker('test/a', 'another-cache')
+    expect(state.instances[0].requests).toHaveLength(1)
+    expect(localRerankChildIsWarm('test/a')).toBe(true)
+    await rerankInLocalProcess('test/b', 'cache', undefined, 'test', ['b'], 1000)
+    expect(localRerankChildIsWarm('test/a')).toBe(false)
+    expect(gone).toHaveBeenCalledWith('test/a')
+    await vi.advanceTimersByTimeAsync(50)
+    expect(gone).toHaveBeenCalledWith('test/b')
+    expect(localRerankChildIsWarm()).toBe(false)
+  })
+
+  it('does not reopen the child on shutdown or count cancellations as circuit failures', async () => {
+    state.mode = 'hang'
+    const requests = () => Promise.allSettled(Array.from({ length: 5 }, () =>
+      rerankInLocalProcess('test/restart', 'cache', undefined, 'q', ['item'], 10_000)))
+    const first = requests()
+    await cancelLocalReranker('test/restart')
+    expect((await first).every(item => item.status === 'rejected')).toBe(true)
+    const second = requests()
+    expect(state.instances).toHaveLength(2)
+    await disposeLocalRerankProcess()
+    expect((await second).every(item => item.status === 'rejected')).toBe(true)
+    expect(state.instances).toHaveLength(2)
+    state.mode = 'success'
+    await expect(rerankInLocalProcess('test/restart', 'cache', undefined, 'q', ['item'], 1000)).resolves.toEqual([0])
+  })
+
+  it('recovers from a malformed failure reply and an orphaned IPC channel immediately', async () => {
+    state.mode = 'hang'
+    const request = () => rerankInLocalProcess('test/channel', 'cache', undefined, 'q', ['item'], 10_000)
+    const malformed = expect(request()).rejects.toMatchObject({ code: 'invalid_response' })
+    const { id, operation, protocolVersion } = state.instances[0].requests[0]
+    state.instances[0].emit('message', { id, operation, protocolVersion, ok: false })
+    await malformed
+    const disconnected = expect(request()).rejects.toMatchObject({ code: 'process_crash' })
+    state.instances[1].emit('disconnect')
+    await disconnected
+    expect(state.instances.every(child => child.killed)).toBe(true)
   })
 
   it('dispatches a strict score response from the isolated process', async () => {

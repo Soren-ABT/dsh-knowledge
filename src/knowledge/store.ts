@@ -426,8 +426,8 @@ export interface Store {
   reconcileGroupChange(change?: GroupChange): Promise<void>
 
   getEnabled(): boolean
-  getEnabledBaseIds(): string[]
-  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void>
+  getEnabledBaseIds(): string[] | null
+  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void>
   /** Base that receives imports made without an explicit base selection. */
   getDefaultBaseId(): string | undefined
   /** Explicitly cleared durable preference. Absence predates default selection. */
@@ -1380,11 +1380,11 @@ class DomainStore implements Store {
     return this.readGlobal().enabled
   }
 
-  getEnabledBaseIds(): string[] {
+  getEnabledBaseIds(): string[] | null {
     return this.readGlobal().enabledBaseIds
   }
 
-  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> {
+  setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
     return this.writeGlobal(patch)
   }
 
@@ -1413,7 +1413,7 @@ class DomainStore implements Store {
     groups: string[]
     groupChange?: GroupChange
     enabled: boolean
-    enabledBaseIds: string[]
+    enabledBaseIds: string[] | null
     defaultBaseId: string | undefined
     defaultBaseCleared?: boolean
     storageIdentity: string | undefined
@@ -1424,7 +1424,7 @@ class DomainStore implements Store {
       groups?: string[]
       groupChange?: GroupChange
       enabled?: boolean
-      enabledBaseIds?: string[]
+      enabledBaseIds?: string[] | null
       defaultBaseId?: string
       defaultBaseCleared?: boolean
       storageIdentity?: string
@@ -1435,7 +1435,8 @@ class DomainStore implements Store {
       groups: global.groups ?? [],
       groupChange: global.groupChange,
       enabled: global.enabled ?? true,
-      enabledBaseIds: global.enabledBaseIds ?? [],
+      // Missing and [] inherit all libraries. A saved null explicitly selects none.
+      enabledBaseIds: global.enabledBaseIds === undefined ? [] : global.enabledBaseIds,
       defaultBaseId: global.defaultBaseId,
       defaultBaseCleared: global.defaultBaseCleared,
       storageIdentity: global.storageIdentity,
@@ -1455,7 +1456,7 @@ class DomainStore implements Store {
     groups?: string[]
     groupChange?: GroupChange
     enabled?: boolean
-    enabledBaseIds?: string[]
+    enabledBaseIds?: string[] | null
     defaultBaseId?: string
     defaultBaseCleared?: boolean
     storageIdentity?: string
@@ -1495,7 +1496,7 @@ class MemoryStore implements Store {
   private overrides: ConfigOverrides = {}
   private groups: string[] = []
   private enabled = true
-  private enabledBaseIds: string[] = []
+  private enabledBaseIds: string[] | null = []
   private defaultBaseId: string | undefined
   private adminPasswordHash: string | undefined
 
@@ -1978,13 +1979,13 @@ class MemoryStore implements Store {
     return this.enabled
   }
 
-  getEnabledBaseIds(): string[] {
-    return [...this.enabledBaseIds]
+  getEnabledBaseIds(): string[] | null {
+    return this.enabledBaseIds === null ? null : [...this.enabledBaseIds]
   }
 
-  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] }): Promise<void> {
+  async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
     if (patch.enabled !== undefined) this.enabled = patch.enabled
-    if (patch.enabledBaseIds !== undefined) this.enabledBaseIds = [...patch.enabledBaseIds]
+    if (patch.enabledBaseIds !== undefined) this.enabledBaseIds = patch.enabledBaseIds === null ? null : [...patch.enabledBaseIds]
   }
 
   getDefaultBaseId(): string | undefined {

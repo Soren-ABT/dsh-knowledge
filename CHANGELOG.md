@@ -1,4 +1,16 @@
-## Unreleased
+# Changelog
+
+## 3.0.0-rc.1 — Consolidated review release
+
+The combined plugin, standalone indexer and chat bridge now build from one checkout using published Harness SDK packages. [Release notes](docs/releases/v3.0.0-rc.1.md) cover installation and compatibility.
+
+- Keep explicit empty library selections separate from the default search scope.
+- Improve identifier, multilingual and comparison retrieval. Validate embedding results and preserve quoted measurements.
+- Omit absent properties in tool results, share the token estimator and keep host dependencies external.
+- Retain import recovery attempts across planned shutdowns. Prefer an available GPU while preserving the configured memory and CPU reserves.
+- Keep the citation controls and search history readable with plain labels.
+
+### Changes since the earlier 0.9.21 development snapshot
 
 - Keep Linux folder imports bound to a verified filesystem when its device number changes during reboot. Preserve the replacement check and upgrade matching legacy records.
 - Search whole words alongside substrings in SQLite. Retain strong keyword matches in hybrid search and follow dependent facts across documents even in mixed collections.

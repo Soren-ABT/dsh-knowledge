@@ -24,6 +24,20 @@ import { estimateContextTokens, KnowledgeService } from '../src/knowledge/index.
 import type { Config } from '../src/knowledge/config.js'
 import type { DirectorySyncResult, KnowledgeBase, KnowledgeDocument } from '../src/knowledge/types.js'
 import * as ToolKnowledge from '../src/tool-knowledge/index.js'
+import { toolOutput } from '../src/tool-knowledge/tool-schemas.js'
+
+it('omits optional JSON keys while preserving aliases by value and rejecting lossy data', () => {
+  const shared = { missing: undefined, value: 3 }
+  const result = toolOutput({ a: shared, b: shared, ['__proto__']: shared })
+  expect(Object.keys(result)).toEqual(['a', 'b', '__proto__'])
+  expect(result.a).toEqual({ value: 3 })
+  expect(result.a).not.toBe(shared)
+  const cyclic: { self?: unknown } = {}
+  cyclic.self = cyclic
+  for (const value of [cyclic, [undefined], Array(1), new Date(0), new Map(), NaN, Infinity, 1n]) {
+    expect(() => toolOutput(value)).toThrow()
+  }
+})
 
 const DEFAULT_CONFIG: Config = {
   embeddingProvider: 'none',

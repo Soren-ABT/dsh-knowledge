@@ -11,7 +11,7 @@ interface ProcessDouble {
   killed: boolean
 }
 
-type ProcessMode = 'backpressure' | 'hold_load' | 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
+type ProcessMode = 'hold_embed' | 'backpressure' | 'hold_load' | 'success' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'runtime_error_once' | 'oom_once'
 const processState = vi.hoisted(() => ({ instances: [] as ProcessDouble[], mode: 'success' as ProcessMode }))
 
 /** Simulated Windows scanner lock on the staging promotion rename. */
@@ -54,6 +54,7 @@ vi.mock('node:child_process', async () => {
       const request = message as { protocolVersion?: number; id?: number; operation?: string; cacheDir?: string; modelId?: string }
       if (request.id !== undefined && request.operation !== undefined) {
         if (request.operation === 'load' && processState.mode === 'hold_load') return true
+        if (request.operation === 'embed' && processState.mode === 'hold_embed') return true
         if (request.operation === 'embed' && processState.mode === 'crash_once') {
           processState.mode = 'success'
           queueMicrotask(() => this.emit('exit', 1, 'SIGKILL'))
@@ -276,6 +277,58 @@ describe('local embedding process lifecycle', () => {
     await expect(embedTexts('local', '', 'test/model', '', ['evidence'])).rejects.toThrow(/invalid vector/)
   })
 
+  it('stops an abandoned inference only when the child is unshared', async () => {
+    processState.mode = 'hold_embed'
+    const first = new AbortController()
+    const unshared = embedTexts('local', '', 'test/model', '', ['abandoned'], first.signal)
+    first.abort()
+    await expect(unshared).rejects.toMatchObject({ name: 'AbortError' })
+    expect(processState.instances[0].killed).toBe(true)
+    expect(getLocalModelStatus('test/model').runtimeState).toBe('unloaded')
+
+    const second = new AbortController()
+    const abandoned = embedTexts('local', '', 'test/model', '', ['abandoned'], second.signal)
+    const live = embedTexts('local', '', 'test/model', '', ['live'])
+    second.abort()
+    await expect(abandoned).rejects.toMatchObject({ name: 'AbortError' })
+    const child = processState.instances[1]
+    expect(child.killed).toBe(false)
+    for (const request of child.messages) child.emit('message', { ...request as object, ok: true, vectors: [[1, 0]] })
+    await expect(live).resolves.toEqual([[1, 0]])
+  })
+
+  it('handles a lost IPC channel and a malformed failure reply without waiting for a timeout', async () => {
+    processState.mode = 'hold_embed'
+    const request = embedTexts('local', '', 'test/model', '', ['evidence'])
+    processState.mode = 'success'
+    processState.instances[0].emit('disconnect')
+    await expect(request).resolves.toEqual([[1, 0]])
+    expect(processState.instances[0].killed).toBe(true)
+
+    processState.mode = 'hold_embed'
+    const malformed = embedTexts('local', '', 'test/model', '', ['evidence'])
+    const child = processState.instances[1]
+    child.emit('message', { ...child.messages.at(-1) as object, ok: false })
+    await expect(malformed).rejects.toThrow('invalid failure response')
+    expect(child.killed).toBe(true)
+  })
+
+  it('prevents pending queries and a failed batch from restarting disposed workers', async () => {
+    processState.mode = 'hold_load'
+    const first = embedQueryTexts('test/model', ['first'])
+    const waiting = embedQueryTexts('test/model', ['queued'])
+    await vi.waitFor(() => expect(processState.instances[0]?.messages).toHaveLength(1))
+    processState.mode = 'crash_once'
+    const batch = embedTexts('local', '', 'test/model', '', ['document'])
+    const finished = Promise.allSettled([first, waiting, batch])
+    const closing = disposeLocalModelWorker()
+    expect(disposeLocalModelWorker()).toBe(closing)
+    await closing
+    expect((await finished).every(result => result.status === 'rejected')).toBe(true)
+    expect(processState.instances).toHaveLength(2)
+    await expect(embedQueryTexts('test/model', ['fresh'])).resolves.toEqual([[1, 0]])
+  })
+
   it('recovers once from a crashed embedding child without restarting the host', async () => {
     processState.mode = 'crash_once'
     await expect(embedTexts('local', '', 'test/model', '', ['evidence'])).resolves.toEqual([[1, 0]])
@@ -337,6 +390,21 @@ describe('local embedding process lifecycle', () => {
     expect(processState.instances[0]!.messages.map(item => (item as { operation: string }).operation)).toEqual(['load'])
     processState.mode = 'success'
     await expect(embedQueryTexts('test/model', ['live'])).resolves.toEqual([[1, 0]])
+  })
+
+  it('protects cached weights until the active validation finishes', async () => {
+    processState.mode = 'hold_load'
+    const validation = loadLocalModel('test/model')
+    await vi.waitFor(() => expect(processState.instances[0]?.messages).toHaveLength(1))
+    const child = processState.instances[0]
+    const request = child.messages[0] as { operation: string }
+    expect(request.operation).toBe('load')
+    await expect(removeLocalModel('test/model')).rejects.toThrow(/Wait for the model download/)
+    await expect(stat(join(root, 'test/model/onnx/model_quantized.onnx'))).resolves.toBeDefined()
+    child.emit('message', { ...request, ok: true })
+    await validation
+    await removeLocalModel('test/model')
+    await expect(stat(join(root, 'test/model'))).rejects.toMatchObject({ code: 'ENOENT' })
   })
 
   it('refreshes only the active load watchdog and clears it before a replacement child starts', async () => {

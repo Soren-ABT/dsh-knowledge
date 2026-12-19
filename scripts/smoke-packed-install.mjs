@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
+import { npmInvocation } from './npm-cli.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { isCliEntry } from './cli-entry.mjs'
 import { formatUninstallWarning, runSupervised, terminateProcessTree, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
 
@@ -14,14 +15,6 @@ const UNINSTALL_TIMEOUT_MS = 120_000
 
 function command(name) {
   return process.platform === 'win32' ? `${name}.cmd` : name
-}
-
-/** `pack` uses npm-only flags (`--ignore-scripts`, `--cache`), which pnpm's own
- *  CLI rejects, so an `npm_execpath` pointing at pnpm cannot be reused here. */
-function npmInvocation(args) {
-  const execpath = process.env.npm_execpath
-  if (execpath !== undefined && !/^pnpm/i.test(basename(execpath))) return [process.execPath, [execpath, ...args]]
-  return [command('npm'), args]
 }
 
 function run(executable, args, options = {}) {

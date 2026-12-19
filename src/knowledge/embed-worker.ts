@@ -18,7 +18,8 @@
 import { hasOnnxArtifacts } from './onnx-cache.js'
 import { parentPort } from 'node:worker_threads'
 import { join } from 'node:path'
-import { applyModelHost, onnxThreadOptions } from './local-model-runtime.js'
+import { applyModelHost } from './local-model-runtime.js'
+import { localSessionOptions } from './local-session-options.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
@@ -113,7 +114,7 @@ async function createRunner(
   if (!forceDownload && !await hasOnnxArtifacts(join(cacheDir, modelId))) {
     throw new Error('Local model cache is incomplete. Download the model from settings.')
   }
-  const options = { dtype: 'q8', ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS, cpuThreads) }
+  const options = { dtype: 'q8', session_options: localSessionOptions(cpuThreads) }
   const tf = await loadTransformers()
   applyModelHost(tf.env, hfEndpoint)
   tf.env.cacheDir = cacheDir
@@ -334,4 +335,7 @@ function handleMessage(message: unknown): void {
 }
 
 if (parentPort !== null) parentPort.on('message', handleMessage)
-else process.on('message', handleMessage)
+else {
+  process.on('disconnect', () => process.exit(0))
+  process.on('message', handleMessage)
+}

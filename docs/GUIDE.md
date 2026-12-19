@@ -2,15 +2,15 @@
 
 Start with the [plain-English search guide](search-guide.md) or the [IT deployment and audit runbook](it-runbook.md).
 
-This guide covers the `ovis-integration` checkout. [Features](FEATURES.md)
+This guide covers the combined plugin on `main`. [Features](FEATURES.md)
 describes current behavior, [Usage](USAGE.md) covers setup and verification,
 and [Performance](performance.md) reports the isolated hardware tests.
 [The December 7 review](REVIEW.md) describes an earlier snapshot.
 
 > **Scope.** The plugin is a DSH bundle with three host rows
 > (`knowledge`, `tool-knowledge`, and the browser client entry) plus a browser
-> panel. It is not a stand-alone server. The DSH host supplies the web listener,
-> storage-domain backend, agent loop, and tool runtime.
+> panel. Harness provides the web listener, storage, agent loop and tools.
+> For standalone and split installations, use the [deployment guide](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/v3.0.0-rc.1/deploy/README.md).
 
 ---
 
@@ -26,7 +26,7 @@ tenant remain site checks.
 
 ### 0.2 Version and artifacts
 
-- Package version: `0.9.21` (`package.json`).
+- Package version: `3.0.0-rc.1` (`package.json`).
 - Bundle patch: `cordis.patch.yml` inserts the three rows and deployment
   defaults.
 - Client bundle: `lib/client.js`, built from `src/ui/client/index.tsx` and
@@ -701,9 +701,9 @@ Before any tool runs, the plugin checks:
 
 1. **Global invocation switch** (`knowledge.isEnabled()`, panel toggle). Off
    denies every `knowledge_*` tool with a clear message.
-2. **Saved base selection** (`enabledBaseIds`). Empty means **all bases**; a
-   non-empty list restricts tools to those ids, intersected with the ids the
-   caller explicitly requests.
+2. **Saved base selection** (`enabledBaseIds`). An empty array selects all eligible
+   bases. A saved `null` selects none. An explicit list restricts tools to the
+   intersection of the saved IDs and the caller's requested IDs.
 3. **Service visibility** (`baseVisibleToService`). AD tools can read public
    internal bases and bases explicitly shared with everyone. Private bases
    and unshared SMB or Graph sources require a signed-in reader in the panel.

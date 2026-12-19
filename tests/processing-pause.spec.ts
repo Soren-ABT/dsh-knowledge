@@ -436,6 +436,9 @@ describe('processing pause (service)', () => {
   })
 
   it('keeps document counts and lexical search when a loaded local encoder changes or is removed', async () => {
+    // These placeholder weights exercise fingerprinting and lexical fallback.
+    // Startup validation would race deletion by opening them in a native worker.
+    vi.stubEnv('DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS', '1')
     const model = 'onnx-community/Qwen3-Embedding-0.6B-ONNX', cache = await cpuCache(model)
     const service = await mountService({ embeddingProvider: 'local', embeddingModel: model, localModelCacheDir: cache })
     expect((await service.getLocalModelStatus(model)).status).not.toBe('ready')

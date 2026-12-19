@@ -12,6 +12,18 @@ import {
 } from '../src/knowledge/context-protocol.js'
 import type { ContextChunkExcerpt, KnowledgeChunk } from '../src/knowledge/types.js'
 
+it('keeps the longest true overlap after many repeated prefixes', () => {
+  const duplicate = 'AB'.repeat(1000)
+  const left = chunk(0, duplicate + 'C' + duplicate)
+  const right = chunk(1, duplicate + 'D' + duplicate)
+  const result = composeContextWindow([right, left], left, { maxTokens: 10000 })
+  expect(result.after[0].text).toBe('D' + duplicate)
+  expect(result.after[0].textStart).toBe(duplicate.length)
+  const gap = composeContextWindow([left, chunk(9, 'far')], left, { after: 2, maxTokens: 10000 })
+  expect(gap.after).toEqual([])
+  expect(gap.hasMoreAfter).toBe(true)
+})
+
 function chunk(index: number, text: string, heading = 'Guide', docId = 'doc-1'): KnowledgeChunk {
   return {
     id: `${docId}-${index}`,
@@ -63,6 +75,37 @@ function expectExactUnicodeExcerpt(excerpt: ContextChunkExcerpt, original: Knowl
 }
 
 describe('composeContextWindow', () => {
+  it('keeps the requested row when neighbouring records repeat all of its labels', () => {
+    const text = Array.from({ length: 80 }, (_, i) => '节点' + (i + 1) + '，湿度均值为' + i + '%。').join('\n')
+    const anchor = sourcedChunk(0, text)
+    const window = composeContextWindow([anchor], anchor, {
+      before: 0, after: 0, maxTokens: 72, documentChunkCount: 1, focus: '请帮忙查节点43的湿度均值',
+    })
+    expect(window.anchor.text).toContain('节点43，湿度均值为42%')
+    expectExactUnicodeExcerpt(window.anchor, anchor)
+  })
+
+  it('locates a concentrated technical passage beyond a repeated introduction and preserves source offsets', () => {
+    const text = '相机术语和登记流程。'.repeat(160) + '参考板的相机标定参数应以联合校正结果为准。' + '其他章节。'.repeat(80)
+    const anchor = sourcedChunk(0, text)
+    const window = composeContextWindow([anchor], anchor, {
+      before: 0, after: 0, maxTokens: 76, documentChunkCount: 1, focus: '相机的标定参数从哪份校正记录里找？',
+    })
+    expect(window.anchor.text).toContain('联合校正结果')
+    expect(window.estimatedTokens).toBeLessThanOrEqual(76)
+    expectExactUnicodeExcerpt(window.anchor, anchor)
+  })
+
+  it.each(['如何修改server.worker_count的默认值', 'server.worker_count'])('centres a complete key for %s', focus => {
+    const text = '配置 server.worker_count_old。'.repeat(120) + '新键 server.worker_count 决定并行度。' + '其他章节。'.repeat(80)
+    const anchor = sourcedChunk(0, text)
+    const window = composeContextWindow([anchor], anchor, {
+      before: 0, after: 0, maxTokens: 70, documentChunkCount: 1, focus,
+    })
+    expect(window.anchor.text).toContain('决定并行度')
+    expectExactUnicodeExcerpt(window.anchor, anchor)
+  })
+
   it('returns before, anchor and after in document order from unsorted input', () => {
     const chunks = [chunk(2, 'after'), chunk(0, 'before'), chunk(1, 'anchor')]
     const window = composeContextWindow(chunks, chunks[2], {

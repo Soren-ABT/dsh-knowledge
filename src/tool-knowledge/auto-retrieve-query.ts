@@ -1,4 +1,5 @@
 import { snapSliceEnd, snapSliceStart } from '../knowledge/text-safety.js'
+import { quantityConstraint } from './quantity-evidence.js'
 import { stripQuestionSuffixes } from '../knowledge/keyword-evidence.js'
 
 /** How many prior user messages the short-follow-up query planner may consult. */
@@ -336,6 +337,9 @@ function boundQueryChars(text: string, maxChars: number): string {
 export function matchesPassage(query: string, evidence: string, hit: { documentTitle: string; heading?: string },
   identifiers: readonly StrictIdentifier[]): boolean {
   if (!evidence || !identifiers.every(id => containsStrictIdentifier(evidence, id))) return false
+  // Numbers in source labels cannot prove a requested amount or duration.
+  const supportsQuantity = quantityConstraint(query)
+  if (supportsQuantity && !supportsQuantity(evidence)) return false
   // Titles and headings can establish the subject of prose, never an ID.
   return sharesKeywords(query, evidence) || (!identifiers.length && sharesKeywords(query, [hit.documentTitle, hit.heading].join(' ')))
 }

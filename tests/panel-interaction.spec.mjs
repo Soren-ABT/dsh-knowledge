@@ -27,7 +27,7 @@ beforeAll(async () => {
           effect: callback => { window.removeWorking = callback() }, inject: () => {},
         })
         const store = createKnowledgePanelStore()
-        const t = key => key.startsWith('pipeline') || key === 'syncUnstarted' ? en[key] : key === 'conflictDialogMessage' ? 'conflict count {count}'
+        const t = key => key.startsWith('pipeline') || key === 'syncUnstarted' || key === 'kbSelectedCount' ? en[key] : key === 'conflictDialogMessage' ? 'conflict count {count}'
           : key === 'bulkReindexSkipped' ? 'skipped {count} in progress'
           : key === 'folderFileUnconfirmed' ? 'Check {name}, unsent {count}'
           : key === 'bulkReindexRequiresSync' ? 'skipped {count} requiring sync permission' : key
@@ -35,7 +35,7 @@ beforeAll(async () => {
           listBases: async () => [{id: 'b', name: 'Handbook', documentCount: 0, charCount: 0}],
           getConfig: async () => ({}), listGroups: async () => [],
           listLocalModels: async () => [],
-          getKnowledgeToggle: async () => ({enabled: true, enabledBaseIds: []}),
+          getKnowledgeToggle: async () => ({enabled: true, enabledBaseIds: [], hasSelection: false}),
         }
         import { OperationUnconfirmed, KnowledgeApiError } from './src/ui/client/api'
         window.unconfirmed = id => new OperationUnconfirmed(id)
@@ -1701,8 +1701,11 @@ describe('desktop knowledge panel (#83)', () => {
     await vi.waitFor(() => expect(button('kbInvocation kbOn').disabled).toBe(true))
     button('kbInvocation kbOn').click()
     expect(save).toHaveBeenCalledTimes(1)
-    finish({ enabled: false, enabledBaseIds: [] })
-    await vi.waitFor(() => expect(button('kbInvocation kbOff').disabled).toBe(false))
+    expect(save).toHaveBeenCalledWith({ enabledBaseIds: null })
+    finish({ enabled: true, enabledBaseIds: null, hasSelection: true })
+    await vi.waitFor(() => expect(button('kbInvocation kbOn').disabled).toBe(false))
+    expect(button('kbNone').getAttribute('aria-expanded')).toBe('true')
+    expect(scope().checked).toBe(false)
   })
 
   it('keeps an unavailable selection when switching invocation off and back on', async () => {
@@ -1728,8 +1731,8 @@ describe('desktop knowledge panel (#83)', () => {
     const button = text => [...doc.querySelectorAll('button')].find(b => b.textContent.includes(text))
     await vi.waitFor(() => expect(button('kbInvocation kbOn')).toBeTruthy())
     button('kbInvocation kbOn').click()
-    await vi.waitFor(() => expect(button('1 kbInvocation')).toBeTruthy())
-    button('1 kbInvocation').click()
+    await vi.waitFor(() => expect(button('1 selected')).toBeTruthy())
+    button('1 selected').click()
     const base = () => [...doc.querySelectorAll('[data-kb-popup] label')].find(label => label.textContent === 'Handbook')
     await vi.waitFor(() => expect(base()).toBeTruthy())
     base().querySelector('input').click()
@@ -1737,17 +1740,63 @@ describe('desktop knowledge panel (#83)', () => {
     await vi.waitFor(() => expect(button('kbNoVisibleSelection')).toBeTruthy())
   })
 
-  it('turns invocation off instead of expanding to all bases when the last base is unchecked', async () => {
-    const save = vi.fn(async patch => patch)
+  it('keeps invocation on while moving between none, a pinned base and all', async () => {
+    const save = vi.fn(async patch => {
+      const ids = patch.selected === false ? null : patch.enabledBaseIds
+      return { enabled: true, enabledBaseIds: ids, hasSelection: ids?.length !== 0 }
+    })
     page.window.panelApi.setKnowledgeToggle = save
-    const choose = () => [...doc.querySelectorAll('button')].find(button => button.textContent.includes('kbAll'))
-    await vi.waitFor(() => expect(choose()).toBeTruthy())
-    choose().click()
-    const base = () => [...doc.querySelectorAll('[data-kb-popup] label')].find(label => label.textContent === 'Handbook')
-    await vi.waitFor(() => expect(base()).toBeTruthy())
-    base().querySelector('input').click()
-    await vi.waitFor(() => expect(save).toHaveBeenCalledWith({ enabled: false, enabledBaseIds: ['b'] }))
-    expect(doc.querySelector('[data-kb-popup]')).toBeNull()
+    const button = text => [...doc.querySelectorAll('button')].find(node => node.textContent.includes(text))
+    button('kbAll').click()
+    await vi.waitFor(() => expect(doc.querySelectorAll('[data-kb-popup] input')).toHaveLength(2))
+    const [all, base] = doc.querySelectorAll('[data-kb-popup] input')
+    base.click()
+    await vi.waitFor(() => expect(button('kbNone')).toBeTruthy())
+    expect([all.checked, base.checked]).toEqual([false, false])
+    base.click()
+    await vi.waitFor(() => expect(button('1 selected')).toBeTruthy())
+    expect([all.checked, base.checked]).toEqual([true, true])
+    base.click()
+    await vi.waitFor(() => expect(button('kbNone')).toBeTruthy())
+    all.click()
+    await vi.waitFor(() => expect(button('kbAll')).toBeTruthy())
+    expect(button('kbInvocation kbOn').getAttribute('aria-pressed')).toBe('true')
+    expect([all.checked, base.checked]).toEqual([true, true])
+    expect(save.mock.calls).toEqual([
+      [{ enabledBaseIds: null }], [{ enabledBaseIds: ['b'] }],
+      [{ baseId: 'b', selected: false }], [{ enabledBaseIds: [] }],
+    ])
+  })
+
+  it('restores the mixed scope after a failed save and only writes on checkbox changes', async () => {
+    doc.querySelector('.kb-panel-header button[aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    const save = vi.fn().mockRejectedValueOnce(new Error('Scope not saved'))
+      .mockResolvedValueOnce({ enabled: true, enabledBaseIds: [], hasSelection: false })
+    Object.assign(page.window.panelApi, {
+      listBases: async () => ['a', 'b'].map(id => ({ id, name: id, documentCount: 0, charCount: 0 })),
+      getKnowledgeToggle: async () => ({ enabled: true, enabledBaseIds: ['b'], hasSelection: true }),
+      setKnowledgeToggle: save,
+    })
+    doc.querySelector('.kb-sidebar-action').click()
+    const button = text => [...doc.querySelectorAll('button')].find(node => node.textContent.includes(text))
+    await vi.waitFor(() => expect(button('1 selected')).toBeTruthy())
+    const all = () => doc.querySelector('[data-kb-popup] input')
+    button('1 selected').click()
+    await vi.waitFor(() => expect(all()?.indeterminate).toBe(true))
+    escape()
+    await vi.waitFor(() => expect(all()).toBeNull())
+    button('1 selected').click()
+    await vi.waitFor(() => expect(all()?.indeterminate).toBe(true))
+    expect(save).not.toHaveBeenCalled()
+    all().click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Scope not saved'))
+    expect(all().indeterminate).toBe(true)
+    all().click()
+    await vi.waitFor(() => expect(button('kbAll')).toBeTruthy())
+    expect(all().indeterminate).toBe(false)
+    expect(all().checked).toBe(true)
+    expect(save.mock.calls).toEqual([[{ enabledBaseIds: [] }], [{ enabledBaseIds: [] }]])
   })
 
   it('owns a body layer after the host frame and returns focus on dismissal', async () => {

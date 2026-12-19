@@ -16,6 +16,7 @@ import { citationLabel, parseOriginalSourceUrl, withExcerpt } from '../../knowle
 import { recallExcerpt } from './recall-excerpt.js'
 import { serializeContextWindow } from '../../knowledge/context.js'
 import { watchLocalModel, KnowledgeApi, KnowledgeApiError, OperationUnconfirmed, permanentRequestFailure } from './api.js'
+import { nextBaseScope } from './base-scope.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences, processingStageLabel } from './processing-evidence.js'
 import { NotificationInbox } from './NotificationInbox.js'
@@ -36,6 +37,7 @@ import type {
   KnowledgeConfig,
   KnowledgeConfigView,
   InvocationPatch,
+  InvocationSettings,
   LocalModelStatus,
   SearchHit,
   SearchResult,
@@ -445,7 +447,7 @@ function KnowledgeWorkspace(props: {
   const [detailMode, setDetailMode] = useState<'preview' | 'chunks' | 'evidence'>('preview')
   const [checkedDocIds, setCheckedDocIds] = useState<Set<string>>(new Set())
   const [globalConfig, setGlobalConfig] = useState<KnowledgeConfigView | null>(null)
-  const [toggle, setToggle] = useState<Awaited<ReturnType<KnowledgeApi['getKnowledgeToggle']>> | null>(null)
+  const [toggle, setToggle] = useState<InvocationSettings | null>(null)
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [recallResult, setRecallResult] = useState<SearchResult | null>(null)
@@ -2993,11 +2995,8 @@ function StatChip(props: { value: string | number; label: string; title?: string
 }
 
 /** Master on/off switch plus per-base scope, mirroring Cherry's composer KB toggle. */
-function KnowledgeToggle(props: {
+function KnowledgeToggle(props: InvocationSettings & {
   saving: boolean
-  enabled: boolean
-  enabledBaseIds: string[]
-  hasSelection: boolean
   bases: BaseSummary[]
   t: Translate
   onChange: (patch: InvocationPatch) => void
@@ -3016,29 +3015,35 @@ function KnowledgeToggle(props: {
     return () => document.removeEventListener('mousedown', onDown)
   }, [open])
 
-  // A saved scope may contain only deleted or inaccessible bases. Only
-  // the explicit All action may clear the saved IDs.
-  const allChecked = !props.hasSelection && props.enabledBaseIds.length === 0
+  const { enabledBaseIds: ids = [] } = props
+  // An empty visible list can also represent a saved selection of inaccessible bases.
+  const dynamicAll = !props.hasSelection && ids !== null && ids.length === 0
+  const selected = useMemo(() => new Set(ids), [ids])
+  const selectedCount = useMemo(() => props.bases.reduce(
+    (count, base) => count + Number(selected.has(base.id)), 0,
+  ), [props.bases, selected])
+  const allChecked = dynamicAll || (selectedCount > 0 && selectedCount === props.bases.length)
+  const someChecked = selectedCount > 0 && !allChecked
+  const scopeLabel = dynamicAll ? props.t('kbAll')
+    : ids === null ? props.t('kbNone')
+    : selectedCount === 0 ? props.t('kbNoVisibleSelection')
+    : props.t('kbSelectedCount').replace('{count}', String(selectedCount))
+
   const toggleBase = (id: string): void => {
-    if (!allChecked) {
-      props.onChange({ baseId: id, selected: !props.enabledBaseIds.includes(id) })
-      setOpen(false)
+    if (!dynamicAll && ids !== null) {
+      // The host edits the complete allow-list, preserving hidden pins.
+      props.onChange({ baseId: id, selected: !selected.has(id) })
       return
     }
-    const ids = props.bases.map(b => b.id).filter(x => x !== id)
-    // An empty scope means all bases. Deselecting the last one must disable
-    // invocation, otherwise a narrower scope silently expands to the library.
-    props.onChange(ids.length ? { enabledBaseIds: ids } : { enabled: false, enabledBaseIds: [id] })
-    if (ids.length === 0) setOpen(false)
+    props.onChange({ enabledBaseIds: nextBaseScope(ids, props.bases.map(base => base.id), id) })
   }
-
-  const baseChecked = (id: string): boolean => allChecked || props.enabledBaseIds.includes(id)
 
   return (
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
       <button
         className="kb-row"
         disabled={props.saving}
+        aria-pressed={props.enabled}
         onClick={() => { setOpen(false); props.onChange({ enabled: !props.enabled }) }}
         title={props.enabled ? props.t('kbOff') : props.t('kbOn')}
         style={{
@@ -3055,13 +3060,14 @@ function KnowledgeToggle(props: {
       {props.enabled && (
         <button
           className="kb-row"
+          aria-expanded={open}
           onClick={() => setOpen(v => !v)}
           style={{
             fontSize: 11, color: C.muted, border: `1px solid ${C.border}`, borderRadius: 999,
             padding: '3px 8px', background: 'transparent', cursor: 'pointer', whiteSpace: 'nowrap',
           }}
         >
-          {allChecked ? props.t('kbAll') : !props.enabledBaseIds.length ? props.t('kbNoVisibleSelection') : `${props.enabledBaseIds.length} ${props.t('kbInvocation')}`} ▾
+          {scopeLabel} ▾
         </button>
       )}
       {props.enabled && open && (
@@ -3072,15 +3078,14 @@ function KnowledgeToggle(props: {
         }}>
           <div style={{ fontSize: 11, color: C.muted, padding: '4px 8px' }}>{props.t('kbScopeHint')}</div>
           <label className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-            <input type="checkbox" disabled={props.saving} checked={allChecked} onChange={() => {
-              props.onChange(allChecked ? { enabled: false } : { enabledBaseIds: [] })
-              if (allChecked) setOpen(false)
-            }} />
+            <input type="checkbox" disabled={props.saving} checked={allChecked}
+              ref={input => { if (input) input.indeterminate = someChecked }}
+              onChange={() => props.onChange({ enabledBaseIds: allChecked ? null : [] })} />
             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 600 }}>{props.t('kbAll')}</span>
           </label>
           {props.bases.map(base => (
             <label key={base.id} className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 8px', borderRadius: 7, cursor: 'pointer', fontSize: 13 }}>
-              <input type="checkbox" disabled={props.saving} checked={baseChecked(base.id)} onChange={() => toggleBase(base.id)} />
+              <input type="checkbox" disabled={props.saving} checked={dynamicAll || selected.has(base.id)} onChange={() => toggleBase(base.id)} />
               <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{base.name}</span>
             </label>
           ))}

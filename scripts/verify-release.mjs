@@ -13,7 +13,7 @@ async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'))
 }
 
-export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeEn, issueTemplate, tag, expectedVersion }) {
+export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeZh, issueTemplate, tag, expectedVersion }) {
   const errors = []
   const version = typeof pkg.version === 'string' ? pkg.version.trim() : ''
   if (!new RegExp(`^${VERSION}$`).test(version)) {
@@ -49,7 +49,7 @@ export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes
   // README install commands named a tarball that no longer exists after a bump,
   // and the issue template's placeholder stayed two majors behind. Both are
   // user-facing, so they are checked here rather than left to whoever notices.
-  for (const [label, text] of [['README.md', readme], ['README.en.md', readmeEn]]) {
+  for (const [label, text] of [['README.md', readme], ['README.zh-CN.md', readmeZh]]) {
     if (typeof text !== 'string') continue
     const installLines = [...text.matchAll(new RegExp(`dsh-knowledge-(${VERSION})\\.tgz\\b`, 'g'))].map(match => match[1])
     for (const found of installLines) {
@@ -128,21 +128,21 @@ function selfTest() {
     /package\.json version is 1\.2\.3, expected 1\.2\.4/,
   )
   const readme = 'dsh plugin add ./dsh-knowledge-1.2.3.tgz\n\n## v1.2.3 highlights\n'
-  assert.deepEqual(validateReleaseMetadata({ ...fixture, readme, readmeEn: readme }), [])
+  assert.deepEqual(validateReleaseMetadata({ ...fixture, readme, readmeZh: readme }), [])
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme: readme.replace('1.2.3', '1.2.2'), readmeEn: readme }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme: readme.replace('1.2.3', '1.2.2'), readmeZh: readme }).join('\n'),
     /README\.md install example names dsh-knowledge-1\.2\.2\.tgz, expected 1\.2\.3/,
   )
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme: readme.replace('## v1.2.3 highlights', '## v1.2.2 highlights'), readmeEn: readme }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme: readme.replace('## v1.2.3 highlights', '## v1.2.2 highlights'), readmeZh: readme }).join('\n'),
     /README\.md highlights section is v1\.2\.2, expected v1\.2\.3/,
   )
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme: 'no install example here', readmeEn: readme }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme: 'no install example here', readmeZh: readme }).join('\n'),
     /README\.md has no dsh-knowledge-<version>\.tgz install example/,
   )
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme, readmeEn: readme, issueTemplate: 'placeholder: 0.3.6' }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme, readmeZh: readme, issueTemplate: 'placeholder: 0.3.6' }).join('\n'),
     /bug report template placeholder is 0\.3\.6, expected 1\.2\.3/,
   )
   const version = '1.2.3-beta.1'
@@ -150,7 +150,7 @@ function selfTest() {
   const beta = {
     pkg: { ...fixture.pkg, version, publishConfig: { tag: 'beta' } }, manifest: { version },
     changelog: `## ${version} — Prerelease`, releaseNotes: `# dsh-knowledge v${version}`,
-    readme: betaReadme, readmeEn: betaReadme, issueTemplate: `placeholder: ${version}`, tag: `v${version}`,
+    readme: betaReadme, readmeZh: betaReadme, issueTemplate: `placeholder: ${version}`, tag: `v${version}`,
   }
   assert.deepEqual(validateReleaseMetadata(beta), [])
   const bare = JSON.parse(JSON.stringify(beta).replaceAll(version, '1.2.3-beta'))
@@ -158,7 +158,7 @@ function selfTest() {
   for (const publishConfig of [undefined, { tag: 'latest' }]) {
     assert.match(validateReleaseMetadata({ ...bare, pkg: { ...bare.pkg, publishConfig } }).join('\n'), /npm beta tag/)
   }
-  assert.match(validateReleaseMetadata({ ...beta, readmeEn: betaReadme.replace('-beta.1.tgz', '-beta.2.tgz') }).join('\n'), /README\.en\.md install example/)
+  assert.match(validateReleaseMetadata({ ...beta, readmeZh: betaReadme.replace('-beta.1.tgz', '-beta.2.tgz') }).join('\n'), /README\.zh-CN\.md install example/)
   assert.match(validateReleaseMetadata({ ...beta, readme: betaReadme.replace('@1.2.3-beta.1', '@1.2.3') }).join('\n'), /README\.md npm install example/)
   assert.match(validateReleaseMetadata({ ...beta, issueTemplate: 'placeholder: 1.2.3' }).join('\n'), /bug report template placeholder/)
   assert.match(validateReleaseMetadata({ ...fixture, releaseNotes: beta.releaseNotes }).join('\n'), /release notes heading/)
@@ -189,14 +189,14 @@ async function main() {
 
   const { tag, expectedVersion } = releaseOptions(args, process.env)
   const readme = await readFile(join(ROOT, 'README.md'), 'utf8')
-  const readmeEn = await readFile(join(ROOT, 'README.en.md'), 'utf8')
+  const readmeZh = await readFile(join(ROOT, 'README.zh-CN.md'), 'utf8')
   let issueTemplate
   try {
     issueTemplate = await readFile(join(ROOT, '.github', 'ISSUE_TEMPLATE', 'bug_report.yml'), 'utf8')
   } catch {
     issueTemplate = undefined
   }
-  const errors = validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeEn, issueTemplate, tag, expectedVersion })
+  const errors = validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeZh, issueTemplate, tag, expectedVersion })
   if (errors.length > 0) throw new Error(errors.join('\n'))
   console.log(`release metadata verified for dsh-knowledge@${version}`)
 }

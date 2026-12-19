@@ -2,7 +2,11 @@ import { embeddingKey, EmbeddingChangedError, hasValidEmbeddingNorm, runtimeSett
 import { documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
 import { clampInt } from './bounds.js'
 import { preferNeighbors } from './folder-rank.js'
-import type { RetrievalDocumentFilter } from './chunkdb.js'
+import type { LaneHit, LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
+import { comparisonSubjects, coverComparison } from './comparison.js'
+import { refinePassages } from './han-relevance.js'
+import { containsStrictIdentifier, rankingIdentifiers } from './identifier.js'
+import { compileLexicalQuery, isShortCode, MAX_MATCH_TERMS } from './lexical-query.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
 import { assertSearchScope } from './search-scope.js'
 import { cosineFloat32, magnitude } from './vector-cache.js'
@@ -46,8 +50,12 @@ const SEARCH_EVIDENCE_TOKENS = 768
 
 const QUERY_VECTOR_CACHE_MAX = 256
 
-// A combined query reranks once. Use the shared override only if the
-// selected libraries agree, otherwise keep the global reranking policy.
+interface SearchPolicy extends ResultPolicy {
+  includesBase(id: string): boolean
+}
+
+// A combined query reranks once. Apply shared overrides when possible.
+// The destination must still agree across all selected libraries.
 function sharedRerank(global: KnowledgeConfig, bases: KnowledgeConfig[]): KnowledgeConfig {
   const first = bases[0]
   if (!first || first === global) return global
@@ -55,6 +63,52 @@ function sharedRerank(global: KnowledgeConfig, bases: KnowledgeConfig[]): Knowle
   if (!bases.every(base => fields.every(field => base[field] === first[field]))) return global
   return { ...global, rerankModel: first.rerankModel, rerankBaseUrl: first.rerankBaseUrl, rerankApiKey: first.rerankApiKey,
     rerankCandidates: first.rerankCandidates, localRerankTimeoutMs: first.localRerankTimeoutMs }
+}
+
+function sameReranker(config: KnowledgeConfig, other: KnowledgeConfig): boolean {
+  return config.rerankModel === other.rerankModel && config.rerankBaseUrl === other.rerankBaseUrl
+    && config.rerankApiKey === other.rerankApiKey
+}
+
+/** Supplement a sparse trigram result through the same scoped reader. All
+ * derived lookups stay local and inherit the original omissions and budget. */
+async function lexicalCandidates(
+  query: string, limit: number, lookup: (term: string, count: number) => Promise<LaneResult>,
+): Promise<LaneResult> {
+  if (!/[\p{Script=Han}_.\d]/u.test(query)) return lookup(query, limit)
+  const { match, pairs, short } = compileLexicalQuery(query)
+  const hanOnly = /^[\p{Script=Han}\p{P}\s]+$/u.test(query)
+  // The trigram compiler otherwise keeps only the first 64 terms.
+  const sampled = hanOnly && match.length === MAX_MATCH_TERMS && !short.length
+  const result = await lookup(sampled ? match.join(' ') : query, limit)
+  if (!result.total) return result
+  const codes = short.filter(isShortCode)
+  const accepts = (hit: LaneHit) => codes.every(value =>
+    containsStrictIdentifier(searchTextOf(hit), { value, kind: 'compound' }))
+  const pool = new Map(result.hits.filter(accepts).map(hit => [hit.id, hit]))
+  async function supplement(term: string, matches: (body: string) => boolean) {
+    if ([...pool.values()].some(hit => matches(searchTextOf(hit)))) return
+    const extra = await lookup(term, Math.min(32, limit))
+    for (const hit of extra.hits) {
+      if (accepts(hit) && matches(searchTextOf(hit))) pool.set(hit.id, hit)
+    }
+  }
+  // Two-character LIKE searches scan the scoped rows. Restrict additional
+  // scans to small scopes, and require two distinct pairs as evidence.
+  const subjects = comparisonSubjects(query)
+  if (result.total <= 512) {
+    if (codes.length && !pool.size && codes.join(' ') !== query) {
+      await supplement(codes.join(' '), () => true)
+    } else if (!subjects.length && hanOnly && pairs.length > 1) {
+      const first = pairs[0], last = pairs.at(-1)!
+      await supplement(first + ' ' + last, body => body.includes(first) && body.includes(last))
+    }
+  }
+  for (const subject of subjects) {
+    await supplement(subject.text, subject.matches)
+  }
+  const refined = refinePassages(query, [...pool.values()], pool.size)
+  return { ...result, hits: coverComparison(query, refined, limit).slice(0, limit) }
 }
 
 export class KnowledgeSearch {
@@ -81,14 +135,16 @@ export class KnowledgeSearch {
     if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
 
     const variants = normalizeQueryVariants(query, request.queries)
-    const allowRerank = execution.rerank !== 'skip'
     const store = this.getStore()
-    const scope = request.baseId ? [request.baseId] : [...new Set(request.baseIds ?? store.listBases().map(base => base.id))]
-    const defaults = this.getConfigFor(scope.length === 1 ? scope[0] : request.baseId)
-    const settings = new Map(scope.filter(id => store.getBase(id)).map(id =>
+    const requested = request.baseId ? [request.baseId] : request.baseIds
+    const scope = requested ? [...new Set(requested)].filter(id => store.getBase(id)) : store.listBases().map(base => base.id)
+    const defaults = this.getConfigFor(scope.length === 1 ? scope[0] : undefined)
+    const settings = new Map(scope.map(id =>
       [id, scope.length === 1 ? defaults : this.getConfigFor(id)] as const))
     const config = sharedRerank(defaults, [...settings.values()])
-    const resultPolicy: ResultPolicy = {
+    const allowRerank = execution.rerank !== 'skip' && [...settings.values()].every(base => sameReranker(config, base))
+    const resultPolicy: SearchPolicy = {
+      includesBase: id => settings.has(id),
       radius: hit => (settings.get(hit.baseId) ?? config).siblingChunks,
       threshold: hit => request.threshold ?? (settings.get(hit.baseId) ?? config).similarityThreshold,
     }
@@ -114,7 +170,7 @@ export class KnowledgeSearch {
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     // Resolve once across variants and encoders, before any worker starts.
     const observed = store.headerGeneration?.()
-    const { matches, documents } = resolveSearchFilter(store, request)
+    const { matches, documents } = resolveSearchFilter(store, request, scope)
     // IDs remain stable across a rename. Recheck live metadata for the
     // bounded candidates before a reranker sees them and before returning.
     const accepts = matches ? (id: string) => {
@@ -216,7 +272,7 @@ export class KnowledgeSearch {
     allowRerank: boolean,
     startedAt: number,
     config: KnowledgeConfig,
-    resultPolicy: ResultPolicy,
+    resultPolicy: SearchPolicy,
     encoder: KnowledgeConfig,
     key: string | undefined,
     queryEmbedding: () => Promise<number[] | undefined>,
@@ -257,7 +313,8 @@ export class KnowledgeSearch {
       // query may be resolved against the returned passage vectors directly.
       const wantLexical = requestedMode !== 'vector'
       const lexicalSoon = wantLexical
-        ? lane.lexical(query, scope, poolSize, documentFilter, deadlineAt, signal)
+        ? lexicalCandidates(query, poolSize, (term, count) =>
+            lane.lexical(term, scope, count, documentFilter, deadlineAt, signal))
             .then(hits => ({ hits }))
             .catch((error: unknown) => ({ error }))
         : undefined
@@ -351,7 +408,9 @@ export class KnowledgeSearch {
         // nearby terms. Compare raw BM25 before normalization hides gaps.
         const peak = Math.max(0, ...lex.hits.map(hit => hit.wordScore ?? 0))
         const cutoff = Math.max(2, peak * 0.8)
-        const matchesId = queryReferenceMatcher(query)
+        const identifiers = rankingIdentifiers(query)
+        const matchesId = queryReferenceMatcher(query) ?? (identifiers.length === 1
+          ? (chunk: KnowledgeChunk) => containsStrictIdentifier(searchTextOf(chunk), identifiers[0]) : undefined)
         const literalOrder = lex.hits.filter(hit => matchesId ? matchesId(hit) : (hit.wordScore ?? 0) >= cutoff).map(hit => hit.id)
         // When the entire lexical lane matches an ID, keep its extra vote.
         // Otherwise a near miss at vector rank 1 beats an exact match at lexical rank 2.
@@ -448,7 +507,7 @@ export class KnowledgeSearch {
   /** Merge independent query rankings with RRF, then optionally rerank once. */
   private async finishMultiQuerySearch(
     config: KnowledgeConfig,
-    resultPolicy: ResultPolicy,
+    resultPolicy: SearchPolicy,
     query: string,
     requestedMode: SearchMode,
     results: readonly SearchResult[],
@@ -486,7 +545,8 @@ export class KnowledgeSearch {
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, Math.max(topK * 4, 20)))
-    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt, resultPolicy)
+    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal,
+      this.rerankAllowed(store, config, accepts), observed, omitted, deadlineAt, resultPolicy)
     hits = applied.hits.filter(publishedHits(store, observed)).filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
 
     const retrieval = combineRetrievalStatus(requestedMode, results)
@@ -514,7 +574,7 @@ export class KnowledgeSearch {
   private async finishSearch(
     store: Store,
     config: KnowledgeConfig,
-    resultPolicy: ResultPolicy,
+    resultPolicy: SearchPolicy,
     query: string,
     initial: RankedHit[],
     byId: ReadonlyMap<string, KnowledgeChunk>,
@@ -541,14 +601,15 @@ export class KnowledgeSearch {
       .filter(hit => !omitted?.has(hit.id))
       .filter(hit => {
         const chunk = byId.get(hit.id)
-        if (!chunk || (accepts && !accepts(chunk.docId))) return false
+        if (!chunk || !resultPolicy.includesBase(chunk.baseId) || (accepts && !accepts(chunk.docId))) return false
         return !changed || store.getChunk(chunk.id, false)?.context === chunk.context
       })
       .map(hit => searchHitOf(store, byId.get(hit.id), hit))
       .filter((hit): hit is SearchHit => hit !== undefined)
     const ordered = retrieval.effectiveMode === 'hybrid'
       ? preferNeighbors(candidates, id => documentHeaderById(store, id)) : candidates
-    const applied = await this.reranker.apply(store, config, query, ordered, topK, allowRerank, signal, accepts, observed, omitted, deadlineAt, resultPolicy)
+    const applied = await this.reranker.apply(store, config, query, ordered, topK, allowRerank, signal,
+      this.rerankAllowed(store, config, accepts), observed, omitted, deadlineAt, resultPolicy)
 
     // Cherry's applyRelevanceThreshold: only 'relevance' scores are
     // threshold-filtered — pure-vector cosine (mode 'vector') and reranked
@@ -577,6 +638,16 @@ export class KnowledgeSearch {
       ...(applied.rerank !== undefined ? { rerank: applied.rerank } : {}),
       elapsedMs: Date.now() - startedAt,
       hits,
+    }
+  }
+
+  /** Recheck the destination immediately before each provider request,
+   * including retries after settings changed during an asynchronous scan. */
+  private rerankAllowed(store: Store, config: KnowledgeConfig, accepts?: SearchExecutionOptions['accepts']) {
+    return (id: string) => {
+      if (accepts && !accepts(id)) return false
+      const doc = documentHeaderById(store, id)
+      return !!doc && !!store.getBase(doc.baseId) && sameReranker(config, this.getConfigFor(doc.baseId))
     }
   }
 
@@ -640,7 +711,7 @@ export class KnowledgeSearch {
  * scope. Exclusion-only requests leave docIds absent rather than enumerating
  * every remaining document. An empty docIds array matches no documents.
  */
-function resolveSearchFilter(store: Store, request: SearchRequest): {
+function resolveSearchFilter(store: Store, request: SearchRequest, scope: readonly string[]): {
   documents?: RetrievalDocumentFilter
   matches?: (doc: DocumentHeader) => boolean
 } {
@@ -662,11 +733,6 @@ function resolveSearchFilter(store: Store, request: SearchRequest): {
   if (!hasInclusion && excluded.size === 0 && excludedTitles.length === 0) return {}
   if (!hasInclusion && excludedTitles.length === 0) return { documents: { excludeDocIds: [...excluded] } }
 
-  const scope = request.baseId !== undefined
-    ? [request.baseId]
-    : request.baseIds !== undefined && request.baseIds.length > 0
-      ? [...request.baseIds]
-      : store.listBases().map(base => base.id)
   const bases = new Set(scope)
   const allowed = hasInclusion ? new Set<string>() : undefined
   const candidates = docIds ? documentHeadersByIds(store, docIds.filter(id => !excluded.has(id))) : scope.flatMap(baseId => documentHeaders(store, baseId))

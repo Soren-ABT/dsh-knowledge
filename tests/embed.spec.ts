@@ -69,6 +69,35 @@ describe('embedding provider URL defaults', () => {
     }
   })
 
+  it.each(['openai', 'ollama', 'legacy'] as const)('rejects mixed vector dimensions from %s', async provider => {
+    const request = vi.fn()
+    if (provider === 'legacy') {
+      request.mockResolvedValueOnce(new Response('', { status: 404 }))
+        .mockResolvedValueOnce(Response.json({ embedding: [1, 0] }))
+        .mockResolvedValueOnce(Response.json({ embedding: [1] }))
+    } else {
+      request.mockResolvedValueOnce(Response.json({
+        data: [{ index: 1, embedding: [1, 0] }, { index: 0, embedding: [1] }],
+        embeddings: [[1, 0], [1]],
+      }))
+    }
+    vi.stubGlobal('fetch', request)
+    await expect(embedTexts(provider === 'legacy' ? 'ollama' : provider, 'http://127.0.0.1:11434', 'model', '', ['a', 'b']))
+      .rejects.toMatchObject({ code: 'dimension_mismatch' })
+  })
+
+  it('rechecks permission before sending each legacy Ollama prompt', async () => {
+    const request = vi.fn().mockResolvedValueOnce(new Response('', { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ embedding: [1, 0] }))
+    vi.stubGlobal('fetch', request)
+    const check = vi.fn().mockResolvedValueOnce(undefined).mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('access changed'))
+    await expect(embedTexts('ollama', '', 'model', '', ['a', 'b'], undefined, undefined, undefined, 'bulk', check))
+      .rejects.toThrow('access changed')
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(JSON.parse(request.mock.calls[1][1].body).prompt).toBe('a')
+  })
+
   it.each(['openai', 'ollama'] as const)('rejects unusable %s vectors before normalization', async provider => {
     for (const embedding of [[0, 0], ['5', 2], [null, 1], [1e308, 1e308], []]) {
       vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding }], embeddings: [embedding] })))

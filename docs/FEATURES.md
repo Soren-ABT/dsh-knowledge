@@ -2,8 +2,7 @@
 
 Start with the [plain-English search guide](search-guide.md) or the [IT deployment and audit runbook](it-runbook.md).
 
-Package: `dsh-knowledge` 0.9.21 (`package.json`). Branch: `ovis-integration`.
-This reference includes unreleased changes on `ovis-integration`. See the
+This reference covers `dsh-knowledge` 3.0.0-rc.1. See the
 [usage guide](USAGE.md) for procedures, the [scheduler guide](SCHEDULER.md)
 for concurrency and device selection and the [measurements](performance.md)
 for the hardware and corpus used. The [verification log](verification.md)
@@ -2663,7 +2662,7 @@ Selection semantics:
 - Editing an individual pin keeps any hidden pins. Unchecking the last visible
   pin leaves invocation on if the saved list still contains other pins.
 - Unchecking one base while all are active selects the remaining visible bases.
-- Unchecking the last selected base disables invocation and preserves that ID.
+- Unchecking the last selected base saves `enabledBaseIds: null` and leaves the master switch unchanged.
   To explicitly select all eligible bases, send `enabledBaseIds: []`.
 
 The toggle writes `PUT /knowledge-toggle` and updates local state from the

@@ -1,16 +1,16 @@
 {
   "name": "dsh-knowledge",
-  "description": "Cherry Studio-style knowledge base system for DeepSeek Harness (DSH): bases, documents, chunking, embeddings (OpenAI-compatible / Ollama / local / lexical fallback), retrieval, model-facing tools, and a browser management panel",
-  "version": "0.9.21",
+  "description": "Knowledge libraries for DeepSeek Harness with document search, OCR, cited answers and a standalone indexing server.",
+  "version": "3.0.0-rc.1",
   "packageManager": "pnpm@11.7.0",
   "license": "AGPL-3.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Soren-ABT/dsh-knowledge.git"
+    "url": "git+https://github.com/averyjohnkucan-arch/dsh-knowledge.git"
   },
-  "homepage": "https://github.com/Soren-ABT/dsh-knowledge",
+  "homepage": "https://github.com/averyjohnkucan-arch/dsh-knowledge",
   "bugs": {
-    "url": "https://github.com/Soren-ABT/dsh-knowledge/issues"
+    "url": "https://github.com/averyjohnkucan-arch/dsh-knowledge/issues"
   },
   "type": "module",
   "engines": {
@@ -62,7 +62,7 @@
     "cordis.patch.yml",
     "dsh.plugin.json",
     "README.md",
-    "README.en.md",
+    "README.zh-CN.md",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     "SECURITY.md",
@@ -118,6 +118,7 @@
     "scripts/npu-driver/debs/intel-fw-npu_1.39.1.20261119-44517102376~ubuntu26.04_amd64.deb",
     "scripts/npu-driver/debs/intel-level-zero-npu_1.39.1.20261119-44517102376~ubuntu26.04_amd64.deb",
     "scripts/npu-driver/install.sh",
+    "scripts/npm-cli.mjs",
     "scripts/release-check.mjs",
     "scripts/setup-local-embeddings.sh",
     "scripts/embedding-generation.json",
@@ -179,6 +180,8 @@
     "docs/releases/v0.9.19.md",
     "docs/releases/v0.9.20.md",
     "docs/releases/v0.9.21.md",
+    "docs/REVIEW-GUIDE.md",
+    "docs/releases/v3.0.0-rc.1.md",
     "docs/releases/v0.9.7.md",
     "docs/releases/v0.9.8.md",
     "docs/releases/v0.9.9.md",
@@ -235,8 +238,7 @@
     "knowledge-base",
     "rag",
     "embedding",
-    "vector-search",
-    "cherry-studio"
+    "vector-search"
   ],
   "dependencies": {
     "@firecrawl/anydoc": "^0.1.9",
@@ -260,6 +262,9 @@
     "@napi-rs/canvas-win32-x64-msvc": "^1.0.6"
   },
   "peerDependencies": {
+    "@deepseek-ai/cordis": "^4.1.0",
+    "@deepseek-ai/dsh-storage-domain": "^0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "^0.2.2-rc.5",
     "zod": "^4.4.3"
   },
   "devDependencies": {
@@ -290,5 +295,19 @@
     "typescript": "^5.9.0",
     "vitest": "^4.1.8",
     "zod": "4.6.6"
+  },
+  "peerDependenciesMeta": {
+    "zod": {
+      "optional": true
+    },
+    "@deepseek-ai/cordis": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-storage-domain": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
   }
 }

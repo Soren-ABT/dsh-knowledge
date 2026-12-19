@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { npmInvocation } from './npm-cli.mjs'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
@@ -12,7 +13,7 @@ const REQUIRED_FILES = [
   'CHANGELOG.md',
   'LICENSE',
   'README.md',
-  'README.en.md',
+  'README.zh-CN.md',
   'SECURITY.md',
   'pnpm-workspace.yaml',
   'cordis.patch.yml',
@@ -71,20 +72,6 @@ const FORBIDDEN_PREFIXES = ['src/', 'tests/', 'node_modules/', '.git/', '.github
 const bundles = REQUIRED_FILES.filter(file => file.startsWith('lib/') && /\.m?js$/.test(file))
 const allowed = new Set([...REQUIRED_FILES, ...bundles.map(file => `${file}.map`)])
 
-function executable(name) {
-  return process.platform === 'win32' ? `${name}.cmd` : name
-}
-
-/** `pack` is an npm surface: pnpm rejects `--ignore-scripts` and `--cache`, so a
- *  process started from a pnpm lifecycle script (`pnpm run verify:package`)
- *  cannot reuse its `npm_execpath`. Fall back to the real npm CLI there instead
- *  of failing the gate with "Unknown options" after the whole suite has run. */
-function npmInvocation(args) {
-  const execpath = process.env.npm_execpath
-  if (execpath !== undefined && !/^pnpm/i.test(basename(execpath))) return [process.execPath, [execpath, ...args]]
-  return [executable('npm'), args]
-}
-
 function exportedPaths(exportsValue) {
   if (typeof exportsValue === 'string') return [exportsValue]
   if (exportsValue === null || typeof exportsValue !== 'object') return []
@@ -110,9 +97,13 @@ async function main() {
   const pkg = JSON.parse(await readFile('package.json', 'utf8'))
   const manifest = JSON.parse(await readFile('dsh.plugin.json', 'utf8'))
   const errors = []
-  // zod is externalized by build.mjs and resolved from the DSH host at runtime.
-  // A devDependency alone hides a missing peer contract in source checkouts.
-  if (!pkg.peerDependencies?.zod) errors.push('host-provided runtime import zod must be declared as a peer dependency')
+  // Linked roots only receive host resolution for declared peers (#104).
+  // Keep npm from installing private copies of Cordis and the host services.
+  for (const name of ['zod', '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-storage-domain']) {
+    if (!pkg.peerDependencies?.[name]) errors.push(`host-provided runtime import ${name} must be declared as a peer dependency`)
+    if (pkg.dependencies?.[name] || pkg.optionalDependencies?.[name]) errors.push(`bundled host dependency: ${name}`)
+    if (!pkg.peerDependenciesMeta?.[name]?.optional) errors.push(`auto-installing host peer: ${name}`)
+  }
   if (pkg.version !== manifest.version) errors.push(`manifest version ${manifest.version} differs from package version ${pkg.version}`)
   const exported = new Set([pkg.main, pkg.types, ...exportedPaths(pkg.exports)])
   for (const path of pkg.files) {
@@ -135,7 +126,6 @@ async function main() {
     const packed = spawnSync(npmCommand, npmArgs, {
       encoding: 'utf8',
       maxBuffer: 16 * 1024 * 1024,
-      shell: process.platform === 'win32' && npmCommand.endsWith('.cmd'),
     })
     if (packed.error !== undefined) throw packed.error
     if (packed.status !== 0) throw new Error(packed.stderr.trim() || `npm pack exited ${packed.status}`)

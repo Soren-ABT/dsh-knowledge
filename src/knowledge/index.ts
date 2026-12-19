@@ -1,4 +1,5 @@
 import { OriginalCache } from './original-cache.js'
+import { estimateDocumentTokens as estimateTokens } from './context-protocol.js'
 import { namedSourceGrant, type SourceEvidence, type SourceGrant } from './source-grant.js'
 import { passageText, type PassageText } from './passage-text.js'
 import { providerEndpoint, withSourceRequestGuard } from './net.js'
@@ -3060,16 +3061,16 @@ export class KnowledgeService extends Service {
     await this.setInvocationSettings({ enabled })
   }
 
-  getEnabledBaseIds(): string[] {
+  getEnabledBaseIds(): string[] | null {
     return this.requireStore().getEnabledBaseIds()
   }
 
-  async setEnabledBaseIds(ids: readonly string[]): Promise<void> {
+  async setEnabledBaseIds(ids: readonly string[] | null): Promise<void> {
     await this.setInvocationSettings({ enabledBaseIds: ids })
   }
 
   async setInvocationSettings(patch: {
-    enabled?: boolean; enabledBaseIds?: readonly string[]; selection?: { baseId: string; selected: boolean }
+    enabled?: boolean; enabledBaseIds?: readonly string[] | null; selection?: { baseId: string; selected: boolean }
   }): Promise<void> {
     // Read the full list under the same lock as replacements. In AD only
     // the visible subset of the selection reaches the panel.
@@ -3077,17 +3078,17 @@ export class KnowledgeService extends Service {
       const store = this.requireStore()
       if (patch.selection) {
         const { baseId, selected } = patch.selection
-        const ids = new Set(store.getEnabledBaseIds())
-        if (!ids.size) throw new ConflictError('The scope changed to all bases. Refresh the list and try again.')
+        const saved = store.getEnabledBaseIds()
+        if (saved?.length === 0) throw new ConflictError('The scope changed to all bases. Refresh the list and try again.')
+        const ids = new Set(saved)
         if (selected) ids.add(baseId)
         else ids.delete(baseId)
-        // An empty list means all. Preserve the final ID and turn the switch off.
-        return store.setInvocationSettings(ids.size ? { enabledBaseIds: [...ids] } : { enabled: false })
+        return store.setInvocationSettings({ enabledBaseIds: ids.size ? [...ids] : null })
       }
       if (patch.enabled === undefined && patch.enabledBaseIds === undefined) return
       await store.setInvocationSettings({
         ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
-        ...(patch.enabledBaseIds !== undefined ? { enabledBaseIds: [...new Set(patch.enabledBaseIds)] } : {}),
+        ...(patch.enabledBaseIds !== undefined ? { enabledBaseIds: patch.enabledBaseIds === null ? null : [...new Set(patch.enabledBaseIds)] } : {}),
       })
     })
   }
@@ -3101,6 +3102,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const all = store.listBases().map(({ id, name }) => ({ id, name }))
     const saved = store.getEnabledBaseIds()
+    if (saved === null) return { all, enabled: [], baseIds: [] }
     if (saved.length === 0 && requestedBaseIds === undefined) return { all, enabled: all, baseIds: undefined }
     const existing = new Set(all.map(base => base.id))
     const requested = requestedBaseIds === undefined ? undefined : new Set(requestedBaseIds)
@@ -12171,14 +12173,6 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
     signal.addEventListener('abort', onAbort, { once: true })
   })
 }
-
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
-  const latin = text.length - cjk
-  return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
-}
-
-
 
 /**
  * Clamp a caller-supplied `rawTextLimit` to `[0, MAX_RAW_TEXT_LIMIT]`.

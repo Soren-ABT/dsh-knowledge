@@ -1,7 +1,7 @@
 {
   "name": "dsh-knowledge",
-  "description": "Cherry Studio-style knowledge base for DeepSeek Harness (DSH): bases, documents, chunking, embeddings, retrieval, model-facing tools, and a browser management panel.",
-  "version": "0.9.21",
+  "description": "Knowledge libraries for DeepSeek Harness with document search, OCR, cited answers and a standalone indexing server.",
+  "version": "3.0.0-rc.1",
   "entry": {
     "name": "dsh-knowledge/knowledge",
     "inject": [

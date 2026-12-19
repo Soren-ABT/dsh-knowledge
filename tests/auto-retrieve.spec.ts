@@ -12,7 +12,7 @@ import {
   clipAroundQuery,
 } from '../src/tool-knowledge/index.js'
 import { retrieveForTurn } from '../src/tool-knowledge/auto-retrieve.js'
-import { findNamedBase } from '../src/tool-knowledge/auto-retrieve-query.js'
+import { findNamedBase, matchesPassage } from '../src/tool-knowledge/auto-retrieve-query.js'
 import { estimateContextTokens } from '../src/knowledge/index.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 import type { SearchResult } from '../src/knowledge/types.js'
@@ -143,6 +143,14 @@ const withWindow = (
 
 afterEach(() => {
   rerankMock.mockClear()
+})
+
+it('requires the requested duration in visible Chinese text even when the title includes a number', () => {
+  const query = '审批需要几个工作日'
+  const hit = { documentTitle: '审批需要三个工作日' }
+  expect(matchesPassage(query, '审批流程见下表', hit, [])).toBe(false)
+  expect(matchesPassage(query, '审批需要三个工作日', hit, [])).toBe(true)
+  expect(matchesPassage(query, '审批需要3个工作日', hit, [])).toBe(true)
 })
 
 describe('autoRetrieveBackground', () => {

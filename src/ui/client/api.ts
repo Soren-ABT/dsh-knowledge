@@ -7,6 +7,7 @@ import { checkSession, sessionChanged } from './session-events.js'
  */
 
 import { SEARCH_RESPONSE_MS } from '../../knowledge/search-timeout.js'
+import type { BaseScope } from './base-scope.js'
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessingState, ProcessingStatus, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { ReaderKnowledgeConfig } from '../../knowledge/http.js'
@@ -595,7 +596,14 @@ export function watchLocalModel(
   return () => { controller.abort(); clearTimeout(timer) }
 }
 
-export type InvocationPatch = { enabled?: boolean; enabledBaseIds?: string[] } | { baseId: string; selected: boolean }
+export interface InvocationSettings {
+  enabled: boolean
+  enabledBaseIds: BaseScope
+  /** True even if permission filtering hides every pinned base. */
+  hasSelection: boolean
+}
+
+export type InvocationPatch = { enabled?: boolean; enabledBaseIds?: BaseScope } | { baseId: string; selected: boolean }
 
 export class KnowledgeApi {
   oneDriveStatus(signal?: AbortSignal): Promise<OneDriveStatus> {
@@ -959,11 +967,11 @@ export class KnowledgeApi {
     return this.call('DELETE', '/groups', { name })
   }
 
-  getKnowledgeToggle(): Promise<{ enabled: boolean; enabledBaseIds: string[]; hasSelection: boolean }> {
+  getKnowledgeToggle(): Promise<InvocationSettings> {
     return this.call('GET', '/knowledge-toggle')
   }
 
-  setKnowledgeToggle(patch: InvocationPatch): Promise<{ enabled: boolean; enabledBaseIds: string[]; hasSelection: boolean }> {
+  setKnowledgeToggle(patch: InvocationPatch): Promise<InvocationSettings> {
     return this.call('PUT', '/knowledge-toggle', patch)
   }
 

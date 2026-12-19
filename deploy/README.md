@@ -1,6 +1,6 @@
 # Standalone Knowledge deployment
 
-This branch extends the 0.9.21 plugin. [Qualification status](../docs/proxmox/IMPLEMENTATION.md) separates local results from the remaining field tests. Run the desktop demo first. The shared installation requires a private network, service identities, an approved directory and configured inference.
+This guide covers the 3.0.0-rc.1 standalone service and split deployment. [Qualification status](../docs/proxmox/IMPLEMENTATION.md) separates local results from the remaining field tests. Run the desktop demo first. The shared installation requires a private network, service identities, an approved directory and configured inference.
 
 ## Native trial
 

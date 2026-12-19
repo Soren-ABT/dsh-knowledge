@@ -78,7 +78,7 @@ export class SearchReranker {
     // reranker unusable until a manual self-test (issue #18). The allowance is
     // granted only when the child has not scored anything yet.
     const modelBudget = rerankModel.startsWith('local:')
-      ? config.localRerankTimeoutMs + (localRerankChildIsWarm() ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
+      ? config.localRerankTimeoutMs + (localRerankChildIsWarm(rerankModel.slice('local:'.length).trim()) ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
       : 60_000
     // A request deadline includes retrieval. Leave room to publish the
     // already-ranked hits if the optional reranker runs out of time.

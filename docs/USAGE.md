@@ -2,9 +2,9 @@
 
 Start with the [plain-English search guide](search-guide.md) or the [IT deployment and audit runbook](it-runbook.md).
 
-This guide describes the unreleased `ovis-integration` changes on top of
-`dsh-knowledge` 0.9.21. Use the tarball from the reviewed checkout to try them.
-The registry version alone does not identify these changes.
+This guide covers the combined plugin in the 3.0.0-rc.1 review release.
+Use the GitHub release archive or build the tag from source. For the separate
+index server and chat bridge, see the [deployment guide](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/v3.0.0-rc.1/deploy/README.md).
 
 ## Resuming a long SharePoint scan
 
@@ -124,7 +124,7 @@ and symlinked profiles. Only omitting the profile argument selects
 `DSH_KB_PROFILE` or its default, `knowledge`.
 
 ```sh
-sh scripts/install-plugin.sh "${KB_PROFILE:?Choose a staging profile}" dsh-knowledge-0.9.21.tgz &&
+sh scripts/install-plugin.sh "${KB_PROFILE:?Choose a staging profile}" dsh-knowledge-3.0.0-rc.1.tgz &&
 dsh --profile "$KB_PROFILE" --no-open --port 3095
 ```
 

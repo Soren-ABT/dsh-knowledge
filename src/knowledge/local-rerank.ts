@@ -3,7 +3,7 @@
 import { ChildShutdown } from './child-shutdown.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
 import { onnxPoolThreads } from './onnx-budget.js'
-import { fork, type ChildProcess } from 'node:child_process'
+import { fork, type ChildProcess, type ForkOptions } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   LOCAL_RERANK_PROTOCOL_VERSION,
@@ -37,6 +37,9 @@ export class LocalRerankError extends Error {
     this.name = 'LocalRerankError'
   }
 }
+
+/** Intentional teardown must not count as a failed inference. */
+class LifecycleError extends LocalRerankError {}
 
 export interface LocalRerankHealthReport {
   healthy: true
@@ -74,9 +77,10 @@ let progressListener: ((event: LocalRerankProgressEvent) => void) | undefined
 let childGoneListener: ((modelId: string) => void) | undefined
 
 /** Whether a rerank request will pay a model load before it can score. */
-export function localRerankChildIsWarm(): boolean {
+export function localRerankChildIsWarm(modelId?: string): boolean {
   const ownerState = nativeState(RerankWorkers)
-  return ownerState.child !== null && ownerState.childWarm
+  return ownerState.child !== null && ownerState.served?.warm === true
+    && (modelId === undefined || ownerState.served.modelId === modelId)
 }
 
 function notifyChildGone(modelId: string | undefined): void {
@@ -120,9 +124,6 @@ function normalizeChildError(response: Extract<LocalRerankResponse, { ok: false 
 }
 
 function validateSuccess(entry: QueueEntry, response: Extract<LocalRerankResponse, { ok: true }>): unknown {
-  if (response.operation !== entry.operation) {
-    throw new LocalRerankError('invalid_response', `local rerank response operation mismatch: expected ${entry.operation}, received ${response.operation}`, false)
-  }
   if (response.operation === 'rerank') {
     if (!Array.isArray(response.scores) || response.scores.some(score => typeof score !== 'number' || !Number.isFinite(score))) {
       throw new LocalRerankError('invalid_response', 'local rerank response contained invalid scores', false)
@@ -162,7 +163,7 @@ function onMessage(message: unknown, generation: number): void {
   // replacement (#18).
   if (generation !== ownerState.childGeneration) return
   if (isProgressEvent(message)) {
-    progressListener?.(message)
+    if (message.modelId === ownerState.active?.modelId) progressListener?.(message)
     return
   }
   const entry = ownerState.active
@@ -175,15 +176,25 @@ function onMessage(message: unknown, generation: number): void {
   // A response may arrive after its caller timed out and the next request was
   // dispatched. It belongs to the old id and must never poison the new one.
   if (message.id !== entry.id) return
+  if (message.operation !== entry.operation || (!message.ok && (typeof message.error?.code !== 'string'
+    || typeof message.error.message !== 'string' || typeof message.error.retryable !== 'boolean'))) {
+    finishActive(new LocalRerankError('invalid_response', 'invalid local rerank response', false))
+    terminateChild()
+    return
+  }
   if (message.ok === false) {
+    if (ownerState.served) ownerState.served.warm = false
     finishActive(normalizeChildError(message))
     return
   }
   try {
     const value = validateSuccess(entry, message)
-    // A scored response proves the model is loaded in this child, i.e. the next
-    // request will not pay the load again.
-    if (entry.request.operation === 'rerank') ownerState.childWarm = true
+    if (entry.operation === 'dispose') {
+      ownerState.served = undefined
+      notifyChildGone(entry.modelId)
+    } else if (ownerState.served && (entry.operation === 'rerank' || entry.operation === 'self_test')) {
+      ownerState.served.warm = true
+    }
     finishActive(undefined, value)
   } catch (error) {
     finishActive(error instanceof Error ? error : new Error(String(error)))
@@ -194,48 +205,25 @@ function onMessage(message: unknown, generation: number): void {
 function spawnChild(): ChildProcess {
   const ownerState = nativeState(RerankWorkers)
   if (ownerState.child !== null) return ownerState.child
-  ownerState.intentionalExit = false
-  ownerState.childWarm = false
-  // A new child has served nothing yet; never carry the previous model's id
-  // into this child's crash/exit notification.
-  ownerState.servedModel = undefined
   const generation = ++ownerState.childGeneration
-  const spawned = fork(processPath(), [], {
+  const options: ForkOptions & { windowsHide: boolean } = {
     stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-    // Host-only eval/test/debug flags can make a file-based fork fail or make
-    // every rerank child fight for the same inspector port.
-    execArgv: process.execArgv.filter(argument =>
-      argument !== '--test'
-      && !argument.startsWith('--input-type')
-      && !argument.startsWith('--inspect')),
-  })
+    execArgv: [],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    windowsHide: true,
+  }
+  const spawned = fork(processPath(), [], options)
   ownerState.shutdown.observe(spawned)
-  spawned.on('message', keepNativeOwner(message => {
-    if (ownerState.active !== null) ownerState.servedModel = ownerState.active.request.modelId
-    onMessage(message, generation)
-  }))
-  // Every other spawn site (embed, ocr, pdf-parse) unrefs its handle. With an
-  // `ipc` stdio channel the parent otherwise holds a referenced handle, so a live
-  // rerank child keeps the host event loop alive — and `localWorkerIdleTimeoutMs: 0`
-  // ("keep models hot") is a documented, supported setting.
+  spawned.on('message', keepNativeOwner(message => onMessage(message, generation)))
   spawned.unref()
-  spawned.on('error', keepNativeOwner(error => {
-    if (ownerState.child !== spawned || ownerState.intentionalExit) return
-    // A transport error can precede OS exit. Keep the child until exit is observed.
-    terminateChild()
-    finishActive(new LocalRerankError('process_crash', `local rerank process failed: ${error.message}`, true))
-  }))
-  spawned.on('exit', keepNativeOwner((code, signal) => {
+  const fail = (detail: string): void => {
     if (ownerState.child !== spawned) return
-    ownerState.child = null
-    ownerState.childWarm = false
-    clearIdleTimer()
-    notifyChildGone(ownerState.active?.request.modelId ?? ownerState.servedModel)
-    if (!ownerState.intentionalExit && ownerState.active !== null) {
-      finishActive(new LocalRerankError('process_crash', `local rerank process exited (${signal ?? code ?? 'unknown'})`, true))
-    }
-    ownerState.intentionalExit = false
-  }))
+    terminateChild()
+    finishActive(new LocalRerankError('process_crash', 'local rerank process ' + detail, true))
+  }
+  spawned.on('error', keepNativeOwner(error => fail('failed: ' + error.message)))
+  spawned.on('disconnect', keepNativeOwner(() => fail('disconnected')))
+  spawned.on('exit', keepNativeOwner((code, signal) => fail('exited (' + (signal ?? code ?? 'unknown') + ')')))
   ownerState.child = spawned
   return spawned
 }
@@ -244,15 +232,11 @@ function terminateChild(): void {
   const ownerState = nativeState(RerankWorkers)
   clearIdleTimer()
   const running = ownerState.child
-  const served = ownerState.active?.request.modelId ?? ownerState.servedModel
+  if (running === null) return
+  const served = ownerState.served?.modelId
   ownerState.child = null
-  ownerState.childWarm = false
+  ownerState.served = undefined
   ownerState.childGeneration += 1
-  if (running === null) {
-    notifyChildGone(served)
-    return
-  }
-  ownerState.intentionalExit = true
   running.removeAllListeners('message')
   void ownerState.shutdown.stop(running, 'SIGKILL').catch(error => console.warn('knowledge: rerank shutdown failed', error))
   notifyChildGone(served)
@@ -273,6 +257,13 @@ function pump(): void {
   }
   while (ownerState.queue.length > 0) {
     const next = ownerState.queue.shift()!
+    const served = ownerState.served
+    const sameModel = served?.modelId === next.modelId && served.cacheDir === next.request.cacheDir
+    // A different model may have taken over while this release was queued.
+    if (next.operation === 'dispose' && !sameModel) {
+      next.resolve(undefined)
+      continue
+    }
     if (Date.now() >= next.deadline) {
       next.cleanup()
       next.reject(new LocalRerankError('timeout', 'local rerank request timed out while queued', true))
@@ -281,13 +272,24 @@ function pump(): void {
     ownerState.active = next
     clearIdleTimer()
     try {
-      spawnChild().send(next.request)
+      const running = spawnChild()
+      if (!sameModel) {
+        notifyChildGone(served?.modelId)
+        ownerState.served = { modelId: next.modelId, cacheDir: next.request.cacheDir, warm: false }
+      }
+      running.channel?.ref()
+      running.send(next.request, keepNativeOwner((error: Error | null) => {
+        if (!error || ownerState.child !== running || ownerState.active !== next) return
+        finishActive(new LocalRerankError('process_crash', error.message, true))
+        terminateChild()
+      }))
     } catch (error) {
       finishActive(new LocalRerankError('process_crash', error instanceof Error ? error.message : String(error), true))
       terminateChild()
     }
     return
   }
+  ownerState.child?.channel?.unref()
   armIdleTimer()
 }
 
@@ -302,6 +304,7 @@ function callProcess(
 ): Promise<unknown> {
   const ownerState = nativeState(RerankWorkers)
   if (signal?.aborted === true) return Promise.reject(abortError(signal))
+  if (ownerState.disposing) return Promise.reject(new LifecycleError('process_crash', 'local rerank process is shutting down', true))
   if ((ownerState.active === null ? 0 : 1) + ownerState.queue.length >= MAX_QUEUE_SIZE) {
     return Promise.reject(new LocalRerankError('busy', 'local rerank queue is full', true))
   }
@@ -357,7 +360,7 @@ function callProcess(
       if (index >= 0) ownerState.queue.splice(index, 1)
       entry.reject(new LocalRerankError('timeout', 'local rerank request timed out while queued', true))
     }, timeoutMs)
-    timer.unref?.()
+    // Keep the CLI alive while awaiting a request on a detached child.
     entry = { id, operation, modelId, request, deadline, timer, cleanup, resolve: settleResolve, reject: settleReject }
     signal?.addEventListener('abort', onAbort, { once: true })
     if (signal?.aborted === true) {
@@ -374,12 +377,14 @@ function circuitFor(modelId: string): CircuitState {
   const existing = ownerState.circuits.get(modelId)
   if (existing !== undefined) return existing
   const created = { failures: 0, openUntil: 0, halfOpenProbe: false }
+  if (ownerState.circuits.size >= 64) ownerState.circuits.delete(ownerState.circuits.keys().next().value!)
   ownerState.circuits.set(modelId, created)
   return created
 }
 
 function enterCircuit(modelId: string): void {
-  const state = circuitFor(modelId)
+  const state = nativeState(RerankWorkers).circuits.get(modelId)
+  if (!state) return
   const now = Date.now()
   if (state.openUntil > now) throw new LocalRerankError('circuit_open', 'local rerank is temporarily disabled after repeated failures', true)
   if (state.openUntil > 0) {
@@ -389,14 +394,18 @@ function enterCircuit(modelId: string): void {
 }
 
 function circuitSuccess(modelId: string): void {
-  const ownerState = nativeState(RerankWorkers)
-  ownerState.circuits.set(modelId, { failures: 0, openUntil: 0, halfOpenProbe: false })
+  nativeState(RerankWorkers).circuits.delete(modelId)
 }
 
 function circuitFailure(modelId: string, error: unknown): void {
+  if (!(error instanceof LocalRerankError) || error instanceof LifecycleError
+    || !['timeout', 'process_crash', 'runtime_error', 'invalid_response'].includes(error.code)) {
+    const state = nativeState(RerankWorkers).circuits.get(modelId)
+    if (state) state.halfOpenProbe = false
+    return
+  }
   const state = circuitFor(modelId)
   state.halfOpenProbe = false
-  if (!(error instanceof LocalRerankError) || !['timeout', 'process_crash', 'runtime_error', 'invalid_response'].includes(error.code)) return
   state.failures += 1
   if (state.failures >= CIRCUIT_FAILURE_LIMIT) state.openUntil = Date.now() + CIRCUIT_COOLDOWN_MS
 }
@@ -449,20 +458,24 @@ export async function selfTestLocalReranker(modelId: string, cacheDir: string, h
 
 export async function releaseLocalReranker(modelId: string, cacheDir: string, hfEndpoint?: string): Promise<void> {
   const ownerState = nativeState(RerankWorkers)
-  if (ownerState.child === null) return
-  await callProcess('dispose', modelId, cacheDir, hfEndpoint, 3000).catch(() => {})
+  await cancelLocalReranker(modelId, cacheDir)
+  if (ownerState.served?.modelId === modelId && ownerState.served.cacheDir === cacheDir) {
+    await callProcess('dispose', modelId, cacheDir, hfEndpoint, 3000)
+  }
+  await ownerState.shutdown.drain()
 }
 
-export async function cancelLocalReranker(modelId: string): Promise<void> {
+export async function cancelLocalReranker(modelId: string, cacheDir?: string): Promise<void> {
   const ownerState = nativeState(RerankWorkers)
-  const cancelled = new LocalRerankError('runtime_error', 'local rerank operation cancelled', true)
+  const matches = (entry: QueueEntry) => entry.modelId === modelId && (cacheDir === undefined || entry.request.cacheDir === cacheDir)
+  const cancelled = new LifecycleError('runtime_error', 'local rerank operation cancelled', true)
   ownerState.queue = ownerState.queue.filter(entry => {
-    if (entry.modelId !== modelId) return true
+    if (!matches(entry)) return true
     clearTimeout(entry.timer)
     entry.reject(cancelled)
     return false
   })
-  if (ownerState.active?.modelId === modelId) {
+  if (ownerState.active && matches(ownerState.active)) {
     const entry = ownerState.active
     ownerState.active = null
     clearTimeout(entry.timer)
@@ -470,12 +483,14 @@ export async function cancelLocalReranker(modelId: string): Promise<void> {
     terminateChild()
     queueMicrotask(pump)
   }
+  await ownerState.shutdown.drain()
 }
 
-export async function disposeLocalRerankProcess(): Promise<void> {
+export function disposeLocalRerankProcess(): Promise<void> {
   const ownerState = nativeState(RerankWorkers)
+  if (ownerState.disposing) return ownerState.disposing
   clearIdleTimer()
-  const error = new LocalRerankError('process_crash', 'local rerank process disposed', true)
+  const error = new LifecycleError('process_crash', 'local rerank process disposed', true)
   if (ownerState.active !== null) {
     clearTimeout(ownerState.active.timer)
     ownerState.active.reject(error)
@@ -487,7 +502,9 @@ export async function disposeLocalRerankProcess(): Promise<void> {
   }
   ownerState.queue = []
   terminateChild()
-  await ownerState.shutdown.drain()
+  ownerState.circuits.clear()
+  ownerState.disposing = ownerState.shutdown.drain().finally(() => { ownerState.disposing = undefined })
+  return ownerState.disposing
 }
 
 /** Test-only visibility without exposing process handles. */
@@ -506,11 +523,10 @@ class RerankWorkers {
   queue: QueueEntry[] = []
   requestSequence = 0
   idleTimer: ReturnType<typeof setTimeout> | null = null
-  intentionalExit = false
-  servedModel: string | undefined
+  disposing: Promise<void> | undefined
   childGeneration = 0
   /** True once the current child has scored a request, i.e. its model is loaded.
    *  A cold child must read ~280MB before it can score anything, and that load
    *  shares one deadline with the inference it precedes (issue #18). */
-  childWarm = false
+  served: { modelId: string; cacheDir: string; warm: boolean } | undefined
 }
