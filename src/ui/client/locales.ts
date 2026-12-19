@@ -164,6 +164,7 @@ export type KnowledgeKey =
   | 'statsStoredDocs'
   | 'statsSourceDocsTitle'
   | 'statsStoredDocsTitle'
+  | 'statsEmbeddingCoverageTitle'
   | 'statsChunks'
   | 'statsChars'
   | 'statsTokens'
@@ -590,6 +591,7 @@ export const zh: Record<KnowledgeKey, string> = {
   statsStoredDocs: '已解析文档',
   statsSourceDocsTitle: '来源中跟踪的项目（文件夹 + 文件）',
   statsStoredDocsTitle: '实际解析并作为原始副本存储在缓存中的文档',
+  statsEmbeddingCoverageTitle: '已用当前嵌入模型完整向量化的文档数 / 可向量化文档数（目录除外）',
   statsChunks: '分块',
   statsChars: '字符',
   statsTokens: '≈ Token',
@@ -1033,6 +1035,7 @@ export const en: Record<KnowledgeKey, string> = {
   statsStoredDocs: 'parsed docs',
   statsSourceDocsTitle: 'Items tracked from the source (folders + files)',
   statsStoredDocsTitle: 'Documents actually parsed and stored as raw copies in the cache',
+  statsEmbeddingCoverageTitle: 'Documents fully embedded with the current model / embeddable documents (folders excluded)',
   statsChunks: 'chunks',
   statsChars: 'chars',
   statsTokens: '~tokens',

@@ -278,6 +278,18 @@ export class MemoryStore implements Store {
     return { withChunks, missingEmbedding }
   }
 
+  docEmbeddingCoverage(baseId: string, embeddingModel: string): Map<string, { chunks: number; matching: number }> {
+    const coverage = new Map<string, { chunks: number; matching: number }>()
+    for (const chunk of this.chunks.values()) {
+      if (chunk.baseId !== baseId) continue
+      const entry = coverage.get(chunk.docId) ?? { chunks: 0, matching: 0 }
+      entry.chunks += 1
+      if (chunk.embedding !== undefined && chunk.embeddingModel === embeddingModel) entry.matching += 1
+      coverage.set(chunk.docId, entry)
+    }
+    return coverage
+  }
+
   chunkStats(baseIds: readonly string[]): ChunkStats {
     const scope = new Set(baseIds)
     const modelCounts = new Map<string, number>()

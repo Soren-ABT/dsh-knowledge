@@ -14,6 +14,7 @@ import type { CSSProperties, DragEvent } from 'react'
 import { RecallPanel, emptyRecallDraft } from './RecallPanel.js'
 import { KnowledgeApi } from './api.js'
 import { BaseNavigator } from './BaseNavigator.js'
+import { embeddingChip } from './embedding-coverage.js'
 import type { BaseDialog } from './BaseNavigator.js'
 import { KnowledgeToggle } from './KnowledgeToggle.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
@@ -1209,6 +1210,9 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const localModelStatus = useLocalModelStatus(api, selectedBaseLocalModel)
   const selectedDoc = selectedDocId === null ? null : documentIndex.byId.get(selectedDocId) ?? null
   const lexicalOnly = (selectedBase?.config?.embeddingProvider ?? globalConfig?.embeddingProvider) === 'none'
+  const embeddingEnabled = (selectedBase?.config?.embeddingProvider
+    ?? globalConfig?.embeddingProvider
+    ?? 'none') !== 'none'
   const currentDirectoryTitle = currentDirectoryId !== null ? documentIndex.byId.get(currentDirectoryId)?.title ?? '' : ''
   const baseSourceGlyph = (kind: 'text' | 'file' | 'url' | 'directory'): JSX.Element => {
     switch (kind) {
@@ -1431,7 +1435,16 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                       <StatChip value={stats.chunkCount} label={t('statsChunks')} />
                       <StatChip value={stats.tokenCount} label={t('statsTokens')} />
                       <StatChip value={formatSize(stats.charCount)} label={t('statsChars')} />
-                      <StatChip value={stats.embedded ? '✓' : '—'} label={stats.embedded ? t('embedded') : t('notEmbedded')} />
+                      {(() => {
+                        const chip = embeddingChip(stats, embeddingEnabled)
+                        return (
+                          <StatChip
+                            value={chip.value}
+                            label={t(chip.labelKey)}
+                            title={chip.titleKey !== undefined ? t(chip.titleKey) : undefined}
+                          />
+                        )
+                      })()}
                       {stats.embeddingDimensions !== undefined && (
                         <StatChip value={`${stats.embeddingDimensions}d`} label={t('statsDims')} />
                       )}

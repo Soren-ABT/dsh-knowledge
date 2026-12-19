@@ -189,6 +189,9 @@ export interface Store {
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number>
   /** Per-doc chunk presence + embedding coverage in one pass (document lists). */
   docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> }
+  /** Per-document chunk totals and vectors matching one embedding source key
+   *  (`provider:model`), for honest coverage stats. */
+  docEmbeddingCoverage(baseId: string, embeddingModel: string): Map<string, { chunks: number; matching: number }>
   /**
    * Startup self-healing, returning:
    * - `removed`: documents a crashed import left behind with nothing to
@@ -689,6 +692,10 @@ class DomainStore implements Store {
 
   docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> } {
     return this.chunkDb.docChunkStatus(baseId)
+  }
+
+  docEmbeddingCoverage(baseId: string, embeddingModel: string): Map<string, { chunks: number; matching: number }> {
+    return this.chunkDb.docEmbeddingCoverage(baseId, embeddingModel)
   }
 
   async reconcileOrphanRaws(): Promise<number> {

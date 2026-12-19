@@ -907,6 +907,22 @@ export class ChunkDatabase implements RetrievalLane {
     })
   }
 
+  /** Per-document chunk totals and vectors matching one embedding source key
+   *  (`provider:model`). A document counts as embedded only when every one of
+   *  its chunks carries a vector from that source. */
+  docEmbeddingCoverage(baseId: string, embeddingModel: string): Map<string, { chunks: number; matching: number }> {
+    return this.catalogRead(baseId, () => {
+      const rows = this.db.prepare(
+        `SELECT doc_id, COUNT(*) AS chunks,
+                SUM(CASE WHEN embedding IS NOT NULL AND embedding_model = ? THEN 1 ELSE 0 END) AS matching
+         FROM chunk WHERE base_id = ? GROUP BY doc_id`,
+      ).all(embeddingModel, baseId) as Array<{ doc_id: string; chunks: number; matching: number }>
+      const coverage = new Map<string, { chunks: number; matching: number }>()
+      for (const row of rows) coverage.set(row.doc_id, { chunks: row.chunks, matching: row.matching })
+      return coverage
+    })
+  }
+
   /** Pin the revision and all aggregate statements to a single read snapshot.
    * total_changes sees our connection's writes, data_version sees other writers.
    * Never cache a caller's open transaction, which could still roll back. */

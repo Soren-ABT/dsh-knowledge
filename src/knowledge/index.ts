@@ -3491,12 +3491,35 @@ export class KnowledgeService extends Service {
     // Staleness: an embedded chunk is stale when it was produced by a different
     // embedding source than the base's currently resolved configuration.
     let staleChunkCount = 0
+    let embeddableDocCount = 0
+    let embeddedDocCount = 0
+    const embeddingKeys = new Map<string, string | undefined>()
+    const currentKey = (baseId: string): string | undefined => {
+      if (!embeddingKeys.has(baseId)) embeddingKeys.set(baseId, embeddingKey(this.getConfigFor(baseId)))
+      return embeddingKeys.get(baseId)
+    }
     if (chunkStats.embeddingModelCounts.length) {
-      const configured = new Map<string, string | undefined>()
       for (const entry of chunkStats.embeddingModelCounts) {
-        if (!configured.has(entry.baseId)) configured.set(entry.baseId, embeddingKey(this.getConfigFor(entry.baseId)))
-        const key = configured.get(entry.baseId)
+        const key = currentKey(entry.baseId)
         if (key !== undefined && entry.model !== key) staleChunkCount += entry.count
+      }
+    }
+    // Coverage: only documents with at least one stored chunk row are embeddable
+    // (empty or failed-parse documents can never get vectors). Use the chunk
+    // table rather than the document metadata count so drift cannot skew the
+    // denominator. A document counts as embedded only when every one of its
+    // chunks carries a vector from the base's current embedding source.
+    for (const base of bases) {
+      const withChunks = store.docChunkStatus(base.id).withChunks
+      const embeddable = store.listDocuments(base.id)
+        .filter(doc => doc.sourceType !== 'directory' && withChunks.has(doc.id))
+      embeddableDocCount += embeddable.length
+      const key = currentKey(base.id)
+      if (key === undefined) continue
+      const coverage = store.docEmbeddingCoverage(base.id, key)
+      for (const doc of embeddable) {
+        const entry = coverage.get(doc.id)
+        if (entry !== undefined && entry.chunks > 0 && entry.matching === entry.chunks) embeddedDocCount += 1
       }
     }
     return {
@@ -3507,6 +3530,8 @@ export class KnowledgeService extends Service {
       charCount,
       tokenCount,
       embedded: chunkStats.embedded,
+      embeddableDocCount,
+      embeddedDocCount,
       ...(chunkStats.dimensions !== undefined ? { embeddingDimensions: chunkStats.dimensions } : {}),
       ...(staleChunkCount > 0 ? { staleEmbeddings: true, staleChunkCount } : {}),
     }

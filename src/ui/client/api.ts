@@ -360,6 +360,10 @@ export interface BaseStats {
   charCount: number
   tokenCount: number
   embedded: boolean
+  /** Non-directory documents that can carry chunks (coverage denominator). */
+  embeddableDocCount: number
+  /** Documents whose every chunk has a vector for the current embedding source. */
+  embeddedDocCount: number
   embeddingDimensions?: number
   staleEmbeddings?: boolean
   staleChunkCount?: number
