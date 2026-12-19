@@ -263,16 +263,22 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@deepseek-ai/cordis": "link:../dsh/vendor/cordis",
-    "@deepseek-ai/dsh-host-webserver": "link:../dsh/packages/host/webserver",
-    "@deepseek-ai/dsh-llm": "link:../dsh/packages/llm/llm",
-    "@deepseek-ai/dsh-storage": "link:../dsh/packages/storage/storage",
-    "@deepseek-ai/dsh-storage-domain": "link:../dsh/packages/storage/storage-domain",
-    "@deepseek-ai/dsh-storage-json": "link:../dsh/packages/storage/storage-json",
-    "@deepseek-ai/dsh-system-prompt": "link:../dsh/packages/core/system-prompt",
-    "@deepseek-ai/dsh-tool-executor-native": "link:../dsh/packages/core/tool-executor-native",
-    "@deepseek-ai/dsh-tools": "link:../dsh/packages/core/tools",
-    "@deepseek-ai/schemastery": "link:../dsh/vendor/schemastery",
+    "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-error": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-scope": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-session-projection": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-storage": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-storage-domain": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-storage-json": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tool-executor-native": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-user-approval": "0.2.2-rc.5",
+    "@deepseek-ai/schemastery": "3.19.0",
     "@types/node": "^24.0.0",
     "@types/react": "~18.3.1",
     "@types/turndown": "^5.0.6",
@@ -283,6 +289,6 @@
     "tesseract.js": "^7.0.0",
     "typescript": "^5.9.0",
     "vitest": "^4.1.8",
-    "zod": "link:../dsh/packages/storage/storage-domain/node_modules/zod"
+    "zod": "4.6.6"
   }
 }

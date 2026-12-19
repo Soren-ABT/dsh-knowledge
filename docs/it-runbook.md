@@ -55,17 +55,9 @@ An empty value, a non-binary value or a byte count incompatible with float32
 is treated as missing. Text is preserved. Reindex affected documents and
 check vector counts again before enabling vector-only search.
 
-Source builds need the matching host SDK and Zod installation in a sibling
-`../dsh` checkout. Use Node.js 24.9.0 or newer and each repository's pinned
-pnpm version. For a new workspace, run these commands from the plugin root
-after reviewing the plugin revision. If the sibling already exists, check its
-revision and build the host libraries there without replacing it.
-
-```sh
-git clone https://github.com/deepseek-ai/deepseek-harness.git ../dsh
-git -C ../dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
-(cd ../dsh && pnpm install --frozen-lockfile && pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries)
-```
+Source builds use the published Harness SDK and Zod pinned in the lockfile.
+Use Node.js 24.9.0 or later in the 24.x series and pnpm 11.7.0 from the
+[project checkout](../CONTRIBUTING.md#development-setup).
 
 1. Select a distinct `DSH_HOME`, profile name, loopback port, and storage locations for staging. Record the target plugin commit and package version. A version string by itself can identify more than one development build.
 2. From the reviewed checkout, install the locked dependencies, build, and verify the packed artifact. The [installation reference](USAGE.md#1-install-and-first-boot) lists the host requirements and exact pnpm build permissions. The installer preserves the profile’s existing build decisions and rejects conflicts.

@@ -19,7 +19,7 @@ A **knowledge base system** as a standalone, open-source bundle plugin for [Deep
 
 </div>
 
-**Standalone server candidate** · [Deployment guide](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/feat/portable-kb-deployment/deploy/README.md) · [Handoff and remaining verification](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/feat/portable-kb-deployment/docs/proxmox/IMPLEMENTATION.md)
+**Standalone server candidate** · [Build and review this checkout](./CONTRIBUTING.md#development-setup) · [Deployment guide](./deploy/README.md) · [Handoff and remaining verification](./docs/proxmox/IMPLEMENTATION.md)
 
 Start with the [plain-English search guide](docs/search-guide.md), the [IT deployment and audit runbook](docs/it-runbook.md) or the [two-server setup](docs/it-runbook.md#separate-the-chat-and-indexing-servers).
 

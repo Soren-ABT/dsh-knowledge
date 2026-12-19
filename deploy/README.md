@@ -4,7 +4,7 @@ This branch extends the 0.9.21 plugin. [Qualification status](../docs/proxmox/IM
 
 ## Native trial
 
-Use Node 24, the matching built Harness SDK and the locked source dependencies described in [CONTRIBUTING.md](../CONTRIBUTING.md). Run these from the repository root. The commands apply to Windows PowerShell and Linux shells.
+Install the locked dependencies from the [source setup](../CONTRIBUTING.md#development-setup) using Node 24 and pnpm 11.7.0. Run these from the repository root. The commands apply to Windows PowerShell and Linux shells.
 
 ```sh
 npm run build:server

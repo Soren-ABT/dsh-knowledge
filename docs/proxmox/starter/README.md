@@ -16,7 +16,7 @@ node_modules/.bin/tsc -p docs/proxmox/starter/tsconfig.json
 docker compose --profile '*' -f docs/proxmox/starter/lab/compose.yaml config --quiet
 ```
 
-For actual plugin work, follow CONTRIBUTING.md for the pinned sibling DSH checkout. Keep the existing forked Vitest pool. Use the following focused baseline from the plugin root, with an isolated test profile and no live provider. Then run the full required checks for your change.
+For actual plugin work, follow [the source setup](../../../CONTRIBUTING.md#development-setup) for the pinned Harness SDK. Keep the existing forked Vitest pool. Use the following focused baseline from the plugin root, with an isolated test profile and no live provider. Then run the full required checks for your change.
 
 ```sh
 node_modules/.bin/vitest run --maxWorkers=2 \

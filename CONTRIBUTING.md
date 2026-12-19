@@ -1,39 +1,52 @@
 # Contributing to dsh-knowledge
 
-Thanks for improving dsh-knowledge. The plugin follows DeepSeek Harness (DSH)
-closely, so a reproducible DSH compatibility anchor is part of the development
-environment rather than an optional extra.
-
 ## Development setup
 
-Use Node.js 24.9.0 or newer and the pnpm version declared by each repository.
-Check out the repositories
-as siblings because the development dependencies use `link:../dsh/...`:
+This checkout contains the Knowledge plugin, web panel, standalone server,
+inference router, worker manager, deployment examples, tests and benchmarks.
+The lockfile pins the Harness SDK packages at `0.2.2-rc.5` and the matching Zod
+version. No sibling checkout or Git submodules are required.
 
-```text
-workspace/
-├── dsh/
-└── dsh-knowledge/
+Use Node.js 24.9.0 or newer in the 24.x series and pnpm 11.7.0. Download the
+source ZIP for the revision you want to review and extract it, or clone
+the development branch.
+
+```sh
+git clone --single-branch --branch feat/portable-kb-deployment https://github.com/averyjohnkucan-arch/dsh-knowledge.git
+cd dsh-knowledge
 ```
 
-For this release, source builds use DSH `0.2.2-rc.5` at the commit below.
-CI pins one published `@deepseek-ai/dsh` version and its matching source
-commit. Build the host libraries in the sibling DSH checkout for its SDK types
-and runtime modules. Installing the host dependencies also makes the
-`storage-domain` copy of Zod available to the plugin. Both compile the same
-document schemas, and installed plugins use the host's runtime peer. The Windows
-and Ubuntu native jobs also install the tarball and boot the public CLI.
+From the root of the extracted or cloned source, run the following commands.
+The first install needs network access to the public package registry.
+For a CPU-only setup, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` before installing.
 
-```bash
-git clone https://github.com/deepseek-ai/deepseek-harness.git dsh
-git -C dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
-git clone https://github.com/Soren-ABT/dsh-knowledge.git dsh-knowledge
-cd dsh
+```sh
+node scripts/verify-build-policy.mjs
 pnpm install --frozen-lockfile
-pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries
-cd ../dsh-knowledge
-pnpm install --frozen-lockfile
+pnpm peers check
+pnpm run typecheck
+pnpm run build:server
+node deploy/demo.mjs
 ```
+
+Open the printed local URL and use **Recall Test** to search for the Aster
+opening conditions. Open **Commissioning.pdf** and check **Source** and
+**Original**. Stop the demo with Ctrl+C. It uses temporary records and
+requires no credentials, GPU or model download.
+
+For the plugin and server test suites, run these from the same directory.
+
+```sh
+pnpm exec vitest run --maxWorkers=4
+pnpm run test:server
+```
+
+The [deployment guide](./deploy/README.md) covers the shared server, the
+separate Harness host and optional inference workers. The
+[project checklist](./docs/proxmox/MASTER-CHECKLIST.md) tracks remaining
+qualifications. See the [grounding benchmarks](./benchmarks/grounding/README.md)
+for corpus preparation. Private libraries, accounts, model weights and
+machine-specific state stay outside Git.
 
 ## Where to change retrieval
 

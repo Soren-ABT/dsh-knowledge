@@ -32,8 +32,6 @@ concurrency:
 
 env:
   DSH_CLI_VERSION: 0.2.2-rc.5
-  # Matching source commit for the public CLI above.
-  DSH_COMMIT: 9c2670d3bce5275e0d1610272958121af87787bb
   DSH_TELEMETRY_DISABLED: '1'
   # These runners use CPU inference; ONNX Runtime ships the CPU binaries.
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
@@ -56,16 +54,6 @@ jobs:
           cache: pnpm
       - name: Validate plugin build policy
         run: node scripts/verify-build-policy.mjs
-      - name: Check out the pinned DSH compatibility anchor
-        shell: bash
-        run: |
-          git clone --filter=blob:none https://github.com/deepseek-ai/deepseek-harness "$GITHUB_WORKSPACE/../dsh"
-          git -C "$GITHUB_WORKSPACE/../dsh" checkout "$DSH_COMMIT"
-      # The plugin builds its own client and consumes the upstream host SDK.
-      - &build-dsh-host
-        name: Build the DSH host SDK
-        working-directory: ../dsh
-        run: pnpm install --frozen-lockfile && pnpm exec tsx scripts/compile-referenced-projects.ts host-libraries
       - name: Select the Node version under test for the plugin
         uses: actions/setup-node@v7.1.0
         with:
@@ -103,12 +91,6 @@ jobs:
           cache: pnpm
       - name: Validate plugin build policy
         run: node scripts/verify-build-policy.mjs
-      - name: Check out the pinned DSH compatibility anchor
-        shell: bash
-        run: |
-          git clone --filter=blob:none https://github.com/deepseek-ai/deepseek-harness "$GITHUB_WORKSPACE/../dsh"
-          git -C "$GITHUB_WORKSPACE/../dsh" checkout "$DSH_COMMIT"
-      - *build-dsh-host
       - run: pnpm install --frozen-lockfile
       - run: npm run typecheck
       - run: npm test
@@ -170,12 +152,6 @@ jobs:
         with:
           path: ~/.dsh/cache/dsh-knowledge/local-models/Xenova/bge-reranker-base
           key: local-rerank-${{ runner.os }}-${{ matrix.node }}-bge-base-v1
-      - name: Check out the pinned DSH compatibility anchor
-        shell: bash
-        run: |
-          git clone --filter=blob:none https://github.com/deepseek-ai/deepseek-harness "$GITHUB_WORKSPACE/../dsh"
-          git -C "$GITHUB_WORKSPACE/../dsh" checkout "$DSH_COMMIT"
-      - *build-dsh-host
       - name: Select the Node version under test for the plugin
         uses: actions/setup-node@v7.1.0
         with:
@@ -209,12 +185,6 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
           architecture: x64
-      - name: Check out the pinned DSH compatibility anchor
-        shell: bash
-        run: |
-          git clone --filter=blob:none https://github.com/deepseek-ai/deepseek-harness "$GITHUB_WORKSPACE/../dsh"
-          git -C "$GITHUB_WORKSPACE/../dsh" checkout "$DSH_COMMIT"
-      - *build-dsh-host
       - run: pnpm install --frozen-lockfile
       - run: npm run build
       - name: Pack release candidate and record its digest

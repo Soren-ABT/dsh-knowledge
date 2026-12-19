@@ -377,9 +377,8 @@ to `true` unless the OCR path changes.
    The built-in web template already has a `pnpm-workspace.yaml`. Keep its
    existing settings and merge `allowBuilds` into that file.
 3. [Prepare the source checkout and install one verified archive](USAGE.md#13-install-from-the-tarball).
-   For a source build, prepare the matching sibling `../dsh` checkout first.
-   The plugin links the host SDK and Zod from that tree. If you already have
-   a verified archive, use its recorded checksum and skip the build.
+   The project lockfile includes the Harness SDK and Zod. If you already
+   have a verified archive, use its recorded checksum and skip the build.
 4. [Enable the web client](USAGE.md#14-enable-the-web-half) and confirm the
    panel loads before importing documents.
 
