@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { IgpuEmbedder } from '../src/knowledge/igpu-embed.js'
-import { cudaRuntime, MultiLaneEmbedder, parseAllowedCpus, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
+import { cudaRuntime, MAIN_GPU_MEMORY_CACHE_MS, MultiLaneEmbedder, parseAllowedCpus, resolveEmbeddingCpuTopology, resolveEmbeddingLaneDescriptors, shouldPreemptForProvider } from '../src/knowledge/multilane-embed.js'
 
 const workerPath = fileURLToPath(new URL('./fixtures/fake-embed-worker.mjs', import.meta.url))
 
@@ -272,7 +272,39 @@ describe('MultiLaneEmbedder', () => {
     } finally { pool.setSearchActive(false) }
   })
 
-  it('prefers the NPU for a single-text query and leaves the other lanes idle', async () => {
+  it('prefers the admitted main GPU for queries and leaves the NPU available during OCR', async () => {
+    const { pool, log } = await poolFor('auto', {
+      npuAvailable: true, cpuInstances: 1,
+      cuda: { python: process.execPath, workerPath, modelDir: '/models/native' },
+      mainGpuMinFreeMiB: 2048, freeMainGpuMemory: async () => 8192,
+    })
+    await pool.embed(['text-1'], 'query')
+    pool.setSearchActive(true)
+    try {
+      await pool.embed(['text-2'], 'query')
+      pool.setOcrActive(true, 'cold')
+      await pool.embed(['text-3'], 'query')
+      expect(recordedTexts(log).map(row => row.device)).toEqual(['main', 'main', 'npu'])
+    } finally {
+      pool.setOcrActive(false)
+      pool.setSearchActive(false)
+    }
+  })
+
+  it('serves a query on the NPU while the main GPU is busy with bulk work', async () => {
+    const { pool, log } = await poolFor('main,npu,cpu:1', { env: { FAKE_EMBED_HOLD_DEVICE: 'main' } })
+    const bulk = pool.embed(['text-0__hold__'])
+    try {
+      await vi.waitFor(() => expect(recordedTexts(log)[0]?.device).toBe('main'))
+      await pool.embed(['text-1'], 'query', AbortSignal.timeout(1000))
+      expect(recordedTexts(log).map(row => row.device)).toEqual(['main', 'npu'])
+    } finally {
+      pool.pauseMainGpu()
+      await bulk
+    }
+  })
+
+  it('prefers the NPU for a single-text query without a main GPU', async () => {
     const { pool, log } = await poolFor('igpu,npu,cpu:1')
     const [vector] = await pool.embed(['text-42'], 'query')
     expect(vector?.[0]).toBe(43)
@@ -408,6 +440,46 @@ describe('MultiLaneEmbedder', () => {
     expect(main?.batches ?? 0).toBeGreaterThan(0)
     expect(main?.completed ?? 0).toBeGreaterThan(0)
   }, 30_000)
+
+  it('gives an idle main GPU time to renew admission for isolated queries and small batches', async () => {
+    let free = 8192
+    const probe = vi.fn(async () => free)
+    const { pool, log } = await poolFor('main,cpu:1', { mainGpuMinFreeMiB: 2048, freeMainGpuMemory: probe })
+    await pool.embed(['text-0'])
+    const clock = vi.spyOn(Date, 'now')
+    try {
+      clock.mockReturnValue(Date.now() + MAIN_GPU_MEMORY_CACHE_MS + 1)
+      await pool.embed(['text-1'], 'query')
+      clock.mockReturnValue(Date.now() + MAIN_GPU_MEMORY_CACHE_MS + 1)
+      await pool.embed(['text-2', 'text-3'])
+      free = 64
+      clock.mockReturnValue(Date.now() + MAIN_GPU_MEMORY_CACHE_MS + 1)
+      await pool.embed(['text-4'], 'query')
+      expect(probe).toHaveBeenCalledTimes(5)
+      expect(recordedTexts(log).map(row => row.device)).toEqual(['main', 'main', 'main', 'cpu'])
+    } finally { clock.mockRestore() }
+  })
+
+  it('keeps CPU queries and bulk work moving during a stalled GPU admission refresh', async () => {
+    let free = Promise.resolve(8192)
+    const probe = vi.fn(() => free)
+    const { pool, log } = await poolFor('main,cpu:1', { mainGpuMinFreeMiB: 2048, freeMainGpuMemory: probe })
+    await pool.embed(['text-0'])
+    let release!: (value: number) => void
+    free = new Promise(resolve => { release = resolve })
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + MAIN_GPU_MEMORY_CACHE_MS + 1)
+    try {
+      pool.setSearchActive(true)
+      try { await pool.embed(['text-1'], 'query', AbortSignal.timeout(1000)) }
+      finally { pool.setSearchActive(false) }
+      await pool.embed(['text-2'], 'bulk', AbortSignal.timeout(1000))
+      expect(probe).toHaveBeenCalledTimes(3)
+      expect(recordedTexts(log).map(row => row.device)).toEqual(['main', 'cpu', 'cpu'])
+    } finally {
+      clock.mockRestore()
+      release(8192)
+    }
+  })
 
   it('bounds a wedged free-memory probe instead of parking the main lane forever', async () => {
     const { pool } = await poolFor('main,cpu:1', {

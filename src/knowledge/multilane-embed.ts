@@ -178,6 +178,7 @@ export const MAIN_GPU_MIN_FREE_DEFAULT = 2048
 export const MAIN_GPU_MIN_FREE_MAX = 65536
 export const MAIN_GPU_MEMORY_CACHE_MS = 5_000
 export const MAIN_GPU_PROBE_TIMEOUT_MS = 3_000
+const MAIN_GPU_FIRST_CHANCE_MS = 50
 export const THROUGHPUT_WINDOW_MS = 5_000
 
 const WARMUP_TEXT = 'A short embedding warmup sentence.'
@@ -274,6 +275,8 @@ class MainGpuAdmission {
     this.inFlight = undefined
     this.cached = undefined
   }
+
+  get probing(): boolean { return this.inFlight !== undefined }
 
   /** A still-fresh result, so a lane can decide synchronously without yielding. */
   peek(now = Date.now()): MainGpuAdmissionResult | undefined {
@@ -577,6 +580,7 @@ export class MultiLaneEmbedder {
   private readonly timeoutMs: number
   private readonly mainDevice: CudaDevice
   private readonly mainAdmission: MainGpuAdmission
+  private mainFirstUntil = 0
   private lastMainAdmissionAllowed: boolean | undefined
   private ready: Promise<void> | undefined
   private initialized = false
@@ -940,6 +944,11 @@ export class MultiLaneEmbedder {
     }
     signal?.addEventListener('abort', cancel, { once: true })
     const jobs = texts.map((text, index): Job => ({ call, index, text, priority, attempts: 0 }))
+    // Bound the first claim after idle. Further arrivals cannot extend the
+    // window while work is queued or a slow memory probe is still running.
+    if (!this.queryQueue.length && !this.bulkQueue.length && !this.mainAdmission.probing) {
+      this.mainFirstUntil = performance.now() + MAIN_GPU_FIRST_CHANCE_MS
+    }
     if (priority === 'query') this.queryQueue.push(...jobs)
     else this.bulkQueue.push(...jobs)
     this.notify()
@@ -1326,19 +1335,28 @@ export class MultiLaneEmbedder {
         await this.waitForWork(1_000, lane.kind === 'main')
         continue
       }
+      if (lane.kind !== 'main') {
+        const delay = this.mainFirstDelay()
+        if (delay > 0) {
+          await this.waitForWork(Math.ceil(delay))
+          continue
+        }
+      }
       if (!this.current(lane)) this.invalidate(lane)
       if (lane.kind === 'main') {
         if (this.mainParked()) {
           await this.waitForWork(1_000)
           continue
         }
-        // A fresh cached decision is applied synchronously so the dGPU can
-        // claim a batch in the same wake-up as the other lanes; only a cold
-        // cache pays the nvidia-smi await and may lose the first batch.
+        // A fresh decision lets the GPU claim work synchronously. On a
+        // refresh, release waiting companions as soon as the probe answers.
         const generation = this.mainGeneration
         let admission = this.mainAdmission.peek()
-        if (admission === undefined) admission = await this.mainAdmission.check()
-        if (generation !== this.mainGeneration) continue
+        if (admission === undefined) {
+          admission = await this.mainAdmission.check()
+          if (generation !== this.mainGeneration || admission !== this.mainAdmission.peek()) continue
+          this.notify()
+        }
         admission = this.coldAdmission(lane, admission)
         this.applyMainAdmission(lane, admission)
         if (this.disposed) return
@@ -1405,6 +1423,7 @@ export class MultiLaneEmbedder {
       lane.pending += batch.length
       lane.currentPriority = batch[0]?.priority
       lane.activeBatch = batch
+      if (lane.kind === 'main' && this.hasPendingWork()) this.notify()
       try {
         const vectors = await this.runEmbedding(lane, batch.map(job => job.text))
         if (this.disposed) {
@@ -1448,6 +1467,16 @@ export class MultiLaneEmbedder {
     return this.lanes.find(candidate => candidate.kind === 'npu' && candidate.enabled && this.current(candidate))
   }
 
+  /** Only a warm, idle GPU gets first chance at a small queue. A backlog
+   * keeps all available workers busy even while the GPU renews admission. */
+  private mainFirstDelay(): number {
+    const remaining = this.mainFirstUntil - performance.now()
+    if (remaining <= 0 || this.queryQueue.length + this.bulkQueue.length > MAIN_LANE_BATCH
+      || this.mainParked() || this.mainAdmission.peek()?.allowed === false) return 0
+    return this.lanes.some(other => other.kind === 'main' && other.enabled && !other.busy
+      && this.current(other) && (!this.cpuReference || other.calibrated)) ? remaining : 0
+  }
+
   /** Both scheduling and the panel describe the same bulk reservation.
    * Queries keep their workers. Long inputs can drain on the iGPU once
    * the short queue empties. A missing Intel companion releases both. */
@@ -1465,16 +1494,15 @@ export class MultiLaneEmbedder {
   }
 
   /**
-   * Take the next batch for a lane. Non-NPU lanes leave pending queries to an
-   * idle NPU; the NPU takes queries first and can still drain bulk work when
-   * the query queue is empty.
+   * The admitted main GPU takes queries first. CPU and iGPU workers leave
+   * eligible queries to an idle NPU and can continue taking bulk work.
    */
   private takeBatch(lane: Lane): Job[] {
     // A parked or freshly preempted GPU must qualify before claiming work.
     if (!this.current(lane) || (this.cpuReference && !lane.calibrated)) return []
     if (lane.kind === 'main' && this.mainParked()) return []
     const npu = this.qualifiedNpu()
-    const preferNpu = lane.kind !== 'npu' && npu !== undefined && !npu.busy
+    const preferNpu = (lane.kind === 'cpu' || lane.kind === 'igpu') && npu !== undefined && !npu.busy
       && this.queryQueue.some(job => !job.call.settled && !(npu.shortNpu && job.fullLength))
     const queryOnly = this.queryOnlyReason(lane, npu) !== undefined
     if (queryOnly && !this.hasPending(this.queryQueue)) return []

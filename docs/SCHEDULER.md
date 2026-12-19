@@ -21,10 +21,17 @@ file uploads use a separate queue of five per base.
 
 | Device | Work assigned | Limits |
 |---|---|---|
-| NVIDIA GPU.1 | Native CUDA when configured, otherwise OpenVINO | First chance at pending bulk work after idle. The default CUDA batch is 32. |
+| NVIDIA GPU.1 | Native CUDA when configured, otherwise OpenVINO | First chance at queries and bulk work after idle. The default CUDA batch is 32. |
 | Intel GPU.0 | OpenVINO dynamic shapes | Up to eight passages. |
-| Intel NPU | Single passages, with priority for queries | With a CPU or iGPU companion, only passages that fit 128 tokens. Longer inputs return intact to a full-length worker. A standalone NPU uses 512. |
+| Intel NPU | Single passages, with query priority over the CPU and iGPU | With a CPU or iGPU companion, only passages that fit 128 tokens. Longer inputs return intact to a full-length worker. A standalone NPU uses 512. |
 | CPU | OpenVINO workers on disjoint Linux CPU sets | Up to eight passages, or one with an admitted native CUDA worker to reduce tail latency. |
+
+An idle, qualified main GPU takes queries before bulk work. The pool caches
+free-memory checks for five seconds. When up to eight passages arrive after
+the queue empties, other workers give the GPU up to 50 ms to renew an expired
+check. They can take work as soon as the check fails or the GPU becomes busy.
+Larger queues keep moving during the check. A parked or unqualified GPU gets
+no preference. Explicit device settings still determine which workers run.
 
 On the 24-core test machine, five four-thread CPU workers leave four cores
 outside the CPU embedding sets. The operating system also schedules parsing,
