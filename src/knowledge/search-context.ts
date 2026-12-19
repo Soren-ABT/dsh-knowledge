@@ -1,20 +1,39 @@
+import { documentHeaderById, type DocumentHeader } from './document-header.js'
 import { clampInt } from './bounds.js'
 import { composeContextWindow } from './context.js'
 import type { RankedHit } from './retrieval.js'
 import type { Store } from './store.js'
-import type { KnowledgeChunk, KnowledgeDocument, SearchHit } from './types.js'
+import type { KnowledgeChunk, SearchHit } from './types.js'
 
-/** A candidate carries the canonical text that was ranked. Only attach the
- * current title once the live document and chunk are verified together. */
-export type SearchCandidate = Omit<SearchHit, 'documentTitle'>
-export type DocumentCheck = (document: KnowledgeDocument) => boolean
+/** Make one cheap generation check per synchronous batch. When a write
+ * overlapped retrieval, check just the bounded candidate IDs, without vectors.
+ * A new generation normally has fresh chunk IDs. A retitle retains IDs. */
+export function publishedHits(store: Store, started?: string): (hit: SearchHit) => boolean {
+  if (started !== undefined && store.headerGeneration?.() === started) return () => true
+  return hit => {
+    const live = store.getChunk(hit.chunkId, false)
+    return !!live && sameAnchor(live, hit) && sameDocument(store, documentHeaderById(store, hit.docId), hit)
+  }
+}
 
-export function searchHitOf(chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchCandidate | undefined {
+function sameAnchor(live: KnowledgeChunk, hit: SearchHit): boolean {
+  return live.docId === hit.docId && live.baseId === hit.baseId && live.index === hit.index
+    && live.processingRevision === hit.processingRevision && live.text === hit.text
+    && live.heading === hit.heading
+}
+
+function sameDocument(store: Store, doc: DocumentHeader | undefined, hit: SearchHit): boolean {
+  return doc?.baseId === hit.baseId && doc.title === hit.documentTitle && !!store.getBase(hit.baseId)
+    && (!doc.processing || doc.processing.revision === hit.processingRevision)
+}
+
+export function searchHitOf(store: Store, chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchHit | undefined {
   if (chunk === undefined) return undefined
   return {
     chunkId: chunk.id,
     docId: chunk.docId,
     baseId: chunk.baseId,
+    documentTitle: documentHeaderById(store, chunk.docId)?.title ?? chunk.docId,
     ...(chunk.heading !== undefined ? { heading: chunk.heading } : {}),
     index: chunk.index,
     text: chunk.text,
@@ -30,54 +49,46 @@ export function searchHitOf(chunk: KnowledgeChunk | undefined, hit: RankedHit): 
  * document ranges through one storage operation. */
 export function attachContextWindows(
   store: Store,
-  hits: readonly SearchCandidate[],
+  hits: readonly SearchHit[],
   focus: string,
-  radius: number,
+  radius: number | ((hit: SearchHit) => number),
   maxTokens: number,
-  matchesDocument?: DocumentCheck,
-  reserveTokens?: (title: string) => number,
+  reserveTokens?: (hit: SearchHit) => number,
+  omitted?: ReadonlySet<string>,
 ): SearchHit[] {
   if (hits.length === 0) return []
-  const safeRadius = clampInt(radius, 0, 10, 0)
+  const radiusFor = (hit: SearchHit) => clampInt(typeof radius === 'number' ? radius : radius(hit), 0, 10, 0)
   const ranges = mergeChunkRanges(hits.map(hit => ({
     docId: hit.docId,
-    fromIdx: Math.max(0, hit.index - safeRadius),
-    toIdx: hit.index + safeRadius,
+    fromIdx: Math.max(0, hit.index - radiusFor(hit)),
+    toIdx: hit.index + radiusFor(hit),
   })))
-  const loaded = store.listChunksByIndexRanges(ranges, false)
+  const loaded = store.listChunksByIndexRanges(ranges)
   const byDoc = new Map<string, KnowledgeChunk[]>()
   const anchors = new Map<string, KnowledgeChunk>()
   for (const chunk of loaded) {
+    if (omitted?.has(chunk.id)) continue
     anchors.set(chunk.id, chunk)
     const list = byDoc.get(chunk.docId) ?? []
     list.push(chunk)
     byDoc.set(chunk.docId, list)
   }
-  const documents = new Map<string, KnowledgeDocument>()
-  for (const [docId, chunks] of byDoc) {
-    const document = store.getDocument(docId)
-    if (document && store.getBase(document.baseId) && (!matchesDocument || matchesDocument(document))) {
-      documents.set(docId, document)
-      if (chunks.length > 1) chunks.sort((a, b) => a.index - b.index)
-    }
-  }
+  const documents = new Map([...byDoc.keys()].map(id => [id, documentHeaderById(store, id)]))
+  const bounds = new Map([...byDoc.keys()].map(id => [id, store.chunkIndexBounds(id)]))
+  for (const chunks of byDoc.values()) chunks.sort((a, b) => a.index - b.index)
   return hits.flatMap(hit => {
-    // A scan or reranker may have yielded. Check the live anchor against
-    // full hit.text, never a cropped contextWindow excerpt. Also cover
-    // legacy rows without a processing revision and in-place replacements.
-    const document = documents.get(hit.docId)
+    // Reranking and the SQLite reader can yield during publication. Only
+    // expose evidence for a live anchor in the original library and revision.
     const anchor = anchors.get(hit.chunkId)
-    if (!anchor || document?.baseId !== hit.baseId || anchor.docId !== hit.docId
-      || anchor.baseId !== hit.baseId || anchor.index !== hit.index || anchor.text !== hit.text
-      || anchor.heading !== hit.heading || anchor.processingRevision !== hit.processingRevision
-      || (document.processing && document.processing.revision !== hit.processingRevision)) return []
+    if (!anchor || !sameAnchor(anchor, hit) || !sameDocument(store, documents.get(hit.docId), hit)) return []
+    const safeRadius = radiusFor(hit)
     const neighbours = nearbyChunks(byDoc.get(hit.docId)!, anchor.index, safeRadius)
     const contextWindow = composeContextWindow(neighbours, anchor, {
       before: safeRadius,
       after: safeRadius,
-      maxTokens: Math.max(1, maxTokens - (reserveTokens?.(document.title) ?? 0)),
+      maxTokens: Math.max(1, maxTokens - (reserveTokens?.(hit) ?? 0)),
       focus,
-      documentChunkCount: document.chunkCount,
+      indexBounds: bounds.get(hit.docId),
     })
     const legacy = safeRadius > 0
       ? neighbours
@@ -90,7 +101,6 @@ export function attachContextWindows(
     return {
       ...base,
       ...(anchor.sourceSpans !== undefined ? { sourceSpans: anchor.sourceSpans } : {}),
-      documentTitle: document.title,
       contextWindow,
       ...(legacy.length > 0 ? { siblingContext: legacy } : {}),
     }

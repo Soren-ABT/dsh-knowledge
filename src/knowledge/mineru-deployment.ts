@@ -30,6 +30,9 @@ async function atomicJson(path: string, value: unknown): Promise<void> {
 
 /** Only server-issued plans authorize preparation. No browser-supplied commands. */
 export class MineruDeployment {
+  private paused = false
+  private restart = false
+  private readonly starting = new Set<Promise<MineruDeploymentStatus>>()
   private checking = false
   private controller?: AbortController
   private plans = new Map<string, MineruDeploymentPlan>()
@@ -110,6 +113,7 @@ export class MineruDeployment {
   }
 
   private assertIdle(): void {
+    if (this.paused) throw new DeploymentError('processing_paused', 'Resume processing first.', 409)
     if (this.disposed) throw new DeploymentError('disposed', 'Deployment management is closing.', 409)
     if (this.checking || this.state.active) throw new DeploymentError('busy', 'A MinerU operation is already running.', 409)
   }
@@ -132,7 +136,18 @@ export class MineruDeployment {
     await handle.writeFile(JSON.stringify({ pid: process.pid, createdAt: Date.now() }))
   }
 
-  async prepare(planId: string): Promise<MineruDeploymentStatus> {
+  // A launch includes a lock/persist phase before the background task
+  // exists. Stop must join that phase as well as the task it creates.
+  private async trackLaunch(operation: Promise<MineruDeploymentStatus>): Promise<MineruDeploymentStatus> {
+    this.starting.add(operation)
+    try { return await operation } finally { this.starting.delete(operation) }
+  }
+
+  prepare(planId: string): Promise<MineruDeploymentStatus> {
+    return this.trackLaunch(this.prepareChecked(planId))
+  }
+
+  private async prepareChecked(planId: string): Promise<MineruDeploymentStatus> {
     this.assertIdle()
     if (this.releaseLock) throw new DeploymentError('installation_locked', 'The previous process requires reconciliation.', 409)
     if (this.service) throw new DeploymentError('service_running', 'Stop MinerU before preparation.', 409)
@@ -234,7 +249,11 @@ export class MineruDeployment {
 
   cancel(): MineruDeploymentStatus { this.controller?.abort(); return structuredClone(this.state) }
 
-  async start(): Promise<MineruDeploymentStatus> {
+  start(): Promise<MineruDeploymentStatus> {
+    return this.trackLaunch(this.startChecked())
+  }
+
+  private async startChecked(): Promise<MineruDeploymentStatus> {
     await this.status(); this.assertIdle()
     if (this.service) return structuredClone(this.state)
     if (this.releaseLock) throw new DeploymentError('installation_locked', 'The previous process requires reconciliation.', 409)
@@ -272,8 +291,36 @@ export class MineruDeployment {
     return structuredClone(this.state)
   }
 
-  async stop(): Promise<MineruDeploymentStatus> {
-    this.controller?.abort(); await this.task
+  async pause(): Promise<void> {
+    this.paused = true
+    this.restart ||= !!this.service || this.state.service === 'starting'
+    await this.stopOwned()
+  }
+
+  async resume(): Promise<void> {
+    this.paused = false
+    if (!this.restart) return
+    try {
+      await this.start()
+      await this.task
+      if (!this.service || this.state.service !== 'running') throw new DeploymentError('restart_failed', 'Unable to resume the managed MinerU service.', 503)
+      this.restart = false
+    } catch (error) {
+      this.paused = true
+      throw error
+    }
+  }
+
+  stop(): Promise<MineruDeploymentStatus> {
+    this.restart = false
+    return this.stopOwned()
+  }
+
+  private async stopOwned(): Promise<MineruDeploymentStatus> {
+    this.controller?.abort()
+    await Promise.allSettled([...this.starting])
+    this.controller?.abort()
+    await this.task
     const service = this.service
     if (service) {
       this.state.service = 'stopping'; this.state.active = true

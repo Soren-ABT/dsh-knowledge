@@ -12,10 +12,12 @@ interface LocalEmbedEnvelope {
 }
 
 export interface LocalEmbedRequest extends LocalEmbedEnvelope {
+  readonly cpuThreads?: number
   readonly modelId: string
   readonly cacheDir: string
   readonly hfEndpoint?: string
   readonly texts?: string[]
+  readonly revision?: string
   readonly pooling?: LocalEmbedPooling
 }
 
@@ -31,6 +33,7 @@ export interface LocalEmbedFailure extends LocalEmbedEnvelope {
 
 export interface LocalEmbedProgress {
   readonly type: 'progress'
+  readonly id: number
   readonly modelId: string
   readonly status: 'idle' | 'downloading' | 'ready' | 'error'
   readonly progress: number
@@ -50,6 +53,7 @@ export function isLocalEmbedRequest(value: unknown): value is LocalEmbedRequest 
     && Number.isInteger(request.id)
     && typeof request.modelId === 'string'
     && typeof request.cacheDir === 'string'
+    && (request.revision === undefined || (typeof request.revision === 'string' && /^[0-9a-f]{64}$/.test(request.revision)))
     && ['download', 'load', 'embed', 'release', 'shutdown'].includes(String(request.operation))
 }
 
@@ -66,10 +70,10 @@ export function isLocalEmbedResponse(value: unknown): value is LocalEmbedRespons
 export function isLocalEmbedProgress(value: unknown): value is LocalEmbedProgress {
   if (value === null || typeof value !== 'object') return false
   const event = value as Partial<LocalEmbedProgress>
-  return event.type === 'progress'
+  return event.type === 'progress' && Number.isSafeInteger(event.id)
     && typeof event.modelId === 'string'
     && ['idle', 'downloading', 'ready', 'error'].includes(String(event.status))
-    && typeof event.progress === 'number'
+    && typeof event.progress === 'number' && Number.isFinite(event.progress)
     && typeof event.message === 'string'
     && (event.runtimeState === undefined || ['unloaded', 'loading', 'loaded', 'error'].includes(event.runtimeState))
     && (event.loadStartedAt === undefined || Number.isFinite(event.loadStartedAt))

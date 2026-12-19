@@ -1,60 +1,108 @@
-# Architecture and maintenance
+# How the plugin fits together
 
-The public service is `src/knowledge/index.ts`. It owns host startup, the current configuration, document processing and teardown. Keep HTTP decoding in `http.ts`, public DTOs in `types.ts` and transport-independent errors in `service-errors.ts`. The HTTP adapter imports the service type only. Existing consumers can still import the error classes from the service entry point.
+This is the engineering map for the [search guide](search-guide.md) and [IT runbook](it-runbook.md). It follows one source from admission to a citation. File names refer to the source checkout.
 
-## Following a request
-
-| Work | Starting point | Invariant |
+| Stage | Owner | Contract |
 | --- | --- | --- |
-| Browse a library | `document-catalog.ts`, `document-queries.ts` | Use the visible generation. Skip embedding columns on text-only reads. |
-| Add or replace | `index.ts`, `work-queue.ts`, `document-processing.ts` | Serialize name and hash checks with the first persist. A failed replacement must leave the last published version readable. |
-| Persist | `store.ts`, `chunkdb.ts`, `memory-store.ts`, `index-state.ts` | SQL publication is the visibility boundary. The generation journal bridges metadata acknowledgement failures. |
-| Rank | `search.ts`, `search-context.ts`, `search-rerank.ts` | Apply scope before limiting. Check current content and the provider destination again after asynchronous work. |
-| Provide agent evidence | `src/tool-knowledge/auto-retrieve.ts`, `render.ts` | Count only visible evidence. Do not commit delivery history until injection succeeds. |
-| Render | `src/ui/client/KnowledgeSection.tsx`, `use-document-snapshot.ts`, `DocumentRow.tsx` | Keep at most one page of rows mounted. Clear selection across page or filter changes. |
-| Load models and process files | `embed.ts`, `local-rerank.ts`, `pdf-parse-client.ts`, `ocr-process-client.ts` | A copied file can be ready while the runtime is unloaded. Expiring a runtime must leave its model files intact. |
+| Request and admission | `src/knowledge/http.ts`, `src/knowledge/acl.ts`, `src/knowledge/upload.ts` | Authenticate the caller, select permitted bases and documents, and apply source and storage limits. A model tool has its own identity and scope. |
+| Capture | `src/knowledge/directory-scan.ts`, `src/knowledge/source-files.ts`, `src/knowledge/store.ts` | An upload or authorized path read supplies stable source bytes. The digest identifies the captured bytes. Original bytes and extracted text serve different purposes. |
+| Parse or OCR | `src/knowledge/document-processing.ts`, `src/knowledge/artifacts.ts` | Use the configured parser, preserve source order and record the processing revision. When available, blocks record coordinates and positions in extracted text. Release the input reservation when the attempt ends. |
+| Chunk and embed | `src/knowledge/chunk.ts`, `src/knowledge/structured-chunk.ts`, `src/knowledge/embed.ts` | Divide text into passages, preserve source spans, and reuse compatible completed embeddings. Hardware scheduling changes where work runs. It cannot mix incompatible encoders or renumber source offsets. |
+| Publish | `src/knowledge/store.ts`, `src/knowledge/chunkdb.ts` | Stage recoverable work. Publish a document and its passages, including any completed vectors, in one SQLite transaction. Preserve the old generation when a replacement fails. |
+| Retrieve | `src/knowledge/search.ts`, `src/knowledge/search-rerank.ts` | Apply the caller’s scope and permissions, retrieve candidates and optionally rerank. A search that overlaps vector publication can redo its scoring against one SQLite snapshot. |
+| Show evidence | `src/knowledge/citation-text.ts`, `src/knowledge/index.ts`, `src/ui/client/source-viewer.tsx` | Resolve the cited document, chunk and revision. A continuous scroll view loads nearby text or page images. Bounded worker threads open and render PDFs away from the HTTP event loop. Highlights use verified offsets or page-local geometry. |
 
-The memory store is a development backend. When a configured durable store fails to open, report the error and retain the on-disk data. Never hide a failure by opening an empty memory store.
+## Model-directed research
 
-## Indexes, upgrades and cost
+`src/tool-knowledge/research.ts` implements the knowledge retrieval cycle of
+[RAGFlow DeepResearcher](https://github.com/infiniflow/ragflow/blob/d4fa39b91ce8414016186c85d8ccca5159c809d7/internal/service/deep_researcher.go)
+in the knowledge service. The workflow retrieves evidence, checks whether it is
+sufficient, branches into searches for missing facts and merges passages
+by ID. Each model decision combines the assessment and the next action.
+A bounded loop replaces recursive model calls. Up to three searches can
+run together. Results enter the shared evidence list in request order.
+Handles such as `S1` last only for this investigation.
 
-- `DocumentCatalog` builds per-base maps and counts from a visible metadata snapshot. Each base builds its own filename and hash lookup on first use. Publish mutations through the store, including recovery, rename, move and delete. Rebuild derived state after ambiguous metadata failures.
-- The primary FTS5 trigram index remains available during all optional work. Short identifiers and mixed-script product codes retain the literal path. The first eligible query can return the original ranking before a background index is ready. Warm and cold rankings can differ.
-- English prose in scopes with at least 256 chunks can use `chunk_words`, a contentless Porter index with context and body weights 4 and 1. Chinese queries with at least three Han characters in scopes of at least 2,048 chunks can use `chunk_han`. That index uses overlapping character pairs to find candidates, then checks character coverage in a bounded pool. These cutoffs use the filtered count. An eligible search starts a database-wide backfill, including other libraries. Returned results remain restricted to the selected scope.
-- Both auxiliary indexes occupy additional SQLite pages. Inserts, updates and deletes maintain them through persistent triggers. The Han tokenizer runs in the application. A durable dirty-row queue lets an older connection edit a document without installing a tokenizer function. Queries fall back while this queue is dirty. Never remove a table or its triggers in isolation.
-- `LazyIndex` commits at most 128 source rows per backfill step with its cursor, yields between steps and leaves a busy database to the writer. A permanent build failure disables that optional builder until the next open. The explicit preparation methods are for controlled evaluations. A tokenizer or schema change needs a versioned migration covering the cursor, triggers and table together.
-- `chunk_doc_position(doc_id, idx)` supports previews, bounded context reads and document-restricted scans. Opening an old database creates this index once. Allow time and free space for the first open.
-- Exact vector retrieval streams from a read-only WAL snapshot. One scan serves up to four query variants. It checks work periodically with a 6 ms slice target and yields between batches. The target is not a hard latency guarantee. In-memory databases scan synchronously. Long reads can delay WAL checkpointing. Whole-library vector search remains linear in rows and vector width.
-- Lexical reads finish a synchronous read snapshot before returning to the event loop. Never await inside that snapshot. The last unfiltered count is guarded by the local SQLite change count and the data version seen from other connections.
+In a combined profile, `research-tool.ts` connects the loop to the configured model. In a split deployment, `src/bridge.ts` registers chat tools without a store. `index-host.ts` runs the same loop on the indexer. Each decision uses either the indexing provider or a bounded request back to Harness. The browser reads originals and rendered pages from the indexer through the shared origin. See the [two-profile deployment](it-runbook.md#separate-the-chat-and-indexing-servers).
 
-### Optional vector pages
+The research planner receives only the evidence for the current investigation. It offers
+only search, passage reading and synthesis. The host assistant retains its
+usual authorized tools for separate follow-up, including outside research
+when requested. There is no RAGFlow server dependency, imported canvas or
+automatic web search inside the library workflow.
 
-The global `vectorIndex` setting defaults to `exact`. With `int8`, the first eligible search starts a background build across libraries. The original embeddings remain authoritative. Never use quantized scores as returned similarities. A request with `exactVector: true` bypasses candidate selection. Document filters, more than four query vectors, dimensions above 8,192, limits outside 1–256 and unfinished builds use the original scan.
+Before another step or a final answer, the plugin rechecks the base scope,
+document publication, access and omitted chunks. It builds links from the
+stored documents and requires a unique literal quotation in the cited chunk.
+A summary may cite only handles with verified findings. This checks the
+source text. Users still need to verify the reasoning. Cancellation and
+shutdown stop the workflow. A deadline or invalid model output can leave
+a partial report. A fresh call begins with an empty evidence list.
 
-- `vector-pages.ts` groups ranges of 128 stable FTS row IDs by library, model and dimension. Version 2 adds a per-vector residual bound. An older derived format is discarded and rebuilt from source. SQLite triggers invalidate changed ranges even for another connection. Readers skip stale pages and score the affected source rows in the same snapshot. Rebuilding a dirty range replaces its pages and clears its marker together.
-- `vector-quantization.ts` stores signed bytes and bounds the cosine of omitted candidates using the direction error. `vector-scan.ts` rescores the shortlist against original embeddings. When omitted rows could match or beat the last winner, the scan can widen up to 8,192 candidates before falling back to the exact path. Preserve the stable tie order as well as scores. The scan remains linear in corpus size and dimension. Dense groups of near-duplicates can cost more than a direct scan.
-- `retrieval.vector.vectorMode` reports the executed path (`int8`, `exact` or `mixed`). `rescored` counts original vectors rescored across variants. An explicit switch back to exact stops the builder and requests cleanup of derived pages. A busy writer can delay cleanup. No synchronous VACUUM runs during the switch.
+## Scheduling, durability and trust
 
-### Chinese query handling
+There are separate limits on source bytes, active parsers, documents in progress, and the batches sent to each inference worker. Raising one limit can waste memory without keeping the fastest worker any busier. Use the recorded [hardware measurements](performance.md) when choosing a profile. Inference cores allocated to CPU workers are distinct from the host threads required for tokenization, SQLite, driver submission and OCR.
 
-`identifier.ts` separates full identifiers from lookalike suffixes and ordinary numbers. English sentences retain normal term weights unless a literal is explicit. `han-relevance.ts` uses distinct character pairs and nearby matching characters to refine lexical candidates. `comparison.ts` can look up missing subjects in an explicit Chinese comparison within the original scope and read snapshot. These extra lookups stay local. `passage-focus.ts` locates source spans for long excerpts without changing stored text.
+The processing gate in `src/knowledge/processing-gate.ts` coordinates pause, active attempts and resumed work. Pause waits for PDF image extraction and local processing of downloaded MinerU archives to finish or unwind. The plugin retains the downloaded archive while paused so resuming that step can reuse it. It also releases its local inference workers. An already submitted request to an external system may have its own execution and cancellation rules. The pipeline panel shows the state of this profile. It does not describe unrelated work on the same device.
 
-Automatic context checks the visible title, heading and cropped text separately from library names and citation IDs. It checks again after applying the final token budget. The rules in `quantity-evidence.ts` look for compatible units, times or alternative wording for explicit Chinese measurement questions. They do not perform conversions or verify which entity a value belongs to. They may miss implicit answers or include material about the right topic that omits the requested detail. Manual search remains available independently. Test both document ranking and visible source spans using [the Chinese evidence fixtures](../benchmarks/zh-evidence/README.md).
+During an import, SQLite periodically copies committed log pages into the database using a short-lived maintenance connection. Readers can keep their snapshots while the copy takes place. Pause waits for an admitted copy and suspends the timer. Closing the store still requests a final synchronous checkpoint. Recovery can inspect a staged document’s identity and source without decoding its passage vectors.
 
-## Lifetimes and resource bounds
+A knowledge storage directory records its owning SQLite filename and persistent identity. A second new database in the same directory gets separate raw and artifact directories. The domain records the same database identity. Startup stops library operations if that identity changes or any indexed base is absent without an explicit deletion record. An empty or suspicious inventory cannot authorize a mass artifact cleanup.
 
-- Exact scans can collect up to 128 rows or 256 KiB of matching vector bytes per SQL batch in UTF-8 databases. The IDs and bytes come from the same ordered rows. Document restrictions and incompatible widths retain the row path.
-- `context-protocol.ts` owns the shared allocation-free token count. Stored documents retain their one-token minimum and empty excerpts cost zero. Context assembly indexes the requested neighbours only, stopping at a missing position, changed revision or section boundary. The overlap check uses a prefix table only if the first matching fragment cannot decide the answer.
-- Production source maps retain locations without embedding copies of source files in each entry point. Set `NODE_ENV=development` for local builds with embedded sources.
+The domain holds base definitions and profile settings. SQLite holds searchable documents, passages, vectors, and publication journals. The raw store holds managed copies and temporary inputs. External originals are fetched again and checked against the indexed digest on demand. The artifact store holds parsed revisions. Resume records hold the intent to continue certain jobs. Losing one of those components has different consequences from losing another. Back up the set together. The [durability notes](durability.md) explain the difference between recovering a committed generation and rebuilding from a source.
 
-- The file ingest queue has five slots per library and eight per service. It rotates between runnable libraries. The separate heavy processing queue controls parser concurrency. Persisted files are read from their raw paths inside the task. Avoid closing over the upload body.
-- Treat the service stop signal, a document cancellation and an individual search cancellation as separate lifetimes. Stop scheduling before closing storage. Jobs that may still write must settle before store close. Detached artifact collection checks the signal before every subsequent database access.
-- PDF parsing runs in a worker. OCR processes one rendered page at a time in a child process. Failed later pages invalidate incomplete OCR output. Worker disposal, timeout and explicit cancellation need separate tests.
-- The panel fetches a document inventory to support hierarchy and filtering. It mounts 100 rows per page. The client still holds all metadata. Preview tabs fetch on demand. The chunk tab requests 100 records with `includeEmbeddings=false`. Background polling pauses while the window is hidden.
-- Document grep scans at most the first 2,000 characters of each line. It has a 250 ms execution budget. Narrow the expression or use bounded text reads when a scan times out.
+An AD login supplies account identity, permissions and a session lifetime. SMB checks map a path to a share object and use the account’s ticket. A delegated file import binds the captured bytes to the account, path and digest. Before processing resumes or a check ages past one minute, the plugin renews the file evidence before dispatching work. It checks the evidence again when publishing. Graph document grants come from synchronization and belong to the bound drive. Reads recheck the identities that authorized the publication before delivery. Removing access cannot recall data that already reached an authorized recipient. The service does not give a model the reader's Kerberos ticket.
 
-## Verifying changes
+The citation viewer and evaluation scripts use the same quantity boundaries in
+`shared/quantity-boundaries.mjs`. A fraction, sign or tolerance belongs to the
+measurement even when OCR splits it across several words. Matching uses
+normalized copies and keeps source offsets in the original text.
 
-Run `node scripts/doctor.mjs` in a source checkout. It checks Node, SQLite, the matching host version and revision, SDK links and declared dependencies without installing anything. `npm run verify:architecture` checks runtime imports for cycles, service back-references and browser-to-host imports. Computed module names and native worker startup still require integration tests.
+### How competing operations stay consistent
 
-Use `pnpm run check` for the normal build. A machine with a desktop installation occupying the sibling SDK path can use the isolated workflow in [CONTRIBUTING.md](../CONTRIBUTING.md). See [benchmark protocols](../benchmarks/README.md) for retrieval quality, model evaluation, memory and UI checks. Test packaging and the installed CLI separately before publishing.
+The HTTP layer imports only types from the main service. `service-errors.ts`
+defines shared errors. `base-summary.ts` decides which settings and source
+details may appear in a response. `publication.ts` compares document revisions
+and permission snapshots so the service can check that a grant still applies.
+
+The panel uses a single pause observer per selected base, including while reading
+a document. A move can outlast a browser request. `maintenance-receipts.ts`
+keeps the response for a reconnecting caller. The source binding, scan result
+and cache configuration remain authoritative after a restart.
+
+Group changes acquire the processing transition first when they also edit
+the encoder. A group rename or removal records its intent before updating
+members. Both labels remain visible during a move. Opening the store or
+starting the next group write finishes any pending change.
+
+A background repair checks the current row again when its turn arrives. A
+manual repair may have finished while the job waited. The storage transaction
+publishes the document, its passages and the charge recorded on the row. If
+only the journal acknowledgement fails, the service still settles the change
+in storage usage. Startup can finish the acknowledgement.
+
+A synchronous rebuild records the children of selected manual folders before
+a scan can link those folders to the disk. A successful file update satisfies
+that file's pending work. A matched folder still has to rebuild its notes and
+unmatched uploads. Background jobs already track those items independently.
+
+Local scans check the identity of a bound directory before interpreting missing
+files as deletions. Graph uses the drive and item IDs. During a full listing,
+a saved continuation is consumed before the next slice can publish. A failed
+checkpoint forces a new listing with a fresh identifier. It cannot make
+unconfirmed grants from an earlier attempt visible. A local file upload cannot
+replace a row in a connected drive.
+
+## How interrupted work settles
+
+On graceful shutdown the service stops admitting uploads, restores and reindexes. It waits for active writes and rollback of unpublished copies before closing SQLite. This includes a file still being copied before the background queue has a job for it. Pause leaves SQLite available for reading and lets unfinished jobs wait for resume.
+
+A durable directory import or reindex has a job ID. The journal binds it to a profile and base, tracks attempts and, for a reindex, records pending roots. An attempt has a shorter lifetime. Pause can interrupt an attempt while keeping the job. Explicit cancellation retires its saved work. A failed checkpoint leaves a visible error and may require the operator to clear or retry the job. If deleting a completed checkpoint fails, the service tries to mark it retired and empty its pending roots. A retired job can only be cleared. If both writes fail, check storage before restarting because an older plan may replay.
+
+A document has a separate publication revision. When an AD sign-in recovers a document before its parent reindex runs, the service passes the exact recovered revision to that reindex. A match counts as an already completed root. A replacement invalidates the match. A revision identifies work and never grants access.
+
+The settings panel reports jobs and documents waiting for sign-in separately. The same document can belong to a waiting job. Recovery requires a fresh authorized session for the original account, with sync permission for live reads. Waiting for a sign-in does not consume a journal attempt. When an active recovery stops for sign-in, it returns the attempt to the retry budget after saving the suspension. A crash before that save still counts. Repeated failed attempts stop at the journal limit. Suspended work needs intervention if the account, permissions or source are no longer available.
+
+## Release checks
+
+A type check and build catch incompatible interfaces. Focused tests exercise cancellation, publication, access, and citation coordinates. The full suite and packed install catch integration and packaging faults. Hardware comparisons require the same input, model identity, quality checks and CPU budget in both arms. Real-domain tests and tenant fixtures establish different things. The [verification record](verification.md) states the extent of each check.

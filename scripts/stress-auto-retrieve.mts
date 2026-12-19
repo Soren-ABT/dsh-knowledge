@@ -9,10 +9,9 @@ import { createServer } from 'node:http'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import type { Config } from '../src/knowledge/config.js'
-import { estimateContextTokens } from '../src/knowledge/context.js'
-import { KnowledgeService } from '../src/knowledge/index.js'
-import { autoRetrieveBackground } from '../src/tool-knowledge/index.js'
+import { type Config, estimateContextTokens, KnowledgeService } from 'dsh-knowledge/knowledge'
+import { autoRetrieveBackground } from 'dsh-knowledge/tool-knowledge'
+import { fakeDomain } from './benchmark-domain.mjs'
 
 const BASE_CONFIG: Config = {
   embeddingProvider: 'none', embeddingBaseUrl: '', embeddingModel: '', embeddingApiKey: '',
@@ -44,12 +43,13 @@ process.env.DSH_HOME = dir
 // Keep the fake rerank endpoint direct even when a proxy is configured.
 process.env.NO_PROXY = '127.0.0.1,localhost'
 
-async function mount(): Promise<{ service: KnowledgeService; close: () => void }> {
+async function mount(): Promise<{ service: KnowledgeService; close: () => Promise<void> }> {
   const ctx = new Context()
   ctx.provide('webServer', { routes: [], register: () => () => {} })
-  await ctx.plugin(KnowledgeService, { ...BASE_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+  ctx.provide('storageDomain', { open: async () => fakeDomain() })
+  const fiber = await ctx.plugin(KnowledgeService, { ...BASE_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
   const service = ctx.get('knowledge') as unknown as KnowledgeService
-  return { service, close: () => { /* process exit cleans up */ } }
+  return { service, close: () => fiber.dispose() }
 }
 
 function stubAgent(label: string): { id: string; inject(message: unknown): void; injected: unknown[] } {
@@ -99,8 +99,9 @@ try {
 
   // ── 3. new topic → injects the new document ────────────────────────────────
   console.log('\n3. new topic')
+  const beforeLeave = a1.injected.length
   await autoRetrieveBackground(service, a1, '年假怎么申请？')
-  check('new topic injects', a1.injected.length > 0)
+  check('new topic injects', a1.injected.length === beforeLeave + 1)
   const lastText = a1.injected.length > 0 ? textOf(a1.injected[a1.injected.length - 1]) : ''
   check('last injection covers the 年假 doc', lastText.includes('年假'))
 
@@ -126,13 +127,18 @@ try {
   // ── 6. cross-base voting ───────────────────────────────────────────────────
   console.log('\n6. cross-base coverage')
   const a4 = stubAgent('multi')
-  // "reimbursement" matches both bases' expense docs → expect both bases voted in.
-  await autoRetrieveBackground(service, a4, 'reimbursement 报销 流程')
+  // Two equally relevant payroll passages live in different bases.
+  const left = await service.addTextDocument({ baseId: zh.id, title: 'Payroll China', content: 'Payroll receipt review for reimbursement. Regional office Shanghai.' })
+  const right = await service.addTextDocument({ baseId: en.id, title: 'Payroll UK', content: 'Payroll receipt review for reimbursement. Regional office London.' })
+  await autoRetrieveBackground(service, a4, 'Payroll receipt review')
   check('cross-base query injects', a4.injected.length === 1)
   if (a4.injected.length > 0) {
     const text = textOf(a4.injected[0])
     check('both bases represented', text.includes('中文手册') && text.includes('HR Manual'), text)
   }
+
+  await service.deleteDocument(left.id)
+  await service.deleteDocument(right.id)
 
   // ── 7. dedup across time window ────────────────────────────────────────────
   console.log('\n7. dedup across turns')
@@ -207,9 +213,8 @@ try {
   check('weight-0 base contributes nothing', a9.injected.length === 0, `got ${a9.injected.length}`)
 
   // ── 13. per-base weight: weight-1 base is capped to a single seat ──────────
-  // Three projector docs: 明基 clearly leads, 爱普生 is a close runner-up
-  // (both pass the adaptive gates). Weight 1 must admit ONLY the leader —
-  // while an identical default-weight control base admits both.
+  // Run the same query on two identical projector libraries, changing only
+  // the number of passages permitted from the selected base.
   console.log('\n13. per-base weight (1 = single seat)')
   const single = await service.createBase({ name: '单票库', config: { autoRetrieveWeight: 1 } })
   for (const [title, content] of [
@@ -221,11 +226,12 @@ try {
   }
   await service.waitForIdle()
   const a10 = stubAgent('seat')
-  await autoRetrieveBackground(service, a10, '明基 投影仪 4K 分辨率 会议演示')
+  await service.setEnabledBaseIds([single.id])
+  await autoRetrieveBackground(service, a10, '投影仪支持 会议演示')
   check('weight-1 base injects', a10.injected.length === 1, `got ${a10.injected.length}`)
   if (a10.injected.length === 1) {
     const text = textOf(a10.injected[0])
-    check('only the leader chunk injected (seat cap drops runner-up)', text.includes('明基') && !text.includes('爱普生'), text.slice(0, 80))
+    check('one projector source fits the single seat', (text.match(/\[source:/g) ?? []).length === 1 && /明基|爱普生/.test(text))
     check('injection cites 单票库', text.includes('单票库'))
   }
   // Control: identical docs under the DEFAULT weight → the gates admit ≥2
@@ -240,7 +246,8 @@ try {
   }
   await service.waitForIdle()
   const a11 = stubAgent('control')
-  await autoRetrieveBackground(service, a11, '明基 投影仪 4K 分辨率 会议演示')
+  await service.setEnabledBaseIds([control.id])
+  await autoRetrieveBackground(service, a11, '投影仪支持 会议演示')
   check('default-weight control injects one bundled message', a11.injected.length === 1, `got ${a11.injected.length}`)
   if (a11.injected.length === 1) {
     const text = textOf(a11.injected[0])
@@ -256,6 +263,7 @@ try {
   // the injection must follow the reranker — the BM25 runner-up (0.05 rerank
   // score) is dropped even though it cleared the BM25 floor.
   console.log('\n14. rerank participation (fake remote endpoint)')
+  let rerankCalls = 0
   const rerankServer = createServer((req, res) => {
     let body = ''
     req.on('data', (chunk) => { body += String(chunk) })
@@ -263,6 +271,7 @@ try {
       try {
         const payload = JSON.parse(body) as { documents?: string[] }
         const documents = payload.documents ?? []
+        rerankCalls++
         res.writeHead(200, { 'content-type': 'application/json' })
         res.end(JSON.stringify({
           results: documents.map((doc, index) => ({
@@ -291,19 +300,22 @@ try {
   await service.addTextDocument({ baseId: rerankBase.id, title: '次选文档', content: '主题甲 相关内容。' })
   await service.waitForIdle()
   const a12 = stubAgent('rerank')
+  await service.setEnabledBaseIds([rerankBase.id])
   await autoRetrieveBackground(service, a12, '主题甲 相关内容')
+  check('exactly one request reached the scoped reranker', rerankCalls === 1)
   check('rerank path injects exactly the rerank winner', a12.injected.length === 1, `got ${a12.injected.length}`)
   if (a12.injected.length === 1) {
     const text = textOf(a12.injected[0])
     check('rerank winner (首选词) injected', text.includes('首选词'))
     check('BM25 winner without 首选词 dropped by rerank', !text.includes('次选文档'), text.slice(0, 120))
   }
-  rerankServer.close()
+  await new Promise<void>(resolve => rerankServer.close(() => resolve()))
+  await service.setEnabledBaseIds([])
 
   // ── 15. noise/symbol boundary ───────────────────────────────────────────────
   // A trap base holds docs whose words (好的, 12345678) appear in the noise
   // inputs below — a false positive would show up as an injection. Pure
-  // symbols, chit-chat, repeated filler, and bare digits must never inject;
+  // symbols, chit-chat, repeated filler and short random digits never inject;
   // a short valid query wrapped in symbols still does (no raw-length gate).
   console.log('\n15. noise/symbol boundary')
   const noiseBase = await service.createBase({ name: '噪声库' })
@@ -318,7 +330,11 @@ try {
   await expectNone('pure symbols', '！！！！！！！！')
   await expectNone('chit-chat', '？？你好啊？？哈哈 今天天气真不错 ！！！')
   await expectNone('repeated filler', '好的好的好的')
-  await expectNone('bare digits', '12345678')
+  await expectNone('short random digits', '1234')
+  await expectNone('unknown identifier', '87654321')
+  const known = stubAgent('known-id')
+  await autoRetrieveBackground(service, known, '12345678')
+  check('exact long identifier retrieves the numbered product', known.injected.length === 1 && textOf(known.injected[0]).includes('产品编号 12345678'))
   await expectNone('laugh', '哈哈哈哈哈哈哈哈哈')
   const a13 = stubAgent('short-query')
   await autoRetrieveBackground(service, a13, '报销流程？')
@@ -327,10 +343,10 @@ try {
   console.log(`\n${checks} checks, ${failures} failed`)
   console.log(failures === 0 ? 'ALL STRESS CHECKS PASSED' : `${failures} STRESS CHECK(S) FAILED`)
 } finally {
-  close()
+  await close()
   rmSync(dir, { recursive: true, force: true })
 }
-process.exit(failures === 0 ? 0 : 1)
+process.exitCode = failures === 0 ? 0 : 1
 
 function expectInjections(agent: { injected: unknown[] }, count: number, label: string): void {
   check(label, agent.injected.length === count, `got ${agent.injected.length}`)

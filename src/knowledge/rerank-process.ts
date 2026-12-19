@@ -3,8 +3,10 @@
 import { readdir, rm, stat } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { isEmbeddingOutOfMemory } from './embedding-batch.js'
+import { rerankArtifactKey } from './model-fingerprint.js'
+import { applyModelHost } from './local-model-runtime.js'
+import { localSessionOptions } from './local-session-options.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
-import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
 import { CrossEncoderResponseError, scoreCrossEncoder } from './rerank-adapter.js'
 import {
   LOCAL_RERANK_PROTOCOL_VERSION,
@@ -34,14 +36,15 @@ interface TransformersModule {
 interface Runner {
   modelId: string
   cacheDir: string
+  cpuThreads?: number
   rerank(query: string, texts: readonly string[]): Promise<number[]>
   dispose(): Promise<void>
   batchSize(): number
 }
 
-let defaultEndpoint: string | undefined
 let transformers: TransformersModule | null = null
 let activeRunner: Runner | null = null
+let activeSource: string | undefined
 let operationChain: Promise<unknown> = Promise.resolve()
 
 function post(message: LocalRerankSuccessResponse | LocalRerankFailureResponse | LocalRerankProgressEvent): void {
@@ -62,7 +65,6 @@ function progress(modelId: string, status: LocalRerankProgressEvent['status'], v
 async function loadTransformers(): Promise<TransformersModule> {
   if (transformers !== null) return transformers
   transformers = (await import('@huggingface/transformers')) as unknown as TransformersModule
-  defaultEndpoint = transformers.env.remoteHost
   return transformers
 }
 
@@ -109,8 +111,11 @@ async function disposeRunner(): Promise<void> {
 }
 
 async function createRunner(request: LocalRerankRequest): Promise<Runner> {
+  // Validate before the load catch blocks. An invalid operator setting
+  // should never quarantine a good copy of the model.
+  const session_options = localSessionOptions(request.cpuThreads)
   const tf = await loadTransformers()
-  tf.env.remoteHost = request.hfEndpoint?.trim().replace(/\/+$/, '') || defaultEndpoint
+  applyModelHost(tf.env, request.hfEndpoint)
   tf.env.cacheDir = request.cacheDir
   tf.env.allowLocalModels = true
 
@@ -142,7 +147,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   let loaded: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>> | undefined
   let tokenizer: Awaited<ReturnType<TransformersModule['AutoTokenizer']['from_pretrained']>>
   try {
-    loaded = await tf.AutoModel.from_pretrained(source, { ...options, dtype: 'q8', session_options: LOCAL_SESSION_OPTIONS })
+    loaded = await tf.AutoModel.from_pretrained(source, { ...options, dtype: 'q8', session_options })
     tokenizer = await tf.AutoTokenizer.from_pretrained(source, options)
     if (!cached && !(await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes))) {
       throw new Error('local rerank weights are incomplete after download (the transfer was truncated)')
@@ -170,6 +175,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   return {
     modelId: request.modelId,
     cacheDir: request.cacheDir,
+    cpuThreads: request.cpuThreads,
     async rerank(query, texts) {
       const result = await scoreCrossEncoder(tokenizer, model, query, texts, safeBatchSize)
       safeBatchSize = result.batchSize
@@ -181,9 +187,14 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
 }
 
 async function ensureRunner(request: LocalRerankRequest): Promise<Runner> {
-  if (activeRunner?.modelId === request.modelId && activeRunner.cacheDir === request.cacheDir) return activeRunner
+  const source = () => rerankArtifactKey(request.cacheDir, request.modelId)
+  if (activeRunner?.modelId === request.modelId && activeRunner.cacheDir === request.cacheDir && activeRunner.cpuThreads === request.cpuThreads &&
+      activeSource && activeSource === await source()) return activeRunner
   await disposeRunner()
+  activeSource = undefined
   activeRunner = await createRunner(request)
+  // Downloads populate the cache during createRunner.
+  activeSource = await source()
   return activeRunner
 }
 

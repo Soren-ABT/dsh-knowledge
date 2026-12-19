@@ -26,25 +26,31 @@ export function cosineSimilarity(a: readonly number[], b: readonly number[]): nu
   return clamp01(dot)
 }
 
-const LATIN_WORD = /[a-z0-9_]+/g
-const CJK = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]+/g
+const LATIN_WORD = /[a-z0-9_]+/gi
+const CJK = /[\u3040-\u30ff\p{Script=Han}\uac00-\ud7af]+/gu
 
 /**
  * Tokenize text: latin words (lowercased) plus CJK character bigrams, with
  * single CJK chars as a fallback so short queries still match. Deterministic.
  */
 export function tokenize(text: string): string[] {
+  return splitTerms(text.toLowerCase())
+}
+
+// Retain acronym casing until query filler has been removed. Iterate over
+// Unicode code points so supplementary Han characters remain intact.
+function splitTerms(text: string): string[] {
   const tokens: string[] = []
-  const lowered = text.toLowerCase()
-  for (const match of lowered.match(LATIN_WORD) ?? []) {
+  for (const match of text.match(LATIN_WORD) ?? []) {
     if (match.length > 1) tokens.push(match)
   }
-  for (const run of lowered.match(CJK) ?? []) {
-    if (run.length === 1) {
-      tokens.push(run)
-      continue
+  for (const run of text.match(CJK) ?? []) {
+    let previous = ''
+    for (const point of run) {
+      if (previous) tokens.push(previous + point)
+      previous = point
     }
-    for (let i = 0; i < run.length - 1; i += 1) tokens.push(run.slice(i, i + 2))
+    if (previous === run) tokens.push(run)
   }
   return tokens
 }
@@ -112,6 +118,28 @@ export function normalizeBm25(raw: number): number {
 
 export const RRF_K = 60
 
+const referenceCode = /^\p{L}[\p{L}\p{N}]{0,15}[-/]\d{2,16}(?:[-/][\p{L}\p{N}]{1,16}){0,3}$/u
+const compounds = /[\p{L}\p{N}_]+(?:[-/][\p{L}\p{N}_]+)+/gu
+
+/** A complete reference number is stronger evidence than a similar prefix. */
+export function referenceMatcher(query: string): ((chunk: KnowledgeChunk) => boolean) | undefined {
+  if (!referenceCode.test(query)) return
+  const expected = query.toLowerCase()
+  return chunk => (searchTextOf(chunk).match(compounds) ?? []).some(value => value.toLowerCase() === expected)
+}
+
+/** A descriptive query can still name a single record. Do not pick a side
+ * in comparisons, or treat a code buried in a path as a requested record. */
+export function queryReferenceMatcher(query: string) {
+  const references = new Set<string>()
+  for (const { 0: value, index } of query.matchAll(compounds)) {
+    if (!referenceCode.test(value) || /[-/]/.test(query[index - 1] ?? '') ||
+        /[-/]/.test(query[index + value.length] ?? '')) continue
+    references.add(value.toLowerCase())
+  }
+  if (references.size === 1) return referenceMatcher([...references][0]!)
+}
+
 /**
  * Reciprocal Rank Fusion over id-ranked lists; returns id → fused score.
  * `weights` (parallel to `rankedLists`, defaults to 1 for each) scales each
@@ -131,34 +159,46 @@ export function reciprocalRankFusion(
   return fused
 }
 
+// Diversify for the requested result count, independently of the larger
+// shortlist retained for optional reranking.
+export const mmrTarget = (topK: number): number => Math.max(topK * 3, 12)
+
 /** Re-rank hits for diversity using Maximal Marginal Relevance. */
 export function maximalMarginalRelevance(
   hits: readonly RankedHit[],
-  byId: ReadonlyMap<string, { embedding?: number[] }>,
+  byId: ReadonlyMap<string, { embedding?: number[]; embeddingModel?: string }>,
   queryVector: readonly number[],
   lambda: number,
   topK: number,
+  encoder?: string,
 ): RankedHit[] {
-  const withEmbedding = hits.filter(hit => {
-    const embedding = byId.get(hit.id)?.embedding
-    return embedding !== undefined && embedding.length === queryVector.length
-  })
-  const withoutEmbedding = hits.filter(hit => !withEmbedding.includes(hit))
-  if (withEmbedding.length < 2) return [...hits]
+  if (lambda === 1) return [...hits]
+  const remaining: RankedHit[] = []
+  const slots: number[] = []
+  for (const [index, hit] of hits.entries()) {
+    const row = byId.get(hit.id)
+    const valid = row?.embedding?.length === queryVector.length && (encoder === undefined || row.embeddingModel === encoder)
+    if (valid) { remaining.push(hit); slots.push(index) }
+  }
+  if (remaining.length < 2) return [...hits]
 
   const selected: RankedHit[] = []
-  const remaining = [...withEmbedding]
-  const target = Math.min(withEmbedding.length, topK)
+  const target = slots.filter(index => index < topK).length
+  // The penalty is the maximum over all previous picks. Only the newest
+  // pick can raise it, so evaluate each pair once and preserve tie order.
+  const penalties = new Map<RankedHit, number>()
   while (selected.length < target && remaining.length > 0) {
+    const latest = selected.at(-1)
+    const picked = latest ? byId.get(latest.id)!.embedding : undefined
     let bestIndex = 0
     let bestScore = Number.NEGATIVE_INFINITY
     for (let i = 0; i < remaining.length; i += 1) {
       const hit = remaining[i]
-      const embedding = byId.get(hit.id)!.embedding!
       let maxSimilarity = 0
-      for (const picked of selected) {
-        const pickedEmbedding = byId.get(picked.id)!.embedding!
-        maxSimilarity = Math.max(maxSimilarity, cosineSimilarity(embedding, pickedEmbedding))
+      if (picked) {
+        const embedding = byId.get(hit.id)!.embedding!
+        maxSimilarity = Math.max(penalties.get(hit) ?? 0, cosineSimilarity(embedding, picked))
+        penalties.set(hit, maxSimilarity)
       }
       const score = lambda * hit.score - (1 - lambda) * maxSimilarity
       if (score > bestScore) {
@@ -168,7 +208,11 @@ export function maximalMarginalRelevance(
     }
     selected.push(remaining.splice(bestIndex, 1)[0])
   }
-  return [...selected, ...remaining, ...withoutEmbedding]
+  // A lexical hit has no defensible similarity penalty. Keep its fused
+  // rank and diversify only the slots with comparable vectors.
+  const ranked = [...hits]
+  for (const [index, hit] of [...selected, ...remaining].entries()) ranked[slots[index]!] = hit
+  return ranked
 }
 
 // ── orchestration ───────────────────────────────────────────────────────────
@@ -185,8 +229,8 @@ export interface RankOptions {
   threshold: number
   mmr: boolean
   mmrLambda: number
-  queryVector?: number[]
   rrfVectorWeight?: number
+  queryVector?: number[]
 }
 
 export interface RankedHit {
@@ -198,10 +242,12 @@ export interface RankedHit {
 
 /** Rank candidates with the selected strategy, then threshold + top-k. */
 export function rank(query: string, candidates: readonly RankableChunk[], options: RankOptions): RankedHit[] {
-  const queryTokens = [...new Set(rankedQueryWords(tokenize(query)))]
-  const identifiers = rankingIdentifiers(query)
-  const fragments = identifierFragments(identifiers)
-  const codes = queryTokens.filter(term => isShortCode(term) && !fragments.has(term))
+  return rankWithLanes(query, candidates, options).hits
+}
+
+/** Report whether vectors participated before the top-K cut. A query
+ * embedding alone does not establish that any document used the encoder. */
+export function rankWithLanes(query: string, candidates: readonly RankableChunk[], options: RankOptions, poolSize = options.topK) {
   const vectorAvailable = options.queryVector !== undefined
     && candidates.some(candidate => candidate.embedding !== undefined && candidate.embedding.length === options.queryVector!.length)
 
@@ -209,10 +255,15 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   if (options.mode === 'vector' || options.mode === 'hybrid') mode = options.mode
   else if (options.mode === 'lexical') mode = 'lexical'
   else mode = vectorAvailable ? 'hybrid' : 'lexical'
+  if (mode === 'vector' && !vectorAvailable) return { hits: [], usedVectors: false }
   if (mode !== 'lexical' && !vectorAvailable) mode = 'lexical'
 
   const lexical = new Map<string, number>()
   if (mode !== 'vector') {
+    const queryTokens = [...new Set(rankedQueryWords(splitTerms(query)).map(term => term.toLowerCase()))]
+    const identifiers = rankingIdentifiers(query)
+    const fragments = identifierFragments(identifiers)
+    const codes = queryTokens.filter(term => isShortCode(term) && !fragments.has(term))
     const scorer = buildBm25(candidates)
     for (const candidate of candidates) {
       if (codes.length && !scorer.score(candidate.id, codes)) continue
@@ -223,19 +274,19 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
       const ordered = candidates.filter(c => lexical.has(c.id))
         .map(c => ({ id: c.id, text: c.text, score: lexical.get(c.id)! }))
         .sort((a, b) => b.score - a.score)
-      const pool = ordered.slice(0, Math.max(32, options.topK))
+      const pool = ordered.slice(0, Math.max(32, poolSize))
       const cutoff = pool.at(-1)!.score
       for (const key of identifiers.slice(0, 8)) {
         const match = ordered.find(c => containsStrictIdentifier(c.text, key))
         if (match && !pool.includes(match)) pool.push(match)
       }
-      const refined = coverComparison(query, refinePassages(query, pool, pool.length), pool.length)
-      // Preserve the tail for fusion without comparing its uncalibrated
-      // BM25 values to scores on a different scale.
-      const remaining = new Set(pool.map(hit => hit.id))
+      const refined = coverComparison(query, refinePassages(query, pool, pool.length), pool.length, () => ordered)
+      // Insert winners first so stable ties retain comparison coverage.
+      // Scale the remaining BM25 results to the new cutoff for fusion.
       const ceiling = refined.at(-1)!.score / cutoff
-      for (const [id, score] of lexical) if (!remaining.has(id)) lexical.set(id, score * ceiling)
+      lexical.clear()
       for (const hit of refined) lexical.set(hit.id, hit.score)
+      for (const { id, score } of ordered) if (!lexical.has(id)) lexical.set(id, Math.min(score, cutoff) * ceiling)
     }
   }
 
@@ -256,9 +307,9 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   } else {
     const vectorOrder = [...vector.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
     const lexicalOrder = [...lexical.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
-    const weight = options.rrfVectorWeight ?? 1
-    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [weight, 1])
-    const maxFused = (weight + 1) / (RRF_K + 1)
+    const vectorWeight = options.rrfVectorWeight ?? 1
+    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [vectorWeight, 1])
+    const maxFused = (vectorWeight + 1) / (RRF_K + 1)
     ranked = candidates.filter(candidate => fused.has(candidate.id)).map(candidate => ({
       id: candidate.id,
       score: (fused.get(candidate.id) ?? 0) / maxFused,
@@ -271,8 +322,8 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
 
   if (options.mmr && options.mmrLambda > 0 && options.queryVector !== undefined) {
     const byId = new Map(candidates.map(candidate => [candidate.id, candidate]))
-    ranked = maximalMarginalRelevance(ranked, byId, options.queryVector, options.mmrLambda, Math.max(options.topK * 3, 12))
+    ranked = maximalMarginalRelevance(ranked, byId, options.queryVector, options.mmrLambda, mmrTarget(options.topK))
   }
 
-  return ranked.filter(hit => hit.score >= options.threshold).slice(0, options.topK)
+  return { hits: ranked.filter(hit => hit.score >= options.threshold).slice(0, poolSize), usedVectors: mode !== 'lexical' }
 }

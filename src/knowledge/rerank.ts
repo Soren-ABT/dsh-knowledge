@@ -7,12 +7,13 @@
  * @module dsh-knowledge/knowledge/rerank
  */
 
-import { httpFetch } from './net.js'
+import { httpFetchPinnedNoRedirect, providerEndpoint } from './net.js'
 import { rerankInLocalProcess, LocalRerankError } from './local-rerank.js'
 import { assertLocalRerankerReady, localRerankActionFor } from './localModels.js'
 import { getHfEndpoint, localModelCacheDir } from './embed.js'
 import { ensureWellFormed } from './text-safety.js'
 import type { RerankErrorDetail } from './types.js'
+import { readJsonResponse } from './response-body.js'
 
 export interface RerankCandidate {
   id: string
@@ -29,8 +30,8 @@ export interface RerankExecutionOptions {
   deadlineAt?: number
   /** Extra remote attempts after the first failure (default 1). */
   retries?: number
-  /** A remote retry must still be allowed to send the original evidence. */
-  retryAllowed?: () => boolean
+  /** Recheck permission for every passage before sending it to the provider. */
+  beforeSend?: () => void
   /** Owner cancellation. An external abort is never retried. */
   signal?: AbortSignal
 }
@@ -119,6 +120,7 @@ export async function rerankCandidates(
     throwIfAborted(options.signal)
     const timeoutMs = remainingTimeoutMs(options)
     if (timeoutMs <= 0) throw new LocalRerankError('timeout', 'local rerank deadline expired before inference', true)
+    options.beforeSend?.()
     const scores = await withAbortSignal(rerankInLocalProcess(
       modelId,
       localModelCacheDir(),
@@ -142,10 +144,10 @@ export async function rerankCandidates(
     return out
   }
   if (baseUrl.trim() === '') throw new RerankExecutionError({ code: 'provider_error', message: 'rerank base URL is empty', retryable: false, action: 'check_config' })
-  const url = `${baseUrl.replace(/\/+$/, '')}/rerank`
+  const url = providerEndpoint(baseUrl, 'rerank')
   let response: Response
   try {
-    response = await httpFetch(url, {
+    response = await httpFetchPinnedNoRedirect(url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
@@ -160,7 +162,7 @@ export async function rerankCandidates(
       timeoutMs: options.timeoutMs,
       ...(options.deadlineAt !== undefined ? { deadlineAt: options.deadlineAt } : {}),
       retries: options.retries,
-      ...(options.retryAllowed && { retryAllowed: options.retryAllowed }),
+      beforeSend: options.beforeSend,
       ...(options.signal !== undefined ? { signal: options.signal } : {}),
     })
   } catch (error) {
@@ -200,7 +202,7 @@ export async function rerankCandidates(
     ? AbortSignal.any([options.signal, bodyBudgetSignal])
     : bodyBudgetSignal
   try {
-    json = await withAbortSignal(response.json(), bodySignal)
+    json = await readJsonResponse<unknown>(response, undefined, bodySignal)
   } catch (error) {
     // Rejecting the caller-side race does not stop the underlying stream.
     // Cancel it explicitly so a stalled provider cannot retain a socket/body

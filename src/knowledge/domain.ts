@@ -1,8 +1,8 @@
 /**
- * The single durable domain for the knowledge store: `bases`, `documents`,
- * and `chunks` tables plus a global slot holding runtime config overrides.
- * Record schemas are zod (validated at the durable boundary by
- * `@deepseek-ai/dsh-storage-domain`); plugin Config stays schemastery.
+ * The host domain stores bases and profile settings. Its documents table
+ * accepts older records for one-time migration into the plugin's SQLite
+ * database, which owns both published documents and retrieval chunks.
+ * The domain validates records with Zod. Plugin Config uses schemastery.
  * @module dsh-knowledge/knowledge/domain
  */
 
@@ -15,16 +15,47 @@ import type {
   KnowledgeDocument,
 } from './types.js'
 
-/** Per-base config overrides, validated at the durable boundary. */
-export const baseConfigSchema = z.object({
-  rerankEnabled: z.boolean().optional(),
+const sharePointSyncRunSchema = z.object({
+  startedAt: z.number(),
+  finishedAt: z.number(),
+  status: z.enum(['synced', 'unchanged', 'partial', 'failed']),
+  created: z.number().int().gte(0),
+  updated: z.number().int().gte(0),
+  unchanged: z.number().int().gte(0),
+  deleted: z.number().int().gte(0),
+  failed: z.number().int().gte(0),
+  pendingRetries: z.number().int().gte(0).optional(),
+  pendingRetriesLowerBound: z.boolean().optional(),
+  error: z.string().optional(),
+})
+
+const sharePointAclEntrySchema = z.object({
+  kind: z.enum(['user', 'group']),
+  principal: z.string().min(1),
+  permission: z.enum(['read', 'write', 'full']),
+})
+
+// Keep the durable validation for every shared setting identical across
+// scopes. Ownership and source bindings belong only to a base. Host paths,
+// tenant credentials and conversation settings are global.
+const sharedSettings = {
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
   embeddingModel: z.string().optional(),
   embeddingApiKey: z.string().optional(),
   rerankModel: z.string().optional(),
+  rerankCandidates: z.number().int().min(0).optional(),
   rerankBaseUrl: z.string().optional(),
   rerankApiKey: z.string().optional(),
+  localEmbeddingDevice: z.enum(['auto', 'npu', 'igpu', 'cpu']).optional(),
+  localEmbeddingLanes: z.string().optional(),
+  localEmbeddingCpuInstances: z.number().int().gte(1).lte(8).optional(),
+  localEmbeddingCpuThreads: z.number().int().gte(2).lte(64).optional(),
+  localEmbeddingCpuReserve: z.number().int().gte(0).lte(64).optional(),
+  localEmbeddingMainGpu: z.boolean().optional(),
+  localEmbeddingMainGpuMinFreeMiB: z.number().int().gte(0).lte(65_536).optional(),
+  ovModelDir: z.string().optional(),
+  ovPython: z.string().optional(),
   localRerankTimeoutMs: z.number().int().gte(10_000).lte(300_000).optional(),
   smartChunk: z.boolean().optional(),
   chunkSeparator: z.string().optional(),
@@ -51,6 +82,8 @@ export const baseConfigSchema = z.object({
   semanticChunkThreshold: z.number().gte(0).lte(1).optional(),
   chunkTokenLimit: z.number().int().gte(0).optional(),
   conflictStrategy: z.enum(['keep', 'replace', 'rename']).optional(),
+  /** Documents one directory import processes at once (1–8 at runtime; legacy overrides above 8 are clamped). */
+  importConcurrency: z.number().int().gte(1).lte(64).optional(),
   urlRefreshHours: z.number().int().gte(0).optional(),
   imageCaptionProvider: z.enum(['off', 'openai', 'ollama']).optional(),
   imageCaptionModel: z.string().optional(),
@@ -60,9 +93,58 @@ export const baseConfigSchema = z.object({
   autoRetrieveWeight: z.number().int().gte(0).lte(5).optional(),
   /** Re-run interrupted imports (re-embedding the missing batches) on startup; off = mark them failed instead (Cherry's posture). */
   resumeInterruptedOnStartup: z.boolean().optional(),
+  autoRepairMaxDocuments: z.number().int().min(0).optional(),
   /** Proactive auto-retrieval on every user message. */
   autoRetrieve: z.boolean().optional(),
+  autoRetrieveMode: z.enum(['first', 'every', 'manual']).optional(),
+  acknowledgeFirst: z.boolean().optional(),
+  notificationWebhookUrl: z.string().optional(),
   injectUsagePrompt: z.boolean().optional(),
+}
+
+/** Base edits clear an override by sending null or a blank field.
+ * Whitespace is meaningful when it separates chunks. */
+export function clearsBaseSetting(key: string, value: unknown): boolean {
+  return value == null || (typeof value === 'string' && (key === 'chunkSeparator' ? value : value.trim()) === '')
+}
+
+/** Per-base config overrides, validated at the durable boundary. Unknown keys
+ *  are stripped on read (never rejected), so a store written by an older release
+ *  with a removed switch still opens. */
+export const baseConfigSchema = z.object({
+  ...sharedSettings,
+  /** Every authenticated reader may search this base (admin-managed). */
+  shared: z.boolean().optional(),
+  ownerId: z.string().min(1).max(320).optional(),
+  /** SMB coordinates for per-user access checks on folder/directory bases. */
+  smb: z.object({
+    server: z.string().min(1),
+    share: z.string().min(1),
+    prefix: z.string().optional(),
+    localRoot: z.string().optional(),
+    /** Read and hash each file over SMB (slow, exact) instead of probing its folder. */
+    verifyFiles: z.boolean().optional(),
+  }).optional(),
+  /** Microsoft Graph drive source for a SharePoint/OneDrive base. */
+  sharepoint: z.object({
+    delegated: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    target: z.string().min(1),
+    siteId: z.string().optional(),
+    driveId: z.string().min(1),
+    oneDrive: z.boolean().optional(),
+    deltaToken: z.string().optional(),
+    deltaLink: z.string().optional(),
+    reconciliation: z.string().optional(),
+    continuation: z.object({
+      path: z.string().min(1).max(65_536), offset: z.number().int().nonnegative(),
+      cycle: z.object({ anchor: z.string().length(64), distance: z.number().int().nonnegative(), span: z.number().int().positive() }).optional(),
+      folderCheck: z.enum(['empty', 'files', 'required']).optional(), verifiedThrough: z.string().optional(),
+      prefixHash: z.string().optional(), retry: z.boolean(), directorySids: z.boolean(),
+      unresolved: z.array(z.object({ id: z.string().min(1).max(512), file: z.boolean() })).max(2048).optional(),
+    }).optional(),
+    directorySids: z.boolean().optional(),
+    lastSync: sharePointSyncRunSchema.optional(),
+  }).optional(),
 })
 
 const baseSchema = z.object({
@@ -85,6 +167,8 @@ export const documentProcessingInfoSchema = z.object({
   parsedAt: z.number(),
   completeness: z.enum(['complete', 'partial', 'unknown']),
   pageCount: z.number().int().gte(0).optional(),
+  fileSize: z.number().int().gte(0).optional(),
+  fileMtime: z.number().int().gte(0).optional(),
   processedPages: z.array(z.number().int().gte(0)).optional(),
   warnings: z.array(z.object({ code: z.string(), message: z.string() })),
   reused: z.boolean().optional(),
@@ -105,11 +189,24 @@ const documentSchema = z.object({
    *  (Cherry's pathStorage): reindexing the container rescans the path and
    *  picks up new/removed files. Absent on legacy/created containers. */
   sourcePath: z.string().optional(),
-  sourceDetached: z.boolean().optional(),
-  pendingSourceChildren: z.record(z.string(), z.string()).optional(),
+  relocatingSource: z.boolean().optional(),
+  relocationRoots: z.array(z.string()).optional(),
+  directoryIdentity: z.string().optional(),
+  /** Size and floor(mtime) of the live local source at the last import. */
+  fileSize: z.number().int().gte(0).optional(),
+  fileMtime: z.number().int().gte(0).optional(),
+  sharePointDriveId: z.string().optional(),
+  sharePointItemId: z.string().optional(),
+  sharePointPath: z.string().optional(),
+  sharePointWithheld: z.boolean().optional(),
+  sharePointReconciliation: z.string().optional(),
+  sharePointETag: z.string().optional(),
+  sharePointContentUpdatedAt: z.number().int().gte(0).optional(),
+  acl: z.array(sharePointAclEntrySchema).optional(),
+  syncApproved: z.boolean().optional(),
   syncIntervalMinutes: z.union([z.literal(0), z.literal(5), z.literal(15), z.literal(60)]).optional(),
   lastDirectorySync: z.object({
-      runId: z.string().optional(),
+    runId: z.string().optional(),
     startedAt: z.number(), finishedAt: z.number(),
     status: z.enum(['synced', 'unchanged', 'partial', 'failed']),
     created: z.number().int().gte(0), updated: z.number().int().gte(0),
@@ -117,80 +214,78 @@ const documentSchema = z.object({
     error: z.string().optional(),
   }).optional(),
   contentHash: z.string().optional(),
+  sourceHash: z.string().optional(),
+  /** Importing user for directory/path imports; usageOverview uses it to
+   *  attribute storage when the base itself has no owner. */
+  importedBy: z.string().optional(),
+  directorySyncUserId: z.string().optional(),
+  /** Exact quota charge recorded for this committed generation. */
+  quotaUserId: z.string().optional(),
+  quotaChargedBytes: z.number().int().gte(0).optional(),
   rawFilePath: z.string().optional(),
+  externalOriginal: z.boolean().optional(),
   rawText: z.string().optional(),
   processing: documentProcessingInfoSchema.optional(),
   charCount: z.number().int().gte(0),
   tokenCount: z.number().int().gte(0).optional(),
   chunkCount: z.number().int().gte(0),
   incomplete: z.boolean().optional(),
-  embeddingProgress: z.object({ completed: z.number().int().nonnegative(), total: z.number().int().nonnegative() }).optional(),
+  reindexPrior: z.enum(['empty', 'failed', 'indexed']).optional(),
+  processingAccountId: z.string().optional(),
+  processingAsAdmin: z.boolean().optional(),
+  processingRechunk: z.boolean().optional(),
+  processingQuotaEnforced: z.boolean().optional(),
   embeddingError: z.string().optional(),
   errorCode: z.enum(['interrupted', 'dimension_mismatch', 'parse_failed', 'embedding_provider']).optional(),
   createdAt: z.number(),
   updatedAt: z.number().optional(),
 })
 
-/** Runtime overrides merged over the plugin Config defaults (user-editable). */
+/** Runtime overrides merged over the plugin Config defaults (user-editable).
+ *  Like {@link baseConfigSchema}, unknown keys are stripped on read. */
 export const configOverridesSchema = z.object({
-  vectorIndex: z.enum(['exact', 'int8']).optional(),
-  embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
-  embeddingBaseUrl: z.string().optional(),
-  embeddingModel: z.string().optional(),
-  embeddingApiKey: z.string().optional(),
-  rerankModel: z.string().optional(),
-  rerankBaseUrl: z.string().optional(),
-  rerankApiKey: z.string().optional(),
-  localRerankTimeoutMs: z.number().int().gte(10_000).lte(300_000).optional(),
-  smartChunk: z.boolean().optional(),
-  chunkSeparator: z.string().optional(),
-  chunkSize: z.number().int().gt(0).optional(),
-  chunkOverlap: z.number().int().gte(0).optional(),
-  topK: z.number().int().gt(0).optional(),
-  searchMode: z.enum(['auto', 'hybrid', 'vector', 'lexical']).optional(),
-  similarityThreshold: z.number().gte(0).lte(1).optional(),
-  mmrDiversity: z.number().gte(0).lte(1).optional(),
-  rrfVectorWeight: z.number().gte(0.1).lte(5).optional(),
-  embeddingBatchSize: z.number().int().gt(0).optional(),
-  siblingChunks: z.number().int().gte(0).lte(3).optional(),
+  ...sharedSettings,
   hfEndpoint: z.string().optional(),
   mineruPythonIndexUrl: z.string().optional(),
-  documentProcessorProvider: z.enum(['builtin', 'mineru', 'mineru-local']).optional(),
-  mineruApiKey: z.string().optional(),
-  mineruApiHost: z.string().optional(),
-  mineruLocalUrl: z.string().optional(),
-  mineruLocalApiKey: z.string().optional(),
-  mineruTier: z.enum(['flash', 'basic', 'standard', 'advanced']).optional(),
-  documentProcessingTimeoutMs: z.number().int().gte(10_000).lte(7_200_000).optional(),
-  structuredChunking: z.boolean().optional(),
-  semanticChunk: z.boolean().optional(),
-  semanticChunkThreshold: z.number().gte(0).lte(1).optional(),
-  chunkTokenLimit: z.number().int().gte(0).optional(),
-  conflictStrategy: z.enum(['keep', 'replace', 'rename']).optional(),
-  urlRefreshHours: z.number().int().gte(0).optional(),
-  imageCaptionProvider: z.enum(['off', 'openai', 'ollama']).optional(),
-  imageCaptionModel: z.string().optional(),
-  imageCaptionBaseUrl: z.string().optional(),
-  imageCaptionApiKey: z.string().optional(),
-  resumeInterruptedOnStartup: z.boolean().optional(),
-  autoRetrieve: z.boolean().optional(),
   autoRetrieveCitation: z.boolean().optional(),
-  injectUsagePrompt: z.boolean().optional(),
-  autoRetrieveWeight: z.number().int().gte(0).lte(5).optional(),
+  researchPlacement: z.enum(['indexer', 'harness']).optional(),
+  researchDisconnectSeconds: z.number().int().min(0).max(300).optional(),
+  collapseWorking: z.boolean().optional(),
   localModelCacheDir: z.string().optional(),
+  ocrInstallDir: z.string().optional(),
   localWorkerIdleTimeoutMs: z.number().int().gte(0).optional(),
+  sharepointTenantId: z.string().optional(),
+  sharepointClientId: z.string().optional(),
+  sharepointClientSecret: z.string().optional(),
+  sharepointBaseUrl: z.string().optional(),
+  sharepointTokenUrl: z.string().optional(),
 })
 
 /** Partial runtime config stored in the domain global slot. */
 export interface ConfigOverrides {
-  vectorIndex?: KnowledgeConfig['vectorIndex']
   embeddingProvider?: KnowledgeConfig['embeddingProvider']
   embeddingBaseUrl?: string
   embeddingModel?: string
   embeddingApiKey?: string
   rerankModel?: string
+  rerankCandidates?: number
   rerankBaseUrl?: string
   rerankApiKey?: string
+  localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  /** Lane topology for local OpenVINO embeddings; empty disables the pool. */
+  localEmbeddingLanes?: string
+  /** Explicit CPU worker count; unset derives it from cores minus the reserve. */
+  localEmbeddingCpuInstances?: number
+  /** OpenVINO threads per CPU worker (2–64). */
+  localEmbeddingCpuThreads?: number
+  /** Cores reserved for system/interactive work (0–64). */
+  localEmbeddingCpuReserve?: number
+  /** Include the discrete GPU (GPU.1) embedding lane. */
+  localEmbeddingMainGpu?: boolean
+  /** Minimum free GPU.1 memory in MiB before pulling work (0 disables). */
+  localEmbeddingMainGpuMinFreeMiB?: number
+  ovModelDir?: string
+  ovPython?: string
   localRerankTimeoutMs?: number
   smartChunk?: boolean
   chunkSeparator?: string
@@ -217,18 +312,35 @@ export interface ConfigOverrides {
   semanticChunkThreshold?: number
   chunkTokenLimit?: number
   conflictStrategy?: 'keep' | 'replace' | 'rename'
+  /** Documents one directory import processes at once (durable 1–64; runtime 1–8). */
+  importConcurrency?: number
   urlRefreshHours?: number
   imageCaptionProvider?: 'off' | 'openai' | 'ollama'
   imageCaptionModel?: string
   imageCaptionBaseUrl?: string
   imageCaptionApiKey?: string
   resumeInterruptedOnStartup?: boolean
+  autoRepairMaxDocuments?: number
   autoRetrieve?: boolean
+  autoRetrieveMode?: 'first' | 'every' | 'manual'
+  acknowledgeFirst?: boolean
+  notificationWebhookUrl?: string
   autoRetrieveCitation?: boolean
+  researchPlacement?: 'indexer' | 'harness'
+  researchDisconnectSeconds?: number
   injectUsagePrompt?: boolean
+  /** Collapse per-turn working rows into one non-expandable `Working` row. */
+  collapseWorking?: boolean
   autoRetrieveWeight?: number
   localModelCacheDir?: string
+  /** Managed OvisOCR3 install root; empty = the plugin default. */
+  ocrInstallDir?: string
   localWorkerIdleTimeoutMs?: number
+  sharepointTenantId?: string
+  sharepointClientId?: string
+  sharepointClientSecret?: string
+  sharepointBaseUrl?: string
+  sharepointTokenUrl?: string
 }
 
 export const knowledgeDomainSpec = defineDomain({
@@ -238,13 +350,24 @@ export const knowledgeDomainSpec = defineDomain({
     schema: z.object({
       overrides: configOverridesSchema,
       groups: z.array(z.string()).optional(),
+      groupChange: z.object({ from: z.string().min(1), to: z.string().min(1).optional() }).optional(),
       enabled: z.boolean().optional(),
-      enabledBaseIds: z.array(z.string()).optional().nullable(),
+      enabledBaseIds: z.array(z.string()).nullable().optional(),
+      /** Identity of the SQLite file paired with this domain in a verified profile. */
+      storageIdentity: z.string().regex(/^[a-f0-9]{32}$/).optional(),
+      /** Base that receives imports made without an explicit base selection. */
+      defaultBaseId: z.string().optional(),
+      defaultBaseCleared: z.boolean().optional(),
+      /** scrypt hash of the local admin password (`authMode: local`). */
+      adminPasswordHash: z.string().optional(),
     }),
     initial: { overrides: {} as ConfigOverrides, enabled: true, enabledBaseIds: [] as string[] },
   },
   tables: {
     bases: domainTable<string, KnowledgeBase>(baseSchema),
+    /** Legacy document rows only: documents moved to the SQLite store. Kept
+     *  in the spec so an old unit file still validates and `openStore` can
+     *  migrate its rows once; the store stops writing here after the copy. */
     documents: domainTable<string, KnowledgeDocument>(documentSchema),
   },
 })
@@ -253,5 +376,6 @@ export const knowledgeDomainSpec = defineDomain({
 export const TABLES = {
   bases: 'bases',
   documents: 'documents',
+  /** @deprecated Legacy JSON unit name. There is no active domain chunks table. */
   chunks: 'chunks',
 } as const

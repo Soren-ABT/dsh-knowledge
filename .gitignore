@@ -1,5 +1,6 @@
 node_modules/
 lib/
+.kb-build-*/
 *.tsbuildinfo
 *.tgz
 .DS_Store
@@ -17,3 +18,12 @@ scripts/eval-*.json
 # CHANGELOG.md or docs/releases/, and the deferred list in docs/. The pattern is
 # ignored rather than merely untracked so a later `git add -A` cannot pick it up.
 docs/issues/
+
+# Python runtime caches
+__pycache__/
+*.py[cod]
+
+# Local server builds and dev dependency links
+/node_modules
+/deploy/dist/
+/deploy/state/

@@ -58,12 +58,12 @@ vi.mock('node:child_process', () => ({
 import {
   LocalRerankError,
   cancelLocalReranker,
-  disposeLocalRerankProcess,
   localRerankChildIsWarm,
-  localRerankRuntimeSnapshot,
   releaseLocalReranker,
-  rerankInLocalProcess,
   setLocalRerankChildGoneListener,
+  disposeLocalRerankProcess,
+  localRerankRuntimeSnapshot,
+  rerankInLocalProcess,
   setLocalRerankIdleTimeoutMs,
 } from '../src/knowledge/local-rerank.js'
 
@@ -90,6 +90,7 @@ describe('local rerank child-process runtime', () => {
     expect(localRerankChildIsWarm('test/a')).toBe(true)
     expect(localRerankChildIsWarm('test/b')).toBe(false)
     await releaseLocalReranker('test/b', 'cache')
+    await releaseLocalReranker('test/a', 'another-cache')
     expect(state.instances[0].requests).toHaveLength(1)
     expect(localRerankChildIsWarm('test/a')).toBe(true)
     await rerankInLocalProcess('test/b', 'cache', undefined, 'test', ['b'], 1000)

@@ -27,6 +27,7 @@ function stubKnowledge(search: () => Promise<SearchResult>): KnowledgeService {
     enabledScope: () => undefined,
     rerankSettings: () => undefined,
     warn: () => {},
+    omittedFor: () => new Set<string>(),
     search,
   } as unknown as KnowledgeService
 }

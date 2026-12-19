@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict'
+import { parseArgs } from 'node:util'
 import { readFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -12,7 +13,7 @@ async function readJson(path) {
   return JSON.parse(await readFile(path, 'utf8'))
 }
 
-export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeEn, issueTemplate, tag, expectedVersion }) {
+export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeZh, issueTemplate, tag, expectedVersion }) {
   const errors = []
   const version = typeof pkg.version === 'string' ? pkg.version.trim() : ''
   if (!new RegExp(`^${VERSION}$`).test(version)) {
@@ -29,7 +30,7 @@ export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes
   }
   if (pkg.packageManager !== 'pnpm@11.7.0') errors.push('packageManager must be pnpm@11.7.0')
 
-  if (version.includes('-beta.') && pkg.publishConfig?.tag !== 'beta') errors.push('beta releases must use the npm beta tag')
+  if (/^\d+\.\d+\.\d+-beta(?:\.|$)/.test(version) && pkg.publishConfig?.tag !== 'beta') errors.push('beta releases must use the npm beta tag')
   if (!version.includes('-') && pkg.publishConfig?.tag === 'beta') errors.push('stable releases must clear the npm beta tag')
 
   const changelogRelease = changelog.match(new RegExp(`^##[ \\t]+v?(${VERSION})(?=[ \\t—:]|$)`, 'm'))?.[1]
@@ -48,7 +49,7 @@ export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes
   // README install commands named a tarball that no longer exists after a bump,
   // and the issue template's placeholder stayed two majors behind. Both are
   // user-facing, so they are checked here rather than left to whoever notices.
-  for (const [label, text] of [['README.md', readme], ['README.en.md', readmeEn]]) {
+  for (const [label, text] of [['README.md', readme], ['README.zh-CN.md', readmeZh]]) {
     if (typeof text !== 'string') continue
     const installLines = [...text.matchAll(new RegExp(`dsh-knowledge-(${VERSION})\\.tgz\\b`, 'g'))].map(match => match[1])
     for (const found of installLines) {
@@ -72,22 +73,26 @@ export function validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes
   return errors
 }
 
-function tagFromArgs(args, env) {
-  const inline = args.find(argument => argument.startsWith('--tag='))
-  if (inline !== undefined) return inline.slice('--tag='.length)
-  const index = args.indexOf('--tag')
-  if (index >= 0) return args[index + 1] ?? ''
-  return env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined
-}
-
-function optionFromArgs(args, name) {
-  const inline = args.find(argument => argument.startsWith(`${name}=`))
-  if (inline !== undefined) return inline.slice(name.length + 1)
-  const index = args.indexOf(name)
-  return index >= 0 ? (args[index + 1] ?? '') : undefined
+function releaseOptions(args, env) {
+  const { values } = parseArgs({ args, options: {
+    tag: { type: 'string', multiple: true },
+    'expected-version': { type: 'string', multiple: true },
+  } })
+  for (const [key, list] of Object.entries(values)) {
+    if (list.length !== 1 || !list[0].trim()) throw new Error(`Provide exactly one value for --${key}`)
+  }
+  return {
+    tag: values.tag?.[0] ?? (env.GITHUB_REF_TYPE === 'tag' ? env.GITHUB_REF_NAME : undefined),
+    expectedVersion: values['expected-version']?.[0],
+  }
 }
 
 function selfTest() {
+  assert.deepEqual(releaseOptions(['--tag=v1.2.3', '--expected-version', '1.2.3'], {}), { tag: 'v1.2.3', expectedVersion: '1.2.3' })
+  assert.equal(releaseOptions([], { GITHUB_REF_TYPE: 'tag', GITHUB_REF_NAME: 'v1' }).tag, 'v1')
+  for (const args of [['--self-test'], ['--other'], ['--tag'], ['--tag='], ['--tag=a', '--tag=b'], ['--self-test', '--expected-version', '0.0.0']]) {
+    assert.throws(() => releaseOptions(args, {}))
+  }
   const fixture = {
     pkg: { version: '1.2.3', packageManager: 'pnpm@11.7.0' },
     manifest: { version: '1.2.3' },
@@ -123,21 +128,21 @@ function selfTest() {
     /package\.json version is 1\.2\.3, expected 1\.2\.4/,
   )
   const readme = 'dsh plugin add ./dsh-knowledge-1.2.3.tgz\n\n## v1.2.3 highlights\n'
-  assert.deepEqual(validateReleaseMetadata({ ...fixture, readme, readmeEn: readme }), [])
+  assert.deepEqual(validateReleaseMetadata({ ...fixture, readme, readmeZh: readme }), [])
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme: readme.replace('1.2.3', '1.2.2'), readmeEn: readme }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme: readme.replace('1.2.3', '1.2.2'), readmeZh: readme }).join('\n'),
     /README\.md install example names dsh-knowledge-1\.2\.2\.tgz, expected 1\.2\.3/,
   )
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme: readme.replace('## v1.2.3 highlights', '## v1.2.2 highlights'), readmeEn: readme }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme: readme.replace('## v1.2.3 highlights', '## v1.2.2 highlights'), readmeZh: readme }).join('\n'),
     /README\.md highlights section is v1\.2\.2, expected v1\.2\.3/,
   )
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme: 'no install example here', readmeEn: readme }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme: 'no install example here', readmeZh: readme }).join('\n'),
     /README\.md has no dsh-knowledge-<version>\.tgz install example/,
   )
   assert.match(
-    validateReleaseMetadata({ ...fixture, readme, readmeEn: readme, issueTemplate: 'placeholder: 0.3.6' }).join('\n'),
+    validateReleaseMetadata({ ...fixture, readme, readmeZh: readme, issueTemplate: 'placeholder: 0.3.6' }).join('\n'),
     /bug report template placeholder is 0\.3\.6, expected 1\.2\.3/,
   )
   const version = '1.2.3-beta.1'
@@ -145,10 +150,15 @@ function selfTest() {
   const beta = {
     pkg: { ...fixture.pkg, version, publishConfig: { tag: 'beta' } }, manifest: { version },
     changelog: `## ${version} — Prerelease`, releaseNotes: `# dsh-knowledge v${version}`,
-    readme: betaReadme, readmeEn: betaReadme, issueTemplate: `placeholder: ${version}`, tag: `v${version}`,
+    readme: betaReadme, readmeZh: betaReadme, issueTemplate: `placeholder: ${version}`, tag: `v${version}`,
   }
   assert.deepEqual(validateReleaseMetadata(beta), [])
-  assert.match(validateReleaseMetadata({ ...beta, readmeEn: betaReadme.replace('-beta.1.tgz', '-beta.2.tgz') }).join('\n'), /README\.en\.md install example/)
+  const bare = JSON.parse(JSON.stringify(beta).replaceAll(version, '1.2.3-beta'))
+  assert.deepEqual(validateReleaseMetadata(bare), [])
+  for (const publishConfig of [undefined, { tag: 'latest' }]) {
+    assert.match(validateReleaseMetadata({ ...bare, pkg: { ...bare.pkg, publishConfig } }).join('\n'), /npm beta tag/)
+  }
+  assert.match(validateReleaseMetadata({ ...beta, readmeZh: betaReadme.replace('-beta.1.tgz', '-beta.2.tgz') }).join('\n'), /README\.zh-CN\.md install example/)
   assert.match(validateReleaseMetadata({ ...beta, readme: betaReadme.replace('@1.2.3-beta.1', '@1.2.3') }).join('\n'), /README\.md npm install example/)
   assert.match(validateReleaseMetadata({ ...beta, issueTemplate: 'placeholder: 1.2.3' }).join('\n'), /bug report template placeholder/)
   assert.match(validateReleaseMetadata({ ...fixture, releaseNotes: beta.releaseNotes }).join('\n'), /release notes heading/)
@@ -158,7 +168,8 @@ function selfTest() {
 }
 
 async function main() {
-  if (process.argv.includes('--self-test')) {
+  const args = process.argv.slice(2)
+  if (args.length === 1 && args[0] === '--self-test') {
     selfTest()
     return
   }
@@ -176,18 +187,16 @@ async function main() {
     throw error
   }
 
-  const args = process.argv.slice(2)
-  const tag = tagFromArgs(args, process.env)
-  const expectedVersion = optionFromArgs(args, '--expected-version')
+  const { tag, expectedVersion } = releaseOptions(args, process.env)
   const readme = await readFile(join(ROOT, 'README.md'), 'utf8')
-  const readmeEn = await readFile(join(ROOT, 'README.en.md'), 'utf8')
+  const readmeZh = await readFile(join(ROOT, 'README.zh-CN.md'), 'utf8')
   let issueTemplate
   try {
     issueTemplate = await readFile(join(ROOT, '.github', 'ISSUE_TEMPLATE', 'bug_report.yml'), 'utf8')
   } catch {
     issueTemplate = undefined
   }
-  const errors = validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeEn, issueTemplate, tag, expectedVersion })
+  const errors = validateReleaseMetadata({ pkg, manifest, changelog, releaseNotes, readme, readmeZh, issueTemplate, tag, expectedVersion })
   if (errors.length > 0) throw new Error(errors.join('\n'))
   console.log(`release metadata verified for dsh-knowledge@${version}`)
 }

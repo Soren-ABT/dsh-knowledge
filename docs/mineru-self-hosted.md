@@ -121,14 +121,40 @@ document/revision-scoped route. Logs do not include document text or credentials
 
 Canceling stops queued/local work and makes a bounded best-effort request to
 cancel a known server job. It does not guarantee an inference already executing
-on that server has stopped. Unknown POST outcomes are not blindly retried.
-MinerU may lose job IDs on restart; explicitly reparse after a `job_lost` error.
+on that server has stopped. Before uploading, the plugin records that submission may have begun. If it stops
+before saving a job ID or a completed cloud result, recovery reports
+`submission_unknown`. Check the provider for an existing job before selecting
+**Reparse**. Retrying manually can create a second paid job.
+
+For a file path or a drive item, the plugin also records a receipt under
+`knowledge-artifacts/<baseId>/.submissions`. Its name is a hash of the
+source identity and content digest. It contains no text or filename.
+Automatic scans cannot repeat an uncertain submission of those bytes,
+even if a later import creates a new document ID. Keep these receipts with
+the rest of the artifacts during backup and restore. A failed path upload
+remains visible with its original bytes and storage charge. Check the
+provider, then explicitly reparse that file if a retry is appropriate.
+After `poll_interrupted`, check service availability and retry the document to fetch the same accepted job.
+
+**Replacing an upload.** The old document stays published until the new one
+is ready. If polling is interrupted, upload the same new bytes again with the
+same name and destination and choose **Replace**. The plugin looks up the
+accepted job by base, original document and replacement digest. It resumes
+polling without sending a second parse request. Retrying or reparsing the old
+document processes the old bytes. If submission is uncertain or the provider
+lost the job, check with the provider before starting a new upload under a
+different name. Keep the original until the replacement is verified. Removing
+the original also removes the replacement checkpoints.
+
+MinerU may lose job IDs on restart. After `job_lost`, check the processor and explicitly reparse to authorize another submission. Routine sync keeps the same source on hold. A caption settings change can reuse an accepted extraction job. When changing the extraction service or tier, restore the previous settings to finish polling, or explicitly reparse after checking the prior job. To avoid another remote call, select built-in parsing.
 
 Artifacts live beside the chunk database in `knowledge-artifacts`. Live, staged,
 and recoverable job revisions are protected. Startup removes unreferenced
 revisions older than seven days for existing documents; deleting a document
-removes its artifacts. SQLite publication and DomainKV metadata updates use a
-recovery journal, not a claimed cross-database atomic transaction.
+removes its artifacts. SQLite publishes the document, its passages and its recovery
+journal in one transaction. A separate acknowledgement retires the journal.
+Back up the database, raw files, artifacts and the domain store together.
+The domain holds separate data such as base settings.
 
 ## Verification / 验证
 

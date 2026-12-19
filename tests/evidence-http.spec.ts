@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
+import { renderKnowledgeEvidence } from '../src/tool-knowledge/render.js'
 import { composeDocumentEvidence } from '../src/knowledge/evidence.js'
 import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
 import { vi } from 'vitest'
@@ -16,6 +17,36 @@ afterEach(async () => {
 })
 
 describe('evidence HTTP boundary', () => {
+  it.each(['', 'prefix'])('fits a complete emoji at the exact budget after "%s"', prefix => {
+    const text = prefix + '📝'
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
+    const parsed = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
+    const block = { ...parsed.blocks[0]!, heading: '' }
+    const excerpt = { ...block, text: '📝', textStart: prefix.length }
+    block.heading = 'a'.repeat(512 - JSON.stringify(excerpt).length)
+    const evidence = composeDocumentEvidence(doc, { ...parsed, blocks: [block] }, {
+      blockId: block.id, blockOffset: prefix.length, maxTokens: 128,
+    })
+    expect(evidence.blocks[0]?.text).toBe('📝')
+    expect(evidence.estimatedTokens).toBe(128)
+    expect(evidence.next).toBeUndefined()
+  })
+
+  it('advances past exhausted headings and never repeats an oversized metadata cursor', () => {
+    const text = 'a'.repeat(600)
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
+    const parsed = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
+    const heading = { ...parsed.blocks[0]!, heading: text }
+    const options = { blockId: heading.id, blockOffset: text.length, maxTokens: 128 }
+    const end = composeDocumentEvidence(doc, { ...parsed, blocks: [heading] }, options)
+    expect(end).toMatchObject({ blocks: [], truncated: false })
+    expect(end.next).toBeUndefined()
+    const next = { ...parsed.blocks[0]!, id: 'next', text: 'Next', textStart: 600, textEnd: 604 }
+    expect(composeDocumentEvidence(doc, { ...parsed, blocks: [heading, next] }, options).blocks).toEqual([next])
+    const empty = { ...heading, text: '', textEnd: 0 }
+    expect(() => composeDocumentEvidence(doc, { ...parsed, blocks: [empty] }, { maxTokens: 128 })).toThrow(/metadata/)
+  })
+
   it('snaps a continuation inside a surrogate pair and keeps later cursors canonical', () => {
     const text = `a📝${'b'.repeat(1200)}`
     const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
@@ -37,6 +68,31 @@ describe('evidence HTTP boundary', () => {
     }
     expect(retained).toBe(text.slice(3))
     expect(parsed.text).toBe(text)
+  })
+
+  it('keeps page zero and the same budget when following the rendered evidence cursor', () => {
+    const text = 'abc '.repeat(300)
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'base', title: 'Fixture', sourceType: 'text', charCount: text.length, chunkCount: 1, createdAt: 0 }
+    const original = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
+    const parsed = { ...original, blocks: [0, 1].map(pageIndex => ({
+      ...original.blocks[0]!, pageIndex, id: 'block-' + pageIndex,
+    })) }
+    const selection = { pageIndex: 0, maxTokens: 128 }
+    let page = composeDocumentEvidence(doc, parsed, selection)
+    expect(page.next).toBeDefined()
+    for (let step = 0; page.next; step++) {
+      expect(step).toBeLessThan(12)
+      const rendered = renderKnowledgeEvidence(page, selection)
+      const cursor = rendered.split('continue knowledge_read_evidence with ')[1]!
+      expect(cursor).toContain('pageIndex=0, maxTokens=128')
+      const options = Object.fromEntries(cursor.slice(0, -1).split(', ').map(arg => {
+        const [key, value] = arg.split('=')
+        return [key, JSON.parse(value!)]
+      }))
+      page = composeDocumentEvidence(doc, parsed, options)
+      expect(page.estimatedTokens).toBeLessThanOrEqual(selection.maxTokens)
+      expect(page.blocks.map(block => block.pageIndex)).toEqual([0])
+    }
   })
 
   it('protects managed preflight before invoking filesystem work', async () => {
@@ -62,7 +118,7 @@ describe('evidence HTTP boundary', () => {
       expect((await fetch(url, { method: 'POST', headers, body })).status).toBe(403)
     }
     expect(preflight).not.toHaveBeenCalled()
-    const headers = { 'content-type': 'application/json', 'x-dsh-mineru-management': '1', origin }
+    const headers = { 'content-type': 'application/json', 'x-dsh-mineru-management': '1', 'x-dsh-knowledge-management': '1', origin }
     const pythonUrl = `${origin}/knowledge/processors/managed/python`
     expect((await fetch(pythonUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(403)
     expect(pythonEnvironments).not.toHaveBeenCalled()

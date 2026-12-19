@@ -1,0 +1,33 @@
+{
+  "repository": "averyjohnkucan-arch/ovis-ocr3-pipeline",
+  "model": "ATH-MaaS/OvisOCR3",
+  "revision": "5b252386ba615bd464a5a26597560eaba87dae5c",
+  "weightBytes": 1706030528,
+  "weightSha256": "aa2311c6b22b07cf3afe9aac6e8bcb02a2b19dd8671b2a91d0b144071577e600",
+  "release": {
+    "tag": "v0.1.0",
+    "commit": "b8ba6b2c598e48aa8b4efe545396c7141f314b43",
+    "profile": "card-rolling16",
+    "worker": {
+      "name": "ovisocr3_pipeline-0.1.0-py3-none-any.whl",
+      "bytes": 31604,
+      "sha256": "f592b5e4c1ed947766f924d5f6f75cf3b44f65ef13c2eead948fdd982cef3372"
+    },
+    "manifest": {
+      "url": "https://raw.githubusercontent.com/averyjohnkucan-arch/ovis-ocr3-pipeline/b8ba6b2c598e48aa8b4efe545396c7141f314b43/pipeline/ovisocr3_pipeline/model-assets.json",
+      "bytes": 14085,
+      "sha256": "5b37ef9872209d114ee185e536ff27b4f4bb5e2933d3f1cdd3c7489c2d7903e3"
+    },
+    "runtimeLock": {
+      "url": "https://raw.githubusercontent.com/averyjohnkucan-arch/ovis-ocr3-pipeline/b8ba6b2c598e48aa8b4efe545396c7141f314b43/pipeline/requirements-linux-x86_64.txt",
+      "bytes": 4180,
+      "sha256": "f17550730ad8a8ed0895346db49dbcd43c51b6e8e24aa38167728cfaa0f8be47",
+      "requireHashes": false
+    },
+    "hardware": {
+      "compute": 12.0,
+      "memoryMiB": 24463,
+      "driver": 595
+    }
+  }
+}

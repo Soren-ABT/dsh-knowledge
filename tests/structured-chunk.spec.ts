@@ -29,9 +29,49 @@ function verifyExact(doc: ParsedDocument, chunks: ReturnType<typeof chunkParsedD
 }
 
 describe('structure-aware chunking', () => {
+  it('keeps worksheet whitespace, even across token-limited windows', () => {
+    const text = '7\t\tCell C\n\n\n\t11\n' + '\t\tCell C\n'.repeat(80) + '\tEnd'
+    const doc = parsed([{ text }])
+    for (const overlap of [0, 8]) {
+      const chunks = chunkParsedDocument(doc, 'rev-1', 64, overlap, { worksheet: true, tokenLimit: 20 })
+      expect(chunks[0]?.text).toContain('7\t\tCell C\n\n\n\t11')
+      expect(chunks.slice(1).every(item => item.text.startsWith('\t'))).toBe(true)
+      expect(chunks.every(part => estimateContextTokens(part.text) <= 20)).toBe(true)
+      if (!overlap) expect(chunks.map(c => c.text).join('')).toBe(text)
+      verifyExact(doc, chunks)
+    }
+  })
+
+  it.each([true, false])('preserves page coordinates after custom separators (smart %s)', smartChunk => {
+    const doc = { ...parsed([{ text: 'North policy|| South policy ||North policy', pageIndex: 0 },
+      { text: 'South policy||North policy', pageIndex: 1 }]), provider: 'builtin' as const }
+    const chunks = chunkParsedDocument(doc, 'rev-1', 128, 10, { smartChunk, structured: false, separator: '||' })
+    expect(chunks.map(p => p.text)).toEqual(['North policy', 'South policy', 'North policy', 'South policy', 'North policy'])
+    expect(chunks.map(p => p.sourceSpans?.[0]?.blockStart)).toEqual([0, 15, 30, 0, 14])
+    verifyExact(doc, chunks)
+  })
+
+  it('preserves source spans across decoded delimiters and Unicode fallback cuts', () => {
+    const doc = parsed([{ text: '汉'.repeat(300) + '\t' + '😀'.repeat(127), pageIndex: 2 }])
+    const chunks = chunkParsedDocument(doc, 'rev-1', 1024, 0, { separator: '\\t' })
+    expect(chunks).toHaveLength(2)
+    const pieces = refineChunksByTokenLimit(chunks, 64, estimateContextTokens)
+    expect(pieces.every(p => estimateContextTokens(p.text) <= 64)).toBe(true)
+    expect(pieces.map(p => p.text).join('')).toBe(doc.text.replace('\t', ''))
+    verifyExact(doc, pieces)
+  })
+
   it('retains the original ordinary-text splitter for documents without blocks', () => {
     const doc = { ...parsed([]), text: '# Heading\n\nfirst paragraph\n\nsecond paragraph' }
     expect(chunkParsedDocument(doc, 'rev-1', 64, 8)).toEqual(chunkText(doc.text, 64, 8))
+  })
+
+  it('keeps a trailing heading separate from the following page while retaining its heading context', () => {
+    const doc = parsed([{ text: 'Schedule', type: 'heading', pageIndex: 3, heading: 'Schedule' }, { text: 'Payment is due on Friday.', pageIndex: 4 }])
+    const pieces = chunkParsedDocument(doc, 'rev-1', 128, 10)
+    expect(pieces.map(p => p.sourceSpans?.map(s => s.pageIndex))).toEqual([[3], [4]])
+    expect(pieces[1]!.heading).toBe('Schedule')
+    verifyExact(doc, pieces)
   })
 
   it('keeps headings and formulas intact and distinguishes repeated text on separate pages', () => {
@@ -60,6 +100,21 @@ describe('structure-aware chunking', () => {
       expect(chunk.text.split('\n').slice(2).every(row => rows.includes(row))).toBe(true)
     }
     for (const row of rows) expect(chunks.filter(chunk => chunk.text.includes(row))).toHaveLength(1)
+    verifyExact(doc, chunks)
+  })
+
+  it('keeps both ends of overlapping mapped windows on character boundaries', () => {
+    const doc = parsed([{ text: 'a'.repeat(223) + '😀' + 'b'.repeat(100), pageIndex: 0 }])
+    const chunks = chunkParsedDocument(doc, 'rev-1', 64, 8)
+    expect(chunks[1]!.sourceSpans![0]!.blockStart).toBe(225)
+    expect(chunks.every(chunk => !/[\uD800-\uDFFF]/u.test(chunk.text))).toBe(true)
+    verifyExact(doc, chunks)
+  })
+
+  it('bounds the overlap on large mapped blocks without rescanning each suffix', () => {
+    const doc = parsed([{ text: 'a'.repeat(400_001), pageIndex: 1 }])
+    const chunks = chunkParsedDocument(doc, 'rev-1', 100_000, 33_000)
+    expect(chunks.map(piece => piece.text.length)).toEqual([400_000, 132_001])
     verifyExact(doc, chunks)
   })
 

@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { setAddressResolver } from '../src/knowledge/net.js'
 
 const local = vi.hoisted(() => ({
   ready: vi.fn(async () => {}),
@@ -18,7 +19,12 @@ vi.mock('../src/knowledge/local-rerank.js', async importOriginal => {
 import { RerankExecutionError, rerankCandidates } from '../src/knowledge/rerank.js'
 
 describe('rerank provider validation', () => {
+  beforeEach(() => {
+    setAddressResolver(async () => [{ address: '127.0.0.1', family: 4 }])
+  })
+
   afterEach(() => {
+  setAddressResolver(undefined)
     vi.restoreAllMocks()
     vi.unstubAllGlobals()
     local.ready.mockClear()
@@ -48,7 +54,8 @@ describe('rerank provider validation', () => {
     }), { status: 200, headers: { 'content-type': 'application/json' } }))
     vi.stubGlobal('fetch', fetchMock)
 
-    const result = await rerankCandidates('https://rerank.test', 'model', '', query, candidates, { retries: 0 })
+    const result = await rerankCandidates('https://rerank.test/v1/?tenant=A', 'model', '', query, candidates, { retries: 0 })
+    expect(fetchMock.mock.calls[0][0]).toBe('https://rerank.test/v1/rerank?tenant=A')
     const request = JSON.parse(fetchMock.mock.calls[0][1]!.body as string)
 
     expect(request).toMatchObject({
@@ -83,6 +90,16 @@ describe('rerank provider validation', () => {
       { id: 'b', text: 'before 🚀 \udc00 after' },
     ])
     expect([...result.keys()]).toEqual(['b', 'a'])
+  })
+
+  it('honors the passage grant again before a remote retry', async () => {
+    let allowed = true
+    const send = vi.fn(async () => { allowed = false; throw new Error('Transport unavailable') })
+    vi.stubGlobal('fetch', send)
+    await expect(rerankCandidates('https://rerank.test', 'model', '', 'query', [{ id: '1', text: 'One' }], {
+      retries: 2, beforeSend: () => { if (!allowed) throw new Error('Passage grant ended') },
+    })).rejects.toThrow()
+    expect(send).toHaveBeenCalledTimes(1)
   })
 
   it('accepts execution options and applies the shared deadline to local inference', async () => {

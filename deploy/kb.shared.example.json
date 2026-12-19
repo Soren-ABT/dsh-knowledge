@@ -1,0 +1,27 @@
+{
+  "publicOrigin": "https://research.example.org",
+  "infrastructureFile": "/etc/dsh/infrastructure.json",
+  "healthName": "kb.internal.example",
+  "home": "/var/lib/dsh-kb",
+  "host": "0.0.0.0",
+  "port": 8780,
+  "tls": {"certFile": "/etc/dsh/tls/kb.pem","keyFile": "/run/secrets/kb.key"},
+  "bridge": {
+    "host": "0.0.0.0",
+    "port": 9444,
+    "caFile": "/etc/dsh/tls/bridge-ca.pem",
+    "certFile": "/etc/dsh/tls/indexer.pem",
+    "keyFile": "/run/secrets/indexer.key"
+  },
+  "planner": {"model": "local-model","tokenFile": "/run/secrets/knowledge-inference"},
+  "poolStatusTokenFile": "/run/secrets/inference-status",
+  "knowledge": {
+    "authMode": "ad",
+    "adBackend": "samba",
+    "adConfigPath": "/etc/dsh/directory.json",
+    "adGroupPolicyFile": "/etc/dsh/roles.json",
+    "externalOriginals": true,
+    "originalCacheMiB": 1024,
+    "autoInstallOcr": false
+  }
+}

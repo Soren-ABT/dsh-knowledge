@@ -1,11 +1,13 @@
+import { createServer } from 'node:http'
 import { EventEmitter } from 'node:events'
 import { describe, expect, it, vi } from 'vitest'
 import {
   formatUninstallWarning,
   runSupervised,
+  terminateProcessTree,
   verifyUninstallOutcome,
 } from '../scripts/smoke-packed-lifecycle.mjs'
-import { waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
+import { availableSmokePort, waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
 
 class FakeChild extends EventEmitter {
   pid = 4321
@@ -19,6 +21,41 @@ const removedManifest = {
 }
 
 describe('packed smoke process lifecycle', () => {
+  it('refuses an already-ready server before launching a second host on the same port', async () => {
+    const other = createServer((_req, res) => res.end('{"ok":true,"value":[]}'))
+    await new Promise((resolve, reject) => other.once('error', reject).listen(0, '127.0.0.1', resolve))
+    const port = other.address().port
+    try {
+      await expect(availableSmokePort(port)).rejects.toMatchObject({ code: 'EADDRINUSE' })
+      expect(await availableSmokePort()).not.toBe(port)
+    } finally { await new Promise(resolve => other.close(resolve)) }
+    expect(await availableSmokePort(port)).toBe(port)
+  })
+
+  it('does not attempt cleanup after a failed spawn', async () => {
+    const child = new FakeChild()
+    child.pid = undefined
+    await terminateProcessTree(child)
+    expect(child.kill).not.toHaveBeenCalled()
+  })
+
+  it.each([true, false])('checks the detached group after early launcher exit without sending a terminating signal (present %s)', async present => {
+    const child = new FakeChild()
+    child.signalCode = 'SIGTERM'
+    const probe = vi.spyOn(process, 'kill').mockImplementation(() => {
+      if (present) return true
+      throw Object.assign(new Error('no group'), { code: 'ESRCH' })
+    })
+    try {
+      if (present || process.platform === 'win32') {
+        await expect(terminateProcessTree(child)).rejects.toThrow('Cannot confirm descendant shutdown')
+      } else await terminateProcessTree(child)
+      expect(probe.mock.calls).toEqual(process.platform === 'win32' ? [] : [[-child.pid, 0]])
+      expect(child.kill).not.toHaveBeenCalled()
+      expect(child.listenerCount('exit')).toBe(0)
+    } finally { probe.mockRestore() }
+  })
+
   it('rejects a host that exits just after serving a successful route', async () => {
     const child = new FakeChild()
     const fetchImpl = vi.fn(async () => {
@@ -84,8 +121,21 @@ describe('packed smoke process lifecycle', () => {
     expect(child.listenerCount('error')).toBe(0)
   })
 
+  it.skipIf(process.platform === 'win32')('rejects an uninstall that leaves a detached group running', async () => {
+    const child = new FakeChild()
+    const probe = vi.spyOn(process, 'kill').mockReturnValue(true)
+    try {
+      const pending = runSupervised('dsh', [], { timeoutMs: 100, spawnImpl: () => child })
+      child.exitCode = 0
+      child.emit('exit', 0, null)
+      await expect(pending).resolves.toMatchObject({ kind: 'spawn_error', cleanupFailed: true })
+      expect(probe.mock.calls).toEqual([[-child.pid, 0]])
+    } finally { probe.mockRestore() }
+  })
+
   it('reports a clean zero exit', async () => {
     const child = new FakeChild()
+    child.pid = undefined
     const outcomePromise = runSupervised('dsh', ['plugin', 'remove'], {
       timeoutMs: 100,
       spawnImpl: () => child,
@@ -109,6 +159,26 @@ describe('packed smoke process lifecycle', () => {
     const outcome = await outcomePromise
     expect(outcome).toEqual({ kind: 'spawn_error', error: failure })
     expect(() => verifyUninstallOutcome(outcome, removedManifest)).toThrow(failure)
+  })
+
+  it('propagates a late group cleanup failure even when the launcher already exited', async () => {
+    vi.useFakeTimers()
+    try {
+      const child = new FakeChild()
+      const error = new Error('group still running')
+      const pending = runSupervised('dsh', [], {
+        timeoutMs: 25, spawnImpl: () => child,
+        terminateTree: async () => {
+          child.emit('exit', null, 'SIGTERM')
+          await new Promise(resolve => setTimeout(resolve, 10))
+          throw error
+        },
+      })
+      await vi.advanceTimersByTimeAsync(35)
+      const awaited = await pending
+      expect(awaited).toEqual({ kind: 'spawn_error', error, cleanupFailed: true })
+      expect(() => verifyUninstallOutcome(awaited, removedManifest)).toThrow(error)
+    } finally { vi.useRealTimers() }
   })
 
   it('accepts a reclaimed timeout only when the manifest is clean', async () => {

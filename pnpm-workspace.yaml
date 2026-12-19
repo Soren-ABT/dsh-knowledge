@@ -1,5 +1,8 @@
-overrides:
-  '@xmldom/xmldom': 0.8.15
+packages:
+  - .
+
+nodeLinker: hoisted
+autoInstallPeers: false
 
 allowBuilds:
   esbuild: true

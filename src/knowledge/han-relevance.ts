@@ -41,35 +41,6 @@ function coverage(bodies: string[], chars: string[]) {
   })
 }
 
-interface IndexedPassage {
-  seq: number
-  bm: number
-  body: string
-  heading: string | null
-}
-
-/** FTS5 bm25 is negative. Preserve it as a signal alongside character
- * coverage, co-occurrence and agreement with the source heading. */
-export function rankHanPassages(rows: IndexedPassage[], chars: string[], limit: number, query: string) {
-  // Titles repeat across many passages of one document. In that setting
-  // local character rarity is biased against the longest sources. Use the
-  // same title-aware evidence as cold search, with BM25 as the prior.
-  if (rows.some(row => row.heading) && chars.length >= 4) {
-    const hits = rows.map(({ seq, body, heading, bm }) => ({
-      seq, context: heading ?? undefined, text: heading ? body.slice(heading.length + 1) : body,
-      score: -bm / (1 - bm),
-    }))
-    return refinePassages(query, hits, limit).map(({ seq, score }) => ({ seq, score }))
-  }
-  const weights = coverage(rows.map(row => row.body), chars)
-  return rows.map(({ seq, body, bm }, i) => {
-    const { count, nearby, rare } = weights[i]
-    const evidence = 2 * (count + nearby) + 9 * rare
-    const score = -bm + evidence / (0.8 + 0.2 * Math.sqrt(body.length / 30))
-    return { seq, score: score / (score + 6 * chars.length) }
-  }).sort((a, b) => b.score - a.score || a.seq - b.seq).slice(0, limit)
-}
-
 interface Match {
   text: string
   context?: string

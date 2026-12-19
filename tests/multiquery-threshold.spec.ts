@@ -100,6 +100,17 @@ async function seed(service: KnowledgeService): Promise<string> {
 }
 
 describe('multi-query relevance thresholds (issue #59)', () => {
+  it.each(['auto', 'hybrid'] as const)('thresholds cosine when the lexical lane fails in %s', async mode => {
+    const service = await mountWithEmbeddings()
+    const baseId = await seed(service)
+    const store = (service as unknown as { store: { retrievalLane: { lexical(): Promise<unknown> } } }).store
+    vi.spyOn(store.retrievalLane, 'lexical').mockRejectedValue(new Error('lane unavailable'))
+    const result = await service.search({ query: 'alpha', baseId, mode, threshold: 0.9 })
+    expect(result.mode).toBe('vector')
+    expect(result.scoreKind).toBe('vector_similarity')
+    expect(result.hits.map(hit => hit.documentTitle)).toEqual(['alpha 文档'])
+  })
+
   it('keeps chunks whose own vector similarity passed the threshold', async () => {
     const service = await mountWithEmbeddings()
     const baseId = await seed(service)
@@ -127,6 +138,78 @@ describe('multi-query relevance thresholds (issue #59)', () => {
     expect(multi.hits.every(hit => hit.score < 0.5)).toBe(true)
     expect(multi.hits.map(hit => hit.documentTitle).sort()).toEqual(['alpha 文档', 'beta 文档', 'gamma 文档'])
   }, 120_000)
+
+  it('keeps eligible vectors past the rerank limit when reranking is off or fails', async () => {
+    const service = await mountWithEmbeddings()
+    const baseId = await seed(service)
+    await service.addTextDocument({ baseId, title: 'alpha second', content: 'alpha additional details' })
+    await service.waitForIdle()
+    await service.setConfig({ mmrDiversity: 0.1, rerankCandidates: 2 })
+    // Diversification moves an orthogonal hit between the two exact matches.
+    const search = () => service.search({ query: 'alpha', mode: 'vector', baseId, topK: 2, threshold: .8 })
+    const expected = ['alpha second', 'alpha 文档']
+    expect((await search()).hits.map(hit => hit.documentTitle).sort()).toEqual(expected)
+    expect(rerankMock).not.toHaveBeenCalled()
+
+    await service.setConfig({ rerankModel: 'test-rerank', rerankBaseUrl: 'http://rerank.invalid', rerankApiKey: 'k' })
+    rerankMock.mockRejectedValueOnce(new Error('unavailable'))
+    const fallback = await search()
+    expect(rerankMock.mock.calls[0]?.[4]).toHaveLength(2)
+    expect(fallback.reranked).toBe(false)
+    expect(fallback.hits.map(hit => hit.documentTitle).sort()).toEqual(expected)
+  })
+
+  it.each([false, true])('leaves time for the original ranking when reranking expires (multi %s)', async multi => {
+    const service = await mountWithEmbeddings()
+    const baseId = await seed(service)
+    await service.setConfig({ rerankModel: 'test-rerank', rerankBaseUrl: 'http://rerank.invalid', rerankApiKey: 'k' })
+    const request = { query: 'alpha', queries: multi ? ['beta'] : undefined, baseId, mode: 'vector' as const, topK: 5, threshold: 0 }
+    const deadlineAt = Date.now() + 20_000
+    rerankMock.mockRejectedValueOnce(new Error('Timeout'))
+    const result = await service.search(request, { deadlineAt })
+    expect(rerankMock.mock.calls[0]?.[5].deadlineAt).toBe(deadlineAt - 2_000)
+    expect(result.hits.length).toBeGreaterThan(0)
+    const short = await service.search(request, { deadlineAt: Date.now() + 1500 })
+    expect(short.rerank).toMatchObject({ status: 'skipped', attempted: false, error: { code: 'timeout' } })
+    expect(short.rerank).not.toHaveProperty('elapsedMs')
+    expect(short.hits.map(h => h.chunkId)).toEqual(result.hits.map(h => h.chunkId))
+    expect(rerankMock).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([false, true])('uses the shared reranker before applying individual thresholds (variants %s)', async variants => {
+    const service = await mountWithEmbeddings()
+    const ids = []
+    for (const threshold of [0.95, 0.5]) {
+      const base = await service.createBase({ name: 'rules' + threshold, config: {
+        searchMode: 'lexical', rerankModel: 'common', rerankCandidates: 2, rerankBaseUrl: 'https://example.invalid',
+        similarityThreshold: threshold, siblingChunks: ids.length,
+      } })
+      await service.addTextDocument({ baseId: base.id, title: 'Rule', content: 'rule ' + threshold })
+      ids.push(base.id)
+    }
+    rerankMock.mockImplementation(async (_url, _model, _key, _query, items, options) =>
+      new Map(items.map((item: { id: string; text: string }) => [item.id, item.text.includes('0.95') ? 0.9 : 0.8])
+        .sort((a: number[], b: number[]) => b[1] - a[1]).slice(0, options.topN)))
+    const result = await service.search({ query: 'rule', queries: variants ? ['rules'] : undefined, baseIds: ids, topK: 1 })
+    expect(rerankMock).toHaveBeenCalledTimes(1)
+    expect(rerankMock.mock.calls[0]![1]).toBe('common')
+    expect(rerankMock.mock.calls[0]![5].topN).toBe(2)
+    expect(result.hits.map(hit => hit.baseId)).toEqual([ids[1]])
+  })
+
+  it('keeps the best lexical match when only the context radius differs', async () => {
+    const service = await mountWithEmbeddings()
+    const ids = []
+    for (const content of ['alpha ' + 'noise '.repeat(50), 'alpha beta']) {
+      const base = await service.createBase({ name: 'library' + ids.length, config: { siblingChunks: ids.length } })
+      await service.addTextDocument({ baseId: base.id, title: 'Policy', content })
+      ids.push(base.id)
+    }
+    for (const baseIds of [ids, [...ids].reverse()]) {
+      const result = await service.search({ query: 'alpha beta', mode: 'lexical', baseIds, topK: 1 })
+      expect(result.hits.map(hit => hit.baseId)).toEqual([ids[1]])
+    }
+  })
 
   it('still applies the threshold to rerank relevance scores', async () => {
     const service = await mountWithEmbeddings()

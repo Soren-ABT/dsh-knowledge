@@ -1,6 +1,7 @@
-import { chunkText, type ChunkPiece } from './chunk.js'
+import { chunkText, normalizeSeparator, type ChunkPiece } from './chunk.js'
 import { estimateContextTokens } from './context-protocol.js'
 import type { DocumentSourceSpan, ParsedBlock, ParsedDocument } from './processing-types.js'
+import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import { sliceSourceSpans } from './source-spans.js'
 
 export interface StructuredChunkPiece extends ChunkPiece {
@@ -13,7 +14,7 @@ export function chunkParsedDocument(
   revision: string,
   size: number,
   overlap: number,
-  options?: { structured?: boolean; smartChunk?: boolean; separator?: string; tokenLimit?: number },
+  options?: { worksheet?: boolean; structured?: boolean; smartChunk?: boolean; separator?: string; tokenLimit?: number },
 ): StructuredChunkPiece[] {
   if (parsed.blocks.length === 0) return chunkText(parsed.text, size, overlap, options)
   if (!revision) throw new Error('processing revision is required for source mappings')
@@ -22,6 +23,8 @@ export function chunkParsedDocument(
     options?.tokenLimit !== undefined && options.tokenLimit > 0 ? Math.max(1, Math.trunc(options.tokenLimit)) : Number.MAX_SAFE_INTEGER,
   )
   const overlapTokens = Number.isFinite(overlap) ? Math.max(0, Math.min(Math.trunc(overlap), Math.floor(budget / 3))) : 0
+  const separator = normalizeSeparator(options?.separator ?? '\n\n')
+  const splitText = options?.smartChunk === false || separator !== '\n\n'
   const result: StructuredChunkPiece[] = []
   let cursor = 0
   let heading: string | undefined
@@ -30,7 +33,8 @@ export function chunkParsedDocument(
     if (piece.text.trim().length === 0) return
     if (pendingHeading !== undefined) {
       const combined = joinPieces(pendingHeading, piece)
-      if (estimateContextTokens(combined.text) <= budget) {
+      const pages = new Set(combined.sourceSpans?.map(span => span.pageIndex).filter(page => page !== undefined))
+      if (pages.size <= 1 && estimateContextTokens(combined.text) <= budget) {
         result.push(combined)
         pendingHeading = undefined
         return
@@ -54,6 +58,23 @@ export function chunkParsedDocument(
     cursor = block.textEnd
     heading = block.heading ?? heading
     const piece = blockPiece(block, revision, heading)
+    if (options?.worksheet) {
+      for (const entry of worksheetPieces(piece, budget, overlapTokens)) add(entry)
+      continue
+    }
+    if (splitText && block.type === 'text' && piece.text.includes(separator)) {
+      // Slice the canonical block before windowing. Identical passages on
+      // the same page must retain different OCR and native PDF offsets.
+      let start = 0
+      for (const part of piece.text.split(separator)) {
+        const end = start + part.length
+        if (part.trim()) {
+          for (const entry of windows(slicePiece(piece, start, end), budget, overlapTokens)) add(entry)
+        }
+        start = end + separator.length
+      }
+      continue
+    }
     if (options?.structured !== false && block.type === 'heading') {
       if (pendingHeading !== undefined) result.push(pendingHeading)
       const pieces = windows(piece, budget, 0)
@@ -127,13 +148,24 @@ function windows(piece: StructuredChunkPiece, budget: number, overlap: number): 
     const part = slicePiece(piece, start, end)
     if (part.text.length > 0) pieces.push(part)
     if (end >= piece.text.length) break
-    let next = end
-    if (overlap > 0) {
-      while (next > start + 1 && estimateContextTokens(piece.text.slice(next - 1, end)) <= overlap) next -= 1
-    }
-    start = Math.max(start + 1, next)
+    start = snapSliceStart(piece.text, overlapStart(piece.text, start, end, overlap))
   }
   return pieces
+}
+
+function overlapStart(text: string, start: number, end: number, overlap: number): number {
+  // Four UTF-16 units per token is the widest possible suffix. For
+  // mixed scripts find the earliest suffix within budget by bisection.
+  let low = Math.max(start + 1, end - overlap * 4)
+  let high = end
+  if (low < end && estimateContextTokens(text.slice(low, end)) > overlap) {
+    while (low < high) {
+      const mid = Math.floor((low + high) / 2)
+      if (estimateContextTokens(text.slice(mid, end)) <= overlap) high = mid
+      else low = mid + 1
+    }
+  }
+  return low
 }
 
 function boundedEnd(text: string, start: number, budget: number): number {
@@ -145,9 +177,30 @@ function boundedEnd(text: string, start: number, budget: number): number {
     if (estimateContextTokens(text.slice(start, mid)) <= budget) { best = mid; low = mid + 1 }
     else high = mid - 1
   }
-  // Never split a surrogate pair. Offsets remain UTF-16, not code-point indices.
-  if (best < text.length && /[\uD800-\uDBFF]/.test(text[best - 1]) && /[\uDC00-\uDFFF]/.test(text[best])) best -= 1
-  return Math.max(start + 1, best)
+  return snapSliceEnd(text, best)
+}
+
+// Worksheet whitespace encodes physical coordinates. Preserve the original
+// tabs and blank rows, use complete rows for overlap and split a single
+// oversized row only when required by the token limit.
+function worksheetPieces(piece: StructuredChunkPiece, budget: number, overlap: number): StructuredChunkPiece[] {
+  const result: StructuredChunkPiece[] = []
+  const { text } = piece
+  let start = 0, previousEnd = 0
+  while (start < text.length) {
+    const limit = boundedEnd(text, start, budget)
+    const line = limit < text.length ? text.slice(start, limit).lastIndexOf('\n') + 1 : 0
+    const end = line ? start + line : limit
+    // The next row doesn't fit alongside the overlap. Retry without it.
+    if (end <= previousEnd) { start = previousEnd; continue }
+    const body = text.slice(start, end)
+    if (body.trim()) result.push({ text: body, sourceSpans: sliceSourceSpans(piece.sourceSpans ?? [], start, end) })
+    if (end === text.length) break
+    const low = overlapStart(text, start, end, overlap)
+    start = line && low < end ? text.indexOf('\n', low - 1) + 1 : end
+    previousEnd = end
+  }
+  return result
 }
 
 function tablePieces(piece: StructuredChunkPiece, budget: number): StructuredChunkPiece[] {

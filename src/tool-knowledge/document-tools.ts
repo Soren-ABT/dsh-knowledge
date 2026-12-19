@@ -1,3 +1,7 @@
+import type { ReadReference } from '../knowledge/read-references.js'
+import { originalCitationFor, type CitationDocument } from '../knowledge/citations.js'
+import type { KnowledgeService } from '../knowledge/index.js'
+import type { KnowledgeChunk, ContextChunkExcerpt } from '../knowledge/types.js'
 import { clampInt } from '../knowledge/bounds.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
@@ -27,6 +31,7 @@ const directorySyncSchema = {
     status: { type: 'string', enum: ['synced', 'unchanged', 'partial'], required: true },
     created: { type: 'number', required: true }, updated: { type: 'number', required: true },
     unchanged: { type: 'number', required: true }, deleted: { type: 'number', required: true }, failed: { type: 'number', required: true },
+    unprocessed: { type: 'number' },
     items: { type: 'array', items: directorySyncItemSchema, required: true },
   },
 } as const
@@ -45,6 +50,31 @@ function assertToolRange(name: string, value: number | undefined, min: number, m
   if (!Number.isInteger(value) || value < min || value > max) {
     throw new Error(`${name} must be an integer from ${min} to ${max}`)
   }
+}
+
+const citationsSchema = { type: 'array', items: { type: 'string' } } as const
+
+/** Bind links to the exact revision returned by the tool, before any later reindex. */
+function readCitations(knowledge: KnowledgeService, doc: CitationDocument, chunks: readonly (KnowledgeChunk | ContextChunkExcerpt | ReadReference)[]) {
+  const origin = knowledge.citationOrigin()
+  if (!origin || (!doc.rawFilePath && !doc.externalOriginal)) return {}
+  const citations: string[] = []
+  for (const chunk of chunks) {
+    const source = originalCitationFor({
+      docId: doc.id, chunkId: 'chunkId' in chunk ? chunk.chunkId : chunk.id,
+      sourceSpans: chunk.sourceSpans, processingRevision: 'chunkId' in chunk ? doc.processing?.revision : chunk.processingRevision,
+    }, doc, origin)
+    if (!source) continue
+    const range = 'readRange' in chunk ? chunk.readRange : undefined
+    const span = range
+      ? '; span=' + range.start + '-' + range.end + (range.offset ? '; offset=' + range.offset : '') : ''
+    citations.push(`[chunk ${chunk.index}${span}] [${source.label}](${source.href})`)
+  }
+  return citations.length ? { citations } : {}
+}
+
+function withCitations(text: string, citations?: string[]) {
+  return citations?.length ? text + '\n\nCite each passage with its supplied link.\n' + citations.join('\n') : text
 }
 
 export function registerDocumentTools(ctx: Context): void {
@@ -72,6 +102,7 @@ export function registerDocumentTools(ctx: Context): void {
         type: 'object',
         additionalProperties: false,
         properties: {
+          citations: citationsSchema,
           readMode: { type: 'string', enum: ['page', 'context'], required: true },
           id: { type: 'string', required: true },
           title: { type: 'string', required: true },
@@ -79,6 +110,7 @@ export function registerDocumentTools(ctx: Context): void {
           charCount: { type: 'number', required: true },
           chunkCount: { type: 'number', required: true },
           nextChunkOffset: { type: 'number' },
+          incompleteIndex: { type: 'boolean' },
           truncated: { type: 'boolean', required: true },
           contextWindow: contextWindowSchema,
           processing: processingInfoSchema,
@@ -98,7 +130,7 @@ export function registerDocumentTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: renderKnowledgeDocumentPage(value) }],
+      render: (_args, value) => [{ type: 'text', text: withCitations(renderKnowledgeDocumentPage(value), value.citations) }],
     },
     async execute(args) {
       const doc = requireDocumentEnabled(knowledge, args.documentId)
@@ -138,6 +170,7 @@ export function registerDocumentTools(ctx: Context): void {
           ...result.contextWindow.after,
         ]
         return toolOutput({
+          ...readCitations(knowledge, doc, ordered),
           readMode: 'context' as const,
           id: result.id,
           title: result.title,
@@ -160,9 +193,15 @@ export function registerDocumentTools(ctx: Context): void {
       const limit = clampInt(args.chunkLimit, 1, 50, 20)
       // Real LIMIT/OFFSET on SQLite: page mode no longer materialises the
       // document's entire chunk collection before slicing it in JavaScript.
-      const chunks = knowledge.listChunks(args.documentId, limit, offset, false)
+      // A stale count cannot prove another page exists. Look one row ahead.
+      const rows = knowledge.listChunks(args.documentId, limit + 1, offset, undefined, false)
+      const chunks = rows.slice(0, limit)
       const nextChunkOffset = offset + chunks.length
+      const more = rows.length > limit && nextChunkOffset < doc.chunkCount
+      const incomplete = rows.some((row, i) => row.index !== offset + i)
+        || (!more && (nextChunkOffset !== doc.chunkCount || rows.length > limit))
       return toolOutput({
+        ...readCitations(knowledge, doc, chunks),
         readMode: 'page' as const,
         id: doc.id,
         title: doc.title,
@@ -170,8 +209,9 @@ export function registerDocumentTools(ctx: Context): void {
         charCount: doc.charCount,
         chunkCount: doc.chunkCount,
         ...(doc.processing !== undefined ? { processing: doc.processing } : {}),
-        ...(nextChunkOffset < doc.chunkCount ? { nextChunkOffset } : {}),
-        truncated: nextChunkOffset < doc.chunkCount,
+        ...(more ? { nextChunkOffset } : {}),
+        ...(incomplete ? { incompleteIndex: true } : {}),
+        truncated: more || incomplete,
         chunks: chunks.map(chunk => ({
           index: chunk.index,
           ...(chunk.heading !== undefined ? { heading: chunk.heading } : {}),
@@ -185,7 +225,7 @@ export function registerDocumentTools(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'knowledge_read_evidence',
     description: 'Read bounded structured document evidence: blocks, zero-based page indices, normalized block regions, and safe asset metadata. '
-      + 'Use after search when table, formula, image, or page provenance matters. maxTokens bounds text; follow next.blockId and next.blockOffset to continue long blocks. '
+      + 'Use after search when table, formula, image, or page provenance matters. maxTokens bounds text; keep pageIndex and maxTokens when following next.blockId and next.blockOffset. '
       + 'textStart/textEnd locate the returned excerpt in canonical text. Pass the processing revision when following a citation or continuation. Never interpret extracted HTML as executable content.',
     parameters: {
       documentId: { type: 'string', required: true },
@@ -210,7 +250,7 @@ export function registerDocumentTools(ctx: Context): void {
           next: { type: 'object', additionalProperties: false, properties: { blockId: { type: 'string', required: true }, blockOffset: { type: 'number', required: true } } },
         },
       },
-      render: (args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value, args.pageIndex) }],
+      render: (args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value, args) }],
     },
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
@@ -219,6 +259,7 @@ export function registerDocumentTools(ctx: Context): void {
       assertToolRange('maxTokens', args.maxTokens, 128, 4096)
       if (args.blockId !== undefined && args.blockId.trim().length === 0) throw new Error('blockId must not be empty')
       if (args.blockOffset !== undefined && args.blockId === undefined) throw new Error('blockOffset requires blockId')
+      const guard = knowledge.documentReadGuard(args.documentId)
       const evidence = await knowledge.readDocumentEvidence(args.documentId, {
         ...(args.revision !== undefined ? { revision: args.revision } : {}),
         ...(args.pageIndex !== undefined ? { pageIndex: args.pageIndex } : {}),
@@ -226,10 +267,7 @@ export function registerDocumentTools(ctx: Context): void {
         ...(args.blockOffset !== undefined ? { blockOffset: args.blockOffset } : {}),
         ...(args.maxTokens !== undefined ? { maxTokens: args.maxTokens } : {}),
       })
-      const current = requireDocumentEnabled(knowledge, args.documentId)
-      if (!knowledge.isEnabled() || current.processing?.revision !== evidence.processing?.revision) {
-        throw new Error('knowledge invocation scope or document revision changed during read; search again')
-      }
+      if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
       return toolOutput(evidence)
     },
   }))
@@ -239,13 +277,13 @@ export function registerDocumentTools(ctx: Context): void {
     description: 'Re-index one document (or a whole directory subtree): re-read its source '
       + '(raw file when present), re-chunk, and re-embed only what changed. '
       + 'After publishing or editing a local Wiki, call this on its directory id with mode omitted: '
-      + 'a path-bound directory scans disk for added, changed and deleted files. Check sync.failed and sync.items. '
+      + 'a path-bound directory scans disk for added, changed and deleted files. Check sync.failed, sync.items and the optional lower bound sync.unprocessed. '
       + 'Uploaded folders without sourcePath only rebuild their stored files; bind a server path in the management panel first. '
       + 'Use after a parser upgrade, a chunk-size change, or to repair a failed embedding.',
     parameters: {
       baseId: { type: 'string', required: true, description: 'Knowledge base id (used for validation).' },
       documentId: { type: 'string', required: true, description: 'Document (or directory) id to reindex.' },
-      mode: { type: 'string', enum: ['reparse', 'rechunk'], description: 'reparse reruns the configured parser; rechunk reuses a compatible stored structured result. Omit for automatic reuse.' },
+      mode: { type: 'string', enum: ['reparse', 'rechunk'], description: 'For a file, reparse or the default can run the configured parser again and incur charges. Use rechunk for stored evidence only. Omit for a disk rescan of a bound directory.' },
     },
     output: {
       schema: {
@@ -256,11 +294,17 @@ export function registerDocumentTools(ctx: Context): void {
           title: { type: 'string', required: true },
           chunkCount: { type: 'number', required: true },
           sync: directorySyncSchema,
+          lexicalOnlyAfterFailure: { type: 'boolean' },
         },
       },
-      render: (_args, value: { title: string; chunkCount: number; sync?: DirectorySyncResult }) => modelText(value.sync === undefined
+      render: (_args, value: { title: string; chunkCount: number; lexicalOnlyAfterFailure?: boolean; sync?: DirectorySyncResult }) => modelText(value.lexicalOnlyAfterFailure
+        ? `Embedding failed for "${value.title}". Only lexical search is available (${value.chunkCount} chunks).`
+        : value.sync === undefined
         ? `reindexed "${value.title}" (${value.chunkCount} chunks)`
         : `directory "${value.title}": ${value.sync.status}; created=${value.sync.created}, updated=${value.sync.updated}, deleted=${value.sync.deleted}, unchanged=${value.sync.unchanged}, failed=${value.sync.failed}`
+          + (value.sync.unprocessed === undefined ? '' : value.sync.unprocessed === 0
+            ? '. Storage quota reached. All discovered files started, but other folders may remain unscanned.'
+            : `. Storage quota reached. At least ${value.sync.unprocessed} discovered files were not started.`)
           + value.sync.items.filter(item => item.action === 'failed').map(item => `\n${item.relativePath}: ${item.error?.message ?? 'sync failed'}`).join('')),
     },
     async execute(args) {
@@ -268,8 +312,9 @@ export function registerDocumentTools(ctx: Context): void {
       if (doc.baseId !== args.baseId) {
         throw new Error(`document "${doc.title}" does not belong to knowledge base ${args.baseId}`)
       }
-      const reindexed = await knowledge.reindexDocument(args.documentId, { mode: args.mode })
+      const reindexed = await knowledge.withToolWrite(() => knowledge.reindexDocument(args.documentId, { mode: args.mode }))
       return { id: reindexed.id, title: reindexed.title, chunkCount: reindexed.chunkCount,
+        ...(reindexed.embeddingError ? { lexicalOnlyAfterFailure: true } : {}),
         ...(reindexed.sync !== undefined ? { sync: { ...reindexed.sync, items: directoryItemsOutput(reindexed.sync.items) } } : {}) }
     },
   }))
@@ -287,11 +332,11 @@ export function registerDocumentTools(ctx: Context): void {
         items: { type: 'array', items: directorySyncItemSchema, required: true },
       } },
       render: (_args, value: { reindexed: number; skipped: number; failed: number }) => modelText(
-        `reindexed ${value.reindexed} document(s); skipped=${value.skipped}, failed=${value.failed}`),
+        `Source roots reindexed=${value.reindexed}, roots skipped=${value.skipped}, failed items=${value.failed}`),
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      const result = await knowledge.reindexBase(args.baseId)
+      const result = await knowledge.withToolWrite(() => knowledge.reindexBase(args.baseId))
       return { ...result, items: directoryItemsOutput(result.items) }
     },
   }))
@@ -301,7 +346,8 @@ export function registerDocumentTools(ctx: Context): void {
     description: 'Read a knowledge-base document by its id (from a knowledge_search hit or knowledge_list_documents). '
       + 'Two modes: omit pattern to read the source text — long documents come back in capped slices, so when '
       + 'truncated is true, call again with charStart set to the returned charEnd; pass a regular-expression pattern '
-      + 'to grep instead for exact text (numbers, code, quotes) — returns each match with line/offset/snippet.',
+      + 'to grep instead for exact text (numbers, code, quotes) — returns line, offsets and a bounded snippet per match. '
+      + 'In grep mode truncated means the count stopped at 50,000 and totalMatches is a lower bound.',
     parameters: {
       documentId: { type: 'string', required: true, description: 'Document id to read.' },
       charStart: { type: 'number', description: 'Start character offset for the read slice (default 0).' },
@@ -317,7 +363,9 @@ export function registerDocumentTools(ctx: Context): void {
         properties: {
           documentId: { type: 'string', required: true },
           title: { type: 'string', required: true },
+          citations: citationsSchema,
           totalChars: { type: 'number' },
+          approximate: { type: 'boolean' },
           charStart: { type: 'number' },
           charEnd: { type: 'number' },
           content: { type: 'string' },
@@ -339,17 +387,23 @@ export function registerDocumentTools(ctx: Context): void {
         },
       },
       render: (_args, value) => {
-        return [{ type: 'text', text: renderKnowledgeReadResult(value) }]
+        return [{ type: 'text', text: withCitations(renderKnowledgeReadResult(value), value.citations) }]
       },
     },
     async execute(args) {
-      requireDocumentEnabled(knowledge, args.documentId)
+      const doc = requireDocumentEnabled(knowledge, args.documentId)
       if (args.pattern !== undefined) {
-        const result = knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
-        return { documentId: result.id, title: result.title, totalMatches: result.totalMatches, matches: result.matches }
+        const guard = knowledge.documentReadGuard(args.documentId)
+        const result = await knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
+        if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
+        return { documentId: result.id, title: result.title, ...(result.approximate && { approximate: true }), totalMatches: result.totalMatches, truncated: result.truncated, matches: result.matches }
       }
-      const result = knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
+      const guard = knowledge.documentReadGuard(args.documentId)
+      const result = await knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd, !!knowledge.citationOrigin())
+      if (!guard() || !knowledge.documentVisibleToService(args.documentId)) throw new Error('document not found')
       return {
+        ...readCitations(knowledge, doc, result.references ?? []),
+        ...(result.approximate && { approximate: true }),
         documentId: result.id,
         title: result.title,
         totalChars: result.totalChars,

@@ -1,4 +1,5 @@
-import type { KvTable } from '@deepseek-ai/dsh-storage-domain'
+import type { knowledgeDomainSpec } from '../../src/knowledge/domain.js'
+import type { Domain, KvTable } from '@deepseek-ai/dsh-storage-domain'
 
 export class FakeTable<K extends string, V> implements KvTable<K, V> {
   readonly map = new Map<K, V>()
@@ -42,4 +43,15 @@ export class FakeTable<K extends string, V> implements KvTable<K, V> {
     this.map.set(key, next)
     return next
   }
+}
+
+export function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
+  const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+  let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+  return {
+    name: 'knowledge',
+    global: { get: () => globalValue, set: async (value: unknown) => { globalValue = value } },
+    table: (name: string) => tables[name as keyof typeof tables] as unknown,
+    close: async () => {},
+  } as unknown as Domain<typeof knowledgeDomainSpec>
 }

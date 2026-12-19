@@ -27,6 +27,7 @@ const base: Config = {
   embeddingBatchSize: 32,
   siblingChunks: 1,
   localModelCacheDir: '',
+  ocrInstallDir: '',
   hfEndpoint: '',
   mineruPythonIndexUrl: 'https://pypi.org/simple',
   chunkStorePath: '',
@@ -49,11 +50,29 @@ const base: Config = {
 }
 
 describe('resolveConfig', () => {
+  it('opens a legacy 0.9.21 store payload after the dead aclMode key was removed', () => {
+    // Unknown keys are stripped, not required: the durable boundary must keep
+    // accepting a store written while aclMode was still serialized.
+    const legacyBase = baseConfigSchema.parse({
+      embeddingModel: 'legacy-model',
+      importConcurrency: 16,
+      aclMode: 'postfilter',
+    })
+    expect(legacyBase).toEqual({ embeddingModel: 'legacy-model', importConcurrency: 16 })
+    const legacyOverrides = configOverridesSchema.parse({
+      embeddingModel: 'legacy-model',
+      importConcurrency: 16,
+      aclMode: 'postfilter',
+    })
+    expect(legacyOverrides).toEqual({ embeddingModel: 'legacy-model', importConcurrency: 16 })
+  })
+
   it('uses deployment defaults with empty overrides', () => {
     const { chunkStorePath: _chunkStorePath, ...expected } = base
     expect(resolveConfig(base, {})).toEqual({
       ...expected,
-      vectorIndex: 'exact',
+      researchPlacement: 'indexer',
+      researchDisconnectSeconds: 15,
       mineruLocalUrl: 'http://127.0.0.1:8000',
       mineruLocalApiKey: '',
       mineruTier: 'basic',
@@ -61,13 +80,28 @@ describe('resolveConfig', () => {
       structuredChunking: true,
       injectUsagePrompt: true,
       autoRetrieveCitation: true,
+      acknowledgeFirst: false,
+      autoRepairMaxDocuments: 2000,
+      autoRetrieveMode: undefined,
+      rerankCandidates: undefined,
+      localEmbeddingDevice: 'auto',
+      localEmbeddingLanes: 'auto',
+      localEmbeddingCpuInstances: undefined,
+      localEmbeddingCpuThreads: 4,
+      localEmbeddingCpuReserve: 4,
+      localEmbeddingMainGpu: true,
+      localEmbeddingMainGpuMinFreeMiB: 2048,
+      ovModelDir: '',
+      ovPython: '',
+      collapseWorking: false,
+      importConcurrency: 2,
+      sharepointTenantId: '',
+      sharepointClientId: '',
+      sharepointClientSecret: '',
+      sharepointBaseUrl: '',
+      sharepointTokenUrl: '',
+      notificationWebhookUrl: '',
     })
-  })
-  it('opts into a global vector index only on an explicit, valid setting', () => {
-    expect(resolveConfig({ ...base, vectorIndex: 'int8' }, {}).vectorIndex).toBe('int8')
-    expect(resolveConfig({ ...base, vectorIndex: 'int8' }, { vectorIndex: 'exact' }).vectorIndex).toBe('exact')
-    expect(resolveConfig(base, configOverridesSchema.parse({ vectorIndex: 'int8' })).vectorIndex).toBe('int8')
-    expect(() => configOverridesSchema.parse({ vectorIndex: 'unknown' })).toThrow()
   })
   it('applies runtime overrides', () => {
     const resolved = resolveConfig(base, { embeddingProvider: 'openai', chunkSize: 1000, searchMode: 'hybrid', rerankModel: 'jina-reranker-v2-base-multilingual' })
@@ -85,8 +119,38 @@ describe('resolveConfig', () => {
     expect(resolveConfigFor(base, { injectUsagePrompt: false }, { injectUsagePrompt: true }).injectUsagePrompt).toBe(true)
     expect(() => configOverridesSchema.parse({ injectUsagePrompt: 'false' })).toThrow()
   })
+  it('persists the acknowledge-first prompt switch and defaults it on', () => {
+    expect(configOverridesSchema.parse({ acknowledgeFirst: false })).toEqual({ acknowledgeFirst: false })
+    expect(baseConfigSchema.parse({ acknowledgeFirst: false })).toEqual({ acknowledgeFirst: false })
+    expect(resolveConfig(base, {}).acknowledgeFirst).toBe(false)
+    expect(resolveConfig(base, { acknowledgeFirst: false }).acknowledgeFirst).toBe(false)
+    expect(resolveConfigFor(base, { acknowledgeFirst: false }, { acknowledgeFirst: true }).acknowledgeFirst).toBe(true)
+    expect(() => configOverridesSchema.parse({ acknowledgeFirst: 'false' })).toThrow()
+  })
+  it('persists the working-details collapse switch and defaults it off', () => {
+    // Browser-only display preference, but the override must survive the
+    // durable boundary: a missing key here is stripped on save and the
+    // checkbox silently snaps back to the default.
+    expect(configOverridesSchema.parse({ collapseWorking: false })).toEqual({ collapseWorking: false })
+    expect(resolveConfig(base, {}).collapseWorking).toBe(false)
+    expect(resolveConfig(base, { collapseWorking: false }).collapseWorking).toBe(false)
+    // A base cannot override it; it is a global conversation setting.
+    expect(baseConfigSchema.parse({ collapseWorking: false })).toEqual({})
+    expect(() => configOverridesSchema.parse({ collapseWorking: 'false' })).toThrow()
+  })
+  it('keeps base-only and global-only settings out of the other scope', () => {
+    const shared = { rerankCandidates: 0, chunkSize: 1024, localEmbeddingMainGpu: false }
+    const library = { shared: true, ownerId: 'reader', smb: { server: 'files', share: 'docs' } }
+    const host = { sharepointClientSecret: 'fixture', collapseWorking: true, localModelCacheDir: 'models' }
+    const mixed = { ...shared, ...library, ...host }
+    expect(baseConfigSchema.parse(mixed)).toEqual({ ...shared, ...library })
+    expect(configOverridesSchema.parse(mixed)).toEqual({ ...shared, ...host })
+  })
   it('persists and resolves the citation switch independently of auto-retrieval', () => {
     expect(configOverridesSchema.parse({ autoRetrieveCitation: false })).toEqual({ autoRetrieveCitation: false })
+    // Global overrides must persist every field resolveConfig reads: a field
+    // missing from this schema is silently stripped at the durable boundary.
+    expect(configOverridesSchema.parse({ rerankCandidates: 7 })).toEqual({ rerankCandidates: 7 })
     expect(resolveConfig(base, {}).autoRetrieveCitation).toBe(true)
     const global = resolveConfig(base, { autoRetrieveCitation: false })
     expect(global.autoRetrieveCitation).toBe(false)
@@ -98,6 +162,50 @@ describe('resolveConfig', () => {
     expect(resolveConfig(base, { mineruPythonIndexUrl: 'https://mirror.example/simple' }).mineruPythonIndexUrl).toBe('https://mirror.example/simple')
     expect(configOverridesSchema.parse({ mineruPythonIndexUrl: 'https://mirror.example/simple' })).toEqual({ mineruPythonIndexUrl: 'https://mirror.example/simple' })
     expect(baseConfigSchema.parse({ mineruPythonIndexUrl: 'https://mirror.example/simple' })).toEqual({})
+  })
+
+  it('clamps the embedding CPU sizing and persists the lane topology', () => {
+    expect(resolveConfig(base, {}).localEmbeddingLanes).toBe('auto')
+    expect(resolveConfig(base, { localEmbeddingLanes: 'cpu:3' }).localEmbeddingLanes).toBe('cpu:3')
+    // Unset means "derive instances from cores minus the reserve".
+    expect(resolveConfig(base, {}).localEmbeddingCpuInstances).toBeUndefined()
+    expect(resolveConfig(base, { localEmbeddingCpuInstances: 0 }).localEmbeddingCpuInstances).toBe(1)
+    expect(resolveConfig(base, { localEmbeddingCpuInstances: 99 }).localEmbeddingCpuInstances).toBe(8)
+    expect(resolveConfig(base, { localEmbeddingCpuThreads: 1 }).localEmbeddingCpuThreads).toBe(2)
+    expect(resolveConfig(base, { localEmbeddingCpuThreads: 99 }).localEmbeddingCpuThreads).toBe(64)
+    expect(resolveConfig(base, { localEmbeddingCpuReserve: -1 }).localEmbeddingCpuReserve).toBe(0)
+    expect(resolveConfig(base, { localEmbeddingCpuReserve: 99 }).localEmbeddingCpuReserve).toBe(64)
+    expect(resolveConfig(base, { localEmbeddingMainGpu: false }).localEmbeddingMainGpu).toBe(false)
+    expect(resolveConfig(base, {}).localEmbeddingMainGpuMinFreeMiB).toBe(2048)
+    expect(resolveConfig(base, { localEmbeddingMainGpuMinFreeMiB: -1 }).localEmbeddingMainGpuMinFreeMiB).toBe(0)
+    expect(resolveConfig(base, { localEmbeddingMainGpuMinFreeMiB: 999_999 }).localEmbeddingMainGpuMinFreeMiB).toBe(65_536)
+    expect(resolveConfig(base, { localEmbeddingMainGpuMinFreeMiB: 0 }).localEmbeddingMainGpuMinFreeMiB).toBe(0)
+    expect(resolveConfigFor(base, {}, {
+      localEmbeddingLanes: 'npu',
+      localEmbeddingCpuInstances: 3,
+      localEmbeddingCpuThreads: 6,
+      localEmbeddingCpuReserve: 2,
+      localEmbeddingMainGpu: false,
+      localEmbeddingMainGpuMinFreeMiB: 4096,
+    })).toMatchObject({
+      localEmbeddingLanes: 'npu',
+      localEmbeddingCpuInstances: 3,
+      localEmbeddingCpuThreads: 6,
+      localEmbeddingCpuReserve: 2,
+      localEmbeddingMainGpu: false,
+      localEmbeddingMainGpuMinFreeMiB: 4096,
+    })
+    // The runtime override must survive the durable boundary, or the panel
+    // silently snaps back to the default lane topology.
+    expect(configOverridesSchema.parse({ localEmbeddingLanes: 'main,cpu:2' })).toEqual({ localEmbeddingLanes: 'main,cpu:2' })
+    expect(baseConfigSchema.parse({ localEmbeddingCpuInstances: 4 })).toEqual({ localEmbeddingCpuInstances: 4 })
+    expect(configOverridesSchema.parse({ localEmbeddingCpuThreads: 4, localEmbeddingCpuReserve: 0, localEmbeddingMainGpu: false }))
+      .toEqual({ localEmbeddingCpuThreads: 4, localEmbeddingCpuReserve: 0, localEmbeddingMainGpu: false })
+    expect(configOverridesSchema.parse({ localEmbeddingMainGpuMinFreeMiB: 4096 })).toEqual({ localEmbeddingMainGpuMinFreeMiB: 4096 })
+    expect(() => configOverridesSchema.parse({ localEmbeddingMainGpuMinFreeMiB: 65_537 })).toThrow()
+    expect(() => configOverridesSchema.parse({ localEmbeddingCpuInstances: 9 })).toThrow()
+    expect(() => configOverridesSchema.parse({ localEmbeddingCpuThreads: 1 })).toThrow()
+    expect(() => configOverridesSchema.parse({ localEmbeddingCpuReserve: 65 })).toThrow()
   })
 
   it('clamps out-of-range values', () => {
@@ -135,6 +243,21 @@ describe('resolveConfig', () => {
     expect(resolveConfigFor(base, {}, { localRerankTimeoutMs: 45_000 }).localRerankTimeoutMs).toBe(45_000)
     expect(configOverridesSchema.parse({ localRerankTimeoutMs: 45_000 })).toEqual({ localRerankTimeoutMs: 45_000 })
     expect(baseConfigSchema.parse({ localRerankTimeoutMs: 45_000 })).toEqual({ localRerankTimeoutMs: 45_000 })
+  })
+
+  it('clamps the directory-import concurrency to 1–8 and defaults it to 2', () => {
+    expect(resolveConfig(base, {}).importConcurrency).toBe(2)
+    expect(resolveConfig(base, { importConcurrency: 0 }).importConcurrency).toBe(1)
+    expect(resolveConfig(base, { importConcurrency: 99 }).importConcurrency).toBe(8)
+    expect(resolveConfig(base, { importConcurrency: 4 }).importConcurrency).toBe(4)
+    expect(resolveConfigFor(base, {}, { importConcurrency: 3 }).importConcurrency).toBe(3)
+    // The runtime override must survive the durable boundary: a missing key
+    // here is stripped on save and the panel silently snaps back to 2.
+    expect(configOverridesSchema.parse({ importConcurrency: 6 })).toEqual({ importConcurrency: 6 })
+    expect(baseConfigSchema.parse({ importConcurrency: 6 })).toEqual({ importConcurrency: 6 })
+    expect(configOverridesSchema.parse({ importConcurrency: 9 })).toEqual({ importConcurrency: 9 })
+    expect(() => configOverridesSchema.parse({ importConcurrency: 65 })).toThrow()
+    expect(() => baseConfigSchema.parse({ importConcurrency: 0 })).toThrow()
   })
 
   it('stores the worker idle timeout only as a global runtime override', () => {
@@ -202,4 +325,18 @@ describe('local model registry', () => {
       expect(() => validateHuggingFaceRepoId(value)).toThrow('invalid Hugging Face')
     }
   })
+  it('accepts a legacy import concurrency above the runtime ceiling', () => {
+    expect(configOverridesSchema.safeParse({ importConcurrency: 16 }).success).toBe(true)
+    const resolved = resolveConfig({ ...base, importConcurrency: 16 }, {})
+    expect(resolved.importConcurrency).toBe(8)
+  })
+
+})
+
+it('normalizes the configured reranker before routing and execution', () => {
+  const model = 'local:Xenova/bge-reranker-base'
+  const spaced = { rerankModel: ' ' + model + '\t' }
+  expect(resolveConfig({ ...base, ...spaced }, {}).rerankModel).toBe(model)
+  expect(resolveConfig(base, spaced).rerankModel).toBe(model)
+  expect(resolveConfigFor(base, {}, spaced).rerankModel).toBe(model)
 })

@@ -1,8 +1,14 @@
+import * as usageTable from '../src/ui/client/usage-table.js'
+import { ResearchUsage } from '../src/ui/client/ResearchUsage.js'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
+import * as endpoint from '../src/encoder-endpoint.js'
+import * as settingsDraft from '../src/ui/client/settings-draft.js'
+import * as limits from '../src/setting-limits.js'
 import { Config } from '../src/knowledge/config.js'
+import { permanentRequestFailure } from '../src/ui/client/api.js'
 import { C, style } from '../src/ui/client/theme.js'
 
 type Element = { type: unknown; props: Record<string, unknown> & { children?: unknown } }
@@ -33,12 +39,18 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
   const module = { exports: {} as Record<string, (props: Record<string, unknown>) => Element> }
   const modules: Record<string, unknown> = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+    '../../encoder-endpoint.js': endpoint,
+    '../../setting-limits.js': limits,
+    './settings-draft.js': settingsDraft,
+    './api.js': { watchLocalModel: () => () => {}, permanentRequestFailure },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
-    './use-local-model-status.js': { useLocalModelStatus: () => null },
-    './visible-poll.js': { startVisiblePoll: () => () => {} },
+    './usage-table.js': usageTable,
+    './ResearchUsage.js': { ResearchUsage },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
+    './OcrInstallCard.js': { OcrInstallCard: () => null },
+    './working-collapse-model.js': { WORKING_CONFIG_EVENT: 'dsh-knowledge:config-changed' },
   }
-  runInNewContext(compiled.get(name)!, { module, exports: module.exports, Date, AbortController,
+  runInNewContext(compiled.get(name)!, { module, exports: module.exports, Date,
     require: (id: string) => { if (!(id in modules)) throw new Error(`Unexpected UI dependency ${id}`); return modules[id] },
     window: { setInterval: () => 1, clearInterval: () => {} },
   })

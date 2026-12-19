@@ -1,12 +1,14 @@
 /** MinerU 4.0.6 V1 adapter. This never calls the cloud adapter or installs models. */
+import type { ProcessingScope } from './processing-gate.js'
 import type { MineruTier, ProcessingOutput, ProcessingProgress, ProcessorCapabilities } from './processing-types.js'
 import { MINERU_ARCHIVE_LIMITS, normalizeMineruArchive, processingHash } from './parsed-document.js'
 import { checkProcessingAbort, identifier, object, processingBudget, processingDelay, ProcessorError, ProcessorTransport, processorUrl, stringList } from './processor-transport.js'
 
 export { ProcessorError } from './processor-transport.js'
 export interface MineruLocalSettings { apiUrl: string; apiKey?: string; tier?: MineruTier; timeoutMs?: number }
-export interface MineruLocalOptions {
-  signal?: AbortSignal
+export interface MineruLocalOptions extends ProcessingScope {
+  shutdown?: AbortSignal
+  beforeSubmit?: () => Promise<void>
   onProgress?: (progress: ProcessingProgress) => void
   /** Only resume a persisted job bound by the caller to these source bytes/options. */
   resumeJobId?: string
@@ -86,11 +88,12 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
   if (!name || name.length > 512 || /[\x00-\x1f\x7f]/.test(name)) throw new ProcessorError('invalid_input', 'Invalid document filename.')
   const tier = settings.tier ?? 'standard'
   if (!tiers.has(tier)) throw new ProcessorError('invalid_config', 'Unsupported MinerU tier.')
-  const budget = processingBudget(timeout(settings, 30 * 60 * 1000), options.signal)
-  const transport = new ProcessorTransport(settings.apiUrl, settings.apiKey, budget.signal)
+  const budget = processingBudget(timeout(settings, 30 * 60 * 1000), options.signal, options.gate)
+
   let jobId: string | undefined
   const progress = (stage: ProcessingProgress['stage']) => options.onProgress?.({ stage, ...(jobId ? { jobId } : {}) })
   try {
+    const transport = new ProcessorTransport(settings.apiUrl, settings.apiKey, budget.signal, options.gate)
     checkProcessingAbort(budget.signal)
     progress('checking')
     const supported = await capabilities(transport)
@@ -102,6 +105,7 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
       result = await transport.json(`/v1/parse/jobs/${jobId}`, { missingJob: true })
     } else {
       progress('uploading')
+      await options.beforeSubmit?.()
       const sourceHash = processingHash(bytes)
       let upload = await transport.json('/v1/uploads', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ filename: name, bytes: bytes.byteLength, mime_type: mimeType(name), purpose: 'parse', sha256sum: sourceHash }), ambiguousSubmission: true })
@@ -146,22 +150,27 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
     const archive = await transport.bytes(transport.endpoint(`/v1/files/${outputId}/content`), { allowRedirects: true, maxBytes: MINERU_ARCHIVE_LIMITS.compressedBytes })
     if (archive.byteLength !== output.bytes) throw new ProcessorError('invalid_response', 'MinerU ZIP download size does not match the output manifest.')
     progress('normalizing')
-    const normalized = await normalizeMineruArchive(archive, bytes, { tier, processorVersion: supported.version, partial: state === 'partial', signal: budget.signal })
+    const normalize = (signal: AbortSignal) => normalizeMineruArchive(archive, bytes, { tier, processorVersion: supported.version, partial: state === 'partial', signal })
+    const normalized = options.gate ? await options.gate.parse(options.baseId, budget.signal, normalize) : await normalize(budget.signal)
     checkProcessingAbort(budget.signal)
     progress('completed')
     return normalized
   } catch (error) {
     const canceled = options.signal?.aborted === true
-    if (canceled && jobId) {
+    if (canceled && !options.shutdown?.aborted && jobId) {
       // Independent bounded signal: the original cancellation must not prevent the
       // best-effort remote DELETE. A service may still finish in-flight inference.
       const cleanup = processingBudget(1500)
-      try { await new ProcessorTransport(settings.apiUrl, settings.apiKey, cleanup.signal).bytes(transport.endpoint(`/v1/parse/jobs/${jobId}`), { method: 'DELETE' }) }
+      try {
+        const client = new ProcessorTransport(settings.apiUrl, settings.apiKey, cleanup.signal)
+        await client.bytes(client.endpoint(`/v1/parse/jobs/${jobId}`), { method: 'DELETE' })
+      }
       catch { /* Cancellation remains local even if the service cannot acknowledge. */ }
       finally { cleanup.dispose() }
     }
-    progress(canceled ? 'canceled' : 'failed')
+    if (!options.shutdown?.aborted) progress(canceled ? 'canceled' : 'failed')
     if (canceled) throw new DOMException('Processing canceled.', 'AbortError')
+    if (error instanceof ProcessorError && error.code === 'submission_unknown') throw error
     if (budget.signal.aborted) throw budget.signal.reason
     throw error
   } finally { budget.dispose() }

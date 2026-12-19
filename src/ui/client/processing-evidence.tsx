@@ -3,7 +3,7 @@ import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan, Know
 import type { KnowledgeKey, Translate } from './locales.js'
 import { C, style } from './theme.js'
 
-const stageKeys: Record<ProcessingProgress['stage'], KnowledgeKey> = {
+export const stageKeys: Record<ProcessingProgress['stage'], KnowledgeKey> = {
   queued: 'stageQueued', checking: 'stageChecking', uploading: 'stageUploading', parsing: 'stageParsing',
   downloading: 'stageDownloading', normalizing: 'stageNormalizing', indexing: 'stageIndexing',
   completed: 'stageCompleted', failed: 'stageFailed', canceled: 'stageCanceled',
@@ -13,9 +13,9 @@ export function processingStageLabel(progress: ProcessingProgress, t: Translate)
   return t(stageKeys[progress.stage])
 }
 
-export function sourcePageUrl(documentId: string, pageIndex: number): string | undefined {
+export function sourcePageUrl(documentId: string, pageIndex: number, processingRevision: string): string | undefined {
   if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) return undefined
-  return `/knowledge/documents/${encodeURIComponent(documentId)}/raw?inline=1#page=${pageIndex + 1}`
+  return `/knowledge/documents/${encodeURIComponent(documentId)}/raw?inline=1&processingRevision=${encodeURIComponent(processingRevision)}#page=${pageIndex + 1}`
 }
 
 export function artifactUrl(documentId: string, revision: string, assetId: string): string {
@@ -41,9 +41,15 @@ export function SourceReferences(props: { documentId: string; spans?: readonly D
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11, color: C.muted, marginTop: 6 }}>
     {spans.slice(0, 32).map((span, index) => {
       const current = props.revision === undefined || props.revision === span.revision
-      const pageUrl = current && span.pageIndex !== undefined ? sourcePageUrl(documentId, span.pageIndex) : undefined
+      const pageUrl = current && span.pageIndex !== undefined ? sourcePageUrl(documentId, span.pageIndex, span.revision) : undefined
       return <div key={`${span.revision}-${span.blockId}-${index}`}>
-        {pageUrl ? <a href={pageUrl} target="_blank" rel="noreferrer" onClick={props.onPage ? event => { event.preventDefault(); props.onPage?.(span.pageIndex!) } : undefined} style={{ color: C.accent }}>{t('sourcePage').replace('{page}', String(span.pageIndex! + 1))}</a> : <span>{t('sourceUnavailable')}</span>}
+        {pageUrl ? <a href={pageUrl} target="_blank" rel="noreferrer"
+          data-knowledge-source-external={props.onPage ? true : undefined}
+          onClick={props.onPage ? event => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button !== 0) return
+            event.preventDefault()
+            props.onPage?.(span.pageIndex!)
+          } : undefined} style={{ color: C.accent }}>{t('sourcePage').replace('{page}', String(span.pageIndex! + 1))}</a> : <span>{t('sourceUnavailable')}</span>}
         {' · '}{t('sourceBlock')} {span.blockId} · {span.blockType}
         {span.bbox ? <span> · {t('sourceRegion')}: [{[span.bbox.x0, span.bbox.y0, span.bbox.x1, span.bbox.y1].map(value => value.toFixed(3)).join(', ')}]</span> : null}
         {current ? span.assetIds?.map(assetId => <a key={assetId} href={artifactUrl(documentId, span.revision, assetId)} target="_blank" rel="noreferrer" style={{ color: C.accent, marginLeft: 8 }}>{t('sourceAsset')} {assetId}</a>) : null}
@@ -65,15 +71,15 @@ function EvidenceInspectorSession(props: { api: KnowledgeApi; documentId: string
   const [result, setResult] = useState<DocumentEvidence | null>(null)
   const [error, setError] = useState<string | null>(null)
   useEffect(() => {
-    const controller = new AbortController()
+    let canceled = false
     setResult(null)
     setError(null)
-    void api.readDocumentEvidence(documentId, { ...cursor, revision, maxTokens: 1600 }, controller.signal).then(value => {
-      if (!controller.signal.aborted) setResult(value)
+    void api.readDocumentEvidence(documentId, { ...cursor, revision, maxTokens: 1600 }).then(value => {
+      if (!canceled) setResult(value)
     }).catch((reason: unknown) => {
-      if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason))
+      if (!canceled) setError(reason instanceof Error ? reason.message : String(reason))
     })
-    return () => controller.abort()
+    return () => { canceled = true }
   }, [api, documentId, revision, cursor?.blockId, cursor?.blockOffset, attempt])
   function back() { setResult(null); setError(null); setHistory(previous => previous.slice(0, -1)) }
   if (error !== null) return <div>

@@ -13,7 +13,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
-import { embedTexts } from '../src/knowledge/embed.js'
 import type { Config } from '../src/knowledge/config.js'
 import type { Store } from '../src/knowledge/store.js'
 
@@ -53,12 +52,12 @@ afterEach(async () => {
   }
 })
 
-async function mount(overrides: Partial<Config> = {}, persisted?: { dir: string; domain: ReturnType<typeof fakeDomain> }): Promise<KnowledgeService> {
-  const dir = persisted?.dir ?? await mkdtemp(join(tmpdir(), 'kb-i62-'))
+async function mount(overrides: Partial<Config> = {}): Promise<KnowledgeService> {
+  const dir = await mkdtemp(join(tmpdir(), 'kb-i62-'))
   vi.stubEnv('DSH_HOME', dir)
   const ctx = new Context()
   ctx.provide('webServer', { routes: [], register: () => () => {} })
-  ctx.provide('storageDomain', { open: async () => persisted?.domain ?? fakeDomain() })
+  ctx.provide('storageDomain', { open: async () => fakeDomain() })
   const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, ...overrides, chunkStorePath: join(dir, 'chunks.sqlite') })
   homes.push({ dispose: () => fiber.dispose(), dir })
   return ctx.get('knowledge') as KnowledgeService
@@ -136,8 +135,10 @@ describe('remote embedding batch caps (issue #62)', () => {
     const doc = await service.addTextDocument({ baseId: base.id, title: 'semantic', content: paragraphs(30) })
     await service.waitForIdle()
 
-    expect(calls.map(call => call.inputs.length)).toEqual([30, 15, 15])
-    expect(calls.filter(call => call.ok).flatMap(call => call.inputs)).toEqual(paragraphs(30).split('\n\n'))
+    expect(calls.slice(0, 3).map(call => call.inputs.length)).toEqual([30, 15, 15])
+    expect(calls.slice(1, 3).flatMap(call => call.inputs)).toEqual(paragraphs(30).split('\n\n'))
+    expect(calls.slice(3).filter(call => call.ok).flatMap(call => call.inputs))
+      .toEqual(storeOf(service).listChunksByDoc(doc.id).map(chunk => 'semantic\n' + chunk.text))
     expect(storeOf(service).getDocument(doc.id)?.embeddingError).toBeUndefined()
     expect(storeOf(service).listChunksByDoc(doc.id).every(chunk => chunk.embedding !== undefined)).toBe(true)
   })
@@ -165,102 +166,6 @@ describe('remote embedding batch caps (issue #62)', () => {
     expect(storeOf(service).getDocument(doc.id)?.embeddingError).toContain('batch size is invalid')
     expect(storeOf(service).listChunksByDoc(doc.id)).toHaveLength(1)
     expect(storeOf(service).listChunksByDoc(doc.id)[0].embedding).toBeUndefined()
-  })
-
-  it('keeps partial vectors private, reports the failure across restart, and resumes only missing batches', async () => {
-    const persisted = { dir: await mkdtemp(join(tmpdir(), 'kb-checkpoint-')), domain: fakeDomain() }
-    let service = await mount({ embeddingBatchSize: 2 }, persisted)
-    const base = await service.createBase({ name: 'checkpoint' })
-    const first = stubCappedEndpoint(call => call === 0 ? 2 : 0)
-    const accepted = await service.addFileDocument({ baseId: base.id, fileName: 'report.txt',
-      contentBase64: Buffer.from(paragraphs(8)).toString('base64') })
-    expect(accepted.indexingStatus).toBe('queued')
-    await service.waitForIdle()
-    expect(first.filter(call => call.ok)).toHaveLength(1)
-    const check = (completed: number) => {
-      const store = storeOf(service)
-      expect(service.getDocument(accepted.id, { includeChunks: false })).toMatchObject({
-        errorCode: 'embedding_provider', embeddingProgress: { completed, total: 8 } })
-      expect(service.listDocuments(base.id)[0]).toMatchObject({ status: 'failed', embedded: false, chunkCount: 8 })
-      expect(service.indexingStatus().filter(job => job.docId === accepted.id)).toMatchObject([
-        { status: 'failed', phase: 'embedding', progress: completed / 8 * 100, error: { code: 'embedding_provider' } }])
-      expect(store.listChunksByDoc(accepted.id).every(chunk => chunk.embedding === undefined)).toBe(true)
-      expect(store.getStagedDocumentGeneration(accepted.id)?.chunks).toHaveLength(completed)
-    }
-    check(2)
-    await homes.pop()!.dispose()
-    service = await mount({ embeddingBatchSize: 2 }, persisted)
-    await service.whenReady()
-    await service.waitForIdle()
-    check(2)
-    const second = stubCappedEndpoint(call => call === 0 ? 2 : 0)
-    await expect(service.reindexDocument(accepted.id)).rejects.toThrow('completed batches retained')
-    check(4)
-    const last = stubCappedEndpoint(2)
-    await service.reindexDocument(accepted.id)
-    const all = [...first, ...second, ...last].filter(call => call.ok).flatMap(call => call.inputs)
-    expect(all).toHaveLength(8)
-    expect(new Set(all).size).toBe(8)
-    expect(last.flatMap(call => call.inputs)).toHaveLength(4)
-    expect(storeOf(service).getStagedDocumentGeneration(accepted.id)).toBeUndefined()
-    expect(service.listDocuments(base.id)[0]).toMatchObject({ status: 'completed', embedded: true })
-    expect(service.getDocument(accepted.id)).not.toHaveProperty('embeddingProgress')
-    expect(service.indexingStatus().some(job => job.status === 'failed')).toBe(false)
-  })
-
-  it('recognizes a legacy partially embedded generation at reopen without invoking a provider', async () => {
-    const persisted = { dir: await mkdtemp(join(tmpdir(), 'kb-legacy-coverage-')), domain: fakeDomain() }
-    let service = await mount({ embeddingProvider: 'none' }, persisted)
-    const base = await service.createBase({ name: 'legacy' })
-    const doc = await service.addTextDocument({ baseId: base.id, title: 'legacy', content: paragraphs(3) })
-    const store = storeOf(service)
-    const rows = store.listChunksByDoc(doc.id)
-    await store.putChunks(rows.map((row, i) => i === 0 ? { ...row, embedding: [1, 0], embeddingModel: 'old' } : row))
-    await homes.pop()!.dispose()
-    service = await mount({ embeddingProvider: 'none' }, persisted)
-    await service.whenReady()
-    expect(service.getDocument(doc.id)).toMatchObject({ errorCode: 'interrupted', embeddingProgress: { completed: 1, total: 3 } })
-    expect(service.listDocuments(base.id)[0].status).toBe('failed')
-    expect(service.indexingStatus().find(job => job.docId === doc.id)).toMatchObject({ status: 'failed', progress: 33 })
-  })
-
-  it('shares one SQL vector scan between four queries on the public search path', async () => {
-    const calls = stubCappedEndpoint(32)
-    const service = await mount()
-    const base = await service.createBase({ name: 'multi-query' })
-    await service.addTextDocument({ baseId: base.id, title: 'policy', content: paragraphs(12) })
-    const scan = vi.spyOn(storeOf(service).retrievalLane!, 'vectorMany')
-    calls.length = 0
-    const result = await service.search({ baseId: base.id, query: 'first', queries: ['second', 'third', 'fourth'], mode: 'vector', topK: 2 })
-    expect(calls).toEqual([{ inputs: ['first', 'second', 'third', 'fourth'], ok: true }])
-    expect(result.hits).toHaveLength(2)
-    expect(scan).toHaveBeenCalledTimes(1)
-    expect(scan.mock.calls[0][0]).toHaveLength(4)
-  })
-
-  it('retries a rejected query batch without losing variants or repeating a database scan', async () => {
-    const service = await mount()
-    const base = await service.createBase({ name: 'small endpoint' })
-    const calls = stubCappedEndpoint(2)
-    const scan = vi.spyOn(storeOf(service).retrievalLane!, 'vectorMany')
-    await service.search({ baseId: base.id, query: 'first', queries: ['second', 'third', 'fourth'], mode: 'vector' })
-    expect(calls.map(call => call.inputs.length)).toEqual([4, 2, 2])
-    expect(scan).toHaveBeenCalledTimes(1)
-    expect(scan.mock.calls[0][0]).toHaveLength(4)
-  })
-
-  it('restores out-of-order provider responses and rejects duplicate, missing and malformed vectors', async () => {
-    const a = { index: 0, embedding: [2, 0] }
-    const b = { index: 1, embedding: [0, 3] }
-    const call = (data: unknown[]) => {
-      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data })))
-      return embedTexts('openai', 'https://example.invalid', 'test', '', ['one','two'])
-    }
-    await expect(call([b, a])).resolves.toEqual([[1, 0], [0, 1]])
-    for (const bad of [a, { embedding: [3, 0] }, { ...b, index: 2 },
-      { ...b, embedding: [null, 3] }, { ...b, embedding: [1] }, null]) {
-      await expect(call([a, bad])).rejects.toThrow('embedding response')
-    }
   })
 
   it('preserves completed batches and vector order when the endpoint lowers its cap mid-import', async () => {

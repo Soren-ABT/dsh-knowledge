@@ -2,7 +2,7 @@ import { estimateContextTokens, serializeContextWindow } from './context-protoco
 import { localRerankChildIsWarm } from './local-rerank.js'
 import { throwIfAborted } from './net.js'
 import { rerankCandidates, rerankErrorDetail, rerankTechnicalMessage } from './rerank.js'
-import { attachContextWindows, type DocumentCheck, type SearchCandidate } from './search-context.js'
+import { attachContextWindows, publishedHits } from './search-context.js'
 import type { Store } from './store.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import type { KnowledgeConfig, RerankErrorDetail, RerankStatus, SearchHit } from './types.js'
@@ -15,10 +15,15 @@ const RERANK_EVIDENCE_TOKENS = 352
 const RERANK_QUERY_TOKENS = 128
 const RERANK_TITLE_TOKENS = 64
 
+export interface ResultPolicy {
+  radius(hit: SearchHit): number
+  threshold(hit: SearchHit): number
+}
+
 export class SearchReranker {
   private readonly rerankLogState = new Map<string, string>()
 
-  constructor(private readonly warn: (message: string) => void) {}
+  constructor(private readonly warn: (message: string) => void, private readonly localInference?: (active: boolean) => void) {}
 
   /** One canonical rerank stage for both single-query retrieval and RRF-fused
    * multi-query retrieval. It owns contextual input, deadline/retry policy,
@@ -27,30 +32,44 @@ export class SearchReranker {
     store: Store,
     config: KnowledgeConfig,
     query: string,
-    input: readonly SearchCandidate[],
+    input: readonly SearchHit[],
     topK: number,
-    options: { allowed: () => boolean; matchesDocument?: DocumentCheck; signal?: AbortSignal },
-  ): Promise<{ hits: SearchCandidate[]; reranked: boolean; rerank?: RerankStatus }> {
-    const { signal, allowed, matchesDocument } = options
+    allowRerank: boolean,
+    signal?: AbortSignal,
+    accepts?: (docId: string) => boolean,
+    observed?: string,
+    omitted?: ReadonlySet<string>,
+    deadlineAt?: number,
+    policy?: ResultPolicy,
+  ): Promise<{ hits: SearchHit[]; reranked: boolean; rerank?: RerankStatus }> {
     throwIfAborted(signal)
-    const original = [...input]
-    const rerankModel = allowed() ? config.rerankModel.trim() : ''
+    const cap = config.rerankCandidates ?? 0
+    const limit = cap > 0 ? Math.max(topK, cap) : input.length
+    // Limit the provider request only. On fallback the vector threshold
+    // may remove early hits from a diversified ranking before the top-K cut.
+    const original = input.filter(publishedHits(store, observed))
+    const rerankModel = allowRerank ? config.rerankModel.trim() : ''
     if (rerankModel === '') return { hits: original, reranked: false }
-    const currentEvidence = () => attachContextWindows(
-      store, original, query, config.siblingChunks, RERANK_EVIDENCE_TOKENS,
-      matchesDocument, rerankTitleReserve,
-    )
-    const contextual = currentEvidence()
-    const candidateCount = contextual.length
-    if (candidateCount <= 1) {
+    const candidates = original.slice(0, limit)
+    if (candidates.length <= 1) {
       return {
-        hits: contextual,
+        hits: original,
         reranked: false,
-        rerank: this.notNeededRerankStatus(rerankModel, candidateCount),
+        rerank: this.notNeededRerankStatus(rerankModel, candidates.length),
       }
     }
 
     const rerankQuery = fitRerankQuery(query)
+    const contextual = attachContextWindows(
+      store,
+      candidates,
+      query,
+      policy?.radius ?? config.siblingChunks,
+      RERANK_EVIDENCE_TOKENS,
+      hit => rerankTitleReserve(hit.documentTitle),
+      omitted,
+    )
+    const candidateCount = contextual.length
     const rerankStartedAt = Date.now()
     // A cold local child loads ~280MB before it can score anything, and that load
     // shares this single deadline with the inference it precedes. Without an
@@ -58,30 +77,40 @@ export class SearchReranker {
     // be killed mid-load, which used to latch the readiness gate and leave the
     // reranker unusable until a manual self-test (issue #18). The allowance is
     // granted only when the child has not scored anything yet.
-    const rerankTimeoutMs = rerankModel.startsWith('local:')
-      ? config.localRerankTimeoutMs + (localRerankChildIsWarm(rerankModel.slice('local:'.length)) ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
+    const modelBudget = rerankModel.startsWith('local:')
+      ? config.localRerankTimeoutMs + (localRerankChildIsWarm(rerankModel.slice('local:'.length).trim()) ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
       : 60_000
+    // A request deadline includes retrieval. Leave room to publish the
+    // already-ranked hits if the optional reranker runs out of time.
+    const rerankTimeoutMs = deadlineAt === undefined ? modelBudget : Math.min(modelBudget, deadlineAt - rerankStartedAt - 2_000)
+    if (rerankTimeoutMs <= 0) {
+      const rerank = this.degradedRerankStatus(rerankModel, candidateCount, undefined,
+        { code: 'timeout', message: 'Insufficient time for reranking', retryable: true, action: 'retry_later' })
+      return { hits: original, reranked: false, rerank }
+    }
+    const local = rerankModel.startsWith('local:')
+    if (local) this.localInference?.(true)
     try {
-      const candidates = contextual.map(hit => ({ id: hit.chunkId, text: rerankEvidenceText(hit) }))
       const scores = await rerankCandidates(
         config.rerankBaseUrl,
         config.rerankModel,
         config.rerankApiKey,
         rerankQuery,
-        candidates,
+        contextual.map(hit => ({
+          id: hit.chunkId,
+          text: rerankEvidenceText(hit),
+        })),
         {
-          topN: topK,
+          beforeSend: () => {
+            const published = publishedHits(store, observed)
+            if (!contextual.every(hit => published(hit) && (!accepts || accepts(hit.docId)))) throw new Error('Rerank passage access changed')
+          },
+          // A stricter library can reject the highest score while a lower
+          // score is eligible in another library. Keep the capped set then.
+          topN: policy && new Set(contextual.map(policy.threshold)).size > 1 ? contextual.length : topK,
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,
           retries: rerankModel.startsWith('local:') ? 0 : 1,
-          retryAllowed: () => {
-            if (!allowed()) return false
-            // The HTTP retry would repeat the exact previous request body.
-            // Validate the title and every excerpt, including neighbours.
-            const live = currentEvidence()
-            return live.length === candidates.length && live.every((hit, i) =>
-              hit.chunkId === candidates[i].id && rerankEvidenceText(hit) === candidates[i].text)
-          },
           ...(signal !== undefined ? { signal } : {}),
         },
       )
@@ -117,6 +146,8 @@ export class SearchReranker {
       const rerank = this.degradedRerankStatus(rerankModel, candidateCount, Date.now() - rerankStartedAt, detail)
       this.logRerankFailure(rerankModel, detail.code, candidateCount, rerank.elapsedMs ?? 0, rerankTechnicalMessage(error))
       return { hits: original, reranked: false, rerank }
+    } finally {
+      if (local) this.localInference?.(false)
     }
   }
 
@@ -149,8 +180,8 @@ export class SearchReranker {
     }
   }
 
-  private degradedRerankStatus(model: string, candidateCount: number, elapsedMs: number, error: RerankErrorDetail): RerankStatus {
-    const skipped = ['model_not_downloaded', 'model_checking', 'model_unhealthy', 'unsupported_model', 'circuit_open', 'busy'].includes(error.code)
+  private degradedRerankStatus(model: string, candidateCount: number, elapsedMs: number | undefined, error: RerankErrorDetail): RerankStatus {
+    const skipped = elapsedMs === undefined || ['model_not_downloaded', 'model_checking', 'model_unhealthy', 'unsupported_model', 'circuit_open', 'busy'].includes(error.code)
     return {
       configured: true,
       provider: this.rerankProvider(model),

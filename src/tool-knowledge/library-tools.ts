@@ -1,3 +1,4 @@
+import { documentPage, libraryPage, pageParameters } from './catalog.js'
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { KnowledgeService } from '../knowledge/index.js'
@@ -15,14 +16,18 @@ function aggregateStats(rows: ReadonlyArray<ReturnType<KnowledgeService['stats']
   }), { documentCount: 0, storedDocCount: 0, chunkCount: 0, charCount: 0, tokenCount: 0, embedded: false })
 }
 
+const pageOutput = { totalItems: { type: 'number' as const }, nextOffset: { type: 'number' as const } }
+function more(value: { nextOffset?: number }) { return value.nextOffset === undefined ? '' : `\nContinue with offset ${value.nextOffset}.` }
+
 export function registerLibraryTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
     name: 'knowledge_list_bases',
-    description: 'List knowledge bases, or outline one base. Omit baseId to list every base with its document and chunk counts. '
+    description: 'List knowledge bases, or outline one base. Omit baseId to list enabled, visible bases with document and chunk counts. '
       + 'Pass a baseId to outline that base instead: a flat top-down tree of its folders and documents (depth, title, type, status, docId), '
       + 'so you can see how a base is organized and find a document id without searching.',
     parameters: {
+      ...pageParameters,
       baseId: { type: 'string', description: 'Optional base id to outline instead of listing bases.' },
     },
     output: {
@@ -45,7 +50,7 @@ export function registerLibraryTools(ctx: Context): void {
             },
           },
           baseId: { type: 'string' },
-          totalItems: { type: 'number' },
+          ...pageOutput,
           nodes: {
             type: 'array',
             items: {
@@ -63,28 +68,17 @@ export function registerLibraryTools(ctx: Context): void {
         },
       },
       render: (_args, value) => {
+        if (value.totalItems && !(value.nodes ?? value.bases)?.length) return modelText('End of results. Use offset 0 to start again.')
         if (value.nodes !== undefined) {
-          return modelText(value.nodes.map(n => `${'  '.repeat(n.depth)}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n'))
+          if (!value.nodes.length) return modelText('no documents in this base')
+          return modelText(value.nodes.map(n => `${'  '.repeat(Math.min(n.depth, 12))}${n.type === 'directory' ? 'Folder ·' : 'File ·'} ${n.title} [${n.status}] (${n.docId})`).join('\n') + more(value))
         }
         if ((value.bases ?? []).length === 0) return [{ type: 'text', text: 'no knowledge bases yet' }]
-        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n'))
+        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n') + more(value))
       },
     },
     async execute(args) {
-      if (args.baseId !== undefined) {
-        requireBaseEnabled(knowledge, args.baseId)
-        return knowledge.listBaseOutline(args.baseId)
-      }
-      return {
-        bases: knowledge.enabledBases()
-          .map(base => ({
-            id: base.id,
-            name: base.name,
-            description: base.description,
-            documentCount: base.documentCount,
-            chunkCount: base.chunkCount,
-          })),
-      }
+      return libraryPage(knowledge, args)
     },
   }))
 
@@ -124,7 +118,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      await knowledge.deleteBase(args.baseId)
+      await knowledge.withToolWrite(() => knowledge.deleteBase(args.baseId))
       return { deleted: true }
     },
   }))
@@ -152,7 +146,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args) {
       requireBaseEnabled(knowledge, args.baseId)
-      const doc = await knowledge.addTextDocument({ baseId: args.baseId, title: args.title, content: args.content })
+      const doc = await knowledge.withToolWrite(() => knowledge.addTextDocument({ baseId: args.baseId, title: args.title, content: args.content }))
       return { id: doc.id, title: doc.title, chunkCount: doc.chunkCount }
     },
   }))
@@ -161,6 +155,7 @@ export function registerLibraryTools(ctx: Context): void {
     name: 'knowledge_list_documents',
     description: 'List the documents inside one knowledge base.',
     parameters: {
+      ...pageParameters,
       baseId: { type: 'string', required: true, description: 'Knowledge base id.' },
     },
     output: {
@@ -168,6 +163,7 @@ export function registerLibraryTools(ctx: Context): void {
         type: 'object',
         additionalProperties: false,
         properties: {
+          ...pageOutput,
           documents: {
             type: 'array',
             required: true,
@@ -186,25 +182,15 @@ export function registerLibraryTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value: { documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
-        if (value.documents.length === 0) return [{ type: 'text', text: 'no documents in this base' }]
+      render: (_args, value: { totalItems?: number; nextOffset?: number; documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
+        if (value.documents.length === 0) return modelText(value.totalItems ? 'End of results. Use offset 0 to start again.' : 'no documents in this base')
         // Expose the docId (knowledge_read_document needs it; without it the
         // model loops between search and list trying to find an id).
-        return modelText(value.documents.map(d => `- ${d.title} (${d.sourceType}, ${d.chunkCount} chunks) [id=${d.id}]${d.sourceType === 'directory' && d.sourcePath !== undefined ? ` [source=${d.sourcePath}]` : ''}`).join('\n'))
+        return modelText(value.documents.map(d => `- ${d.title} (${d.sourceType}, ${d.chunkCount} chunks) [id=${d.id}]${d.sourceType === 'directory' && d.sourcePath !== undefined ? ` [source=${d.sourcePath}]` : ''}`).join('\n') + more(value))
       },
     },
     async execute(args) {
-      requireBaseEnabled(knowledge, args.baseId)
-      return {
-        documents: knowledge.listDocuments(args.baseId).map(doc => ({
-          id: doc.id,
-          title: doc.title,
-          chunkCount: doc.chunkCount,
-          charCount: doc.charCount,
-          sourceType: doc.sourceType,
-          ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-        })),
-      }
+      return documentPage(knowledge, args, true)
     },
   }))
 
@@ -225,7 +211,7 @@ export function registerLibraryTools(ctx: Context): void {
       if (doc.baseId !== args.baseId) {
         throw new Error(`document "${doc.title}" does not belong to knowledge base ${args.baseId}`)
       }
-      await knowledge.deleteDocument(args.documentId, { recursive: args.recursive === true })
+      await knowledge.withToolWrite(() => knowledge.deleteDocument(args.documentId, { recursive: args.recursive === true }))
       return { deleted: true }
     },
   }))
@@ -252,7 +238,7 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args, exec) {
       requireBaseEnabled(knowledge, args.baseId)
-      const doc = await knowledge.addUrlDocument({ baseId: args.baseId, url: args.url, title: args.title }, exec.signal)
+      const doc = await knowledge.withToolWrite(() => knowledge.addUrlDocument({ baseId: args.baseId, url: args.url, title: args.title }, exec.signal))
       return { id: doc.id, title: doc.title, chunkCount: doc.chunkCount }
     },
   }))
@@ -281,16 +267,16 @@ export function registerLibraryTools(ctx: Context): void {
     },
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
-      return knowledge.refreshUrlDocument(args.documentId)
+      return knowledge.withToolWrite(() => knowledge.refreshUrlDocument(args.documentId))
     },
   }))
 
   ctx.tools.register(defineTool({
     name: 'knowledge_stats',
-    description: 'Report aggregate statistics for one knowledge base (or all bases when baseId is omitted): '
+    description: 'Report aggregate statistics for one knowledge base (or the enabled, visible bases when baseId is omitted): '
       + 'document, chunk, character, and token counts, and whether embeddings are present.',
     parameters: {
-      baseId: { type: 'string', description: 'Optional base id; omit to aggregate every base.' },
+      baseId: { type: 'string', description: 'Omit to aggregate enabled, visible bases.' },
     },
     output: {
       schema: {
@@ -314,8 +300,10 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       if (args.baseId !== undefined) requireBaseEnabled(knowledge, args.baseId)
       const stats = args.baseId !== undefined
-        ? knowledge.stats(args.baseId)
-        : aggregateStats(knowledge.resolveInvocationScope().enabled.map(base => knowledge.stats(base.id)))
+        ? knowledge.stats(args.baseId, true)
+        : aggregateStats(knowledge.resolveInvocationScope().enabled
+          .filter(base => knowledge.baseVisibleToService(base.id))
+          .map(base => knowledge.stats(base.id, true)))
       return {
         documentCount: stats.documentCount,
         chunkCount: stats.chunkCount,

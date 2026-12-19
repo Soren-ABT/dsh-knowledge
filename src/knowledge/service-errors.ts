@@ -1,7 +1,22 @@
-/** Raised by same-name conflict detection (`conflict: 'detect'`); the HTTP
- *  layer maps it to 409 Conflict so callers can re-submit with a strategy. */
+export class ExportCancelledError extends Error {
+  readonly code = 'export_cancelled'
+  readonly status = 409
+  constructor() { super('Export cancelled. No archive was published.') }
+}
+
+export class EmbeddingDimensionError extends Error {
+  readonly code = 'dimension_mismatch'
+}
+
+/** HTTP 409. A specific code lets the client suggest the right recovery. */
 export class ConflictError extends Error {
-  readonly code = 'conflict'
+  constructor(message?: string, readonly code: 'conflict' | 'embedding_rebuild' | 'embedding_busy' | 'embedding_source_missing' | 'cache_busy' | 'cache_overlap' = 'conflict') { super(message) }
+}
+
+export class DocumentChangedError extends ConflictError {
+  constructor(readonly supersededCitation = false) {
+    super(supersededCitation ? 'The cited version has changed. Search again to open the current source.' : 'Document changed. Reload this document.')
+  }
 }
 
 /** Raised when a caller names a base that does not exist; the HTTP layer maps
@@ -20,5 +35,16 @@ export class DirectorySourceError extends Error {
     readonly details?: Record<string, unknown>,
   ) {
     super(message)
+  }
+}
+
+/** A client mistake: a malformed body, a bad content type, an id-less batch. It
+ *  is mapped to 400 so a caller's error is not reported as a server fault (and
+ *  does not count as a 5xx in monitoring). */
+export class InvalidRequestError extends Error {
+  readonly code = 'invalid_request'
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidRequestError'
   }
 }

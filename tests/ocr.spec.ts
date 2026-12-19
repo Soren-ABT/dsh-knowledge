@@ -1,14 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
-import { build } from 'esbuild'
-import { createRequire } from 'node:module'
-import { fileURLToPath, pathToFileURL } from 'node:url'
-import { OcrProcessClient } from '../src/knowledge/ocr-process-client.js'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { deflateSync } from 'node:zlib'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseDocumentBuffer } from '../src/knowledge/parse.js'
 import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
+import * as releaseDiscovery from '../src/knowledge/ocr3-release.js'
+import { resetOvisInstallCache } from '../src/knowledge/ovis.js'
 import {
   buildOcrUrl,
   DEFAULT_OCR_MIRROR,
@@ -58,7 +56,7 @@ function buildVectorOnlyPdf(): Buffer {
 
 /** Build a one-page "scanned" PDF embedding one raster (no text layer). */
 function makeScannedPdf(bits: 1 | 8, width: number, height: number): Buffer {
-  const pixels = new Uint8Array(bits === 1 ? Math.ceil((width * height) / 8) : width * height)
+  const pixels = new Uint8Array(bits === 1 ? Math.ceil(width / 8) * height : width * height)
   if (bits === 8) {
     for (let i = 0; i < pixels.length; i += 1) pixels[i] = (i * 3) % 256
   } else {
@@ -140,45 +138,10 @@ describe('rgbaToPng', () => {
 })
 
 describe('local OCR fallback', () => {
-  it.each([true, false])('recognizes a PDF in a real isolated process with MuPDF enabled=%s', { timeout: 20_000 }, async enabled => {
-    const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-child-'))
-    const entry = join(dir, 'worker.mjs')
-    const client = new OcrProcessClient(entry, 10_000)
-    const require = createRequire(import.meta.url)
-    try {
-      await build({
-        entryPoints: [fileURLToPath(new URL('../src/knowledge/ocr-process.ts', import.meta.url))],
-        outfile: entry, bundle: true, platform: 'node', format: 'esm',
-        plugins: [{ name: 'offline-recognizer', setup(builder) {
-          builder.onResolve({ filter: /^(mupdf|pdfjs-dist\/legacy\/build\/pdf.mjs)$/ }, ({ path }) =>
-            !enabled && path === 'mupdf' ? { path, namespace: 'unavailable' }
-              : { path: pathToFileURL(require.resolve(path)).href, external: true })
-          builder.onResolve({ filter: /^(onnxruntime-node|tesseract\.js)$/ }, ({ path }) => ({ path, namespace: 'unavailable' }))
-          builder.onLoad({ filter: /.*/, namespace: 'unavailable' }, () => ({ contents: "throw new Error('disabled in test')" }))
-          builder.onResolve({ filter: /^ppu-paddle-ocr$/ }, ({ path }) => ({ path, namespace: 'fake' }))
-          builder.onLoad({ filter: /.*/, namespace: 'fake' }, () => ({ contents: `
-            export class PaddleOcrService {
-              async initialize() {}
-              async recognize(bytes) {
-                const png = Buffer.from(bytes)
-                if (png.toString('hex', 0, 4) !== '89504e47') throw new Error('expected PNG')
-                return { text: process.pid + ':' + png.readUInt32BE(16) }
-              }
-            }
-          ` }))
-        } }],
-      })
-      const bytes = makeScannedPdf(8, 60, 50)
-      const pages = await client.recognizePdf(bytes, dir, Date.now() + 15_000)
-      expect(pages).toHaveLength(1)
-      const [pid, width] = pages[0].split(':').map(Number)
-      expect(pid).not.toBe(process.pid)
-      expect(width).toBe(enabled ? 180 : 120)
-      expect(bytes.subarray(0, 4).toString()).toBe('%PDF')
-    } finally {
-      await client.dispose()
-      await rm(dir, { recursive: true, force: true })
-    }
+  beforeEach(() => {
+    // The GPU admission guard is exercised on real hardware, not the fake
+    // worker below; disable it so these tests measure the worker path.
+    vi.stubEnv('DSH_KNOWLEDGE_OCR_MIN_FREE_MIB', '0')
   })
 
   it('returns empty when the OCR models are not downloaded (caller keeps its error)', async () => {
@@ -190,27 +153,42 @@ describe('local OCR fallback', () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-gate-'))
     vi.stubEnv('DSH_HOME', dir)
     setLocalModelCacheDir(dir)
+    resetOvisInstallCache()
     try {
-      const text = await ocrPdfText(makeScannedPdf(8, 4, 4))
-      expect(text).toBe('')
+      // No Ovis install: the engine is unavailable, not silently "no text".
+      // parsePdf() gates on isOcrReady() and keeps its own clear error.
+      await expect(ocrPdfText(makeScannedPdf(8, 4, 4))).rejects.toMatchObject({ code: 'ocr_unavailable' })
     } finally {
       setLocalModelCacheDir(undefined)
+      resetOvisInstallCache()
       await rm(dir, { recursive: true, force: true })
     }
   })
 
   it('reports an engine failure instead of claiming the document has no text', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-engine-'))
-    const ocrDir = join(dir, 'ocr')
-    await mkdir(ocrDir, { recursive: true })
-    // PaddleOCR's files exist, so the readiness gate passes and the OCR path is
-    // really taken. The worker, however, exists only as a build artifact — never
-    // beside src/ — so every page fails.
-    for (const name of ['ppocrv5_det.onnx', 'ppocrv5_rec.onnx', 'ppocrv5_dict.txt']) {
-      await writeFile(join(ocrDir, name), 'x')
-    }
+    // A managed Ovis installation whose worker exits immediately: discovery
+    // and readiness pass, so the OCR path is really taken and fails at runtime.
+    const root = join(dir, 'storages', 'knowledge-markdown-v1', 'ocr', 'ocr3')
+    const release = join(root, 'releases', 'r1')
+    await mkdir(join(release, 'venv', 'bin'), { recursive: true })
+    await mkdir(join(release, 'package', 'ovisocr3_pipeline'), { recursive: true })
+    await mkdir(join(root, 'models', 'm1'), { recursive: true })
+    const python = join(release, 'venv', 'bin', 'python')
+    await writeFile(python, 'fixture', { mode: 0o755 })
+    // Exercise the actual worker exit path on all platforms. Node rejects
+    // the Python module arguments immediately, without a shell fixture.
+    const discover = releaseDiscovery.findLegacyOcr3Install
+    const legacy = vi.spyOn(releaseDiscovery, 'findLegacyOcr3Install').mockImplementation(path => {
+      const installation = discover(path)
+      return installation && { ...installation, python: process.execPath }
+    })
+    await writeFile(join(root, 'models', 'm1', 'ovisocr3-installed.json'), '{}')
+    await writeFile(join(root, 'models', 'm1', 'model.safetensors'), 'fixture')
+    await writeFile(join(release, 'package', 'ovisocr3_pipeline', 'cli.py'), '# fixture')
     vi.stubEnv('DSH_HOME', dir)
     setLocalModelCacheDir(dir)
+    resetOvisInstallCache()
     try {
       // The setup itself must hold, or this test would silently assert the gate.
       expect(isOcrReady()).toBe(true)
@@ -219,19 +197,37 @@ describe('local OCR fallback', () => {
       // models they already had (issue #17). The page must be big enough to be
       // rendered (a degenerate 4x4 page falls back to raster extraction, which
       // finds nothing and therefore attempts no recognition at all).
-      await expect(ocrPdfText(makeScannedPdf(8, 20, 20))).rejects.toThrow(/OCR could not process this document/)
+      await expect(ocrPdfText(makeScannedPdf(8, 20, 20))).rejects.toThrow(/OvisOCR3 worker exited|OCR could not process/)
     } finally {
+      legacy.mockRestore()
       setLocalModelCacheDir(undefined)
+      resetOvisInstallCache()
       await rm(dir, { recursive: true, force: true })
     }
   })
 
   it('a scanned PDF without OCR models still fails with the clear error', async () => {
-    await expect(parseDocumentBuffer(makeScannedPdf(8, 20, 20), 'scan.pdf', 'application/pdf'))
-      .rejects.toThrow(/no extractable text|PDF parsing failed/)
+    // Pin discovery to an empty install: on a developer machine with the
+    // managed Ovis pipeline cached, the gate would otherwise pass and this
+    // unit test would run real model inference past the 5 s test budget.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-none-'))
+    vi.stubEnv('DSH_HOME', dir)
+    resetOvisInstallCache()
+    try {
+      await expect(parseDocumentBuffer(makeScannedPdf(8, 20, 20), 'scan.pdf', 'application/pdf'))
+        .rejects.toThrow(/no extractable text|PDF parsing failed/)
+    } finally {
+      resetOvisInstallCache()
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 
   it('keeps a failing pdf-parse run from leaking a host-level rejection', async () => {
+    // The pdf-parse leak is what this asserts; keep the machine's Ovis install
+    // out of the OCR fallback so the test stays a fast, deterministic unit.
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-none-'))
+    vi.stubEnv('DSH_HOME', dir)
+    resetOvisInstallCache()
     // pdf-parse v1 bundles pdf.js v1.10, whose failure path leaves an
     // unhandled rejection behind: getDocument throws before the local doc is
     // assigned, so the library's unawaited doc.destroy() never runs. Node 22
@@ -250,6 +246,8 @@ describe('local OCR fallback', () => {
       await new Promise(resolve => setTimeout(resolve, 1500))
     } finally {
       process.off('unhandledRejection', onUnhandled)
+      resetOvisInstallCache()
+      await rm(dir, { recursive: true, force: true })
     }
     expect(leaked).toEqual([])
   })
@@ -296,6 +294,16 @@ describe('pdfjs scanned-raster decode (real pipeline)', () => {
         expect(rgba[i * 4 + 3]).toBe(255)
       }
     }
+  })
+
+  it('skips byte padding at the end of odd-width monochrome rows and rejects truncation', () => {
+    const width = 161, height = 160
+    const data = new Uint8Array(21 * height).fill(255)
+    for (let row = 0; row < height; row++) data[row * 21 + 20] = 128
+    expect(normalizeRgba({ width, height, data }).every(byte => byte === 255)).toBe(true)
+    expect(() => normalizeRgba({ width, height, data: data.subarray(1) })).toThrow('bitmap length')
+    expect([...normalizeRgba({ width: 1, height: 2, kind: 1, data: Uint8Array.of(128, 127) })])
+      .toEqual([255, 255, 255, 255, 0, 0, 0, 255])
   })
 
   it('normalizes a single-channel 8-bit grayscale buffer (defensive branch)', () => {

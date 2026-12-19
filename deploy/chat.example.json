@@ -1,0 +1,8 @@
+{
+  "cli":"/opt/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js",
+  "home":"/var/lib/dsh-chat/employee-01",
+  "workspace":"/srv/workspaces/employee-01",
+  "port":8901,
+  "publicOrigin":"https://research.example.org",
+  "infrastructureFile":"/etc/dsh/infrastructure.json"
+}

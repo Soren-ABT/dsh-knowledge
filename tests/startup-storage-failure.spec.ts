@@ -29,7 +29,7 @@ function eperm(): Error {
 }
 
 async function library(firstText = '') {
-  const store = await actualStore.openStore(undefined)
+  const store = await actualStore.openStore(undefined, { allowMemory: true })
   await store.putBase({ id: 'base', name: 'Saved library', description: '', createdAt: 1, updatedAt: 1 })
   const first: KnowledgeDocument = {
     id: 'first', baseId: 'base', title: 'Interrupted first document', sourceType: 'text',
@@ -55,7 +55,12 @@ async function mount(store: Store, resumeInterruptedOnStartup = true) {
     if (message.type === 'warn') warnings.push(message.args.map(String).join(' '))
   } })
   ctx.provide('webServer', { register: () => () => {} })
-  const fiber = await ctx.plugin(KnowledgeService, { ...Config(), resumeInterruptedOnStartup, urlRefreshHours: 0 })
+  // Recovery itself is lexical here; the deployment default is now a local
+  // embedding model, and loading/downloading it would make these tests depend
+  // on network + a 600 MB cache instead of metadata recovery.
+  const fiber = await ctx.plugin(KnowledgeService, {
+    ...Config(), embeddingProvider: 'none', embeddingModel: '', resumeInterruptedOnStartup, urlRefreshHours: 0,
+  })
   disposers.push(() => fiber.dispose())
   const service = ctx.get('knowledge') as KnowledgeService
   await service.whenReady()
@@ -142,6 +147,56 @@ describe('startup recovery with unavailable metadata storage (#55)', () => {
     expect(get(first.id)).toEqual(first)
     expect(warnings.some(message => message.includes('could not record failed recovery for first'))).toBe(true)
     expect(unhandled).toEqual([])
+  })
+
+  it('settles cancellation during a paused recovery digest without resuming workers', async () => {
+    const { store, first, next } = await library('Saved snapshot')
+    const { service } = await mount(store)
+    await expectRecovered(store, first.id)
+    await expectRecovered(store, next.id)
+    const digest = vi.fn((_path: string, signal: AbortSignal) => new Promise<string>((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+    }))
+    Object.defineProperty(store, 'raw', { configurable: true, value: { digest, size: async () => 1000 } })
+    await store.putDocument({ ...first, sourceType: 'file', rawText: undefined, rawFilePath: 'saved.pdf',
+      processing: { revision: 'snapshot', sourceHash: 'expected' } as KnowledgeDocument['processing'] })
+    const internal = service as unknown as { resumeInterruptedDocuments(ids: string[], concurrency: number): Promise<void> }
+    const done = vi.fn()
+    const recovery = internal.resumeInterruptedDocuments([first.id], 1).then(done)
+    try {
+      await vi.waitFor(() => expect(digest).toHaveBeenCalledOnce())
+      await service.pauseAllProcessing()
+      expect(await service.cancelProcessing(first.id)).toMatchObject({ cancelled: true })
+      await vi.waitFor(() => expect(done).toHaveBeenCalledOnce())
+      expect(store.getDocument(first.id)?.errorCode).toBe('interrupted')
+      expect(digest).toHaveBeenCalledOnce()
+    } finally {
+      await service.resumeAllProcessing()
+      await recovery
+    }
+  })
+
+  it('skips a queued document repaired manually while the first recovery was running', async () => {
+    const { store, first, next } = await library('First text.')
+    const { service } = await mount(store)
+    await expectRecovered(store, next.id)
+    await expectRecovered(store, first.id)
+    for (const { id } of [first, next]) await store.putDocument({ ...store.getDocument(id)!, incomplete: true })
+    const internal = service as unknown as { resumeInterruptedDocuments(ids: string[], concurrency: number): Promise<void> }
+    const reindex = service.reindexDocument.bind(service)
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const calls = vi.spyOn(service, 'reindexDocument').mockImplementationOnce(async (id, options) => {
+      await gate
+      return reindex(id, options)
+    })
+    const recovery = internal.resumeInterruptedDocuments([first.id, next.id], 1)
+    try {
+      await vi.waitFor(() => expect(calls).toHaveBeenCalledOnce())
+      await service.reindexDocument(next.id)
+    } finally { release(); await recovery }
+    expect(calls.mock.calls.map(([id]) => id)).toEqual([first.id, next.id])
+    expect(store.getDocument(next.id)?.errorCode).toBeUndefined()
   })
 
   it('keeps a published generation authoritative when its metadata acknowledgement failed', async () => {

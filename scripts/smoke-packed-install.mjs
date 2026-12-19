@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 
+import { npmInvocation } from './npm-cli.mjs'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
-import { npmInvocation } from './npm-cli.mjs'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { formatUninstallWarning, runSupervised, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
+import { isCliEntry } from './cli-entry.mjs'
+import { formatUninstallWarning, runSupervised, terminateProcessTree, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
 
 const STARTUP_TIMEOUT_MS = 120_000
 const SHUTDOWN_TIMEOUT_MS = 15_000
@@ -28,6 +29,20 @@ function run(executable, args, options = {}) {
     throw new Error(`${executable} ${args.join(' ')} failed (${result.status ?? result.signal ?? 'unknown'})\n${detail}`)
   }
   return result.stdout ?? ''
+}
+
+// Ask the OS for a per-run loopback port immediately before launch. An
+// explicit override must be unused too. Verify release after the child exits.
+export async function availableSmokePort(requested = 0) {
+  if (!Number.isInteger(requested) || requested < 0 || requested > 65535) throw new Error('Invalid smoke port')
+  const probe = createServer(socket => socket.destroy())
+  return new Promise((resolvePort, reject) => {
+    probe.once('error', reject)
+    probe.listen({ host: '127.0.0.1', port: requested, exclusive: true }, () => {
+      const { port } = probe.address()
+      probe.close(error => error ? reject(error) : resolvePort(port))
+    })
+  })
 }
 
 export async function waitForKnowledge(port, child, logs, options = {}) {
@@ -82,28 +97,6 @@ export async function waitForKnowledge(port, child, logs, options = {}) {
   }
 }
 
-async function stopProcess(child) {
-  if (child.exitCode !== null) return
-  const exited = new Promise(resolvePromise => {
-    if (child.exitCode !== null) resolvePromise(undefined)
-    else child.once('exit', resolvePromise)
-  })
-  if (process.platform === 'win32') {
-    spawnSync('taskkill.exe', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
-  } else {
-    child.kill('SIGTERM')
-  }
-  let timer
-  try {
-    await Promise.race([
-      exited,
-      new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('DSH did not stop within the shutdown deadline')), SHUTDOWN_TIMEOUT_MS)
-      }),
-    ])
-  } finally { clearTimeout(timer) }
-}
-
 async function main() {
   const configuredDsh = process.env.DSH_CMD
   const dshIsScript = configuredDsh !== undefined && /\.(?:mjs|cjs|js)$/i.test(configuredDsh)
@@ -113,17 +106,17 @@ async function main() {
   const packDir = join(root, 'pack')
   const home = join(root, 'home')
   const profiles = join(home, 'profiles')
-  const port = Number(process.env.DSH_SMOKE_PORT ?? 31879)
   await mkdir(packDir, { recursive: true })
   await mkdir(profiles, { recursive: true })
   const env = {
     ...process.env,
     DSH_HOME: home,
     DSH_TELEMETRY_DISABLED: '1',
+    DSH_KNOWLEDGE_SKIP_STARTUP_DOWNLOADS: '1',
     NO_COLOR: '1',
     PATH: process.env.PATH ?? process.env.Path ?? '',
   }
-  let child
+  let cleanupPending = false
   let output = ''
   try {
     // Let the official CLI create the built-in profile manifest and bundle
@@ -153,30 +146,51 @@ async function main() {
     const packed = JSON.parse(packedOutput)[0]
     if (packed?.filename === undefined) throw new Error('npm pack did not return a tarball filename')
     const tarball = resolve(packDir, packed.filename)
-    console.log('Packed smoke artifact integrity', packed.integrity)
     run(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'add', tarball], {
       env,
       stdio: 'inherit',
       timeout: 10 * 60_000,
     })
 
-    child = spawn(dsh, [...dshPrefix, '--profile', 'web', '--no-open', '--port', String(port)], {
+    const installedGuides = join(profiles, 'web', 'node_modules', packed.name, 'scripts', 'check-guides.mjs')
+    run(process.execPath, [installedGuides], { env, stdio: 'inherit' })
+
+    const port = await availableSmokePort(Number(process.env.DSH_SMOKE_PORT ?? 0))
+    const child = spawn(dsh, [...dshPrefix, '--profile', 'web', '--no-open', '--port', String(port)], {
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      detached: process.platform !== 'win32',
       shell: process.platform === 'win32' && dsh.endsWith('.cmd'),
     })
-    child.stdout?.on('data', chunk => { output += chunk.toString() })
-    child.stderr?.on('data', chunk => { output += chunk.toString() })
-    child.once('error', error => { output += `\nspawn error: ${error.message}` })
-    await waitForKnowledge(port, child, () => output)
+    cleanupPending = true
+    try {
+      child.stdout?.on('data', chunk => { output += chunk.toString() })
+      child.stderr?.on('data', chunk => { output += chunk.toString() })
+      child.once('error', error => { output += `\nspawn error: ${error.message}` })
+      await waitForKnowledge(port, child, () => output)
+    } finally {
+      try {
+        await terminateProcessTree(child, SHUTDOWN_TIMEOUT_MS)
+        await availableSmokePort(port)
+        cleanupPending = false
+      } finally {
+        // A surviving descendant can still hold the launcher's output pipes.
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        if (cleanupPending) child.unref()
+      }
+    }
     console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
-    await stopProcess(child)
     const uninstall = await runSupervised(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'remove', 'dsh-knowledge'], {
       env,
       stdio: 'inherit',
       timeoutMs: Number(process.env.DSH_SMOKE_UNINSTALL_TIMEOUT_MS ?? UNINSTALL_TIMEOUT_MS),
     })
+    if (uninstall.cleanupFailed) {
+      cleanupPending = true
+      throw uninstall.error
+    }
     const profilePackagePath = join(profiles, 'web', 'package.json')
     const profilePackage = JSON.parse(await readFile(profilePackagePath, 'utf8'))
     const uninstallWarning = verifyUninstallOutcome(uninstall, profilePackage, {
@@ -192,14 +206,12 @@ async function main() {
     if (output !== '') console.error(`\n--- captured DSH output ---\n${output}`)
     throw error
   } finally {
-    if (child !== undefined && child.exitCode === null) {
-      try { await stopProcess(child) } catch (error) { console.error(error instanceof Error ? error.message : String(error)) }
-    }
-    await rm(root, { recursive: true, force: true })
+    if (cleanupPending) console.error(`Process cleanup unconfirmed. Preserved temporary profile at ${root}`)
+    else await rm(root, { recursive: true, force: true })
   }
 }
 
-const isMain = process.argv[1] !== undefined && fileURLToPath(import.meta.url) === resolve(process.argv[1])
+const isMain = isCliEntry(import.meta)
 if (isMain) {
   main().catch(error => {
     console.error(error instanceof Error ? error.message : String(error))

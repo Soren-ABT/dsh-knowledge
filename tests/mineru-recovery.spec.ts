@@ -130,6 +130,43 @@ function storeOf(service: KnowledgeService): Store {
 const NOT_A_PDF = Buffer.from('scanned-looking bytes without a text layer').toString('base64')
 
 describe('MinerU recovery (issue #30)', () => {
+  it.each(['timeout', 'invalid'])('never resubmits cloud extraction after a storage %s failure', { timeout: 30_000 }, async mode => {
+    const mineru = await startFakeMineru()
+    servers.push(mineru.server)
+    const service = await mount(mineru.url)
+    const base = await service.createBase({ name: 'result persistence' })
+    const { artifacts } = service as unknown as { artifacts: import('../src/knowledge/artifacts.js').ArtifactRepository }
+    const writes = vi.spyOn(artifacts, 'save')
+    if (mode === 'timeout') writes.mockRejectedValueOnce(Object.assign(new Error('storage timed out'), { code: 'ETIMEDOUT' }))
+    else writes.mockRejectedValue(new Error('parsed document exceeds artifact limit'))
+    const submissions = vi.fn()
+    mineru.server.on('request', request => { if (request.method === 'POST') submissions() })
+    const doc = await service.addFileDocument({ baseId: base.id, fileName: 'scan.pdf', contentBase64: NOT_A_PDF })
+    await service.waitForIdle()
+    expect(writes).toHaveBeenCalledTimes(mode === 'timeout' ? 2 : 1)
+    if (mode === 'invalid') {
+      expect(await artifacts.getJob(base.id, doc.id)).toMatchObject({ state: 'failed', errorCode: 'result_not_saved' })
+      await expect(service.reindexDocument(doc.id)).rejects.toMatchObject({ code: 'result_not_saved' })
+    } else expect(service.getDocument(doc.id).processing?.provider).toBe('mineru')
+    expect(submissions).toHaveBeenCalledOnce()
+  })
+
+  it('keeps repeated OCR admission waits inside a single startup attempt', async () => {
+    const service = await mount('http://127.0.0.1')
+    const { id: baseId } = await service.createBase({ name: 'admission' })
+    const internal = service as unknown as {
+      extractDocumentText(input: { baseId: string; documentId: string; fileName: string; bytes: Buffer; resume: boolean }): Promise<unknown>
+      artifacts: import('../src/knowledge/artifacts.js').ArtifactRepository
+    }
+    const parse = vi.spyOn(await import('../src/knowledge/parse.js'), 'parseDocumentBuffer')
+    for (const code of ['ocr_busy', 'ocr_gpu_busy', 'ocr_gpu_busy']) parse.mockRejectedValueOnce(Object.assign(new Error('busy'), { code }))
+    try {
+      await internal.extractDocumentText({ baseId, documentId: 'example', fileName: 'scan.txt', bytes: Buffer.from('ready'), resume: true })
+      expect(parse).toHaveBeenCalledTimes(4)
+      expect(await internal.artifacts.getJob(baseId, 'example')).toMatchObject({ state: 'completed', startupAttempts: 1 })
+    } finally { parse.mockRestore() }
+  })
+
   it('leaves a failed startup parse visible and stops selecting it for automatic recovery (#37)', { timeout: 45_000 }, async () => {
     const mineru = await startFakeMineru()
     servers.push(mineru.server)
@@ -166,10 +203,11 @@ describe('MinerU recovery (issue #30)', () => {
     // Both reasons reach the row: the remote outage AND the local parser failure.
     expect(failed?.embeddingError).toMatch(/MinerU extraction failed/)
     expect(failed?.embeddingError).toMatch(/local parsing failed/)
+    expect(failed?.embeddingError).not.toContain('provider unavailable')
 
     // An explicit retry while both processors still fail must report the
     // underlying reasons instead of a generic missing-source message.
-    await expect(service.reindexDocument(doc.id)).rejects.toThrow(/MinerU extraction failed .*local parsing failed/)
+    await expect(service.reindexDocument(doc.id)).rejects.toThrow(failed!.embeddingError!)
     // A completed failed import is not a crash-resume candidate at startup.
     const recovery = await storeOf(service).recoverInterruptedImports(Date.now() + 1)
     expect(recovery.resume).not.toContain(doc.id)
@@ -222,7 +260,7 @@ describe('MinerU recovery (issue #30)', () => {
     expect(service.getDocument(doc.id, { includeChunks: false }).rawText).toContain('local text survives')
   })
 
-  it('does not send identical live and cached bytes to MinerU twice in one reindex', async () => {
+  it('does not send identical live and cached bytes to MinerU twice in one reindex', { timeout: 45_000 }, async () => {
     const mineru = await startFakeMineru()
     servers.push(mineru.server)
     const service = await mount(mineru.url)

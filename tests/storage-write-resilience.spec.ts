@@ -128,7 +128,7 @@ describe('metadata-write resilience (issue #55)', () => {
       .mockRejectedValue(eperm())
 
     await service.startReindexBase(base.id)
-    await new Promise(resolve => setTimeout(resolve, 0))
-    expect(warned(warn)).toContain('reindex job failed')
+    // The failure is logged after the pending plan is durably checkpointed.
+    await vi.waitFor(() => expect(warned(warn)).toContain('reindex job failed'))
   })
 })

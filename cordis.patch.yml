@@ -17,9 +17,11 @@
       config:
         # Deployment defaults; the browser panel can override these at runtime
         # (persisted in the knowledge storage domain).
-        embeddingProvider: none
+        embeddingProvider: local
         embeddingBaseUrl: ''
-        embeddingModel: ''
+        rerankModel: local:Xenova/bge-reranker-base
+        rerankCandidates: 0
+        embeddingModel: onnx-community/Qwen3-Embedding-0.6B-ONNX
         embeddingApiKey: ''
         chunkSize: 800
         chunkOverlap: 100
@@ -27,6 +29,33 @@
         # Local-model cache root; empty = <DSH_HOME>/cache/dsh-knowledge/local-models
         # (e.g. set to D:\models\dsh-knowledge to put weights on another drive).
         localModelCacheDir: ''
+        # Managed OvisOCR3 install root; empty = <DSH_HOME>/storages/knowledge-ocr3/ocr3.
+        # The legacy knowledge-markdown-v1/ocr/ocr3 install is only discovered.
+        ocrInstallDir: ''
+        # Only on first open of a fresh library on a supported platform.
+        autoInstallOcr: true
+        # Authentication for the panel/API: none (trusted local, default),
+        # local (scrypt admin password), or ad (Kerberos + Samba LDAP groups).
+        # See docs/authentication.md.
+        authMode: none
+        # New path and drive imports can retain only the processed data.
+        # Originals must then be reachable and unchanged when viewed.
+        externalOriginals: false
+        # AD settings file (realm/domainController/groupPolicyFile/sessionMinutes).
+        adConfigPath: ''
+        # samba (production) or mock (JSON test backend).
+        adBackend: samba
+        adMockFile: ''
+        # Optional group-policy override for AD mode.
+        adGroupPolicyFile: ''
+        # Microsoft Graph app registration for SharePoint/OneDrive bases
+        # (app-only client credentials). See docs/sharepoint.md.
+        sharepointTenantId: ''
+        sharepointClientId: ''
+        sharepointClientSecret: ''
+        # Empty = public cloud. Override for sovereign clouds or a test proxy.
+        sharepointBaseUrl: ''
+        sharepointTokenUrl: ''
 
     - id: tool-knowledge
       name: dsh-knowledge/tool-knowledge

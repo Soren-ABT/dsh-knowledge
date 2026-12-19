@@ -7,9 +7,8 @@ export interface StrictIdentifier {
 // Reject token continuations such as a suffix, extension, path or larger key.
 const IDENTIFIER_WORD_CHAR = /[a-z0-9_]/i
 
-/** Strict identifiers are the only non-language signal allowed to trigger an
- * automatic search. Pure numbers must be 6–32 digits; model/version/error-code
- * tokens contain digits. Also preserve snake_case and dotted settings. */
+/** Keep 6–32 digit numbers, model/version/error codes, snake_case names
+ * and dotted settings intact when ranking passages and cropping evidence. */
 export function extractStrictIdentifiers(text: string): StrictIdentifier[] {
   const found: StrictIdentifier[] = []
   // A short number on its own does not establish a lookup. A directly

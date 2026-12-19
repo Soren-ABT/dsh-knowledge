@@ -5,7 +5,7 @@
  * @module dsh-knowledge/knowledge/types
  */
 
-/** Supported embedding backends. `local` runs in-process (transformers.js); `none` keeps the base lexical-only. */
+/** Supported embedding backends. `local` uses managed inference workers; `none` keeps the base lexical-only. */
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
 
 import type { DocumentProcessor, DocumentProcessingInfo, DocumentSourceSpan, MineruTier } from './processing-types.js'
@@ -25,33 +25,171 @@ export interface RetrievalLaneStatus {
   readonly succeeded: boolean
   readonly returnedCount: number
   readonly errorCode?: string
-  /** Actual vector path when the optional index was requested. */
-  readonly vectorMode?: 'exact' | 'int8' | 'mixed'
-  /** Distinct float32 candidates rescored in a shared vector batch. */
-  readonly rescored?: number
 }
 
 /** Explicit retrieval execution diagnostics.  Added in 0.3.10 so callers no
  * longer have to infer hybrid execution from score fields on individual hits. */
 export interface RetrievalStatus {
+  /** The candidate set was empty before any retrieval lane was needed. */
+  readonly emptyScope?: boolean
   readonly requestedMode: SearchMode
   readonly effectiveMode: SearchMode
   readonly lexical: RetrievalLaneStatus
   readonly vector: RetrievalLaneStatus
 }
 
+/** Search ordering for per-user permission checks. `prefilter` resolves the
+ *  candidate document set before ranking; `postfilter` ranks first and checks
+ *  the ranked list. */
+export type AclMode = 'prefilter' | 'postfilter'
+
+/** Authentication mode for the panel and HTTP surface. `none` is a trusted
+ *  local deployment; `local` uses an admin password; `ad` uses Kerberos/SMB. */
+export type AuthMode = 'none' | 'local' | 'ad'
+
+/** SMB coordinates for a folder/directory base. The base's documents are
+ *  checked against this share with the signed-in user's own Kerberos ticket. */
+export interface SmbCoordinates {
+  /** File server host name (or IP) holding the share. */
+  readonly server: string
+  /** SMB share name, e.g. `Engineering`. */
+  readonly share: string
+  /** Directory inside the share that corresponds to the imported root. */
+  readonly prefix?: string
+  /** Read and hash each file over SMB (exact, slow) instead of probing its folder. */
+  readonly verifyFiles?: boolean
+  /** Local filesystem root the imported documents came from. When absent, the
+   *  root is derived from the base's top-level directory container. */
+  readonly localRoot?: string
+}
+
+/** One permission snapshot entry copied from Microsoft Graph for a drive item. */
+export interface SharePointAclEntry {
+  readonly kind: 'user' | 'group'
+  /** Verified sid: value, Entra object id or user principal name. */
+  readonly principal: string
+  /** Graph role; every role grants read access in this layer. */
+  readonly permission: 'read' | 'write' | 'full'
+}
+
+/** Last completed delta reconciliation of a SharePoint/OneDrive base. */
+export interface SharePointSyncRun {
+  readonly startedAt: number
+  readonly finishedAt: number
+  readonly status: 'synced' | 'unchanged' | 'partial' | 'failed'
+  readonly created: number
+  readonly updated: number
+  readonly unchanged: number
+  readonly deleted: number
+  readonly failed: number
+  /** Unresolved items in this delta window, including earlier pages. */
+  readonly pendingRetries?: number
+  readonly pendingRetriesLowerBound?: boolean
+  readonly error?: string
+}
+
+/**
+ * Microsoft Graph drive source for a base. Created from a SharePoint site URL,
+ * a OneDrive UPN/personal-site URL, or an explicit drive id. `siteId`/`driveId`
+ * are resolved through Graph before the base is persisted.
+ */
+export interface SharePointSource {
+  /** Binding digest for an owner-session OneDrive source. Never a Graph credential. */
+  readonly delegated?: string
+  /** Operator-supplied site URL, OneDrive UPN, personal-site URL, or drive id. */
+  readonly target: string
+  readonly siteId?: string
+  readonly driveId: string
+  readonly oneDrive?: boolean
+  /** Opaque delta cursor from the last complete, failure-free sync. */
+  readonly deltaToken?: string
+  /** Complete opaque delta URL from Graph. Keep alongside legacy token snapshots. */
+  readonly deltaLink?: string
+  /** Full-drive enumeration ID after an expired cursor. */
+  readonly reconciliation?: string
+  /** Private paging checkpoint. The committed delta token stays unchanged. */
+  readonly continuation?: {
+    readonly path: string
+    readonly offset: number
+    readonly prefixHash?: string
+    /** A late folder event may invalidate previously staged descendants. */
+    readonly folderCheck?: 'empty' | 'files' | 'required'
+    readonly verifiedThrough?: string
+    /** Constant-space cycle detection across bounded sync slices. */
+    readonly cycle?: { anchor: string; distance: number; span: number }
+    readonly unresolved?: Array<{ id: string; file: boolean }>
+    readonly retry: boolean
+    readonly directorySids: boolean
+  }
+  /** The last complete snapshot used stable AD identifiers. */
+  readonly directorySids?: boolean
+  readonly lastSync?: SharePointSyncRun
+}
+
+/** Drive coordinates resolved through Microsoft Graph. */
+export interface SharePointResolvedDrive {
+  readonly target: string
+  readonly siteId: string
+  readonly driveId: string
+  readonly oneDrive: boolean
+}
+
+/** One itemized outcome of a SharePoint delta sync. */
+export interface SharePointSyncItem {
+  /** Drive-relative path of the item (name only when the parent is unknown). */
+  readonly path: string
+  readonly action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'skipped' | 'failed'
+  readonly reason?: string
+  readonly documentId?: string
+  readonly error?: string
+}
+
+/** Truthful aggregate result for one SharePoint delta sync. */
+export interface SharePointSyncResult extends Omit<SharePointSyncRun, 'status' | 'error'> {
+  readonly baseId: string
+  readonly status: 'synced' | 'unchanged' | 'partial'
+  /** True when the next delta cursor was persisted (no failures/truncation). */
+  readonly deltaCommitted: boolean
+  /** True when the per-run page/item ceiling stopped the sync early. */
+  readonly truncated: boolean
+  readonly items: readonly SharePointSyncItem[]
+}
+
+/** Status projection for the panel; never includes the tenant secret. */
+export interface SharePointStatus {
+  readonly configured: boolean
+  readonly documentCount: number
+  readonly source?: SharePointSource
+  readonly lastSync?: SharePointSyncRun
+}
+
 /** Per-base configuration overrides (Cherry Studio: every base picks its own model). */
 export interface BaseConfig {
-  /** Explicit false disables even a globally configured reranker. */
-  readonly rerankEnabled?: boolean
   readonly embeddingProvider?: EmbeddingProvider
   readonly embeddingBaseUrl?: string
   readonly embeddingModel?: string
   readonly embeddingApiKey?: string
   readonly rerankModel?: string
+  readonly rerankCandidates?: number
   readonly rerankBaseUrl?: string
   readonly rerankApiKey?: string
-  /** Total local rerank budget, including queue wait (10–300 seconds). */
+  /** Select a single embedding device or use `auto` for the configured lane layout. */
+  readonly localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  /** Lane topology for local OpenVINO embeddings: `auto`, comma-separated `igpu,npu,main,cpu`, optional `cpu:3`; empty disables the pool. */
+  readonly localEmbeddingLanes?: string
+  /** Explicit CPU worker count; unset derives it from cores minus the reserve. */
+  readonly localEmbeddingCpuInstances?: number
+  /** OpenVINO threads per CPU worker (2–64, default 4). */
+  readonly localEmbeddingCpuThreads?: number
+  /** Cores reserved for system/interactive work (0–64, default 4). */
+  readonly localEmbeddingCpuReserve?: number
+  /** Include the discrete NVIDIA GPU (GPU.1) embedding lane (default true). */
+  readonly localEmbeddingMainGpu?: boolean
+  /** Minimum free GPU.1 memory in MiB before the main lane pulls work (0 disables). */
+  readonly localEmbeddingMainGpuMinFreeMiB?: number
+  readonly ovModelDir?: string
+  readonly ovPython?: string
+  /** Local rerank budget including queue wait (10–300 seconds), before any cold-start allowance. */
   readonly localRerankTimeoutMs?: number
   readonly smartChunk?: boolean
   readonly chunkSeparator?: string
@@ -78,6 +216,8 @@ export interface BaseConfig {
   readonly semanticChunkThreshold?: number
   readonly chunkTokenLimit?: number
   readonly conflictStrategy?: 'keep' | 'replace' | 'rename'
+  /** Documents this base's directory imports process at once (durable 1–64; runtime clamps to 1–8; default 2). */
+  readonly importConcurrency?: number
   readonly urlRefreshHours?: number
   readonly imageCaptionProvider?: 'off' | 'openai' | 'ollama'
   readonly imageCaptionModel?: string
@@ -85,6 +225,9 @@ export interface BaseConfig {
   readonly imageCaptionApiKey?: string
   /** Whether this base participates in proactive retrieval. */
   readonly autoRetrieve?: boolean
+  readonly autoRetrieveMode?: 'first' | 'every' | 'manual'
+  readonly acknowledgeFirst?: boolean
+  readonly notificationWebhookUrl?: string
   /** Include this base in the optional system-prompt base list. */
   readonly injectUsagePrompt?: boolean
   /**
@@ -95,6 +238,26 @@ export interface BaseConfig {
   readonly autoRetrieveWeight?: number
   /** Whether interrupted imports in this base resume when the service starts. */
   readonly resumeInterruptedOnStartup?: boolean
+  readonly autoRepairMaxDocuments?: number
+  /**
+   * Whether every authenticated reader may search this base. Shared bases
+   * bypass the per-document SMB ACL probe (the base is treated as read-only
+   * public knowledge). Only users with the `settings` permission may change it.
+   */
+  readonly shared?: boolean
+  /** Owner of a private base; absent means visible to everyone with read. */
+  readonly ownerId?: string
+  /**
+   * SMB coordinates used to verify per-user read access for folder/directory
+   * bases. Absent = internal base (readable by every authenticated user).
+   */
+  readonly smb?: SmbCoordinates
+  /**
+   * Microsoft Graph drive that backs this base. Absent = an ordinary internal
+   * or folder base. Documents keep a per-item permission snapshot (`acl`) and
+   * are reconciled through delta queries by the SharePoint sync.
+   */
+  readonly sharepoint?: SharePointSource
 }
 
 /** One knowledge base (a namespace of documents). */
@@ -138,6 +301,8 @@ export interface DirectorySyncItem {
 
 /** Truthful aggregate result for initial directory import and later syncs. */
 export interface DirectorySyncResult {
+  /** Lower bound of unstarted files in folders already enumerated when quota stopped discovery. */
+  readonly unprocessed?: number
   readonly sourceId: string
   readonly status: 'synced' | 'unchanged' | 'partial'
   readonly created: number
@@ -150,6 +315,9 @@ export interface DirectorySyncResult {
 
 /** Persist only the last run's summary; itemized outcomes remain in the response. */
 export interface DirectorySyncRun {
+  /** Lower bound on discovered files left unstarted at a quota stop. */
+  readonly unprocessed?: number
+  readonly countsRedacted?: true
   readonly runId?: string
   readonly startedAt: number
   readonly finishedAt: number
@@ -164,6 +332,7 @@ export interface DirectorySyncRun {
 
 /** A rescan can be observed from another panel without keeping its original HTTP request open. */
 export interface DirectoryScanProgress {
+  readonly countsRedacted?: true
   readonly runId: string
   readonly sourceId: string
   readonly title: string
@@ -178,6 +347,8 @@ export interface DirectoryScanSnapshot {
 
 /** Additive result returned by the explicit directory-tree import endpoint. */
 export interface DirectoryImportResult {
+  /** Remaining work can be cancelled using this job ID. */
+  readonly jobId?: string
   /** Legacy file count retained for 0.3.x callers. */
   readonly imported: number
   /** Legacy directory count retained for 0.3.x callers. */
@@ -191,6 +362,7 @@ export interface DirectoryImportResult {
 
 /** Additive directory details returned by `importFromPath`. */
 export interface PathImportResult {
+  readonly jobId?: string
   readonly kind: 'directory' | 'file'
   readonly imported: number
   readonly errors: readonly { readonly file: string; readonly error: string }[]
@@ -216,6 +388,7 @@ export type ReindexDocumentResult = KnowledgeDocument & {
 
 /** The scope that would be removed by a document delete operation. */
 export interface DeleteImpact {
+  readonly revision: string
   readonly documentId: string
   readonly baseId: string
   readonly directories: number
@@ -226,14 +399,10 @@ export interface DeleteImpact {
   readonly requiresRecursive: boolean
 }
 
-/** One imported document inside a knowledge base. */
-export interface EmbeddingProgress {
-  readonly completed: number
-  readonly total: number
-}
+export type IndexingPhase = 'scanning' | 'parsing' | 'embedding'
 
+/** One imported document inside a knowledge base. */
 export interface KnowledgeDocument {
-  readonly embeddingProgress?: EmbeddingProgress
   readonly processing?: DocumentProcessingInfo
   readonly id: string
   readonly baseId: string
@@ -253,15 +422,54 @@ export interface KnowledgeDocument {
    *  (Cherry's pathStorage): reindexing the container rescans the path and
    *  picks up new/removed files. Absent on legacy/created containers. */
   readonly sourcePath?: string
-  /** A manual upload inside a tracked folder must never be adopted by filename. */
-  readonly sourceDetached?: boolean
-  /** Direct children awaiting a successful scan after their directory moved.
-   * Keys are document IDs and values are their previously owned source paths. */
-  readonly pendingSourceChildren?: Readonly<Record<string, string>>
+  /** Persisted until a moved directory has reconciled all tracked children. */
+  readonly relocatingSource?: boolean
+  /** Previous physical roots still owning unmoved children during a rescan. */
+  readonly relocationRoots?: readonly string[]
+  /** Opaque filesystem identity for a bound directory, independent of its path. */
+  readonly directoryIdentity?: string
+  readonly fileSize?: number
+  readonly fileMtime?: number
+  /** Microsoft Graph drive/item coordinates for a SharePoint/OneDrive document. */
+  readonly sharePointDriveId?: string
+  readonly sharePointItemId?: string
+  /** A previous publication is unavailable while the drive item is being verified or replaced. */
+  readonly sharePointWithheld?: boolean
+  readonly sharePointReconciliation?: string
+  readonly sharePointETag?: string
+  /** Last local publication of different source bytes, independent of grant refresh. */
+  readonly sharePointContentUpdatedAt?: number
+  /** Drive-relative path recorded at the last sync. */
+  readonly sharePointPath?: string
+  /** Per-item permission snapshot fetched from Graph. Absent on non-graph documents. */
+  readonly acl?: readonly SharePointAclEntry[]
+  /** A settings administrator enabled the service-run schedule. */
+  readonly syncApproved?: boolean
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
   /** SHA-256 of the source text, for duplicate detection. */
   readonly contentHash?: string
+  /** SHA-256 of the original uploaded bytes, for re-drop idempotency before
+   *  the file is parsed (a failed parse still leaves this marker, so a retry
+   *  can recognize the same bytes). */
+  readonly sourceHash?: string
+  /**
+   * User who imported this document through a server-side directory/path
+   * import. Present only on documents created by those imports; usageOverview
+   * charges their storage to this user (falling back to the base owner) so a
+   * sync operator importing into an unowned base accumulates quota usage.
+   */
+  readonly importedBy?: string
+  /** On restored folders only. New files found on disk retain the source
+   * operator's quota even though the copy is charged to its owner. */
+  readonly directorySyncUserId?: string
+  /**
+   * Exact storage reserved for this row, its source and any published chunks.
+   * A failed upload can retain a paid source. Rows counted when an account
+   * first enables limits can instead have an in-memory opening balance.
+   */
+  readonly quotaUserId?: string
+  readonly quotaChargedBytes?: number
   /**
    * Base-relative path of the document's original source bytes in the raw
    * store (`<baseId>/<docId><ext>`, under `<chunkStoreDir>/knowledge-raw`).
@@ -269,6 +477,7 @@ export interface KnowledgeDocument {
    * re-reads and re-parses this source instead of only reusing rawText.
    */
   readonly rawFilePath?: string
+  readonly externalOriginal?: boolean
   /** Original source text, retained so the document can be re-chunked. */
   readonly rawText?: string
   /** Raw character count of the source text (before chunking). */
@@ -284,6 +493,16 @@ export interface KnowledgeDocument {
    * zero-chunk document sets this to false so recovery can recognize it.
    */
   readonly incomplete?: boolean
+  /** The published row under a reindex marker, distinct from a new import. */
+  readonly reindexPrior?: 'empty' | 'failed' | 'indexed'
+  /** Incomplete work attributed to the original source operator. */
+  readonly processingAccountId?: string
+  /** Only a settings administrator may resume this host-path admission. */
+  readonly processingAsAdmin?: boolean
+  /** Resume from stored text without fetching or parsing the original again. */
+  readonly processingRechunk?: boolean
+  /** Admission policy for this unfinished operation, independent of billing ownership. */
+  readonly processingQuotaEnforced?: boolean
   /** Reason embedding failed at import/reindex time, when it degraded to lexical-only. */
   readonly embeddingError?: string
   /**
@@ -311,6 +530,8 @@ export interface KnowledgeChunk {
   readonly text: string
   /** Markdown heading path introducing this chunk, e.g. "Section > Sub". */
   readonly heading?: string
+  /** Saved with the heading so later settings cannot move a citation. */
+  readonly headingSeparator?: string
   /** Retrieval context injected for embedding/search (title + heading). */
   readonly context?: string
   /** L2-normalized embedding, when one was produced at import time. */
@@ -327,9 +548,27 @@ export interface KnowledgeConfig {
   readonly embeddingApiKey: string
   /** Optional rerank model (empty = disabled), Cherry Studio style. */
   readonly rerankModel: string
+  /** Cap on candidates sent to the reranker; 0/undefined = all. */
+  readonly rerankCandidates?: number
   readonly rerankBaseUrl: string
   readonly rerankApiKey: string
-  /** Total local rerank budget, including queue wait (10–300 seconds). */
+  /** Select a single embedding device or use `auto` for the configured lane layout. */
+  readonly localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  /** Lane topology for local OpenVINO embeddings: `auto`, comma-separated `igpu,npu,main,cpu`, optional `cpu:3`; empty disables the pool. */
+  readonly localEmbeddingLanes?: string
+  /** Explicit CPU worker count; unset derives it from cores minus the reserve. */
+  readonly localEmbeddingCpuInstances?: number
+  /** OpenVINO threads per CPU worker (2–64, default 4). */
+  readonly localEmbeddingCpuThreads?: number
+  /** Cores reserved for system/interactive work (0–64, default 4). */
+  readonly localEmbeddingCpuReserve?: number
+  /** Include the discrete NVIDIA GPU (GPU.1) embedding lane (default true). */
+  readonly localEmbeddingMainGpu?: boolean
+  /** Minimum free GPU.1 memory in MiB before the main lane pulls work (0 disables). */
+  readonly localEmbeddingMainGpuMinFreeMiB?: number
+  readonly ovModelDir?: string
+  readonly ovPython?: string
+  /** Local rerank budget including queue wait (10–300 seconds), before any cold-start allowance. */
   readonly localRerankTimeoutMs: number
   /** Heading-aware chunking (Cherry Studio's 智能分段); off = delimiter-only. */
   readonly smartChunk: boolean
@@ -339,8 +578,6 @@ export interface KnowledgeConfig {
   readonly chunkOverlap: number
   readonly topK: number
   readonly searchMode: SearchMode
-  /** Global, opt-in derived SQLite index. Defaults to exact scans. */
-  readonly vectorIndex?: 'exact' | 'int8'
   readonly similarityThreshold: number
   readonly mmrDiversity: number
   /** Relative weight of the vector lane in RRF hybrid fusion (0.1–5, 1 = balanced). */
@@ -370,10 +607,17 @@ export interface KnowledgeConfig {
   readonly chunkTokenLimit: number
   /** Same-name conflict strategy for file imports: keep / replace / rename (Cherry's default). */
   readonly conflictStrategy: 'keep' | 'replace' | 'rename'
+  /** Documents one directory import processes at once (durable 1–64; runtime clamps to 1–8; default 2). */
+  readonly importConcurrency: number
   /** Auto-refresh URL documents older than this many hours (0 = off). */
   readonly urlRefreshHours: number
   /** Local-model cache root; empty = `<DSH_HOME>/cache/dsh-knowledge/local-models`. */
   readonly localModelCacheDir: string
+  /**
+   * Managed OvisOCR3 install root (the `ocr3` directory);
+   * empty = `<DSH_HOME>/storages/knowledge-ocr3/ocr3`.
+   */
+  readonly ocrInstallDir: string
   /** Image/table captioning: `off` / `openai` (vision chat API) / `ollama` (local VLM). */
   readonly imageCaptionProvider: 'off' | 'openai' | 'ollama'
   /** Captioning model id (OpenAI-compatible vision model, or an Ollama VLM like llava / qwen2.5vl). */
@@ -384,16 +628,36 @@ export interface KnowledgeConfig {
   readonly imageCaptionApiKey: string
   /** Re-run interrupted imports on startup (off = mark them failed, Cherry's posture). */
   readonly resumeInterruptedOnStartup: boolean
+  readonly autoRepairMaxDocuments: number
   /** Proactive auto-retrieval on every user message. */
   readonly autoRetrieve: boolean
+  readonly autoRetrieveMode?: 'first' | 'every' | 'manual'
+  readonly acknowledgeFirst?: boolean
+  readonly notificationWebhookUrl?: string
   /** Ask the model to cite the auto-retrieve source labels (default true). */
   readonly autoRetrieveCitation?: boolean
+  readonly researchPlacement?: 'indexer' | 'harness'
+  readonly researchDisconnectSeconds?: number
   /** Include the available-base list in the system prompt (default true). */
   readonly injectUsagePrompt?: boolean
+  /**
+   * Collapse each conversation turn's context injections, thinking and tool
+   * calls into one small non-expandable `Working` row (default false). Purely a
+   * browser rendering preference; the host only stores/returns it.
+   */
+  readonly collapseWorking: boolean
   /** Auto-retrieve seat cap per base (0–5, 0 = excluded; see BaseConfig). */
   readonly autoRetrieveWeight: number
   /** Local-model worker idle timeout in ms (0 = never release; see Config). */
   readonly localWorkerIdleTimeoutMs: number
+  /** Microsoft Graph app registration for SharePoint/OneDrive bases. */
+  readonly sharepointTenantId: string
+  readonly sharepointClientId: string
+  readonly sharepointClientSecret: string
+  /** Graph root; empty = public cloud. */
+  readonly sharepointBaseUrl: string
+  /** Token endpoint; empty = public cloud login host. */
+  readonly sharepointTokenUrl: string
 }
 
 /** One file of a batch import (content optional for the detect round). */
@@ -407,17 +671,39 @@ export interface AddFilesItem {
 export interface AddFilesRequest {
   readonly baseId: string
   readonly files: readonly AddFilesItem[]
-  readonly conflict?: 'detect' | 'rename' | 'replace'
+  readonly conflict?: 'keep' | 'detect' | 'rename' | 'replace'
   readonly parentDirectoryId?: string
 }
 
 export type AddFilesResult =
   | { status: 'conflicts'; conflicts: string[] }
   | { status: 'clean' }
+  | { status: 'partial'; accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }>
+      uncertainFile: string; unattempted: number }
   | {
       status: 'added'
       accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }>
     }
+
+/** Base-less import: `baseId` remains optional so callers that already know
+ *  the target can keep using it, while a bare drop resolves the default. */
+export interface DefaultImportRequest extends Omit<AddFilesRequest, 'baseId'> {
+  readonly baseId?: string
+}
+
+/** Import outcome plus the base that actually received the batch. */
+export type DefaultImportResult = AddFilesResult & {
+  readonly baseId: string
+  readonly baseName: string
+  /** True when this request created the base automatically. */
+  readonly baseCreated: boolean
+}
+
+/** Response shape for GET/PUT /knowledge/default-base. `null` means unset. */
+export interface DefaultBaseResponse {
+  readonly baseId: string | null
+  readonly base: BaseSummary | null
+}
 
 /** One bounded excerpt from a canonical document chunk. Character offsets are
  * relative to {@link KnowledgeChunk.text}, never to the original source file. */
@@ -474,7 +760,8 @@ export interface SearchHit {
 
 /** Summary of one document, for listing UIs. */
 export interface DocumentSummary {
-  readonly embeddingProgress?: EmbeddingProgress
+  /** Opaque revision for paged reads of the same published row. */
+  readonly publication?: string
   readonly directoryScan?: DirectoryScanProgress
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
@@ -489,6 +776,8 @@ export interface DocumentSummary {
   /** Absolute live path for locally tracked files and directory containers.
    * Administrative UI/API only; never included in model-facing search hits. */
   readonly sourcePath?: string
+  /** Presence of a tracked source when its absolute path is redacted. */
+  sourceBound?: boolean
   readonly charCount: number
   readonly tokenCount?: number
   readonly chunkCount: number
@@ -506,7 +795,7 @@ export interface DocumentSummary {
   /** 0–100 embedding progress while `status === 'processing'`. */
   readonly indexingProgress?: number
   /** Current processing phase when `status === 'processing'`. */
-  readonly indexingPhase?: 'parsing' | 'embedding'
+  readonly indexingPhase?: IndexingPhase
   readonly createdAt: number
   readonly updatedAt?: number
 }
@@ -519,15 +808,22 @@ export interface BaseSourceInfo {
   readonly lastDirectorySync?: DirectorySyncRun
   /** Top-level document/container that owns this source. */
   readonly sourceId: string
-  readonly kind: DocumentSourceType
-  /** Directory path / file name / URL / 'node'. */
+  readonly kind: DocumentSourceType | 'sharepoint'
+  /** Directory path / file name / URL / 'node' / Graph drive target. */
   readonly text: string
   /** Absolute tracked path when this source can be repointed. */
   readonly sourcePath?: string
+  /** Presence of a tracked source when its absolute path is redacted. */
+  sourceBound?: boolean
 }
 
 /** Summary of one knowledge base, for listing UIs. */
 export interface BaseSummary {
+  /** UI hints derived before path and credential redaction. Writes recheck authorization. */
+  readonly canImportPath?: boolean
+  readonly canUploadFiles?: boolean
+  readonly canSyncDrive?: boolean
+  readonly managedByOneDrive?: boolean
   readonly id: string
   readonly name: string
   readonly description: string
@@ -541,6 +837,8 @@ export interface BaseSummary {
   readonly config?: BaseConfig
   /** Top-level sources of the base's content, for display (bounded). */
   readonly sourceInfo?: BaseSourceInfo[]
+  /** True for the base that receives imports made without an explicit base. */
+  readonly isDefault?: boolean
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -552,12 +850,15 @@ export interface BaseStats {
   /** Documents with a persisted raw source copy (actually imported & stored). */
   readonly storedDocCount: number
   readonly chunkCount: number
+  /** Non-directory documents whose chunk rows are missing (usually an index rebuild). */
+  readonly chunklessDocumentCount?: number
   readonly charCount: number
   readonly tokenCount: number
   /** Whether the base's chunks carry embeddings. */
   readonly embedded: boolean
   readonly embeddingDimensions?: number
   /** True when some embedded chunks were produced by a different embedding model than the one now configured. */
+  readonly encoderIssue?: 'unavailable' | 'changed'
   readonly staleEmbeddings?: boolean
   /** Number of embedded chunks whose model differs from the current configuration. */
   readonly staleChunkCount?: number
@@ -565,9 +866,6 @@ export interface BaseStats {
 
 /** Full document view: metadata, raw text, and every chunk. */
 export interface DocumentDetail {
-  readonly embeddingProgress?: EmbeddingProgress
-  readonly embeddingError?: string
-  readonly errorCode?: KnowledgeDocument['errorCode']
   readonly syncIntervalMinutes?: number
   readonly lastDirectorySync?: DirectorySyncRun
   readonly processing?: DocumentProcessingInfo
@@ -579,8 +877,11 @@ export interface DocumentDetail {
   readonly url?: string
   /** Absolute live path for a locally tracked source, when applicable. */
   readonly sourcePath?: string
+  /** Per-item Microsoft Graph permission snapshot (graph-backed documents). */
+  readonly acl?: readonly SharePointAclEntry[]
   /** Base-relative path of the persisted original source bytes (file docs). */
   readonly rawFilePath?: string
+  readonly externalOriginal?: boolean
   readonly rawText?: string
   /** True when `rawText` was capped to `rawTextLimit` to keep the payload bounded. */
   readonly rawTextTruncated?: boolean
@@ -598,6 +899,8 @@ export interface CreateBaseRequest {
   readonly description?: string
   readonly group?: string
   readonly config?: BaseConfig
+  /** Resolve this Microsoft Graph target through Graph and create a graph-backed base. */
+  readonly sharepoint?: { readonly target: string }
 }
 
 /** Payload for updating a knowledge base (name, description, group, per-base config). */
@@ -637,6 +940,9 @@ export interface AddFileDocumentRequest {
 export interface ImportDirectoryRequest {
   readonly baseId: string
   readonly path: string
+  /** Signed-in importer, persisted on every file the job creates so
+   *  usageOverview can charge the storage to them (see `KnowledgeDocument.importedBy`). */
+  readonly importedBy?: string
 }
 
 /** Payload for importing a document from a URL. */
@@ -674,26 +980,30 @@ export interface SearchFilter {
 /** Payload for a search. */
 export interface SearchRequest {
   readonly query: string
-  /** Additional query phrasings searched alongside `query` (multi-query
+  /** First three distinct additional query phrasings searched alongside `query` (multi-query
    *  retrieval): each variant retrieves independently and the hits are
    *  fused by reciprocal rank after normalization/deduplication, so
    *  paraphrased/translated rephrasings widen recall without comparing
    *  incompatible raw score scales. */
   readonly queries?: readonly string[]
   readonly baseId?: string
-  /** Search only these bases. Omitted baseId + absent baseIds = every base;
+  /** Search only these bases. Mutually exclusive with baseId. Omitted baseId + absent baseIds = every base;
    *  an explicitly empty baseIds array searches no bases. */
   readonly baseIds?: readonly string[]
   readonly topK?: number
   readonly mode?: SearchMode
   readonly threshold?: number
   readonly mmr?: boolean
-  /** Keep the first ranked chunk per document before the final topK cut. */
-  readonly groupByDocument?: boolean
-  /** Bypass INT8 candidate selection for this request. */
-  readonly exactVector?: boolean
   /** Metadata filters narrowing the search to a subset of documents. */
   readonly filter?: SearchFilter
+}
+
+export interface DeepResearchReport {
+  queries: string[]
+  rounds: number
+  notes: string[]
+  /** One-based pass numbers. The final ranking uses rank fusion. */
+  reranks?: Array<{ round: number; status: RerankStatus['status']; errorCode?: string }>
 }
 
 /** Result of a search. */
@@ -709,8 +1019,21 @@ export interface SearchResult {
   readonly reranked: boolean
   /** Structured diagnostics for a configured reranker. Omitted when disabled. */
   readonly rerank?: RerankStatus
+  /** Per-user permission diagnostics; present only when an ACL was applied. */
+  readonly acl?: SearchAclStatus
   readonly elapsedMs: number
   readonly hits: SearchHit[]
+}
+
+/** Truthful report of one per-user access-control pass. */
+export interface SearchAclStatus {
+  readonly mode: AclMode
+  /** Distinct candidate documents, including shared and cached rows. Readers see 0 or 1. */
+  readonly checked: number
+  /** Denied candidates. Readers see 0 or 1. */
+  readonly hidden: number
+  /** Base visibility and document filtering time, excluding ranking and reranking. */
+  readonly elapsedMs: number
 }
 
 export type RerankErrorCode =

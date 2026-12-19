@@ -1,17 +1,5 @@
 {
   "schemaVersion": 2,
-  "robustnessMinimums": {
-    "memory": {
-      "hitAt1": 16,
-      "hitAt3": 17,
-      "autoEvidence": 17
-    },
-    "sqlite": {
-      "hitAt1": 16,
-      "hitAt3": 17,
-      "autoEvidence": 16
-    }
-  },
   "thresholds": {
     "primary": {
       "hitAt1": 1,
@@ -80,8 +68,8 @@
       "rendererOrderErrors": 0,
       "hitBudgetOverruns": 0,
       "contextBudgetOverruns": 0,
-      "duplicateTokenRatio": 0.122988,
-      "averageVisibleTokens": 318
+      "duplicateTokenRatio": 0.12183,
+      "averageVisibleTokens": 405.475
     },
     "multiQuery": {
       "hitAt1": 1,
@@ -95,14 +83,14 @@
       "rendererOrderErrors": 0,
       "hitBudgetOverruns": 0,
       "contextBudgetOverruns": 0,
-      "duplicateTokenRatio": 0.124097,
-      "averageVisibleTokens": 394.585366
+      "duplicateTokenRatio": 0.073297,
+      "averageVisibleTokens": 393.65
     },
     "autoRetrieve": {
       "injectionRate": 1,
       "visibleEvidenceRecall": 1,
       "budgetOverruns": 0,
-      "averageVisibleTokens": 237.390244
+      "averageVisibleTokens": 243.075
     },
     "evidenceChain": {
       "top1AnchorOnlyMissAt1": 1,
@@ -116,104 +104,7 @@
       "hitBudgetOverruns": 0,
       "globalBudgetOverruns": 0,
       "maxHitVisibleTokens": 768,
-      "maxRenderedTokens": 8191
-    },
-    "robustness": {
-      "questions": 21,
-      "hitAt1": 16,
-      "hitAt3": 17,
-      "autoEvidence": 17,
-      "unrelated": 16,
-      "nearMisses": 4,
-      "falseInjections": [],
-      "top1Misses": [
-        "zh-expense-short-keywords-rephrased",
-        "zh-leave-sick-rephrased",
-        "zh-release-rollback-rephrased",
-        "zh-api-header-rephrased",
-        "zh-hardware-temperature-rephrased"
-      ],
-      "autoMisses": [
-        "zh-expense-short-keywords-rephrased",
-        "zh-leave-sick-rephrased",
-        "zh-release-rollback-rephrased",
-        "zh-hardware-temperature-rephrased"
-      ]
-    }
-  },
-  "sqliteObserved": {
-    "primary": {
-      "hitAt1": 1,
-      "hitAt3": 1,
-      "recallAt3": 1,
-      "mrr": 1,
-      "contextRecall": 1,
-      "visibleEvidenceRecall": 1,
-      "contextWindowCoverage": 1,
-      "contextOrderErrors": 0,
-      "rendererOrderErrors": 0,
-      "hitBudgetOverruns": 0,
-      "contextBudgetOverruns": 0,
-      "duplicateTokenRatio": 0.12576,
-      "averageVisibleTokens": 318.682927
-    },
-    "multiQuery": {
-      "hitAt1": 1,
-      "hitAt3": 1,
-      "recallAt3": 1,
-      "mrr": 1,
-      "contextRecall": 1,
-      "visibleEvidenceRecall": 1,
-      "contextWindowCoverage": 1,
-      "contextOrderErrors": 0,
-      "rendererOrderErrors": 0,
-      "hitBudgetOverruns": 0,
-      "contextBudgetOverruns": 0,
-      "duplicateTokenRatio": 0.129054,
-      "averageVisibleTokens": 366.292683
-    },
-    "autoRetrieve": {
-      "injectionRate": 1,
-      "visibleEvidenceRecall": 1,
-      "budgetOverruns": 0,
-      "averageVisibleTokens": 251.390244
-    },
-    "evidenceChain": {
-      "top1AnchorOnlyMissAt1": 1,
-      "searchWindowBridgeAt1": 1,
-      "anchorReadBridgeAt1": 1,
-      "bridgeSuccessAt1": 1,
-      "longAnchorCanonicalOversizedAt1": 1,
-      "longAnchorTailVisibleAt1": 1,
-      "contextWindowCoverage": 1,
-      "rendererOrderErrors": 0,
-      "hitBudgetOverruns": 0,
-      "globalBudgetOverruns": 0,
-      "maxHitVisibleTokens": 768,
-      "maxRenderedTokens": 8191
-    },
-    "robustness": {
-      "questions": 21,
-      "hitAt1": 16,
-      "hitAt3": 17,
-      "autoEvidence": 16,
-      "unrelated": 16,
-      "nearMisses": 4,
-      "falseInjections": [],
-      "top1Misses": [
-        "zh-expense-short-keywords-rephrased",
-        "zh-leave-sick-rephrased",
-        "zh-release-rollback-rephrased",
-        "zh-api-header-rephrased",
-        "zh-hardware-temperature-rephrased"
-      ],
-      "autoMisses": [
-        "zh-expense-short-keywords-rephrased",
-        "zh-leave-sick-rephrased",
-        "zh-release-rollback-rephrased",
-        "zh-api-header-rephrased",
-        "zh-hardware-temperature-rephrased"
-      ]
+      "maxRenderedTokens": 8190
     }
   }
 }

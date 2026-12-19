@@ -2,6 +2,54 @@ import { describe, expect, it } from 'vitest'
 import { chunkText, mergeSemanticSegments, normalizeText, refineChunksByTokenLimit, splitSemanticSegments } from '../src/knowledge/chunk.js'
 
 describe('chunkText', () => {
+  it.each([['\\n\\n\\n', '\r\n\r\n\r\n'], ['\\n', '\n\n'], ['\\t', '\n\t\n']])('keeps literal %s boundaries before paragraph normalization', (separator, gap) => {
+    const source = 'Alpha' + gap + 'Beta'
+    for (const smartChunk of [false, true]) {
+      expect(chunkText(source, 800, 12, { smartChunk, separator }).map(p => p.text)).toEqual(['Alpha', 'Beta'])
+    }
+    const segments = splitSemanticSegments(source, { separator })
+    expect(mergeSemanticSegments(segments, [[1], [1]], 800).map(p => p.text)).toEqual(['Alpha', 'Beta'])
+  })
+
+  it('preserves empty middle and final headings without duplicating headings with body text', () => {
+    const text = '# Billing\nInvoices monthly.\n\n# Empty\n\n# Parent\n## Section\nDetails.\n\n# ZEBRACODE migration deferred'
+    for (const parts of [chunkText(text, 800, 0), splitSemanticSegments(text)]) {
+      expect(parts.map(row => row.text)).toEqual(['Invoices monthly.', '# Empty', 'Details.', '# ZEBRACODE migration deferred'])
+      expect(parts[2]!.heading).toBe('Parent > Section')
+    }
+  })
+
+  it('retains heading-only fragments isolated by literal separators', () => {
+    const text = '||# Receipt||# VAT'
+    const options = { separator: '||' }
+    const expected = ['# Receipt', '# VAT']
+    expect(chunkText(text, 800, 0, options).map(p => p.text)).toEqual(expected)
+    expect(splitSemanticSegments(text, options).map(p => p.text)).toEqual(expected)
+    expect(chunkText(text + '||Details', 800, 0, options).map(p => p.text)).toEqual([...expected, 'Details'])
+  })
+
+  it('honors hard custom separators under smart chunking and windows long semantic candidates', () => {
+    const pieces = ['a'.repeat(70), 'b'.repeat(70)]
+    expect(chunkText(pieces.join('||'), 800, 0, { smartChunk: true, separator: '||' }).map(p => p.text)).toEqual(pieces)
+    expect(chunkText(pieces.join('\t'), 800, 0, { smartChunk: true, separator: '\t' }).map(p => p.text)).toEqual(pieces)
+    const body = 'x'.repeat(1000)
+    const segments = splitSemanticSegments('# Title\n' + body, { size: 64, overlap: 0 })
+    expect(segments.map(s => s.text).join('')).toBe(body)
+    expect(segments.every(s => s.heading === 'Title' && s.text.length <= 256)).toBe(true)
+  })
+
+  it('preserves Unicode at hard cuts, overlap starts and a delimiter-only fallback', () => {
+    const source = 'a'.repeat(255) + '😀' + 'x'.repeat(255)
+    const atCut = chunkText(source, 64, 0)
+    expect(atCut.map(chunk => chunk.text).join('')).toBe(source)
+    const atOverlap = chunkText('a'.repeat(251) + '😀' + 'x'.repeat(259), 64, 1)
+    const delimiter = chunkText(source, 64, 0, { smartChunk: false, separator: source })
+    expect(delimiter).toHaveLength(1)
+    for (const { text } of [...atCut, ...atOverlap, ...delimiter]) {
+      expect(Buffer.from(text).toString('utf8')).toBe(text)
+    }
+  })
+
   it('returns [] for empty input', () => {
     expect(chunkText('', 800, 100)).toEqual([])
   })
@@ -167,10 +215,14 @@ describe('refineChunksByTokenLimit', () => {
     expect(refined.map(piece => piece.text).join('')).toBe(chunk.text)
   })
 
-  it('keeps pieces without a boundary whole instead of mid-word cutting', () => {
-    const chunk = { text: 'x'.repeat(200) }
-    const refined = refineChunksByTokenLimit([chunk], 50, estimate)
-    expect(refined).toEqual([chunk])
+  it.each(['x'.repeat(200), '汉'.repeat(300), '😀'.repeat(127), 'a😀bc'])('enforces explicit limits on unbroken text %#', text => {
+    const limit = 4
+    const refined = refineChunksByTokenLimit([{ text }], limit, estimate)
+    expect(refined.map(p => p.text).join('')).toBe(text)
+    for (const piece of refined) {
+      expect(estimate(piece.text)).toBeLessThanOrEqual(limit)
+      expect(Buffer.from(piece.text).toString()).toBe(piece.text)
+    }
   })
 
   it('is a no-op when the limit is 0', () => {

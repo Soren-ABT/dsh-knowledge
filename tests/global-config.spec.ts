@@ -34,7 +34,12 @@ async function mount() {
   const ctx = new Context()
   ctx.provide('webServer', { routes: [], register: () => () => {} })
   ctx.provide('storageDomain', { open: async () => fakeDomain() })
-  const fiber = await ctx.plugin(KnowledgeService, { ...Config({} as Config), chunkStorePath: join(dir, 'chunks.sqlite') })
+  // Lexical baseline: 0.8 defaults to a local embedding model, which would
+  // auto-provision/download in the background and make these config tests
+  // depend on the network and a large cache.
+  const fiber = await ctx.plugin(KnowledgeService, {
+    ...Config({} as Config), embeddingProvider: 'none', embeddingModel: '', chunkStorePath: join(dir, 'chunks.sqlite'),
+  })
   onTestFinished(async () => { await fiber.dispose(); await rm(dir, { recursive: true, force: true }) })
   const service = ctx.get('knowledge') as KnowledgeService
   const store = (service as unknown as { store: Store }).store
@@ -44,8 +49,8 @@ async function mount() {
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 describe('global embedding configuration', () => {
-  it.each([{ embeddingModel: 'new-model' }, { embeddingProvider: 'ollama' as const }])(
-    'rejects $embeddingModel$embeddingProvider on populated inheriting bases before saving any fields', async patch => {
+  it.each([{ embeddingModel: 'new-model' }, { embeddingProvider: 'ollama' as const }, { embeddingBaseUrl: 'https://replacement.invalid' }])(
+    'rejects $embeddingModel$embeddingProvider$embeddingBaseUrl on populated inheriting bases before saving any fields', async patch => {
       const { service, store, fetchMock } = await mount()
       await service.setConfig(EMBEDDING)
       const base = await service.createBase({ name: 'inherited' })
@@ -53,7 +58,7 @@ describe('global embedding configuration', () => {
       const before = service.getConfig()
       const chunks = store.listChunks(base.id)
       fetchMock.mockClear()
-      await expect(service.setConfig({ ...patch, topK: 13 })).rejects.toThrow(/inherited.*重建知识库/)
+      await expect(service.setConfig({ ...patch, topK: 13 })).rejects.toMatchObject({ code: 'embedding_rebuild', message: expect.stringContaining('inherited') })
       expect(service.getConfig()).toEqual(before)
       expect(store.listChunks(base.id)).toEqual(chunks)
       expect(fetchMock).not.toHaveBeenCalled()
@@ -61,12 +66,52 @@ describe('global embedding configuration', () => {
     },
   )
 
+  it('can retain the original library with explicit settings when changing global defaults', async () => {
+    const { service } = await mount()
+    await service.setConfig(EMBEDDING)
+    const base = await service.createBase({ name: 'Archive' })
+    await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
+    await expect(service.setConfig({ embeddingModel: 'replacement' })).rejects.toThrow(/Archive/)
+    await service.renameBase(base.id, { config: EMBEDDING })
+    await service.setConfig({ embeddingModel: 'replacement' })
+    expect(service.getConfigFor(base.id)).toMatchObject(EMBEDDING)
+    expect(service.getConfig().embeddingModel).toBe('replacement')
+  })
+
+  it('uses the same trimmed model for settings, stored vectors and requests', async () => {
+    const { service, store, fetchMock } = await mount()
+    await service.setConfig(EMBEDDING)
+    const base = await service.createBase({ name: 'same model' })
+    await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
+    const chunks = store.listChunks(base.id)
+    fetchMock.mockClear()
+    await service.setConfig({ embeddingModel: ' old-model ' })
+    expect(store.listChunks(base.id)).toEqual(chunks)
+    expect(fetchMock).not.toHaveBeenCalled()
+    await service.addTextDocument({ baseId: base.id, title: 'beta', content: 'beta evidence' })
+    expect(JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)).model).toBe('old-model')
+  })
+
+  it('keeps whitespace delimiters through persistence and rejects incomplete remote connections', async () => {
+    const { service } = await mount()
+    const config = { embeddingProvider: 'openai' as const, embeddingModel: 'new' }
+    await expect(service.createBase({ name: 'bad', config })).rejects.toThrow(/base URL/)
+    const base = await service.createBase({ name: 'columns', config: { smartChunk: false, chunkSeparator: '\n' } })
+    expect(service.getConfigFor(base.id).chunkSeparator).toBe('\n')
+    await expect(service.renameBase(base.id, { config })).rejects.toThrow(/base URL/)
+    await service.renameBase(base.id, { config: { chunkSeparator: '\t' } })
+    const doc = await service.addTextDocument({ baseId: base.id, title: 'cells', content: 'Alpha\tBeta' })
+    expect(service.listChunks(doc.id).map(chunk => chunk.text)).toEqual(['Alpha', 'Beta'])
+    await service.renameBase(base.id, { config: { chunkSeparator: '' } })
+    expect(service.getConfigFor(base.id).chunkSeparator).toEqual(service.getConfig().chunkSeparator)
+  })
+
   it('detects model changes when only the provider is overridden per base', async () => {
     const { service } = await mount()
     await service.setConfig(EMBEDDING)
     const base = await service.createBase({ name: 'partial override', config: { embeddingProvider: 'openai' } })
     await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
-    await expect(service.setConfig({ embeddingModel: 'new-model' })).rejects.toThrow('重建知识库')
+    await expect(service.setConfig({ embeddingModel: 'new-model' })).rejects.toMatchObject({ code: 'embedding_rebuild' })
     expect(service.getConfigFor(base.id).embeddingModel).toBe('old-model')
   })
 
@@ -75,7 +120,7 @@ describe('global embedding configuration', () => {
     const empty = await service.createBase({ name: 'empty inherited' })
     const fixed = await service.createBase({ name: 'fixed', config: EMBEDDING })
     await service.addTextDocument({ baseId: fixed.id, title: 'alpha', content: 'alpha evidence' })
-    const reindex = vi.spyOn(service, 'reindexBase')
+    const reindex = vi.spyOn(service, 'reindexDocument')
     fetchMock.mockClear()
     await service.setConfig({ ...EMBEDDING, embeddingModel: 'new-model' })
     expect(service.getConfigFor(empty.id).embeddingModel).toBe('new-model')
@@ -96,10 +141,11 @@ describe('global embedding configuration', () => {
     await service.waitForIdle()
     await service.setEnabled(false)
     await service.setEnabledBaseIds([bases[0]!.id])
-    const reindex = vi.spyOn(service, 'reindexBase')
+    const reindex = vi.spyOn(service, 'reindexDocument')
     await service.setConfig(EMBEDDING)
     await service.waitForIdle()
-    expect(reindex.mock.calls.map(([id]) => id).sort()).toEqual(bases.map(base => base.id).sort())
+    expect(reindex.mock.calls.map(([id]) => id).sort()).toEqual(documents.slice(0, 2).map(doc => doc.id).sort())
+    expect(reindex.mock.calls.every(([, options]) => options?.mode === 'rechunk')).toBe(true)
     for (const base of bases) {
       expect(store.listChunks(base.id).every(chunk => chunk.embedding?.length === 2)).toBe(true)
       const result = await service.search({ query: 'alpha', baseId: base.id, mode: 'vector' })
@@ -113,6 +159,40 @@ describe('global embedding configuration', () => {
     expect(service.listDocuments(disabled.id)[0]?.id).toBe(documents[2]!.id)
   })
 
+  it('finishes the saved embedding job if clearing a newly private upload default fails', async () => {
+    const { service, store } = await mount()
+    const base = await service.createBase({ name: 'owner', config: { ownerId: 'alice', shared: true } })
+    await service.addTextDocument({ baseId: base.id, title: 'policy', content: 'policy evidence' })
+    expect(service.getDefaultBaseId()).toBe(base.id)
+    vi.spyOn(store, 'setDefaultBaseId').mockRejectedValueOnce(new Error('default write failed'))
+    await expect(service.renameBase(base.id, { config: { ...EMBEDDING, shared: false } })).rejects.toThrow('default write failed')
+    expect(service.getDefaultBaseId()).toBeUndefined()
+    expect(service.getConfigFor(base.id).embeddingProvider).toBe(EMBEDDING.embeddingProvider)
+    await service.waitForIdle()
+    expect(store.listChunks(base.id)[0]?.embedding).toEqual([0, 1])
+  })
+
+  it.each(['global', 'base'])('keeps %s settings retryable if a backfill record cannot be saved', async scope => {
+    const { service, store } = await mount()
+    const bases = await Promise.all(['first', 'second'].map(name => service.createBase({ name })))
+    for (const base of bases) await service.addTextDocument({ baseId: base.id, title: 'alpha', content: 'alpha evidence' })
+    await service.waitForIdle()
+    const { resumeStore } = service as unknown as { resumeStore: import('../src/knowledge/import-resume.js').DirectoryImportResumeStore }
+    const remember = resumeStore.remember.bind(resumeStore)
+    const spy = vi.spyOn(resumeStore, 'remember')
+    if (scope === 'global') spy.mockImplementationOnce(remember)
+    spy.mockRejectedValueOnce(new Error('disk full'))
+    const apply = () => scope === 'global' ? service.setConfig(EMBEDDING) : service.renameBase(bases[0]!.id, { config: EMBEDDING })
+    await expect(apply()).rejects.toThrow('Could not save')
+    expect(await resumeStore.list()).toEqual([])
+    for (const base of bases) expect(service.getConfigFor(base.id).embeddingProvider).toBe('none')
+    await apply()
+    await service.waitForIdle()
+    for (const base of bases.slice(0, scope === 'global' ? 2 : 1)) {
+      expect(store.listChunks(base.id)[0]?.embedding).toEqual([1, 0])
+    }
+  })
+
   it('validates every affected base before saving or starting any backfill', async () => {
     const { service, store } = await mount()
     const ready = await service.createBase({ name: 'backfillable' })
@@ -121,8 +201,8 @@ describe('global embedding configuration', () => {
     const doc = await service.addTextDocument({ baseId: missing.id, title: 'beta', content: 'beta evidence' })
     await service.waitForIdle()
     await store.putDocument({ ...store.getDocument(doc.id)!, rawText: undefined, rawFilePath: undefined })
-    const reindex = vi.spyOn(service, 'reindexBase')
-    await expect(service.setConfig(EMBEDDING)).rejects.toThrow(/missing source.*无法回填/)
+    const reindex = vi.spyOn(service, 'reindexDocument')
+    await expect(service.setConfig(EMBEDDING)).rejects.toMatchObject({ code: 'embedding_source_missing', message: expect.stringContaining('missing source') })
     expect(service.getConfig().embeddingProvider).toBe('none')
     expect(reindex).not.toHaveBeenCalled()
     expect(store.listChunks(ready.id).every(chunk => chunk.embedding === undefined)).toBe(true)
@@ -139,7 +219,7 @@ describe('global embedding configuration', () => {
     const pending = service.addTextDocument({ baseId: busy.id, title: 'beta', content: 'beta evidence' })
     try {
       await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledOnce())
-      await expect(service.setConfig(EMBEDDING)).rejects.toThrow('有文档正在处理中')
+      await expect(service.setConfig(EMBEDDING)).rejects.toMatchObject({ code: 'embedding_busy' })
       expect(service.getConfig().embeddingProvider).toBe('none')
     } finally {
       release(new Response(JSON.stringify({ data: [{ embedding: [0, 1] }] })))

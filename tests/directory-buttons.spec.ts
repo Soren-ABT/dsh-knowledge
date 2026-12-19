@@ -1,3 +1,5 @@
+import { KnowledgeApiError } from '../src/ui/client/api.js'
+import { ollamaBase } from '../src/ollama-endpoint.js'
 import { readFile } from 'node:fs/promises'
 import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
@@ -13,7 +15,7 @@ const translate = (key: string) => key
 const mineruPlaceholder: Component = () => ({ type: 'mineru-placeholder', props: {} })
 
 beforeAll(async () => {
-  await Promise.all(['LocalModelsSection.tsx', 'MineruDeploymentSection.tsx', 'index.tsx'].map(async file => {
+  await Promise.all(['LocalModelsSection.tsx', 'MineruDeploymentSection.tsx', 'ResearchConfirmation.tsx', 'ResearchRow.tsx', 'index.tsx'].map(async file => {
     const source = await readFile(new URL(`../src/ui/client/${file}`, import.meta.url), 'utf8')
     compiled.set(file, (await transform(source, { loader: 'tsx', jsx: 'automatic', format: 'cjs', target: 'es2022' })).code)
   }))
@@ -37,8 +39,14 @@ function load(file: string, modules: Record<string, unknown>, globals: Record<st
 function clientEntry(globals: Record<string, unknown> = {}) {
   return load('index.tsx', {
     './api.js': { KnowledgeApi: class {} },
+    './ChatView.js': { ChatView: () => null },
+    './reader-layout.js': { installReaderLayout: () => () => {} },
+    './ResearchRow.js': { ResearchRow: () => null },
+    './ResearchConfirmation.js': load('ResearchConfirmation.tsx', { react: {}, 'react/jsx-runtime': {}, '@deepseek-ai/dsh-client-ui-primitives': {} }),
     './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
     './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
+    './source-viewer.js': { installKnowledgeSource: () => undefined, KnowledgeSource: () => null, SOURCE_CSS: '' },
+    './working-collapse.js': { installWorkingCollapse: () => undefined },
     './locales.js': { en: {}, zh: {} },
     './panel-store.js': { createKnowledgePanelStore: () => ({}) },
     './directory-actions.js': { createDirectoryActions },
@@ -132,22 +140,24 @@ function renderer(file: string, props: Record<string, unknown>) {
   }
   const exported = load(file, {
     react,
+    '@deepseek-ai/dsh-client-ui-primitives': {},
+    '../../knowledge/citations.js': {},
+    '../../ollama-endpoint.js': { ollamaBase },
+    './api.js': { KnowledgeApiError, permanentRequestFailure: () => false },
+    './session-events.js': { watchSession: () => () => {} },
     'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     './theme.js': { C, accentSoft, style },
     './icons.js': new Proxy({}, { get: () => () => null }),
     './MineruDeploymentSection.js': { MineruDeploymentSection: mineruPlaceholder },
+    './OcrInstallCard.js': { OcrInstallCard: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
-    './visible-poll.js': { startVisiblePoll: (poll: (signal: AbortSignal) => Promise<number>) => {
-      const request = new AbortController()
-      void poll(request.signal)
-      return () => request.abort()
-    } },
-  }, { window, AbortController, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout })
-  const component = exported[file.replace('.tsx', '')] as Component
+  }, { window, setTimeout: window.setTimeout, clearTimeout: window.clearTimeout })
+  const local = file === 'LocalModelsSection.tsx'
+  const component = exported[local ? 'LocalModelsControls' : file.replace('.tsx', '')] as Component
   const render = (): Element => {
     stateCursor = 0
     refCursor = 0
-    const tree = component(props)
+    const tree = component(local ? { ...props, canConfigure: true, canModels: true } : props)
     if (mounting) {
       mounting = false
       for (const effect of effects) effect()
@@ -170,6 +180,19 @@ function text(value: unknown): string {
   if (typeof value === 'object' && value !== null && 'props' in value) return text((value as Element).props.children)
   return ''
 }
+
+it('shows a single confirmation status, then a distinct live research preview', () => {
+  let activity: unknown = null
+  const { render } = renderer('ResearchRow.tsx', {
+    callId: 'call', phase: 'start', block: {}, t: translate,
+    useProjection: () => activity, useDisclosure: () => ({ expanded: true }),
+  })
+  expect(text(render()).trim()).toBe('researchConfirmation')
+  activity = { callId: 'call', status: 'running', preview: 'Reading sources' }
+  expect(text(render())).toContain('researchRunning Reading sources')
+  activity = { callId: 'call', status: 'running', preview: 'researchRunning' }
+  expect(text(render()).trim()).toBe('researchRunning')
+})
 
 function button(tree: Element, label: string, index = 0): Element {
   const found = elements(tree).filter(element => element.type === 'button' && text(element).includes(label))[index]
@@ -196,6 +219,7 @@ async function click(element: Element): Promise<void> {
 
 function apiFixture(cacheDir = 'C:\\old-cache') {
   return {
+    authStatus: vi.fn(async () => ({ canConfigure: true })),
     listLocalModels: vi.fn(async () => []),
     getOcrStatus: vi.fn(async () => ({ status: 'idle', progress: 0, message: '' })),
     getConfig: vi.fn(async () => ({ hfEndpoint: '', localModelCacheDir: cacheDir, localWorkerIdleTimeoutMs: 60_000, mineruPythonIndexUrl: 'https://pypi.org/simple' })),
@@ -216,7 +240,58 @@ async function localFixture(directoryActions?: DirectoryActions, api = apiFixtur
   return { panel, api }
 }
 
+describe('Ollama model controls', () => {
+  it('binds list responses and delete confirmations to the server that displayed the model', async () => {
+    const api = { ...apiFixture(), deleteOllamaModel: vi.fn(async () => {}) }
+    const list = vi.fn(async (_endpoint: string) => ({ models: [{ name: 'shared-name' }] }))
+    const panel = renderer('LocalModelsSection.tsx', { api: { ...api, listOllamaModels: list }, t: translate, close: () => {} })
+    const field = () => input(panel.render(), row => row.props.placeholder === 'http://127.0.0.1:11434')
+    const remove = () => elements(panel.render()).find(row => row.props['aria-label'] === 'ollamaDelete')!
+    panel.render(); await settle()
+    await click(remove())
+    expect(text(remove())).toContain('ollamaConfirmDelete')
+    let complete!: (value: { models: Array<{ name: string }> }) => void
+    list.mockImplementationOnce(() => new Promise(resolve => { complete = resolve }))
+    await click(button(panel.render(), 'ollamaRefresh'))
+    change(field(), 'https://b.test/api/')
+    expect(remove()).toBeUndefined()
+    await click(button(panel.render(), 'ollamaRefresh'))
+    complete({ models: [{ name: 'old-server-only' }] }); await settle()
+    expect(text(panel.render())).not.toContain('old-server-only')
+    await click(remove())
+    expect(api.deleteOllamaModel).not.toHaveBeenCalled()
+    await click(remove())
+    expect(api.deleteOllamaModel).toHaveBeenCalledWith('shared-name', 'https://b.test/api')
+  })
+
+  it('retains the active transfer when cancelling it fails', async () => {
+    const job = { jobId: 'id', model: 'pending-model', endpoint: 'https://a.test', status: 'pulling', progress: 17, message: '' }
+    const panel = renderer('LocalModelsSection.tsx', { api: { ...apiFixture(),
+      listActiveOllamaPulls: async () => ({ pulls: [job] }), cancelOllamaPull: async () => { throw new Error('offline') },
+    }, t: translate, close: () => {} })
+    panel.render(); await settle()
+    await click(button(panel.render(), 'localModelCancel'))
+    expect(text(panel.render())).toContain('pending-model')
+    expect(text(panel.render())).toContain('offline')
+  })
+})
+
 describe('directory button callbacks (#42)', () => {
+  it.each([['cache_busy', 'cacheDirBusy'], ['cache_overlap', 'cacheDirOverlap']])('localizes migration conflict %s', async (code, key) => {
+    const { panel, api } = await localFixture({}, apiFixture('D:/new'))
+    api.migrateLocalModels.mockRejectedValue(new KnowledgeApiError('server diagnostic', 409, code))
+    await click(button(panel.render(), 'cacheDirMigrate'))
+    expect(text(panel.render())).toContain(key)
+    expect(text(panel.render())).not.toContain('server diagnostic')
+  })
+
+  it.each([[true, 'cacheDirMigrateNone'], [false, 'cacheDirSwitched']] as const)('explains zero moves when samePath is %s', async (samePath, message) => {
+    const { panel, api } = await localFixture({}, apiFixture('D:/new'))
+    api.migrateLocalModels.mockResolvedValue({ moved: 0, from: samePath ? 'd:/NEW' : 'C:/old', to: 'D:/new', samePath })
+    await click(button(panel.render(), 'cacheDirMigrate'))
+    expect(text(panel.render())).toContain(message)
+  })
+
   it('picks a cache path through the DSH 0.2 service without saving or migrating files', async () => {
     const picker = vi.fn(async () => 'D:\\new-cache')
     const actions = createDirectoryActions({ uiWorkspace: { pickDirectory: picker }, workspaces: {} })
@@ -344,8 +419,14 @@ describe('directory action injection (#42)', () => {
     const get = vi.fn((name: string) => services[name])
     const entry = load('index.tsx', {
       './api.js': { KnowledgeApi: class {} },
+      './ChatView.js': { ChatView: () => null },
+      './reader-layout.js': { installReaderLayout: () => () => {} },
+      './ResearchRow.js': { ResearchRow: () => null },
+      './ResearchConfirmation.js': load('ResearchConfirmation.tsx', { react: {}, 'react/jsx-runtime': {}, '@deepseek-ai/dsh-client-ui-primitives': {} }),
       './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
       './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
+      './source-viewer.js': { installKnowledgeSource: () => undefined, KnowledgeSource: () => null, SOURCE_CSS: '' },
+      './working-collapse.js': { installWorkingCollapse: () => undefined },
       './locales.js': { en: {}, zh: {} },
       './panel-store.js': { createKnowledgePanelStore: () => ({}) },
       './directory-actions.js': { createDirectoryActions },
@@ -425,7 +506,7 @@ describe('Cordis directory service integration (#47)', () => {
     fixture.ctx.provide('uiWorkspace', uiWorkspace)
     await expect(directoryActions.pickDirectory?.()).resolves.toBe('C:\\ui')
     expect(uiWorkspace.pickDirectory).toHaveBeenCalledOnce()
-    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge', 'local-models'])
+    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge-chat-view', undefined, undefined, 'knowledge', 'local-models'])
   })
 
   it('keeps the native picker usable on a host without a session namespace or workspace picker', async () => {
@@ -484,6 +565,14 @@ describe('Cordis directory service integration (#47)', () => {
     await retainedOpen('C:\\replacement-cache')
     expect(replacement.requests).toEqual([{ path: 'C:\\replacement-cache' }])
     expect(first.requests).toHaveLength(1)
-    expect(fixture.registrations).toHaveLength(3)
+    expect(fixture.registrations).toHaveLength(6)
+    const selector = fixture.registrations.find(item => item.options.name === 'conversation.composer')!.options.select as (props: unknown) => unknown
+    const item = { id: 'knowledge.research.credit', intent: { kind: 'approval', approve: 'Confirm', reject: 'Cancel' } }
+    const pendingInteraction = { kind: 'question', questions: [item] }
+    expect(selector({ pendingInteraction })).toEqual({ card: pendingInteraction, item })
+    expect(selector({ pendingInteraction: { ...pendingInteraction, questions: [{ ...item, id: 'other' }] } })).toBeNull()
+    expect(selector({ pendingInteraction: { ...pendingInteraction, review: [] } })).toBeNull()
+    expect(selector({})).toBeNull()
+    expect(fixture.registrations.find(item => item.options.name === 'tool.call.toolview')?.options.key).toBe('knowledge_research')
   })
 })

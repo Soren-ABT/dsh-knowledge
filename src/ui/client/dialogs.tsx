@@ -7,7 +7,8 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
-import type { SearchMode } from './api.js'
+import { OperationUnconfirmed } from './api.js'
+import type { BaseSummary, KnowledgeApi, KnowledgeConfig, SearchMode } from './api.js'
 import { C, style } from './theme.js'
 import { IconCheck, IconX } from './icons.js'
 import type { Translate } from './locales.js'
@@ -87,12 +88,131 @@ export function ConfirmDialog(props: {
       <p style={{ fontSize: 13, margin: '0 0 16px', lineHeight: 1.6 }}>{props.message}</p>
       {props.details !== undefined && props.details.length > 0 && (
         <ul style={{ margin: '0 0 16px', padding: '8px 12px 8px 28px', fontSize: 12, lineHeight: 1.8, background: C.surface2, borderRadius: 6 }}>
-          {props.details.map(detail => <li key={detail}>{detail}</li>)}
+          {props.details.map((detail, index) => <li key={index}>{detail}</li>)}
         </ul>
       )}
       <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
         <button style={style.button} onClick={props.onClose}>✕</button>
         <button className="kb-danger-primary" style={style.primaryDanger} onClick={props.onConfirm} disabled={props.busy === true}>{props.confirmLabel}</button>
+      </div>
+    </Modal>
+  )
+}
+
+export function ExportBaseDialog({ base, api, t, onClose }: {
+  base: BaseSummary; api: KnowledgeApi; t: Translate; onClose: () => void
+}): JSX.Element {
+  const [directory, setDirectory] = useState('')
+  const [estimate, setEstimate] = useState<{ bytes: number; external: number }>()
+  const [job, setJob] = useState<string>()
+  const [lostReceipt, setLostReceipt] = useState<string>()
+  const activeExport = useRef<string | undefined>(undefined)
+  const [counts, setCounts] = useState<{ done: number; total: number; cancellable: boolean }>()
+  const [cancelState, setCancelState] = useState<'waiting' | 'late' | 'cancelled'>()
+  const [result, setResult] = useState<Awaited<ReturnType<KnowledgeApi['exportBase']>>>()
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let live = true
+    api.estimateBaseExport(base.id).then(value => { if (live) setEstimate(value) })
+      .catch(reason => { if (live) setError(String(reason)) })
+    return () => { live = false }
+  }, [api, base.id])
+  useEffect(() => {
+    if (!job) return
+    let live = true
+    let pending = false
+    const timer = window.setInterval(async () => {
+      if (pending) return
+      pending = true
+      try {
+        const value = await api.getProcessingStatus()
+        if (live && activeExport.current === job) {
+          setCounts(value.exporting)
+          // A cancellation request can arrive before registration.
+          if (value.exporting?.cancellable) setCancelState(state => state === 'late' ? undefined : state)
+        }
+      } catch { /* The operation receipt is authoritative. */ }
+      finally { pending = false }
+    }, 1200)
+    return () => { live = false; window.clearInterval(timer) }
+  }, [job, api])
+  const track = async (request: ReturnType<KnowledgeApi['exportBase']>) => {
+    setLostReceipt(undefined)
+    setError('')
+    try { setResult(await request) }
+    catch (reason) {
+      if (reason instanceof OperationUnconfirmed && reason.operationId) {
+        setLostReceipt(reason.operationId)
+        return
+      }
+      if ((reason as { code?: string })?.code === 'export_cancelled') setCancelState('cancelled')
+      else setError(String(reason))
+    }
+    activeExport.current = undefined
+    setJob(undefined)
+  }
+  const submit = async () => {
+    if (activeExport.current || result || !directory.trim()) return
+    const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('')
+    activeExport.current = id
+    setJob(id)
+    setCancelState(undefined)
+    setCounts(undefined)
+    await track(api.exportBase(base.id, directory.trim(), id))
+  }
+  const size = (bytes: number) => {
+    const unit = Math.min(5, Math.floor(Math.log10(Math.max(1, bytes)) / 3))
+    return new Intl.NumberFormat(undefined, { maximumSignificantDigits: 3 }).format(bytes / 1000 ** unit)
+      + ' ' + ['B', 'kB', 'MB', 'GB', 'TB', 'PB'][unit]
+  }
+  const cancel = async () => {
+    if (!job || activeExport.current !== job) return
+    setError('')
+    setCancelState('waiting')
+    try {
+      const reply = await api.cancelBaseExport(base.id, job)
+      if (activeExport.current === job && lostReceipt) void track(api.followBaseExport(lostReceipt))
+      if (activeExport.current === job && !reply.cancelled) setCancelState(current => current === 'waiting' ? 'late' : current)
+    } catch (reason) {
+      if (activeExport.current !== job) return
+      setCancelState(undefined)
+      setError(String(reason))
+    }
+  }
+  return (
+    <Modal title={t('exportBase') + ' · ' + base.name} width={480} onClose={() => { if (!job || lostReceipt) onClose() }}>
+      <div style={{ fontSize: 13, lineHeight: 1.6, overflowWrap: 'anywhere' }}>
+        {result ? <div role="status">
+          <strong>{result.path}</strong> · {size(result.bytes)}
+          {result.external > 0 && <div>{t('exportExternal')} · {result.external}</div>}
+          {result.incomplete > 0 && <div>{t('exportIncomplete')} · {result.incomplete}</div>}
+          {result.cleanupPending && <p>{t('exportCleanup')}</p>}
+          {result.resumeFailed && <p style={{ color: C.danger }}>{t('exportResume')}</p>}
+        </div> : <>
+          <p>{t('exportHint')}</p>
+          <label style={style.label}>{t('exportFolder')}
+            <input autoFocus style={style.input} disabled={!!job} value={directory} onChange={event => setDirectory(event.target.value)} />
+          </label>
+          {estimate && <p>{t('exportSize')} · <strong>{size(estimate.bytes)}</strong>
+            {estimate.external > 0 && <><br />{t('exportExternal')} · {estimate.external}</>}</p>}
+          {!job && cancelState === 'cancelled' && <div role="status">{t('exportCancelled')}</div>}
+          {lostReceipt && <div role="alert">{t('exportDisconnected')}<br />
+            <code>operationId={lostReceipt}</code><br /><code>exportId={job}</code>
+          </div>}
+          {job && !lostReceipt && <div role="status">{t(cancelState === 'late' || counts?.cancellable === false ? 'exportFinishing' : 'exportingBase')}… {counts?.total ? counts.done + ' / ' + counts.total : ''}
+            <progress style={{ width: '100%' }} value={counts?.total ? counts.done : undefined} max={counts?.total || 1} />
+          </div>}
+        </>}
+        {error && <p role="alert" style={{ color: C.danger }}>{error}</p>}
+      </div>
+      <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
+        {lostReceipt && <button style={style.button} onClick={onClose}>{t('close')}</button>}
+        {lostReceipt && <button className="kb-primary" style={style.primary}
+          onClick={() => void track(api.followBaseExport(lostReceipt))}>{t('exportReconnect')}</button>}
+        {job ? <button style={style.button} disabled={!!cancelState || counts?.cancellable === false} onClick={() => void cancel()}>{t('cancel')}</button>
+          : <button style={style.button} onClick={onClose}>{t('close')}</button>}
+        {!result && !job && <button className="kb-primary" style={style.primary} disabled={!directory.trim() || !estimate}
+          onClick={() => void submit()}>{t('exportBase')}</button>}
       </div>
     </Modal>
   )
@@ -117,7 +237,7 @@ export function PromptDialog(props: {
     if (props.busy !== true) setSubmitting(false)
   }, [props.busy])
   const submit = (): void => {
-    if (submitting || value.trim().length === 0) return
+    if (props.busy || submitting || value.trim().length === 0) return
     // Debounce repeat Enter/click: the parent closes the dialog on success,
     // but a double-firing onOk would otherwise run the action twice (e.g.
     // creating two bases).
@@ -140,7 +260,7 @@ export function PromptDialog(props: {
       </div>
       <div style={{ ...style.actionsRow, justifyContent: 'flex-end' }}>
         <button style={style.button} onClick={props.onClose}>✕</button>
-        <button className="kb-primary" style={style.primary} disabled={submitting || value.trim().length === 0} onClick={submit}>OK</button>
+        <button className="kb-primary" style={style.primary} disabled={props.busy || submitting || value.trim().length === 0} onClick={submit}>OK</button>
       </div>
     </Modal>
   )
@@ -193,28 +313,31 @@ export function TextDocumentDialog(props: {
 }
 
 /** Embedding configuration chosen for the rebuilt base (undefined = keep the source base's config). */
-export interface RestoreEmbeddingConfig {
+export type RestoreEmbeddingConfig = { provider: 'none' } | {
   provider: 'openai' | 'ollama' | 'local'
-  baseUrl: string
+  baseUrl?: string
   model: string
-  apiKey: string
+  apiKey?: string
 }
 
 export function RestoreBaseDialog(props: {
   defaultName: string
+  sourceProvider?: KnowledgeConfig['embeddingProvider']
   t: Translate
   busy?: boolean
   onRestore: (name: string, config?: RestoreEmbeddingConfig) => void
   onClose: () => void
 }): JSX.Element {
   const [name, setName] = useState(props.defaultName)
-  // Cherry's restore dialog lets the rebuild switch embedding models (the
-  // "换模型 → 重建" route); empty model = keep the source base's config.
-  const [provider, setProvider] = useState<'none' | 'openai' | 'ollama' | 'local'>('none')
+  const [provider, setProvider] = useState<'keep' | RestoreEmbeddingConfig['provider']>('keep')
   const [model, setModel] = useState('')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
-  const modelChanged = provider !== 'none'
+  const [keepConnection, setKeepConnection] = useState(true)
+  const modelChanged = provider !== 'keep' && provider !== 'none'
+  const remote = provider === 'openai' || provider === 'ollama'
+  const sameRemote = remote && provider === props.sourceProvider
+  const useSaved = sameRemote && keepConnection
   return (
     <Modal title={props.t('rebuildBase')} onClose={props.onClose} width={460}>
       <p style={{ fontSize: 13, margin: '0 0 16px', lineHeight: 1.6 }}>{props.t('restoreHint')}</p>
@@ -226,12 +349,14 @@ export function RestoreBaseDialog(props: {
         <label style={style.label}>{props.t('embeddingModel')}</label>
         <select style={style.input} value={provider} onChange={(e) => {
           const next = e.target.value as typeof provider
-          // Auto-fill the well-known local Ollama endpoint when the user
-          // switches to Ollama, so the URL is not retyped by hand.
-          if (next === 'ollama' && baseUrl.trim() === '') setBaseUrl('http://127.0.0.1:11434')
+          setModel('')
+          setKeepConnection(true)
+          setBaseUrl(next === 'ollama' && next !== props.sourceProvider ? 'http://127.0.0.1:11434' : '')
+          setApiKey('')
           setProvider(next)
         }}>
-          <option value="none">{props.t('restoreKeepModel')}</option>
+          <option value="keep">{props.t('restoreKeepModel')}</option>
+          <option value="none">{props.t('providerNone')}</option>
           <option value="openai">{props.t('providerOpenAI')}</option>
           <option value="ollama">Ollama</option>
           <option value="local">{props.t('providerLocal')}</option>
@@ -267,20 +392,31 @@ export function RestoreBaseDialog(props: {
               )}
             </datalist>
           </div>
-          <div style={style.field}>
-            <label style={style.label}>{props.t('baseUrlLabel')}</label>
-            <input
-              style={style.input}
-              value={baseUrl}
-              placeholder={provider === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1'}
-              onChange={(e) => setBaseUrl(e.target.value)}
-            />
-          </div>
-          {provider === 'openai' && (
-            <div style={style.field}>
-              <label style={style.label}>{props.t('apiKeyLabel')}</label>
-              <input style={style.input} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
-            </div>
+          {sameRemote && (
+            <label style={style.label}>
+              <input type="checkbox" checked={keepConnection} onChange={e => setKeepConnection(e.target.checked)} />
+              {' '}{props.t('restoreKeepConnection')}
+            </label>
+          )}
+          {remote && !useSaved && (
+            <>
+              <div style={style.field}>
+                <label style={style.label}>{props.t('baseUrlLabel')}</label>
+                <input
+                  style={style.input}
+                  value={baseUrl}
+                  placeholder={provider === 'ollama' ? 'http://127.0.0.1:11434' : 'https://api.openai.com/v1'}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                />
+              </div>
+              {provider === 'openai' && (
+                <div style={style.field}>
+                  <label style={style.label}>{props.t('apiKeyLabel')}</label>
+                  <input style={style.input} type="password" value={apiKey} onChange={(e) => setApiKey(e.target.value)} />
+                </div>
+              )}
+              <small>{props.t('restoreConnectionHint')}</small>
+            </>
           )}
         </div>
       )}
@@ -292,8 +428,10 @@ export function RestoreBaseDialog(props: {
           onClick={() => props.onRestore(
             name.trim(),
             modelChanged
-              ? { provider, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() }
-              : undefined,
+              ? { provider, model: model.trim(), ...(useSaved ? {} : {
+                  baseUrl: baseUrl.trim(), apiKey: apiKey.trim(),
+                }) }
+              : provider === 'none' ? { provider } : undefined,
           )}
         >
           {props.t('rebuildBase')}
@@ -305,12 +443,23 @@ export function RestoreBaseDialog(props: {
 
 // ── create base ──────────────────────────────────────────────────────────────
 
+export interface CreateSharePointBaseOptions {
+  target: string
+  /** Changed Graph connection fields (tenant/client/secret/baseUrl/tokenUrl). */
+  settings?: Partial<KnowledgeConfig>
+  /** Settings persist separately, even if resolving the new drive fails. */
+  onSaved: () => void
+}
+
 export function CreateBaseDialog(props: {
   t: Translate
   groups: readonly string[]
   initialGroup?: string
   busy?: boolean
-  onCreate: (name: string, description: string, group?: string) => void
+  canConfigureSharePoint?: boolean
+  sharepointSettings?: Pick<KnowledgeConfig,
+    'sharepointTenantId' | 'sharepointClientId' | 'sharepointClientSecret' | 'sharepointBaseUrl' | 'sharepointTokenUrl'>
+  onCreate: (name: string, description: string, group?: string, sharepoint?: CreateSharePointBaseOptions) => void
   onClose: () => void
 }): JSX.Element {
   const [name, setName] = useState('')
@@ -318,12 +467,102 @@ export function CreateBaseDialog(props: {
   const [group, setGroup] = useState(
     props.initialGroup !== undefined && props.groups.includes(props.initialGroup) ? props.initialGroup : ''
   )
+  const [source, setSource] = useState<'internal' | 'sharepoint'>('internal')
+  const [target, setTarget] = useState('')
+  const [connectionOpen, setConnectionOpen] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const initial = props.sharepointSettings
+  // Configuration can arrive after the dialog opens. Use saved values
+  // until each field is edited, including an intentional empty string.
+  const [tenantDraft, setTenantId] = useState<string>()
+  const [clientDraft, setClientId] = useState<string>()
+  const [clientSecret, setClientSecret] = useState('')
+  const [baseDraft, setBaseUrl] = useState<string>()
+  const [tokenDraft, setTokenUrl] = useState<string>()
+  const tenantId = tenantDraft ?? initial?.sharepointTenantId ?? ''
+  const clientId = clientDraft ?? initial?.sharepointClientId ?? ''
+  const baseUrl = baseDraft ?? initial?.sharepointBaseUrl ?? ''
+  const tokenUrl = tokenDraft ?? initial?.sharepointTokenUrl ?? ''
+  const secretSaved = props.sharepointSettings?.sharepointClientSecret !== undefined
+    && props.sharepointSettings.sharepointClientSecret !== ''
+  const canConnect = props.canConfigureSharePoint === true
+  const graph = source === 'sharepoint'
+  const lostPermission = graph && !canConnect
+  useEffect(() => {
+    if (lostPermission) props.onClose()
+  }, [lostPermission, props.onClose])
+  const submit = (): void => {
+    if (lostPermission) return
+    const settings: Partial<KnowledgeConfig> = {}
+    if (tenantId !== (initial?.sharepointTenantId ?? '')) settings.sharepointTenantId = tenantId.trim()
+    if (clientId !== (initial?.sharepointClientId ?? '')) settings.sharepointClientId = clientId.trim()
+    if (clientSecret !== '') settings.sharepointClientSecret = clientSecret
+    if (baseUrl !== (initial?.sharepointBaseUrl ?? '')) settings.sharepointBaseUrl = baseUrl.trim()
+    if (tokenUrl !== (initial?.sharepointTokenUrl ?? '')) settings.sharepointTokenUrl = tokenUrl.trim()
+    props.onCreate(
+      name.trim(),
+      description.trim(),
+      group.trim() === '' ? undefined : group.trim(),
+      graph
+        ? {
+            target: target.trim(),
+            ...(Object.keys(settings).length > 0 ? { settings } : {}),
+            onSaved: () => {
+              setSaved(true)
+              setClientSecret(current => current === clientSecret ? '' : current)
+            },
+          }
+        : undefined,
+    )
+  }
   return (
-    <Modal title={props.t('newBase')} onClose={props.onClose} width={440}>
+    <Modal title={props.t('newBase')} onClose={props.onClose} width={460}>
       <div style={style.field}>
         <label style={style.label}>{props.t('baseName')}</label>
         <input autoFocus style={style.input} value={name} onChange={(e) => setName(e.target.value)} />
       </div>
+      {canConnect && (
+        <div style={style.field}>
+          <label style={style.label}>{props.t('sourceKind')}</label>
+          <select style={style.input} value={source} onChange={(e) => setSource(e.target.value === 'sharepoint' ? 'sharepoint' : 'internal')}>
+            <option value="internal">{props.t('sourceInternal')}</option>
+            <option value="sharepoint">{props.t('sourceSharePoint')}</option>
+          </select>
+        </div>
+      )}
+      {saved && canConnect && <div role="status" style={style.hint}>{props.t('sharePointSettingsSaved')}</div>}
+      {graph && canConnect && (
+        <>
+          <div style={style.field}>
+            <label style={style.label}>{props.t('sharePointTarget')}</label>
+            <input
+              style={style.input}
+              value={target}
+              placeholder="https://contoso.sharepoint.com/sites/HR"
+              onChange={(e) => setTarget(e.target.value)}
+            />
+            <div style={style.hint}>{props.t('sharePointTargetHint')}</div>
+          </div>
+          <div style={style.field}>
+            <button style={style.accordionHeader} onClick={() => setConnectionOpen(open => !open)}>
+              <span>{props.t('sharePointConnection')}</span>
+              <span style={{ color: C.muted, fontSize: 12 }}>{connectionOpen ? '▾' : '▸'}</span>
+            </button>
+            {connectionOpen && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
+                <div style={style.hint}>{props.t('sharePointSaveScope')}</div>
+                <input style={style.input} value={tenantId} placeholder={props.t('sharePointTenantId')} onChange={(e) => setTenantId(e.target.value)} />
+                <input style={style.input} value={clientId} placeholder={props.t('sharePointClientId')} onChange={(e) => setClientId(e.target.value)} />
+                <input style={style.input} type="password" value={clientSecret} placeholder={props.t('sharePointClientSecret')} onChange={(e) => setClientSecret(e.target.value)} />
+                {secretSaved && <div style={style.hint}>{props.t('sharePointSecretSaved')}</div>}
+                <input style={style.input} value={baseUrl} placeholder={props.t('sharePointBaseUrl')} onChange={(e) => setBaseUrl(e.target.value)} />
+                <input style={style.input} value={tokenUrl} placeholder={props.t('sharePointTokenUrl')} onChange={(e) => setTokenUrl(e.target.value)} />
+                <div style={style.hint}>{props.t('sharePointConnectionHint')}</div>
+              </div>
+            )}
+          </div>
+        </>
+      )}
       <div style={style.field}>
         <label style={style.label}>{props.t('baseDescription')}</label>
         <textarea style={{ ...style.textarea, minHeight: 60 }} value={description} onChange={(e) => setDescription(e.target.value)} />
@@ -339,11 +578,55 @@ export function CreateBaseDialog(props: {
         <button style={style.button} onClick={props.onClose}>{props.t('cancel')}</button>
         <button
           className="kb-primary" style={style.primary}
-          disabled={props.busy === true || name.trim().length === 0}
-          onClick={() => props.onCreate(name.trim(), description.trim(), group.trim() === '' ? undefined : group.trim())}
+          disabled={props.busy === true || name.trim().length === 0 || lostPermission || (graph && target.trim().length === 0)}
+          onClick={submit}
         >
           {props.t('create')}
         </button>
+      </div>
+    </Modal>
+  )
+}
+
+/** Administrator-only Microsoft Graph connection settings. */
+export function SharePointSettingsDialog(props: {
+  t: Translate
+  settings: Pick<KnowledgeConfig,
+    'sharepointTenantId' | 'sharepointClientId' | 'sharepointClientSecret' | 'sharepointBaseUrl' | 'sharepointTokenUrl'>
+  busy?: boolean
+  onSave: (patch: Partial<KnowledgeConfig>) => void
+  onClose: () => void
+}): JSX.Element {
+  const initial = props.settings
+  const [tenantId, setTenantId] = useState(initial.sharepointTenantId)
+  const [clientId, setClientId] = useState(initial.sharepointClientId)
+  const [clientSecret, setClientSecret] = useState('')
+  const [baseUrl, setBaseUrl] = useState(initial.sharepointBaseUrl)
+  const [tokenUrl, setTokenUrl] = useState(initial.sharepointTokenUrl)
+  const secretSaved = initial.sharepointClientSecret !== ''
+  const submit = (): void => {
+    const patch: Partial<KnowledgeConfig> = {}
+    if (tenantId !== initial.sharepointTenantId) patch.sharepointTenantId = tenantId.trim()
+    if (clientId !== initial.sharepointClientId) patch.sharepointClientId = clientId.trim()
+    if (clientSecret !== '') patch.sharepointClientSecret = clientSecret
+    if (baseUrl !== initial.sharepointBaseUrl) patch.sharepointBaseUrl = baseUrl.trim()
+    if (tokenUrl !== initial.sharepointTokenUrl) patch.sharepointTokenUrl = tokenUrl.trim()
+    props.onSave(patch)
+  }
+  return (
+    <Modal title={props.t('sharePointConnection')} onClose={props.onClose} width={460}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+        <input style={style.input} value={tenantId} placeholder={props.t('sharePointTenantId')} onChange={(e) => setTenantId(e.target.value)} />
+        <input style={style.input} value={clientId} placeholder={props.t('sharePointClientId')} onChange={(e) => setClientId(e.target.value)} />
+        <input style={style.input} type="password" value={clientSecret} placeholder={props.t('sharePointClientSecret')} onChange={(e) => setClientSecret(e.target.value)} />
+        {secretSaved && <div style={style.hint}>{props.t('sharePointSecretSaved')}</div>}
+        <input style={style.input} value={baseUrl} placeholder={props.t('sharePointBaseUrl')} onChange={(e) => setBaseUrl(e.target.value)} />
+        <input style={style.input} value={tokenUrl} placeholder={props.t('sharePointTokenUrl')} onChange={(e) => setTokenUrl(e.target.value)} />
+        <div style={style.hint}>{props.t('sharePointConnectionHint')}</div>
+      </div>
+      <div style={{ ...style.actionsRow, justifyContent: 'flex-end', marginTop: 16 }}>
+        <button style={style.button} onClick={props.onClose}>{props.t('cancel')}</button>
+        <button className="kb-primary" style={style.primary} disabled={props.busy === true} onClick={submit}>{props.t('save')}</button>
       </div>
     </Modal>
   )
@@ -353,13 +636,7 @@ export function CreateBaseDialog(props: {
 
 const FILE_ACCEPT = '.txt,.md,.markdown,.mdx,.csv,.html,.htm,.json,.log,.pdf,.docx,.doc,.pptx,.ppt,.xlsx,.xls,.epub'
 const MAX_FILES = 20
-/**
- * Upload cap: the JSON upload API limits bodies to 32MB, so a base64 payload
- * leaves ~24MB for the file itself. Pre-checked client-side with headroom
- * (22MB) so oversized files fail with a clear message, not a server 500.
- */
-const MAX_UPLOAD_BYTES = 22 * 1024 * 1024
-export { FILE_ACCEPT, MAX_FILES, MAX_UPLOAD_BYTES }
+export { FILE_ACCEPT, MAX_FILES }
 
 /** Extension set shared by the directory import filter (Cherry's directory scan skips others). */
 export const SUPPORTED_IMPORT_EXTENSIONS = new Set(FILE_ACCEPT.split(',').map(ext => ext.slice(1)))

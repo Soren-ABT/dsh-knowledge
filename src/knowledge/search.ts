@@ -1,12 +1,19 @@
+import { embeddingKey, EmbeddingChangedError, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { documentHeaderById, documentHeaders, documentHeadersByIds, type DocumentHeader } from './document-header.js'
 import { clampInt } from './bounds.js'
-import type { LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
+import { preferNeighbors } from './folder-rank.js'
+import type { LaneHit, LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
+import { comparisonSubjects, coverComparison } from './comparison.js'
+import { refinePassages } from './han-relevance.js'
+import { containsStrictIdentifier, rankingIdentifiers } from './identifier.js'
+import { compileLexicalQuery, isShortCode, MAX_MATCH_TERMS } from './lexical-query.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
-import { embeddingBatchSize, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
-import { embeddingKey } from './embedding-key.js'
+import { assertSearchScope } from './search-scope.js'
+import { cosineFloat32, magnitude } from './vector-cache.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, rank, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
-import { attachContextWindows, searchHitOf, type DocumentCheck, type SearchCandidate } from './search-context.js'
-import { SearchReranker } from './search-rerank.js'
+import { maximalMarginalRelevance, mmrTarget, normalizeBm25, queryReferenceMatcher, rankWithLanes, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { attachContextWindows, publishedHits, searchHitOf } from './search-context.js'
+import { SearchReranker, type ResultPolicy } from './search-rerank.js'
 import type { Store } from './store.js'
 import type {
   KnowledgeChunk, KnowledgeConfig, RetrievalStatus, SearchHit, SearchMode, SearchRequest, SearchResult, SearchScoreKind,
@@ -17,9 +24,19 @@ import type {
  * obtain lexical candidates without accidentally invoking a configured
  * reranker. */
 export interface SearchExecutionOptions {
-  /** Only model-facing searches inherit the live invocation switch and selection. */
-  readonly invocation?: boolean
+  /** Prefer a bounded evidence set for model-facing lookups. */
+  readonly focus?: boolean
+  /** Report only work counts, never document metadata. */
+  readonly onVectorScan?: (scanned: number) => void
+  readonly timing?: boolean
+  /** Agent-local omissions apply before reranking, context expansion and top-K. */
+  readonly omitted?: ReadonlySet<string>
   readonly rerank?: 'configured' | 'skip'
+  /** Pause keeps search available without starting an inference worker. */
+  readonly lexicalOnly?: boolean
+  /** Revalidate the exact publication authorized before asynchronous work. */
+  readonly freshPermissions?: boolean
+  readonly accepts?: (documentId: string) => boolean
   readonly signal?: AbortSignal
   /** Absolute deadline for synchronous retrieval lanes. Internal callers use
    * this alongside signal so SQLite can interrupt itself while JS is blocked. */
@@ -31,213 +48,286 @@ const LANE_CANDIDATE_CAP = 200
 
 const SEARCH_EVIDENCE_TOKENS = 768
 
-/** Only select from the ranked pool. Keep the winning chunk and its original
- * location, scores and evidence intact, even when the document has siblings. */
-function selectHits<T extends SearchCandidate>(hits: T[], topK: number, group?: boolean): T[] {
-  if (!group) return hits.slice(0, topK)
-  const seen = new Set<string>()
-  const selected: T[] = []
-  for (const hit of hits) {
-    if (seen.has(hit.docId)) continue
-    selected.push(hit)
-    seen.add(hit.docId)
-    if (selected.length >= topK) break
+const QUERY_VECTOR_CACHE_MAX = 256
+
+interface SearchPolicy extends ResultPolicy {
+  includesBase(id: string): boolean
+}
+
+// A combined query reranks once. Apply shared overrides when possible.
+// The destination must still agree across all selected libraries.
+function sharedRerank(global: KnowledgeConfig, bases: KnowledgeConfig[]): KnowledgeConfig {
+  const first = bases[0]
+  if (!first || first === global) return global
+  const fields = ['rerankModel', 'rerankBaseUrl', 'rerankApiKey', 'rerankCandidates', 'localRerankTimeoutMs'] as const
+  if (!bases.every(base => fields.every(field => base[field] === first[field]))) return global
+  return { ...global, rerankModel: first.rerankModel, rerankBaseUrl: first.rerankBaseUrl, rerankApiKey: first.rerankApiKey,
+    rerankCandidates: first.rerankCandidates, localRerankTimeoutMs: first.localRerankTimeoutMs }
+}
+
+function sameReranker(config: KnowledgeConfig, other: KnowledgeConfig): boolean {
+  return config.rerankModel === other.rerankModel && config.rerankBaseUrl === other.rerankBaseUrl
+    && config.rerankApiKey === other.rerankApiKey
+}
+
+/** Supplement a sparse trigram result through the same scoped reader. All
+ * derived lookups stay local and inherit the original omissions and budget. */
+async function lexicalCandidates(
+  query: string, limit: number, lookup: (term: string, count: number) => Promise<LaneResult>,
+): Promise<LaneResult> {
+  if (!/[\p{Script=Han}_.\d]/u.test(query)) return lookup(query, limit)
+  const { match, pairs, short } = compileLexicalQuery(query)
+  const hanOnly = /^[\p{Script=Han}\p{P}\s]+$/u.test(query)
+  // The trigram compiler otherwise keeps only the first 64 terms.
+  const sampled = hanOnly && match.length === MAX_MATCH_TERMS && !short.length
+  const result = await lookup(sampled ? match.join(' ') : query, limit)
+  if (!result.total) return result
+  const codes = short.filter(isShortCode)
+  const accepts = (hit: LaneHit) => codes.every(value =>
+    containsStrictIdentifier(searchTextOf(hit), { value, kind: 'compound' }))
+  const pool = new Map(result.hits.filter(accepts).map(hit => [hit.id, hit]))
+  async function supplement(term: string, matches: (body: string) => boolean) {
+    if ([...pool.values()].some(hit => matches(searchTextOf(hit)))) return
+    const extra = await lookup(term, Math.min(32, limit))
+    for (const hit of extra.hits) {
+      if (accepts(hit) && matches(searchTextOf(hit))) pool.set(hit.id, hit)
+    }
   }
-  return selected
-}
-
-function candidateLimit(topK: number, group?: boolean): number {
-  return Math.min(Math.max(topK * 4, group ? 50 : 20), LANE_CANDIDATE_CAP)
-}
-
-interface PreparedVectorLane {
-  embedding?: number[]
-  result?: LaneResult
-  error?: unknown
-}
-
-interface SearchPlan {
-  scope: string[]
-  invocation?: boolean
-  config: KnowledgeConfig
-  requestedMode: SearchMode
-  documentFilter?: RetrievalDocumentFilter
-  matchesDocument?: DocumentCheck
-  embedding?: KnowledgeConfig
-  vectorFilter?: RetrievalDocumentFilter
-  vectorUnavailable: boolean
-}
-
-function sameEmbeddingSource(a: KnowledgeConfig, b: KnowledgeConfig): boolean {
-  return a.embeddingProvider === b.embeddingProvider && a.embeddingModel === b.embeddingModel
-    && a.embeddingBaseUrl === b.embeddingBaseUrl && a.embeddingApiKey === b.embeddingApiKey
-}
-
-function compatibleVector(chunk: KnowledgeChunk, plan: SearchPlan): number[] | undefined {
-  return chunk.embeddingModel === undefined || chunk.embeddingModel === plan.vectorFilter?.embeddingModel
-    ? chunk.embedding : undefined
+  // Two-character LIKE searches scan the scoped rows. Restrict additional
+  // scans to small scopes, and require two distinct pairs as evidence.
+  const subjects = comparisonSubjects(query)
+  if (result.total <= 512) {
+    if (codes.length && !pool.size && codes.join(' ') !== query) {
+      await supplement(codes.join(' '), () => true)
+    } else if (!subjects.length && hanOnly && pairs.length > 1) {
+      const first = pairs[0], last = pairs.at(-1)!
+      await supplement(first + ' ' + last, body => body.includes(first) && body.includes(last))
+    }
+  }
+  for (const subject of subjects) {
+    await supplement(subject.text, subject.matches)
+  }
+  const refined = refinePassages(query, [...pool.values()], pool.size)
+  return { ...result, hits: coverComparison(query, refined, limit).slice(0, limit) }
 }
 
 export class KnowledgeSearch {
   private readonly reranker: SearchReranker
+  private readonly queryVectors = new Map<string, number[]>()
 
   constructor(
     private readonly getStore: () => Store,
     private readonly getConfigFor: (baseId?: string) => KnowledgeConfig,
     private readonly warn: (message: string) => void,
+    private readonly runtimeFor?: (config: KnowledgeConfig) => EmbeddingRuntime | undefined,
+    private readonly localInference?: (active: boolean) => void,
+    private readonly prepareEncoder?: (config: KnowledgeConfig, signal?: AbortSignal) => Promise<unknown>,
   ) {
-    this.reranker = new SearchReranker(warn)
-  }
-
-  /** Resolve the live scope before any query text can leave this process.
-   * A one-element list uses the same overrides as the singular API. A shared
-   * query vector requires agreement on both the model and its destination. */
-  private plan(request: SearchRequest): SearchPlan {
-    const store = this.getStore()
-    const scope = request.baseId !== undefined
-      ? (store.getBase(request.baseId) && (!request.baseIds || request.baseIds.includes(request.baseId)) ? [request.baseId] : [])
-      : request.baseIds !== undefined
-        ? [...new Set(request.baseIds)].filter(id => store.getBase(id) !== undefined)
-        : store.listBases().map(base => base.id)
-    const config = this.getConfigFor(scope.length === 1 ? scope[0] : undefined)
-    const requestedMode = request.mode ?? config.searchMode
-    const selection = resolveSearchFilter(store, request.filter, scope)
-    const documentFilter = {
-      ...selection.documentFilter,
-      // Context rendering, reranking and RRF never read candidate vectors.
-      includeEmbeddings: config.mmrDiversity > 0 && request.mmr !== false && requestedMode !== 'lexical',
-    }
-    const requestedBases = new Set(scope)
-    const matchesDocument: DocumentCheck = doc => requestedBases.has(doc.baseId)
-      && (selection.matchesDocument?.(doc) ?? true)
-    const plan: SearchPlan = { scope, config, requestedMode, documentFilter, matchesDocument, vectorUnavailable: false }
-    if (!scope.length || requestedMode === 'lexical' || documentFilter?.docIds?.length === 0) return plan
-
-    const sources = scope.length === 1 ? [config] : scope.map(id => this.getConfigFor(id))
-    if (sources.every(source => source.embeddingProvider === 'none')) {
-      plan.vectorUnavailable = requestedMode !== 'auto'
-      return plan
-    }
-    if (sources.some(source => !sameEmbeddingSource(sources[0], source)
-      || (request.mode === undefined && source.searchMode === 'lexical'))) {
-      plan.vectorUnavailable = true
-      return plan
-    }
-    plan.embedding = sources[0]
-    plan.vectorFilter = {
-      ...documentFilter, embeddingModel: embeddingKey(plan.embedding),
-      ...(config.vectorIndex === 'int8' ? { vectorMode: request.exactVector ? 'exact' : 'int8' } : {}),
-    }
-    return plan
-  }
-
-  /** The tool already intersected the original scope. Never broaden it,
-   * even if the user enables more libraries while a search is in flight. */
-  private invocationCurrent(plan: SearchPlan): boolean {
-    if (!plan.invocation) return true
-    const store = this.getStore()
-    if (!store.getEnabled()) return false
-    const ids = store.getEnabledBaseIds()
-    if (ids === null) return false
-    const selected = ids.length ? new Set(ids) : undefined
-    return plan.scope.every(id => (!selected || selected.has(id)) && store.getBase(id) !== undefined)
-  }
-
-  private checkInvocation(plan: SearchPlan): void {
-    if (!this.invocationCurrent(plan)) throw new Error('knowledge invocation scope changed during search; search again')
-  }
-
-  /** Settings may have changed while a provider was preparing an embedding. */
-  private embeddingCurrent(plan: SearchPlan): boolean {
-    // A user can disable the index while a remote embedding is in flight.
-    if (plan.vectorFilter?.vectorMode === 'int8' && this.getConfigFor().vectorIndex !== 'int8') {
-      plan.vectorFilter = { ...plan.vectorFilter, vectorMode: 'exact' }
-    }
-    const source = plan.embedding
-    return source !== undefined && plan.scope.every(id =>
-      this.getStore().getBase(id) !== undefined && sameEmbeddingSource(source, this.getConfigFor(id)))
+    this.reranker = new SearchReranker(warn, localInference)
   }
 
   async search(request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
+    assertSearchScope(request.baseId, request.baseIds)
     const startedAt = Date.now()
     throwIfAborted(execution.signal)
     throwIfDeadline(execution.deadlineAt)
     const query = request.query.trim()
-    if (query.length === 0) return emptySearchResult(query, request.mode ?? 'lexical', 0)
     if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
-    const variants = normalizeQueryVariants(query, request.queries)
-    const plan = this.plan(request)
-    const { scope, config, requestedMode, embedding } = plan
-    if (!scope.length || plan.documentFilter?.docIds?.length === 0) {
-      return emptySearchResult(query, requestedMode, Date.now() - startedAt)
-    }
-    if (execution.invocation) {
-      plan.invocation = true
-      this.checkInvocation(plan)
-    }
-    const allowRerank = execution.rerank !== 'skip' && this.canRerank(config, scope)
-    if (variants.length === 1) {
-      return this.searchSingle({ ...request, query, queries: undefined }, plan, allowRerank, startedAt, execution.signal, execution.deadlineAt)
-    }
 
-    const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
-    const subTopK = request.groupByDocument ? 50 : Math.min(50, Math.max(topK * 2, 12))
+    const variants = normalizeQueryVariants(query, request.queries)
     const store = this.getStore()
-    const lane = store.retrievalLane
-    let prepared: PreparedVectorLane[] | undefined
-    if (lane?.vectorMany && embedding) {
-      prepared = await this.embedVariants(plan, embedding, variants, execution)
-      const available = prepared.filter((entry): entry is PreparedVectorLane & { embedding: number[] } => entry.embedding !== undefined)
-      if (available.length && this.embeddingCurrent(plan)) {
-        try {
-          const results = await lane.vectorMany(available.map(entry => entry.embedding), scope, candidateLimit(subTopK), plan.vectorFilter, execution.deadlineAt, execution.signal)
-          available.forEach((entry, index) => { entry.result = results[index] })
-        } catch (error) {
-          for (const entry of available) entry.error = error
-        }
+    const requested = request.baseId ? [request.baseId] : request.baseIds
+    const scope = requested ? [...new Set(requested)].filter(id => store.getBase(id)) : store.listBases().map(base => base.id)
+    const defaults = this.getConfigFor(scope.length === 1 ? scope[0] : undefined)
+    const settings = new Map(scope.map(id =>
+      [id, scope.length === 1 ? defaults : this.getConfigFor(id)] as const))
+    const config = sharedRerank(defaults, [...settings.values()])
+    const allowRerank = execution.rerank !== 'skip' && [...settings.values()].every(base => sameReranker(config, base))
+    const resultPolicy: SearchPolicy = {
+      includesBase: id => settings.has(id),
+      radius: hit => (settings.get(hit.baseId) ?? config).siblingChunks,
+      threshold: hit => request.threshold ?? (settings.get(hit.baseId) ?? config).similarityThreshold,
+    }
+    const modes = new Set([...settings.values()].map(base => base.searchMode))
+    const requestedMode = request.mode ?? (modes.size > 1 ? 'auto' : modes.values().next().value ?? config.searchMode)
+    const executionMode = execution.lexicalOnly ? 'lexical' : requestedMode
+    let unavailableLocal = false
+    let skippedEncoder = false
+    let skippedVectorBase = false
+    const report = (result: SearchResult): SearchResult => {
+      if (!result.retrieval) return result
+      const { vector } = result.retrieval
+      // A successful encoder cannot speak for other nonempty groups. Expose
+      // partial coverage without discarding results from responsive providers.
+      const partial = skippedEncoder && (vector.succeeded || skippedVectorBase && result.retrieval.lexical.succeeded)
+      if (result.retrieval.requestedMode === requestedMode && !unavailableLocal && !partial) return result
+      return { ...result, retrieval: { ...result.retrieval, requestedMode, vector: unavailableLocal || partial
+        ? { ...vector, attempted: true, errorCode: vector.errorCode ?? (unavailableLocal ? 'embedding_unavailable' : 'embedding_unconfigured') }
+        : vector } }
+    }
+    if (!query.length) return report(emptySearchResult(query, executionMode, 0))
+    if (!scope.length) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
+    const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
+    // Resolve once across variants and encoders, before any worker starts.
+    const observed = store.headerGeneration?.()
+    const { matches, documents } = resolveSearchFilter(store, request, scope)
+    // IDs remain stable across a rename. Recheck live metadata for the
+    // bounded candidates before a reranker sees them and before returning.
+    const accepts = matches ? (id: string) => {
+      if (execution.accepts && !execution.accepts(id)) return false
+      const current = documentHeaderById(store, id)
+      return !!current && matches(current)
+    } : execution.accepts
+    const documentFilter = execution.omitted?.size || execution.timing
+      ? { ...documents, ...(execution.omitted?.size && { excludeChunkIds: [...execution.omitted] }), ...(execution.timing && { timing: true }) }
+      : documents
+    if (documentFilter?.docIds?.length === 0) return report(emptySearchResult(query, executionMode, Date.now() - startedAt))
+    // Even two same-width encoders can represent unrelated vector spaces.
+    // Resolve the effective provider per base, embed once per encoder/query
+    // and fuse rankings only after scoring within the appropriate space.
+    const groups = new Map<string, { ids: string[]; encoder: KnowledgeConfig; mode: SearchMode; key?: string }>()
+    const inspected = new Map<string, string | undefined>()
+    for (const [id, encoder] of settings) {
+      const mode = execution.lexicalOnly ? 'lexical' : request.mode ?? encoder.searchMode
+      if (mode !== 'lexical' && store.hasCandidates?.(id, documentFilter) === false) continue
+      let key: string | undefined
+      if (mode !== 'lexical' && encoder.embeddingProvider === 'local') {
+        const selected = JSON.stringify([runtimeSettings(encoder), encoder.localModelCacheDir])
+        if (!inspected.has(selected)) {
+          try {
+            await this.prepareEncoder?.(encoder, execution.signal)
+            key = this.queryKey(encoder)
+            if (!key) throw new Error('No complete local encoder is available')
+          } catch (error) {
+            throwIfAborted(execution.signal)
+            unavailableLocal = true
+            const model = encoder.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
+            const onDisk = await isLocalModelDownloaded(model).catch(() => false)
+            this.warn(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))
+          }
+          inspected.set(selected, key)
+        } else key = inspected.get(selected)
+      } else if (mode !== 'lexical') key = this.queryKey(encoder)
+      if (!key && mode !== 'lexical') {
+        skippedEncoder = true
+        if (mode === 'vector') { skippedVectorBase = true; continue }
+      }
+      // Keep comparable rankings together. Context and thresholds apply
+      // to individual hits and must never partition a BM25 corpus.
+      const policy = !key ? mode : JSON.stringify([mode, key,
+        request.mmr === false ? 0 : encoder.mmrDiversity, mode === 'vector' ? 0 : encoder.rrfVectorWeight])
+      const group = groups.get(policy) ?? { ids: [], encoder, mode, key }
+      group.ids.push(id)
+      groups.set(policy, group)
+    }
+    if (!groups.size) return report(emptySearchResult(query, executionMode, Date.now() - startedAt, !skippedEncoder))
+    const single = variants.length === 1 && groups.size === 1
+    const groupTopK = single ? topK : Math.min(50, Math.max(topK * 2, 12))
+    // Groups with different policies can still share an encoder. Share the
+    // pending query vector within this call, including across concurrent tasks.
+    const vectors = new Map<string, Promise<number[] | undefined>>()
+    let comparisons = 0
+    // Each encoder and query variant reports its own increasing scan count.
+    // Merge only the delta so concurrent lanes cannot move progress backwards.
+    const trackScan = () => {
+      let last = 0
+      return (count: number) => {
+        comparisons += Math.max(0, count - last)
+        last = Math.max(last, count)
+        execution.onVectorScan?.(comparisons)
       }
     }
-    const results = await Promise.all(variants.map((variant, index) => this.searchSingle({
-      ...request,
-      query: variant,
-      queries: undefined,
-      groupByDocument: false, // fuse chunks first so a shared anchor keeps every vote
-      topK: subTopK,
-    }, plan, false, startedAt, execution.signal, execution.deadlineAt, prepared?.[index])))
-    throwIfAborted(execution.signal)
-    return this.finishMultiQuerySearch(plan, query, results, topK, request.threshold, startedAt,
-      allowRerank, execution.signal, request.groupByDocument)
+    const tasks = [...groups.values()].flatMap(({ key, ids, encoder, mode }) => variants.map(variant => () => this.searchSingle({
+      ...request, query: variant, queries: undefined, mode, topK: groupTopK,
+      baseId: request.baseId, baseIds: request.baseId ? undefined : ids,
+    }, single && allowRerank, startedAt, config, resultPolicy, encoder, key, () => {
+      if (!key) return Promise.resolve(undefined)
+      const id = JSON.stringify([key, variant])
+      const vector = vectors.get(id) ?? this.embedQuery(encoder, key, variant, execution.signal)
+      vectors.set(id, vector)
+      return vector
+    }, (execution.focus !== undefined || mode === 'auto')
+      ? { ...documentFilter, focus: true, globalVector: execution.focus === false, onVectorScan: execution.onVectorScan && trackScan() } : documentFilter,
+    execution.signal, execution.deadlineAt, accepts, observed, execution.omitted)))
+    if (single) return report(await tasks[0]!())
+    const results: SearchResult[] = []
+    // Bound query/endpoint fan-out even with a large heterogeneous catalog.
+    for (let i = 0; i < tasks.length; i += 4) {
+      results.push(...await Promise.all(tasks.slice(i, i + 4).map(run => run())))
+      throwIfAborted(execution.signal)
+    }
+    const merged = await this.finishMultiQuerySearch(config, resultPolicy, query, executionMode, results, variants.length, topK,
+      startedAt, allowRerank, execution.signal, accepts, observed, execution.omitted, execution.deadlineAt)
+    let total = 0
+    for (let i = 0; i < results.length; i += variants.length) {
+      total += Math.max(...results.slice(i, i + variants.length).map(value => value.total))
+    }
+    return report({ ...merged, total })
   }
 
   /** One retrieval pass. Multi-query orchestration lives in search() so each
    * variant cannot independently invoke an expensive reranker. */
   private async searchSingle(
     request: SearchRequest,
-    plan: SearchPlan,
     allowRerank: boolean,
     startedAt: number,
+    config: KnowledgeConfig,
+    resultPolicy: SearchPolicy,
+    encoder: KnowledgeConfig,
+    key: string | undefined,
+    queryEmbedding: () => Promise<number[] | undefined>,
+    documentFilter: RetrievalDocumentFilter | undefined,
     signal?: AbortSignal,
     deadlineAt?: number,
-    prepared?: PreparedVectorLane,
+    accepts?: SearchExecutionOptions['accepts'],
+    observed?: string,
+    omitted?: ReadonlySet<string>,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     throwIfDeadline(deadlineAt)
     const store = this.getStore()
-    const { scope, config, requestedMode, documentFilter, embedding } = plan
     const query = request.query.trim()
+    if (query.length === 0) return emptySearchResult(query, request.mode ?? config.searchMode, 0)
+    const requestedMode = request.mode ?? config.searchMode
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
-    const threshold = request.threshold ?? config.similarityThreshold
+    if (request.baseId === undefined && request.baseIds !== undefined && request.baseIds.length === 0) {
+      return emptySearchResult(query, requestedMode, Date.now() - startedAt)
+    }
+    // A stale base id (e.g. a base deleted without sweeping child records)
+    // must not surface orphaned content.
+    if (request.baseId !== undefined && store.getBase(request.baseId) === undefined) {
+      return emptySearchResult(query, requestedMode, 0)
+    }
+
 
     const lane = store.retrievalLane
     if (lane !== undefined) {
-      const poolSize = candidateLimit(topK, request.groupByDocument)
+      const scope = request.baseId !== undefined
+        ? [request.baseId]
+        : request.baseIds !== undefined && request.baseIds.length > 0
+          ? [...request.baseIds]
+          : store.listBases().map(base => base.id)
+      const poolSize = Math.min(Math.max(topK * 4, 20), LANE_CANDIDATE_CAP)
 
-      const vector = prepared !== undefined ? prepared.embedding : embedding ? await this.embedQuery(plan, embedding, query, signal) : undefined
-      const queryVector = vector && this.embeddingCurrent(plan) ? vector : undefined
+      // Start lexical retrieval and query embedding together. A specific
+      // query may be resolved against the returned passage vectors directly.
+      const wantLexical = requestedMode !== 'vector'
+      const lexicalSoon = wantLexical
+        ? lexicalCandidates(query, poolSize, (term, count) =>
+            lane.lexical(term, scope, count, documentFilter, deadlineAt, signal))
+            .then(hits => ({ hits }))
+            .catch((error: unknown) => ({ error }))
+        : undefined
+
+      const queryVector = (requestedMode === 'vector' || requestedMode === 'hybrid' || requestedMode === 'auto') && key !== undefined
+        ? await queryEmbedding()
+        : undefined
+
+      const useVector = queryVector !== undefined && requestedMode !== 'lexical'
       let ranked: RankedHit[] = []
       const byId = new Map<string, KnowledgeChunk>()
       let total = 0
-      let vectorAttempted = false
+      let vectorAttempted = requestedMode !== 'lexical' && key !== undefined
       let vectorSucceeded = false
       let vectorReturned = 0
       let vectorError: string | undefined
@@ -247,20 +337,36 @@ export class KnowledgeSearch {
       let lexicalError: string | undefined
 
       let vec: Awaited<ReturnType<typeof lane.vector>> | undefined
-      if (queryVector !== undefined) {
+      if (useVector) {
         vectorAttempted = true
         try {
-          if (prepared?.error !== undefined) throw prepared.error
-          vec = prepared?.result ?? await lane.vector(queryVector, scope, poolSize, plan.vectorFilter, deadlineAt, signal)
+          const early = documentFilter?.focus && !documentFilter.globalVector && lexicalSoon ? await lexicalSoon : undefined
+          throwIfAborted(signal)
+          throwIfDeadline(deadlineAt)
+          const shortlist = early && 'hits' in early && early.hits.focused ? early.hits : undefined
+          if (shortlist) {
+            const needle = Float32Array.from(queryVector!)
+            const norm = magnitude(needle)
+            const hits = shortlist.hits.flatMap(hit => {
+              if (hit.embeddingModel !== key || hit.embedding?.length !== needle.length) return []
+              const score = cosineFloat32(needle, Float32Array.from(hit.embedding), norm)
+              return [{ ...hit, score }]
+            }).sort((a, b) => b.score - a.score)
+            vec = hits.length ? { total: hits.length, hits }
+              : await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt, signal)
+          } else {
+            vec = await lane.vector(queryVector!, scope, poolSize, { ...documentFilter, encoder: key }, deadlineAt, signal)
+          }
           vectorSucceeded = true
           vectorReturned = vec.hits.length
           total = Math.max(total, vec.total)
           for (const hit of vec.hits) byId.set(hit.id, hit)
         } catch (error) {
+          throwIfAborted(signal)
           vectorError = retrievalErrorCode(error)
-          this.warn(`vector retrieval failed, using lexical retrieval: ${safeErrorMessage(error)}`)
+          this.warn(`vector retrieval failed: ${safeErrorMessage(error)}`)
         }
-      } else if (plan.vectorUnavailable || embedding !== undefined) {
+      } else if (requestedMode !== 'lexical' && key !== undefined && queryVector === undefined) {
         vectorError = 'embedding_unavailable'
       }
 
@@ -268,22 +374,25 @@ export class KnowledgeSearch {
       // vector lane returned zero rows: a successful empty lane is distinct
       // from a failed lane in the public contract.
       let lex: Awaited<ReturnType<typeof lane.lexical>> | undefined
-      if (requestedMode !== 'vector' || vec === undefined) {
+      if (lexicalSoon !== undefined && (requestedMode !== 'vector' || vec === undefined)) {
         lexicalAttempted = true
-        try {
-          lex = await lane.lexical(query, scope, poolSize, documentFilter, deadlineAt)
+        const settled = await lexicalSoon
+        if ('hits' in settled) {
+          lex = settled.hits
           lexicalSucceeded = true
           lexicalReturned = lex.hits.length
           total = Math.max(total, lex.total)
-          for (const hit of lex.hits) {
-            if (byId.has(hit.id)) continue
-            // MMR can consult embeddings on lexical-only candidates as well.
-            byId.set(hit.id, queryVector && hit.embedding && !compatibleVector(hit, plan)
-              ? { ...hit, embedding: undefined } : hit)
-          }
-        } catch (error) {
-          lexicalError = retrievalErrorCode(error)
-          this.warn(`lexical retrieval failed: ${safeErrorMessage(error)}`)
+          // A rename can finish between lexical and vector scoring. Never
+          // combine the old title's BM25 score with the new title's vector.
+          lex = { ...lex, hits: lex.hits.filter(hit => {
+            const vector = byId.get(hit.id)
+            if (vector) return vector.context === hit.context
+            byId.set(hit.id, hit)
+            return true
+          }) }
+        } else {
+          lexicalError = retrievalErrorCode(settled.error)
+          this.warn(`lexical retrieval failed: ${safeErrorMessage(settled.error)}`)
         }
       }
 
@@ -292,17 +401,34 @@ export class KnowledgeSearch {
         // lane carries the configured relative weight.
         const vectorOrder = vec.hits.map(hit => hit.id)
         const lexicalOrder = lex.hits.map(hit => hit.id)
-        const vectorWeight = config.rrfVectorWeight
-        const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [vectorWeight, 1])
-        const maxFused = (vectorWeight + 1) / (RRF_K + 1)
+        const vectorWeight = encoder.rrfVectorWeight
+        // A substring can collect votes from both lanes while a newly
+        // published name still awaits its vector. Vote separately for
+        // strong literal leaders, including passages that match several
+        // nearby terms. Compare raw BM25 before normalization hides gaps.
+        const peak = Math.max(0, ...lex.hits.map(hit => hit.wordScore ?? 0))
+        const cutoff = Math.max(2, peak * 0.8)
+        const identifiers = rankingIdentifiers(query)
+        const matchesId = queryReferenceMatcher(query) ?? (identifiers.length === 1
+          ? (chunk: KnowledgeChunk) => containsStrictIdentifier(searchTextOf(chunk), identifiers[0]) : undefined)
+        const literalOrder = lex.hits.filter(hit => matchesId ? matchesId(hit) : (hit.wordScore ?? 0) >= cutoff).map(hit => hit.id)
+        // When the entire lexical lane matches an ID, keep its extra vote.
+        // Otherwise a near miss at vector rank 1 beats an exact match at lexical rank 2.
+        const literalWeight = literalOrder.length && (matchesId || literalOrder.length < lex.hits.length) ? 1 : 0
+        const fused = reciprocalRankFusion([vectorOrder, lexicalOrder, literalOrder], [vectorWeight, 1, literalWeight])
+        const maxFused = (vectorWeight + 1 + literalWeight) / (RRF_K + 1)
         const vectorScores = new Map(vec.hits.map(hit => [hit.id, hit.score]))
         const lexicalScores = new Map(lex.hits.map(hit => [hit.id, hit.score]))
-        ranked = [...new Set([...vectorOrder, ...lexicalOrder])].map(id => ({
-          id,
-          score: (fused.get(id) ?? 0) / maxFused,
-          vectorScore: vectorScores.get(id),
-          lexicalScore: lexicalScores.get(id),
-        }))
+        const exact = new Map(lex.hits.map(hit => [hit.id, normalizeBm25(hit.wordScore ?? 0)]))
+        ranked = [...new Set([...vectorOrder, ...lexicalOrder])].map(id => {
+          const rankScore = (fused.get(id) ?? 0) / maxFused
+          // Rank fusion discards the margin between strong literal evidence
+          // and a weak substring. Restore part of it without changing cosine
+          // thresholds or the configured relative weight of the vector lane.
+          const strength = Math.max(0, ((exact.get(id) ?? 0) - 0.75) * 4)
+          const score = rankScore + (1 - rankScore) * strength / (1 + vectorWeight)
+          return { id, score, vectorScore: vectorScores.get(id), lexicalScore: lexicalScores.get(id) }
+        })
       } else if (vec !== undefined) {
         ranked = vec.hits.map(hit => ({ id: hit.id, score: hit.score, vectorScore: hit.score }))
       } else if (lex !== undefined) {
@@ -317,100 +443,120 @@ export class KnowledgeSearch {
         attempted: vectorAttempted,
         succeeded: vectorSucceeded,
         returnedCount: vectorReturned,
-        ...(vec && plan.vectorFilter?.vectorMode ? { vectorMode: vec.vectorMode ?? 'exact' } : {}),
-        ...(vec?.reranked !== undefined ? { rescored: vec.reranked } : {}),
         ...(vectorError !== undefined ? { errorCode: vectorError } : {}),
       })
 
       ranked.sort((a, b) => b.score - a.score)
-      if (request.mmr ?? config.mmrDiversity > 0) {
-        if (config.mmrDiversity > 0 && queryVector !== undefined) {
-          ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, Math.max(topK * 3, 12))
+      if (request.mmr ?? encoder.mmrDiversity > 0) {
+        if (encoder.mmrDiversity > 0 && queryVector !== undefined) {
+          ranked = maximalMarginalRelevance(ranked, byId, queryVector, encoder.mmrDiversity, mmrTarget(topK), key)
         }
       }
       throwIfAborted(signal)
-      return this.finishSearch(store, plan, query, ranked, byId, topK, threshold, total, startedAt, laneStatus,
-        allowRerank, signal, request.groupByDocument)
+      return this.finishSearch(store, config, resultPolicy, query, ranked, byId, topK, total, startedAt, laneStatus, allowRerank, signal, accepts, observed, omitted, deadlineAt)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
     const excluded = new Set(documentFilter?.excludeDocIds)
-    const chunks = scope.flatMap(id => store.listChunks(id))
-      .filter(chunk => (allowed === undefined || allowed.has(chunk.docId)) && !excluded.has(chunk.docId))
-    if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0)
+    const chunks = (request.baseId !== undefined
+      ? store.listChunks(request.baseId)
+      : request.baseIds !== undefined && request.baseIds.length > 0
+        ? request.baseIds.flatMap(id => store.listChunks(id))
+        : store.listBases().flatMap(base => store.listChunks(base.id)))
+      .filter(chunk => !omitted?.has(chunk.id) && (allowed === undefined || allowed.has(chunk.docId)) && !excluded.has(chunk.docId))
+      .filter(chunk => requestedMode !== 'vector' || (key !== undefined && chunk.embeddingModel === key))
+    if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0, requestedMode !== 'vector')
 
     const byId = new Map(chunks.map(chunk => [chunk.id, chunk]))
-    const vector = embedding ? await this.embedQuery(plan, embedding, query, signal) : undefined
-    const queryVector = vector && this.embeddingCurrent(plan) ? vector : undefined
-    const vectorOnly = requestedMode === 'vector' && queryVector !== undefined
-    const candidates = chunks.flatMap(chunk => {
-      const values = compatibleVector(chunk, plan)
-      if (vectorOnly && values?.length !== queryVector.length) return []
-      return [{ id: chunk.id, text: searchTextOf(chunk), embedding: values }]
-    })
+    const candidates = chunks.map(chunk => ({
+      id: chunk.id,
+      text: searchTextOf(chunk),
+      embedding: key && chunk.embeddingModel === key ? chunk.embedding : undefined,
+    }))
+
+    const queryVector = requestedMode !== 'lexical' && key !== undefined
+      ? await queryEmbedding()
+      : undefined
 
     // Retrieval produces a candidate pool; rerank (if configured) re-scores it
     // before the threshold + Top K cut, exactly like Cherry Studio's pipeline.
-    const poolSize = Math.min(chunks.length, candidateLimit(topK, request.groupByDocument))
-    const ranked = rank(query, candidates, {
+    const poolSize = Math.min(chunks.length, Math.max(topK * 4, 20))
+    const { hits: ranked, usedVectors } = rankWithLanes(query, candidates, {
       mode: requestedMode,
-      topK: poolSize,
+      topK,
       threshold: 0,
-      mmr: request.mmr ?? config.mmrDiversity > 0,
-      mmrLambda: config.mmrDiversity,
-      rrfVectorWeight: config.rrfVectorWeight,
+      mmr: request.mmr ?? encoder.mmrDiversity > 0,
+      mmrLambda: encoder.mmrDiversity,
+      rrfVectorWeight: encoder.rrfVectorWeight,
       queryVector,
-    })
+    }, poolSize)
     throwIfAborted(signal)
     const retrieval = retrievalStatus(
       requestedMode,
-      { attempted: !vectorOnly, succeeded: !vectorOnly, returnedCount: ranked.filter(hit => hit.lexicalScore !== undefined).length },
+      { attempted: requestedMode !== 'vector', succeeded: requestedMode !== 'vector', returnedCount: ranked.filter(hit => hit.lexicalScore !== undefined).length },
       {
-        attempted: queryVector !== undefined,
-        succeeded: queryVector !== undefined,
+        attempted: requestedMode !== 'lexical' && key !== undefined,
+        succeeded: usedVectors,
+        ...(key && !queryVector ? { errorCode: 'embedding_unavailable' } : {}),
         returnedCount: ranked.filter(hit => hit.vectorScore !== undefined).length,
-        ...(queryVector && plan.vectorFilter?.vectorMode ? { vectorMode: 'exact' as const } : {}),
-        ...(plan.vectorUnavailable || (embedding && !queryVector) ? { errorCode: 'embedding_unavailable' } : {}),
       },
     )
-    return this.finishSearch(store, plan, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval,
-      allowRerank, signal, request.groupByDocument)
+    return this.finishSearch(store, config, resultPolicy, query, ranked, byId, topK, chunks.length, startedAt, retrieval, allowRerank, signal, accepts, observed, omitted, deadlineAt)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
   private async finishMultiQuerySearch(
-    plan: SearchPlan,
+    config: KnowledgeConfig,
+    resultPolicy: SearchPolicy,
     query: string,
+    requestedMode: SearchMode,
     results: readonly SearchResult[],
+    variantCount: number,
     topK: number,
-    requestedThreshold: number | undefined,
     startedAt: number,
     allowRerank: boolean,
     signal?: AbortSignal,
-    group?: boolean,
+    accepts?: SearchExecutionOptions['accepts'],
+    observed?: string,
+    omitted?: ReadonlySet<string>,
+    deadlineAt?: number,
   ): Promise<SearchResult> {
     const store = this.getStore()
     throwIfAborted(signal)
-    const { requestedMode, config } = plan
     const orders = results.map(result => result.hits.map(hit => hit.chunkId))
     const fused = reciprocalRankFusion(orders)
-    const maxFused = results.length / (RRF_K + 1)
+    // Each chunk belongs to exactly one encoder group. Only that group's
+    // query variants can contribute to the chunk's maximum possible score.
+    const maxFused = variantCount / (RRF_K + 1)
     const byId = new Map<string, SearchHit>()
     for (const result of results) {
-      for (const hit of result.hits) if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
+      for (const hit of result.hits) {
+        const first = byId.get(hit.chunkId)
+        if (!first) byId.set(hit.chunkId, hit)
+        else if (hit.lexicalScore !== undefined && hit.lexicalScore > (first.lexicalScore ?? -Infinity)) {
+          // Fusion determines order. Keep the strongest actual word match
+          // across variants for callers that need an absolute relevance gate.
+          byId.set(hit.chunkId, { ...first, lexicalScore: hit.lexicalScore })
+        }
+      }
     }
-    const candidates = [...byId.values()]
+    let hits = [...byId.values()]
+      .filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
-      .slice(0, Math.min(50, candidateLimit(topK, group)))
+      .slice(0, Math.min(50, Math.max(topK * 4, 20)))
+    const applied = await this.reranker.apply(store, config, query, hits, topK, allowRerank, signal,
+      this.rerankAllowed(store, config, accepts), observed, omitted, deadlineAt, resultPolicy)
+    hits = applied.hits.filter(publishedHits(store, observed)).filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
+
     const retrieval = combineRetrievalStatus(requestedMode, results)
     const mode = retrieval.effectiveMode
-    const threshold = requestedThreshold ?? config.similarityThreshold
     // Each variant already threshold-filtered its own lane scores inside
     // finishSearch (raw cosine for a vector query). After fusion the score is
     // an RRF rank value, so the vector threshold must not be re-applied here —
     // only rerank relevance scores share the threshold's 0–1 semantics.
-    const applied = await this.selectCurrent(store, plan, query, candidates, topK, threshold, false, allowRerank, signal, group)
+    if (applied.reranked) hits = hits.filter(hit => hit.score >= resultPolicy.threshold(hit))
+    const finalHits = attachContextWindows(store, hits.slice(0, topK), query, resultPolicy.radius, SEARCH_EVIDENCE_TOKENS, undefined, omitted)
     return {
       query,
       mode,
@@ -420,19 +566,19 @@ export class KnowledgeSearch {
       reranked: applied.reranked,
       ...(applied.rerank !== undefined ? { rerank: applied.rerank } : {}),
       elapsedMs: Date.now() - startedAt,
-      hits: applied.hits,
+      hits: finalHits,
     }
   }
 
   /** Shared tail: rerank (optional), threshold + top-K cut, and hit mapping. */
   private async finishSearch(
     store: Store,
-    plan: SearchPlan,
+    config: KnowledgeConfig,
+    resultPolicy: SearchPolicy,
     query: string,
     initial: RankedHit[],
     byId: ReadonlyMap<string, KnowledgeChunk>,
     topK: number,
-    threshold: number,
     total: number,
     startedAt: number,
     // Required, and placed before the optional tail so the compiler enforces it:
@@ -443,13 +589,44 @@ export class KnowledgeSearch {
     retrieval: RetrievalStatus,
     allowRerank = true,
     signal?: AbortSignal,
-    group?: boolean,
+    accepts?: SearchExecutionOptions['accepts'],
+    observed?: string,
+    omitted?: ReadonlySet<string>,
+    deadlineAt?: number,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
-    const candidates = initial.map(hit => searchHitOf(byId.get(hit.id), hit))
-      .filter((hit): hit is SearchCandidate => hit !== undefined)
-    const applied = await this.selectCurrent(store, plan, query, candidates, topK, threshold,
-      retrieval.effectiveMode === 'vector', allowRerank, signal, group)
+    const ranked = initial
+    const changed = observed === undefined || observed !== store.headerGeneration?.()
+    const candidates = ranked
+      .filter(hit => !omitted?.has(hit.id))
+      .filter(hit => {
+        const chunk = byId.get(hit.id)
+        if (!chunk || !resultPolicy.includesBase(chunk.baseId) || (accepts && !accepts(chunk.docId))) return false
+        return !changed || store.getChunk(chunk.id, false)?.context === chunk.context
+      })
+      .map(hit => searchHitOf(store, byId.get(hit.id), hit))
+      .filter((hit): hit is SearchHit => hit !== undefined)
+    const ordered = retrieval.effectiveMode === 'hybrid'
+      ? preferNeighbors(candidates, id => documentHeaderById(store, id)) : candidates
+    const applied = await this.reranker.apply(store, config, query, ordered, topK, allowRerank, signal,
+      this.rerankAllowed(store, config, accepts), observed, omitted, deadlineAt, resultPolicy)
+
+    // Cherry's applyRelevanceThreshold: only 'relevance' scores are
+    // threshold-filtered — pure-vector cosine (mode 'vector') and reranked
+    // relevance. Raw BM25/hybrid ranking scores (incomparable scales) never
+    // are, even with a threshold configured.
+    const relevanceScores = applied.reranked || retrieval.effectiveMode === 'vector'
+    const hits = attachContextWindows(
+      store,
+      applied.hits
+        .filter(publishedHits(store, observed))
+        .filter(hit => !omitted?.has(hit.chunkId) && (!accepts || accepts(hit.docId)))
+        .filter(hit => (relevanceScores ? hit.score >= resultPolicy.threshold(hit) : true))
+        .slice(0, topK),
+      query,
+      resultPolicy.radius,
+      SEARCH_EVIDENCE_TOKENS, undefined, omitted,
+    )
 
     return {
       query,
@@ -460,142 +637,72 @@ export class KnowledgeSearch {
       reranked: applied.reranked,
       ...(applied.rerank !== undefined ? { rerank: applied.rerank } : {}),
       elapsedMs: Date.now() - startedAt,
-      hits: applied.hits,
+      hits,
     }
   }
 
-  /** Revalidate only the requested page on the common path. If an async
-   * scan or reranker lost a winner, refill from the bounded candidate pool.
-   * Re-apply grouping after validation so a fresh sibling can still win. */
-  private async selectCurrent(
-    store: Store, plan: SearchPlan, query: string, candidates: SearchCandidate[],
-    topK: number, threshold: number, cosine: boolean, allowRerank: boolean, signal?: AbortSignal, group?: boolean,
-  ): Promise<Pick<SearchResult, 'hits' | 'rerank' | 'reranked'>> {
-    const { config, matchesDocument } = plan
-    this.checkInvocation(plan)
-    const applied = await this.reranker.apply(store, config, query, candidates, group ? candidates.length : topK, {
-      allowed: () => allowRerank && this.invocationCurrent(plan) && this.canRerank(config, plan.scope),
-      matchesDocument, signal,
-    })
-    throwIfAborted(signal)
-    this.checkInvocation(plan)
-    const current = (hits: SearchCandidate[]) => attachContextWindows(
-      store, hits, query, config.siblingChunks, SEARCH_EVIDENCE_TOKENS, matchesDocument,
-    )
-    // Only cosine and rerank scores share the threshold's relevance scale.
-    const above = (hits: SearchCandidate[], relevance: boolean) => relevance ? hits.filter(hit => hit.score >= threshold) : hits
-    const ranked = above(applied.hits, applied.reranked || cosine)
-    const selected = selectHits(ranked, topK, group)
-    const live = current(selected)
-    if (live.length === selected.length) return { ...applied, hits: live }
-
-    // Do not expand up to 400 hybrid candidates and their sibling windows
-    // at once just because the first document disappeared.
-    const refill = (pool: SearchCandidate[]) => {
-      let hits: SearchHit[] = []
-      const batch = Math.max(topK, 16)
-      for (let i = 0; i < pool.length && hits.length < topK; i += batch) {
-        const next = pool.slice(i, i + batch)
-        hits = selectHits([...hits, ...current(next)], topK, group)
-      }
-      return hits
+  /** Recheck the destination immediately before each provider request,
+   * including retries after settings changed during an asynchronous scan. */
+  private rerankAllowed(store: Store, config: KnowledgeConfig, accepts?: SearchExecutionOptions['accepts']) {
+    return (id: string) => {
+      if (accepts && !accepts(id)) return false
+      const doc = documentHeaderById(store, id)
+      return !!doc && !!store.getBase(doc.baseId) && sameReranker(config, this.getConfigFor(doc.baseId))
     }
-    if (applied.reranked && applied.rerank && applied.rerank.candidateCount > applied.hits.length
-      && ranked.length === applied.hits.length) {
-      // A remote top-N response omits the scores of reserves. Fall back to
-      // the original ranking as a whole, keeping the two score scales apart.
-      return {
-        hits: refill(above(candidates, cosine)),
-        reranked: false, rerank: { ...applied.rerank, status: 'degraded', applied: false },
-      }
-    }
-    return { ...applied, hits: ranked.length === selected.length ? live : refill(ranked) }
   }
 
-  /** A global search must not forward excerpts from a base that disabled or
-   * replaced the remote reranker. Recheck after any asynchronous embedding. */
-  private canRerank(config: KnowledgeConfig, baseIds: readonly string[]): boolean {
-    const model = config.rerankModel.trim()
-    if (!model) return true
-    for (const baseId of baseIds) {
-      if (!this.getStore().getBase(baseId)) return false
-      const current = this.getConfigFor(baseId)
-      if (current.rerankModel.trim() !== model || current.rerankBaseUrl !== config.rerankBaseUrl
-        || current.rerankApiKey !== config.rerankApiKey) return false
+  private queryKey(config: KnowledgeConfig): string | undefined {
+    try { return embeddingKey(config, this.runtimeFor?.(config)) } catch {
+      // Keep an invalidated runtime in its own group. embedQuery reports
+      // the failure without suppressing lexical hits or healthy encoders.
+      return 'unavailable:changed-local-runtime'
     }
-    return true
   }
 
-  /** Keep each multi-query search within one agreed provider and one vector
-   * scan. Retry only a rejected batch at smaller sizes. Revalidate scope
-   * before each subsequent provider call. */
-  private async embedVariants(
-    plan: SearchPlan, config: KnowledgeConfig, queries: string[], execution: SearchExecutionOptions,
-  ): Promise<PreparedVectorLane[]> {
-    const { signal, deadlineAt } = execution
-    const out: PreparedVectorLane[] = []
-    let size = Math.min(queries.length, embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize) || 1)
-    while (out.length < queries.length) {
-      throwIfAborted(signal)
-      throwIfDeadline(deadlineAt)
-      this.checkInvocation(plan)
-      if (!this.embeddingCurrent(plan)) return queries.map(() => ({}))
-      const batch = queries.slice(out.length, out.length + size)
-      if (batch.length === 1) {
-        out.push({ embedding: await this.embedQuery(plan, config, batch[0], signal) })
-        continue
-      }
-      try {
-        const vectors = await embedTexts(config.embeddingProvider, config.embeddingBaseUrl,
-          config.embeddingModel, config.embeddingApiKey, batch, signal,
-          () => this.invocationCurrent(plan) && this.embeddingCurrent(plan))
-        if (vectors.length !== batch.length) throw new Error('invalid vector count')
-        for (const embedding of vectors) out.push({ embedding })
-      } catch (error) {
-        throwIfAborted(signal)
-        this.checkInvocation(plan)
-        const detail = safeErrorMessage(error)
-        if (isEmbeddingBatchLimitError(error) || isEmbeddingOutOfMemory(error)
-          || /HTTP (?:400|413|422)\b|one vector per input|invalid vector count/.test(detail)) {
-          size = Math.max(1, Math.floor(batch.length / 2))
-          continue
-        }
-        await this.handleEmbeddingError(config, error)
-        for (const _ of batch) out.push({})
-      }
-    }
-    throwIfAborted(signal)
-    throwIfDeadline(deadlineAt)
-    this.checkInvocation(plan)
-    return out
-  }
-
-  private async embedQuery(plan: SearchPlan, config: KnowledgeConfig, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
+  private async embedQuery(config: KnowledgeConfig, expectedKey: string, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
     try {
+      const runtime = this.runtimeFor?.(config)
+      const identity = embeddingKey(config, runtime)
+      // A different group may have waited for model preparation. Pin both
+      // cache reads and new query vectors to the index selected at grouping.
+      if (identity !== expectedKey) throw new EmbeddingChangedError()
+      const cacheKey = JSON.stringify([identity, query])
+      const cached = this.queryVectors.get(cacheKey)
+      if (cached !== undefined) {
+        this.queryVectors.delete(cacheKey)
+        const width = identity && this.getStore().embeddingWidthFor(identity)
+        if (!width || cached.length === width) {
+          this.queryVectors.set(cacheKey, cached)
+          return [...cached]
+        }
+      }
+      const local = config.embeddingProvider === 'local'
+      if (local) this.localInference?.(true)
       const [vector] = await embedTexts(
-        config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal,
-        () => this.invocationCurrent(plan) && this.embeddingCurrent(plan),
-      )
+        config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal, undefined, runtime, 'query',
+      ).finally(() => { if (local) this.localInference?.(false) })
       throwIfAborted(signal)
-      this.checkInvocation(plan)
+      if (identity !== embeddingKey(config, this.runtimeFor?.(config))) throw new EmbeddingChangedError()
+      const width = identity && this.getStore().embeddingWidthFor(identity)
+      if (!hasValidEmbeddingNorm(vector)) throw new Error('Query embedding has an invalid norm')
+      if (width && vector.length !== width) throw new Error('Query dimensions differ from the indexed encoder')
+      this.queryVectors.delete(cacheKey)
+      if (this.queryVectors.size >= QUERY_VECTOR_CACHE_MAX) this.queryVectors.delete(this.queryVectors.keys().next().value!)
+      this.queryVectors.set(cacheKey, [...vector])
       return vector
     } catch (error) {
       throwIfAborted(signal)
-      this.checkInvocation(plan)
-      return this.handleEmbeddingError(config, error)
+      if (config.embeddingProvider === 'local') {
+        // Preparation already selected an encoder. Its worker may use
+        // OpenVINO or CUDA, independent of the CPU model cache.
+        this.warn(retrievalErrorCode(error) === 'main_gpu_parked'
+          ? 'Query embedding is paused. Wait for the main GPU to resume or enable another embedding lane.'
+          : `Local query embedding failed (${safeErrorMessage(error)}). Check the selected runtime and worker status.`)
+        return undefined
+      }
+      this.warn(`embedding failed: ${safeErrorMessage(error)}`)
+      return undefined
     }
-  }
-
-  private async handleEmbeddingError(config: KnowledgeConfig, error: unknown): Promise<undefined> {
-    if (config.embeddingProvider === 'local') {
-      const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
-      const onDisk = await isLocalModelDownloaded(model).catch(() => false)
-      throw new Error(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))
-    }
-    // Remote errors can echo query text or credentials. Keep only the status.
-    const status = safeErrorMessage(error).match(/\bHTTP \d{3}\b/)?.[0]
-    this.warn(`embedding failed${status ? ' (' + status + ')' : ''}, using lexical retrieval`)
-    return undefined
   }
 }
 
@@ -604,14 +711,17 @@ export class KnowledgeSearch {
  * scope. Exclusion-only requests leave docIds absent rather than enumerating
  * every remaining document. An empty docIds array matches no documents.
  */
-function resolveSearchFilter(
-  store: Store, filter: SearchRequest['filter'], scope: readonly string[],
-): Pick<SearchPlan, 'documentFilter' | 'matchesDocument'> {
+function resolveSearchFilter(store: Store, request: SearchRequest, scope: readonly string[]): {
+  documents?: RetrievalDocumentFilter
+  matches?: (doc: DocumentHeader) => boolean
+} {
+  const filter = request.filter
   if (filter === undefined) return {}
   const { docIds, excludeDocIds, titleIncludes, titleExcludes, sourceTypes, updatedAfter, updatedBefore } = filter
   // Presence is semantically distinct from absence: callers use an empty
   // allow-list to mean "match no documents", never "remove the filter".
-  if (docIds?.length === 0 || sourceTypes?.length === 0) return { documentFilter: { docIds: [] } }
+  if (docIds !== undefined && docIds.length === 0) return { documents: { docIds: [] } }
+  if (sourceTypes !== undefined && sourceTypes.length === 0) return { documents: { docIds: [] } }
   const hasDocIds = docIds !== undefined
   const title = titleIncludes?.trim().toLowerCase()
   const hasTitle = title !== undefined && title.length > 0
@@ -620,34 +730,29 @@ function resolveSearchFilter(
   const hasInclusion = hasDocIds || hasTitle || hasTypes || hasTime
   const excludedTitles = [...new Set((titleExcludes ?? []).map(term => term.trim().toLowerCase()).filter(term => term.length > 0))]
   const excluded = new Set(excludeDocIds)
-  if (!hasInclusion && excludedTitles.length === 0) {
-    return excluded.size ? { documentFilter: { excludeDocIds: [...excluded] } } : {}
-  }
+  if (!hasInclusion && excluded.size === 0 && excludedTitles.length === 0) return {}
+  if (!hasInclusion && excludedTitles.length === 0) return { documents: { excludeDocIds: [...excluded] } }
 
-  const included = hasDocIds ? new Set(docIds) : undefined
+  const bases = new Set(scope)
   const allowed = hasInclusion ? new Set<string>() : undefined
-  // Document ids are immutable. Titles and timestamps can change during a
-  // scan or rerank. Reuse the same predicate for live candidates only.
-  const matchesDocument: DocumentCheck = doc => {
-    const normalizedTitle = hasTitle || excludedTitles.length ? doc.title.toLowerCase() : ''
-    if (excludedTitles.some(term => normalizedTitle.includes(term))) return false
-    if (hasTitle && !normalizedTitle.includes(title!)) return false
-    if (hasTypes && !sourceTypes!.includes(doc.sourceType)) return false
-    const updated = doc.updatedAt ?? doc.createdAt
-    return (updatedAfter === undefined || updated >= updatedAfter)
+  const candidates = docIds ? documentHeadersByIds(store, docIds.filter(id => !excluded.has(id))) : scope.flatMap(baseId => documentHeaders(store, baseId))
+  const matches = (doc: DocumentHeader) => {
+    const normalizedTitle = doc.title.toLowerCase()
+    const updated = doc.sharePointContentUpdatedAt ?? doc.updatedAt ?? doc.createdAt
+    return bases.has(doc.baseId) && !excludedTitles.some(term => normalizedTitle.includes(term))
+      && (!hasTitle || normalizedTitle.includes(title!))
+      && (!hasTypes || sourceTypes!.includes(doc.sourceType))
+      && (updatedAfter === undefined || updated >= updatedAfter)
       && (updatedBefore === undefined || updated <= updatedBefore)
   }
-  for (const baseId of scope) {
-    const documents = included ? store.catalog.select(baseId, included) : store.listDocuments(baseId)
-    for (const doc of documents) {
-      if (excluded.has(doc.id)) continue
-      if (matchesDocument(doc)) allowed?.add(doc.id)
-      else if (!hasInclusion) excluded.add(doc.id)
-    }
+  for (const doc of candidates) {
+    if (excluded.has(doc.id)) continue
+    if (matches(doc)) allowed?.add(doc.id)
+    else if (!allowed) excluded.add(doc.id)
   }
   return {
-    matchesDocument,
-    documentFilter: {
+    matches: hasTitle || hasTypes || hasTime || excludedTitles.length ? matches : undefined,
+    documents: {
       ...(allowed !== undefined ? { docIds: [...allowed] } : {}),
       ...(excluded.size > 0 ? { excludeDocIds: [...excluded] } : {}),
     },
@@ -675,7 +780,7 @@ function retrievalStatus(
 ): RetrievalStatus {
   const effectiveMode: SearchMode = lexical.succeeded && vector.succeeded
     ? 'hybrid'
-    : vector.succeeded
+    : vector.succeeded || (!lexical.succeeded && requestedMode === 'vector')
       ? 'vector'
       : 'lexical'
   return { requestedMode, effectiveMode, lexical, vector }
@@ -689,13 +794,13 @@ function emptyRetrievalStatus(requestedMode: SearchMode): RetrievalStatus {
   )
 }
 
-function emptySearchResult(query: string, requestedMode: SearchMode, elapsedMs: number): SearchResult {
+function emptySearchResult(query: string, requestedMode: SearchMode, elapsedMs: number, emptyScope = true): SearchResult {
   const retrieval = emptyRetrievalStatus(requestedMode)
   return {
     query,
     mode: retrieval.effectiveMode,
     scoreKind: scoreKindForMode(retrieval.effectiveMode),
-    retrieval,
+    retrieval: emptyScope ? { ...retrieval, emptyScope: true } : retrieval,
     total: 0,
     reranked: false,
     elapsedMs,
@@ -703,7 +808,7 @@ function emptySearchResult(query: string, requestedMode: SearchMode, elapsedMs: 
   }
 }
 
-function combineRetrievalStatus(requestedMode: SearchMode, results: readonly SearchResult[]): RetrievalStatus {
+export function combineRetrievalStatus(requestedMode: SearchMode, results: readonly SearchResult[]): RetrievalStatus {
   const lexical = results.reduce((total, result) => total + (result.retrieval?.lexical.returnedCount ?? 0), 0)
   const vector = results.reduce((total, result) => total + (result.retrieval?.vector.returnedCount ?? 0), 0)
   const lexicalAttempted = results.some(result => result.retrieval?.lexical.attempted === true)
@@ -712,10 +817,9 @@ function combineRetrievalStatus(requestedMode: SearchMode, results: readonly Sea
   const vectorSucceeded = results.some(result => result.retrieval?.vector.succeeded === true)
   const lexicalError = results.find(result => result.retrieval?.lexical.errorCode !== undefined)?.retrieval?.lexical.errorCode
   const vectorError = results.find(result => result.retrieval?.vector.errorCode !== undefined)?.retrieval?.vector.errorCode
-  const modes = new Set(results.flatMap(result => result.retrieval?.vector.vectorMode ?? []))
-  // All variants share one vectorMany scan. Its count is already deduplicated.
-  const rescored = results.find(result => result.retrieval?.vector.rescored !== undefined)?.retrieval?.vector.rescored
-  return retrievalStatus(requestedMode, {
+  // A paused search may have executed only lexical rounds despite a
+  // vector request. Use the first executed mode for the no-attempt case.
+  const combined = retrievalStatus(results[0]?.mode ?? requestedMode, {
     attempted: lexicalAttempted,
     succeeded: lexicalSucceeded,
     returnedCount: lexical,
@@ -724,10 +828,10 @@ function combineRetrievalStatus(requestedMode: SearchMode, results: readonly Sea
     attempted: vectorAttempted,
     succeeded: vectorSucceeded,
     returnedCount: vector,
-    ...(modes.size ? { vectorMode: modes.size === 1 ? [...modes][0] : 'mixed' } : {}),
-    ...(rescored !== undefined ? { rescored } : {}),
     ...(vectorError !== undefined ? { errorCode: vectorError } : {}),
   })
+  const emptyScope = results.length > 0 && results.every(result => result.retrieval?.emptyScope)
+  return { ...combined, requestedMode, ...(emptyScope && { emptyScope }) }
 }
 
 function scoreKindForMode(mode: SearchMode): SearchScoreKind {

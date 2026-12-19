@@ -5,15 +5,18 @@
  * that introduces it, so retrieval can inject it as context.
  * @module dsh-knowledge/knowledge/chunk
  */
+import { estimateDocumentTokens as estimateTokens } from './context-protocol.js'
+import { CODE_INDENT, isSyntaxOnlyBlock, matchHeading } from './markdown-fence.js'
 import type { DocumentSourceSpan } from './processing-types.js'
 import { sliceSourceSpans } from './source-spans.js'
-import { snapSliceEnd } from './text-safety.js'
-import { estimateDocumentTokens as estimateTokens } from './context-protocol.js'
+import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 
 /** One chunk: its text plus the markdown heading path introducing it. */
 export interface ChunkPiece {
   readonly text: string
   readonly heading?: string
+  /** Semantic candidates cannot merge across omitted source material. */
+  readonly breakBefore?: true
   readonly sourceSpans?: readonly DocumentSourceSpan[]
 }
 
@@ -22,9 +25,11 @@ export function normalizeText(text: string): string {
   return normalizeLineBreaks(text).trim()
 }
 
-function normalizeLineBreaks(text: string): string {
+function normalizeLineBreaks(text: string, separator?: string): string {
   // First-line indentation distinguishes literal code from a thematic break.
-  return text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n{3,}/g, '\n\n')
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n')
+  // Preserve literal boundaries such as three newlines until after splitting.
+  return separator && separator !== '\n\n' ? lines : lines.replace(/\n{3,}/g, '\n\n')
 }
 
 /**
@@ -39,7 +44,8 @@ export function chunkText(
   overlap: number,
   options?: { smartChunk?: boolean; separator?: string },
 ): ChunkPiece[] {
-  const source = normalizeLineBreaks(text)
+  const separator = normalizeSeparator(options?.separator ?? '\n\n')
+  const source = normalizeLineBreaks(text, separator)
   const normalized = source.trim()
   if (normalized.length === 0) return []
   // Cherry's chunkSize/chunkOverlap are TOKEN budgets: convert to characters
@@ -52,20 +58,20 @@ export function chunkText(
   const safeSize = Math.max(64, Math.round(tokenBudget * charsPerToken))
   const safeOverlap = Math.min(Math.round(tokenOverlap * charsPerToken), safeSize - 1)
   if (options?.smartChunk === false) {
-    const separator = normalizeSeparator(options.separator ?? '\n\n')
     const pieces = splitDelimited(source, separator)
     // A user-defined delimiter can consume the entire source (e.g. "END").
     // Keep the legacy fallback only when no nonblank piece was filtered out.
     if (pieces.length === 0 && delimiterConsumedText(source, separator)) {
-      return [{ text: normalized.slice(0, safeSize) }]
+      return [{ text: normalized.slice(0, snapSliceEnd(normalized, safeSize)) }]
     }
     return pieces.flatMap(piece => windowOrKeep(piece, safeSize, safeOverlap, undefined))
   }
-  return splitBlocks(source, { mergeSize: safeSize })
+  return splitBlocks(source, { mergeSize: safeSize, separator })
     .flatMap(block => windowOrKeep(block.text, safeSize, safeOverlap, block.heading))
 }
 
 function windowOrKeep(blockText: string, size: number, overlap: number, heading: string | undefined): ChunkPiece[] {
+  if (!blockText.trim()) return []
   if (blockText.length <= size) return [{ text: blockText, ...(heading !== undefined ? { heading } : {}) }]
   return windowBlock(blockText, size, overlap)
     // A window whose overlap lands inside a run of whitespace trims to the
@@ -79,7 +85,7 @@ function windowOrKeep(blockText: string, size: number, overlap: number, heading:
 }
 
 /** Let users type `\n\n` literally; convert it to real newlines. */
-function normalizeSeparator(separator: string): string {
+export function normalizeSeparator(separator: string): string {
   const decoded = separator.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
   return decoded.length > 0 ? decoded : '\n\n'
 }
@@ -90,13 +96,24 @@ function delimiterConsumedText(text: string, separator: string): boolean {
 
 /**
  * Semantic-chunking mode: split into paragraph-level candidate segments
- * (heading-aware, never windowed) so the caller can embed each segment and
+ * (heading-aware, windowed before inference) so the caller can embed each segment and
  * merge adjacent similar ones via {@link mergeSemanticSegments}. Exported for
  * the service layer.
  */
-export function splitSemanticSegments(text: string, options?: { separator?: string }): ChunkPiece[] {
-  return splitBlocks(normalizeLineBreaks(text), {
-    separator: options?.separator ? normalizeSeparator(options.separator) : undefined,
+export function splitSemanticSegments(text: string, options?: { separator?: string; size?: number; overlap?: number }): ChunkPiece[] {
+  const separator = options?.separator ? normalizeSeparator(options.separator) : undefined
+  const segments = splitBlocks(normalizeLineBreaks(text, separator), { separator })
+  if (!options?.size) return segments
+  const budget = Math.max(64, Math.trunc(options.size))
+  return segments.flatMap(segment => {
+    const tokens = estimateTokens(segment.text)
+    if (tokens <= budget) return [segment]
+    const ratio = segment.text.length / tokens
+    const size = Math.max(64, Math.floor(budget * ratio))
+    const overlap = Math.min(size - 1, Math.max(0, Math.round((options.overlap ?? 0) * ratio)))
+    // Never merge overlapping windows back into duplicated prose.
+    return windowOrKeep(segment.text, size, overlap, segment.heading)
+      .map(piece => ({ ...piece, breakBefore: true as const }))
   })
 }
 
@@ -138,7 +155,8 @@ export function mergeSemanticSegments(
     const similar = vec !== undefined && vector !== undefined
       ? cosineSimilarity(vec, vector) >= threshold
       : true
-    if (nextLength <= safeSize && similar) {
+    if (!segment.breakBefore && heading === segment.heading && nextLength <= safeSize && similar
+      && estimateTokens(text + '\n' + segment.text) <= tokenBudget) {
       text += `\n${segment.text}`
       if (vec !== undefined && vector !== undefined) {
         const newWeight = weight + segment.text.length
@@ -197,9 +215,9 @@ function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
  * Refine chunks to a token budget (Cherry's `refineChunksByTokenLimit`): any
  * chunk whose estimated token count exceeds `tokenLimit` is split at the
  * nearest preferred boundary (blank line → 。/！/？ → ， → space) around the
- * midpoint, recursively, until every piece fits. Pieces with no usable
- * boundary are kept whole (splitting mid-word would hurt retrieval). A
- * `tokenLimit` of 0 (or below) is a no-op.
+ * midpoint, recursively. If no preferred boundary exists, cut between
+ * Unicode code points. A single code point is indivisible. A `tokenLimit`
+ * of 0 (or below) is a no-op.
  */
 export function refineChunksByTokenLimit(
   chunks: readonly ChunkPiece[],
@@ -209,25 +227,30 @@ export function refineChunksByTokenLimit(
   if (tokenLimit <= 0) return [...chunks]
   const out: ChunkPiece[] = []
   const refine = (piece: ChunkPiece): void => {
-    if (estimateTokens(piece.text) <= tokenLimit || piece.text.length < 40) {
+    if (estimateTokens(piece.text) <= tokenLimit) {
       out.push(piece)
       return
     }
-    const split = splitAtPreferredBoundary(piece.text)
-    if (split === null) {
+    const cut = preferredCut(piece.text) ?? snapSliceStart(piece.text, Math.floor(piece.text.length / 2))
+    if (cut <= 0 || cut >= piece.text.length) {
       out.push(piece)
       return
     }
-    const heading = piece.heading !== undefined ? { heading: piece.heading } : {}
-    refine({ text: split[0], ...heading, ...(piece.sourceSpans !== undefined ? { sourceSpans: sliceSourceSpans(piece.sourceSpans, split[2], split[2] + split[0].length) } : {}) })
-    refine({ text: split[1], ...heading, ...(piece.sourceSpans !== undefined ? { sourceSpans: sliceSourceSpans(piece.sourceSpans, split[3], split[3] + split[1].length) } : {}) })
+    for (const [start, end] of [[0, cut], [cut, piece.text.length]]) {
+      const part = piece.text.slice(start, end)
+      const text = part.trim()
+      if (!text) continue
+      const offset = start + part.length - part.trimStart().length
+      refine({ text, ...(piece.heading !== undefined ? { heading: piece.heading } : {}),
+        ...(piece.sourceSpans !== undefined ? { sourceSpans: sliceSourceSpans(piece.sourceSpans, offset, offset + text.length) } : {}) })
+    }
   }
   for (const chunk of chunks) refine(chunk)
   return out
 }
 
 /** Split `text` at the last preferred boundary within ±25% of the midpoint. */
-function splitAtPreferredBoundary(text: string): [string, string, number, number] | null {
+function preferredCut(text: string): number | undefined {
   const mid = Math.floor(text.length / 2)
   const radius = Math.max(1, Math.floor(text.length * 0.25))
   const lo = Math.max(0, mid - radius)
@@ -237,47 +260,21 @@ function splitAtPreferredBoundary(text: string): [string, string, number, number
     const idx = window.lastIndexOf(separator)
     if (idx < 0) continue
     const cut = lo + idx + separator.length
-    const left = text.slice(0, cut).trim()
-    const right = text.slice(cut).trim()
-    if (left.length > 0 && right.length > 0) return [left, right,
-      text.slice(0, cut).length - text.slice(0, cut).trimStart().length,
-      cut + text.slice(cut).length - text.slice(cut).trimStart().length]
+    if (text.slice(0, cut).trim() && text.slice(cut).trim()) return cut
   }
-  return null
+  return undefined
 }
 
 /** Merge threshold in UTF-16 code units, matching the splitter's offsets. */
 const MIN_BLOCK_CHARS = 40
-const CODE_INDENT = /^(?: {4}| {0,3}\t)/
-
-/** Standalone markup. Leave arguments that could contain authored text intact. */
-const SYNTAX_ONLY_LINE: readonly RegExp[] = [
-  /^(?:-[ \t]*){3,}$/, /^(?:\*[ \t]*){3,}$/, /^(?:_[ \t]*){3,}$/, // Markdown thematic breaks
-  /^<hr(?:[ \t][^<>]*)?\/?>$/i,
-  /^([=\-~^"'`#*+_])\1{3,}$/,           // RST transitions / Org rules repeat one character
-  /^'{3,}$/, /^\|={3,}$/,                // AsciiDoc horizontal rule / table delimiter
-  /^\$\$$/, /^\\\[$/, /^\\\]$/,          // LaTeX display math
-  /^\\(?:begin|end)\{[a-zA-Z][a-zA-Z0-9@*-]*\}$/,
-  /^\\begin\{(?:tabular|array)\}(?:\[[tbc]\])?\{[lcr| \t]+\}$/,
-  /^\\(?:hline|toprule|midrule|bottomrule)$/, /^\\cline\{\d+-\d+\}$/,
-  /^\.\.\s+[A-Za-z0-9_-]+::$/,          // RST directive without arguments
-]
-
-function isSyntaxOnlyBlock(text: string): boolean {
-  return text.split('\n').every(line => {
-    const trimmed = line.trim()
-    return !trimmed || (!CODE_INDENT.test(line) && SYNTAX_ONLY_LINE.some(pattern => pattern.test(trimmed)))
-  })
-}
 
 /** Source offsets keep code recognizable even if a custom separator cuts a line in half. */
 function* codeRanges(text: string, includeIndented: boolean): Generator<{ start: number; end: number }, undefined> {
   let opening: { start: number; marker: string } | undefined
-  let offset = 0
-  for (const line of text.split('\n')) {
-    const start = offset
+  for (const row of text.matchAll(/^[^\r\n]*/gm)) {
+    const line = row[0]
+    const start = row.index!
     const end = start + line.length
-    offset = end + 1
     const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (match !== null) {
       const [, marker, rest] = match
@@ -314,39 +311,80 @@ function splitDelimited(text: string, separator: string): string[] {
   return out
 }
 
+/** The citation viewer replays these boundaries on the original source.
+ * Decode CRLF while matching a delimiter without shifting source ranges. */
+export function* logicalSections(text: string, separator?: string) {
+  const custom = !!separator && separator !== '\n\n'
+  const prose = function* (start: number, end: number) {
+    const value = text.slice(start, end)
+    if (!custom) {
+      yield { text: value, start, code: false, boundary: false }
+      return
+    }
+    const delimiter = separator.includes('\n') && value.includes('\r')
+      ? new RegExp(separator.replace(/[.*+?^{}()|[\]\\$]/g, '\\$&').replace(/\n/g, '(?:\\r\\n|\\r(?!\\n)|(?<!\\r)\\n)'), 'g')
+      : undefined
+    let offset = 0
+    while (offset <= value.length) {
+      const match = delimiter?.exec(value)
+      const at = delimiter ? match?.index ?? -1 : value.indexOf(separator, offset)
+      yield { text: value.slice(offset, at < 0 ? value.length : at), start: start + offset, code: false, boundary: offset > 0 }
+      if (at < 0) break
+      offset = at + (match?.[0].length ?? separator.length)
+    }
+  }
+  let offset = 0
+  for (const range of codeRanges(text, false)) {
+    yield* prose(offset, range.start)
+    yield { text: text.slice(range.start, range.end), start: range.start, code: true, boundary: false }
+    offset = range.end
+  }
+  yield* prose(offset, text.length)
+}
+
 /** Read paragraphs in section order. Only the ordinary smart path supplies a merge budget. */
 function splitBlocks(text: string, options: { mergeSize?: number; separator?: string }): ChunkPiece[] {
   const blocks: ChunkPiece[] = []
   const headings: string[] = []
   let path: string | undefined
   let sectionStart = 0
+  // A heading is searchable through its descendant body. If its whole
+  // section is empty, keep the source line as a passage of its own.
+  const pending: string[] = []
+  const emitHeadings = () => {
+    for (const title of pending) {
+      blocks.push({ text: title.trim(), ...(options.mergeSize === undefined && blocks.length > 0 && { breakBefore: true }) })
+    }
+    pending.length = 0
+    sectionStart = blocks.length
+  }
   const append = (body: string): void => {
+    pending.length = 0
     const previous = blocks.at(-1)
     if (options.mergeSize !== undefined && previous !== undefined && blocks.length > sectionStart
       && (previous.text.length < MIN_BLOCK_CHARS || body.length < MIN_BLOCK_CHARS)
       && previous.text.length + 2 + body.length <= options.mergeSize) {
       blocks[blocks.length - 1] = { ...previous, text: `${previous.text}\n\n${body}` }
     } else {
-      blocks.push({ text: body, ...(path !== undefined ? { heading: path } : {}) })
+      const barrier = options.mergeSize === undefined && blocks.length > 0 && blocks.length === sectionStart
+      blocks.push({ text: body, ...(path !== undefined ? { heading: path } : {}), ...(barrier && { breakBefore: true }) })
     }
   }
 
-  const readProse = (prose: string): void => {
+  const readSection = (prose: string, separated = false): void => {
     let paragraph: string[] = []
     const flush = (): void => {
       if (!paragraph.length) return
       const raw = paragraph.join('\n')
       paragraph = []
-      if (options.separator !== undefined && raw.includes(options.separator)) {
-        for (const piece of splitDelimited(raw, options.separator)) append(piece)
-      } else if (!isSyntaxOnlyBlock(raw)) {
-        append(raw.trim())
-      }
+      if (!isSyntaxOnlyBlock(raw)) append(raw.trim())
     }
     for (const line of prose.split('\n')) {
       const heading = matchHeading(line)
       if (heading !== undefined) {
         flush()
+        if (pending.length && heading.level <= headings.length) emitHeadings()
+        pending.push(line)
         headings.length = heading.level
         headings[heading.level - 1] = heading.title
         path = headings.filter(Boolean).join(' > ')
@@ -359,30 +397,19 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       }
     }
     flush()
+    if (separated && pending.length) emitHeadings()
   }
 
-  let offset = 0
-  for (const range of codeRanges(text, false)) {
-    readProse(text.slice(offset, range.start))
-    append(text.slice(range.start, range.end).trim())
-    offset = range.end
+  for (const section of logicalSections(text, options.separator)) {
+    if (section.boundary) sectionStart = blocks.length
+    if (section.code) append(section.text.trim())
+    else readSection(section.text, !!options.separator && options.separator !== '\n\n')
   }
-  readProse(text.slice(offset))
-  if (blocks.length === 0 && headings.length > 0) {
-    // Heading-only documents still have searchable text, even if rules between
-    // the headings were discarded.
-    const titles = text.split('\n').filter(line => matchHeading(line) !== undefined)
-    blocks.push({ text: titles.join('\n\n').trim() })
-  } else if (blocks.length === 0 && options.separator !== undefined && delimiterConsumedText(text, options.separator)) {
+  if (pending.length) emitHeadings()
+  if (blocks.length === 0 && options.separator !== undefined && delimiterConsumedText(text, options.separator)) {
     blocks.push({ text: text.trim() })
   }
   return blocks
-}
-
-function matchHeading(line: string): { level: number; title: string } | undefined {
-  const match = /^ {0,3}(#{1,6})[ \t]+(\S.*)$/.exec(line)
-  if (match === null) return undefined
-  return { level: match[1].length, title: match[2].trim() }
 }
 
 /** Window one long block at the best scored break (Cherry's splitter). */
@@ -398,8 +425,8 @@ function windowBlock(block: string, size: number, overlap: number): string[] {
     // Prefer a high-quality break within the last WINDOW_RATIO of the budget
     // (heading > code edge > rule > paragraph > list > sentence > newline).
     const windowStart = Math.max(start + 1, end - Math.max(1, Math.round(size * WINDOW_RATIO)))
-    let cut = Math.max(findCut(block, end, windowStart), start + 1)
-    const tailStart = Math.max(cut - overlap, start + 1)
+    let cut = Math.max(snapSliceEnd(block, findCut(block, end, windowStart)), snapSliceStart(block, start + 1))
+    const tailStart = snapSliceStart(block, Math.max(cut - overlap, start + 1))
     if (block.length - tailStart <= size) {
       const tail = block.slice(tailStart)
       if (tail.trim() && isSyntaxOnlyBlock(tail)) {
@@ -413,7 +440,7 @@ function windowBlock(block: string, size: number, overlap: number): string[] {
       }
     }
     chunks.push(block.slice(start, cut).trim())
-    const next = Math.max(cut - overlap, start + 1)
+    const next = snapSliceStart(block, Math.max(cut - overlap, start + 1))
     if (next <= start) break
     start = next
   }

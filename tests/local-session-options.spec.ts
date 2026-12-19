@@ -1,75 +1,106 @@
-/**
- * Issue #95: ONNX Runtime's BFC arena can ask for a 2 GiB aligned block, which
- * Electron's PartitionAlloc cannot satisfy and traps the process (SIGTRAP)
- * before any JS fallback can run. Every local model load must disable the CPU
- * arena; the real crash is native and environment-specific, so this guards the
- * wiring that prevents it.
- */
 import { fork } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { describe, expect, it } from 'vitest'
-import { LOCAL_SESSION_OPTIONS } from '../src/knowledge/local-session-options.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { localSessionOptions } from '../src/knowledge/local-session-options.js'
 
-describe('local ONNX session options (issue #95)', () => {
-  it('disables the CPU memory arena', () => {
-    expect(LOCAL_SESSION_OPTIONS).toEqual({ enableCpuMemArena: false })
+// Exercise the actual worker entry points without loading ONNX or using the network.
+const fixture = `
+  import { mkdir, writeFile } from 'node:fs/promises'
+  import { join } from 'node:path'
+  export const env = {}
+  async function observe(model, options) {
+    process.send({ model, options: options.session_options })
+    if (!options.local_files_only) {
+      const root = join(env.cacheDir, model)
+      await mkdir(join(root, 'onnx'), { recursive: true })
+      for (const path of ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'onnx/model_quantized.onnx']) {
+        await writeFile(join(root, path), '{}')
+      }
+    }
+    return { async dispose() { process.send({ disposed: true }) } }
+  }
+  export const pipeline = (_task, model, options) => observe(model, options)
+  export const AutoModel = { from_pretrained: observe }
+  export const AutoTokenizer = { from_pretrained() {
+    if (process.env.TOKENIZER_ERROR) throw new Error(process.env.TOKENIZER_ERROR)
+    return {}
+  } }
+`
+
+type Observation = { model: string; options: unknown }
+async function request(entry: string, operation: 'load' | 'download', tokenizerError = '') {
+  const cacheDir = join(dirname(entry), 'cache')
+  const modelId = 'test/model'
+  const child = fork(entry, [], {
+    execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
+    env: { ...process.env, DSH_KNOWLEDGE_ONNX_THREADS: '', TOKENIZER_ERROR: tokenizerError },
+  })
+  let stderr = ''
+  child.stderr?.on('data', data => { stderr += data.toString() })
+  const exit = once(child, 'exit')
+  const loads: Observation[] = []
+  let disposed = false
+  try {
+    const complete = new Promise<boolean>((resolve, reject) => {
+      child.on('message', (message: Observation & { disposed?: boolean; ok?: boolean }) => {
+        if (message.model) loads.push(message)
+        if (message.disposed) disposed = true
+        if (message.ok !== undefined) resolve(message.ok)
+      })
+      child.once('error', reject)
+      child.once('exit', () => reject(new Error('worker exited before replying: ' + stderr)))
+    })
+    child.send({ protocolVersion: 1, id: 1, operation, modelId, cacheDir, cpuThreads: 5 })
+    return { ok: await complete, loads, disposed }
+  } finally {
+    child.kill()
+    await exit
+  }
+}
+
+describe('local ONNX session options (#95)', () => {
+  afterEach(() => { vi.unstubAllEnvs() })
+
+  it('keeps the arena disabled for automatic, explicit and default thread counts', () => {
+    vi.stubEnv('DSH_KNOWLEDGE_ONNX_THREADS', undefined)
+    expect(localSessionOptions(6)).toEqual({ enableCpuMemArena: false, intraOpNumThreads: 6 })
+    vi.stubEnv('DSH_KNOWLEDGE_ONNX_THREADS', '2')
+    expect(localSessionOptions(6)).toEqual({ enableCpuMemArena: false, intraOpNumThreads: 2 })
+    vi.stubEnv('DSH_KNOWLEDGE_ONNX_THREADS', '0')
+    expect(localSessionOptions(6)).toEqual({ enableCpuMemArena: false })
   })
 
-  it.each(['embed-worker.ts', 'rerank-process.ts'])('passes ONNX options to the loader on both cold and cached loads in %s', async file => {
+  it.each(['embed-worker.ts', 'rerank-process.ts'])('passes both options on cold and cached loads in %s', async file => {
     const dir = await mkdtemp(join(tmpdir(), 'local-session-contract-'))
-    const modelId = 'test/model'
     try {
-      const entry = join(dir, 'worker.cjs')
-      await build({ entryPoints: [fileURLToPath(new URL('../src/knowledge/' + file, import.meta.url))], outfile: entry,
-        bundle: true, platform: 'node', format: 'cjs', plugins: [{ name: 'observe-model-load', setup(builder) {
+      const entry = join(dir, file + '.cjs')
+      await build({
+        entryPoints: [fileURLToPath(new URL('../src/knowledge/' + file, import.meta.url))],
+        outfile: entry, bundle: true, platform: 'node', format: 'cjs',
+        plugins: [{ name: 'observe-model-load', setup(builder) {
           builder.onResolve({ filter: /^@huggingface\/transformers$/ }, () => ({ path: 'transformers', namespace: 'fixture' }))
-          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
-            export const env = {}
-            function observe(model, options) {
-              process.send({ observed: true, model, options: options.session_options })
-              throw new Error('end of loader fixture')
-            }
-            export const pipeline = (_task, model, options) => observe(model, options)
-            export const AutoModel = { from_pretrained: observe }
-            export const AutoTokenizer = {}
-          ` }))
-        } }] })
-      for (const cached of [false, true]) {
-        if (cached) {
-          await mkdir(join(dir, modelId, 'onnx'), { recursive: true })
-          for (const path of ['config.json', 'tokenizer.json', 'onnx/model.onnx']) await writeFile(join(dir, modelId, path), '{}')
-        }
-        const child = fork(entry, [], { execArgv: [], stdio: ['ignore', 'ignore', 'pipe', 'ipc'] })
-        let stderr = ''
-        child.stderr?.on('data', data => { stderr += data.toString() })
-        const exit = once(child, 'exit')
-        try {
-          const observed = new Promise<{ model: string; options: unknown }>((resolve, reject) => {
-            child.on('message', (message: { observed?: boolean; model: string; options: unknown }) => { if (message.observed) resolve(message) })
-            child.once('error', reject)
-            child.once('exit', () => reject(new Error('worker exited before requesting a model: ' + stderr)))
-          })
-          child.send({ protocolVersion: 1, id: 1, operation: 'load', modelId, cacheDir: dir })
-          const call = await observed
-          expect(call.options).toEqual({ enableCpuMemArena: false })
-          expect(call.model).toBe(cached ? join(dir, modelId) : modelId)
-        } finally { child.kill(); await exit }
+          builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: fixture }))
+        } }],
+      })
+      const model = join(dir, 'cache', 'test/model')
+      const options = { enableCpuMemArena: false, intraOpNumThreads: 5 }
+      const cold = await request(entry, file === 'embed-worker.ts' ? 'download' : 'load')
+      expect(cold.ok).toBe(true)
+      expect(cold.loads[0]).toEqual({ model: 'test/model', options })
+      if (file === 'embed-worker.ts') expect(cold.loads[1]).toEqual({ model, options })
+      expect(await request(entry, 'load')).toMatchObject({ ok: true, loads: [{ model, options }] })
+      if (file === 'rerank-process.ts') {
+        const weights = join(model, 'onnx/model_quantized.onnx')
+        expect(await request(entry, 'load', 'failed to allocate memory')).toMatchObject({ ok: false, disposed: true })
+        expect(await readFile(weights, 'utf8')).toBe('{}')
+        expect(await request(entry, 'load', 'corrupt tokenizer')).toMatchObject({ ok: false, disposed: true })
+        await expect(readFile(weights)).rejects.toMatchObject({ code: 'ENOENT' })
       }
     } finally { await rm(dir, { recursive: true, force: true }) }
   })
-
-  for (const file of ['embed-worker.ts', 'rerank-process.ts']) {
-    it(`wires session options into every model load in ${file}`, async () => {
-      const source = await readFile(new URL(`../src/knowledge/${file}`, import.meta.url), 'utf8')
-      const loads = source.match(/(?:tf\.pipeline|AutoModel\.from_pretrained)\(/g) ?? []
-      const wired = source.match(/session_options: LOCAL_SESSION_OPTIONS/g) ?? []
-      expect(loads.length, file).toBeGreaterThan(0)
-      expect(wired.length, `${file}: every local model load must pass session_options`).toBe(loads.length)
-    })
-  }
 })

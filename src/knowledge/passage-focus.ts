@@ -4,11 +4,14 @@ import { compileLexicalQuery } from './lexical-query.js'
 /** Prefer an intact key or a cluster of distinct Chinese terms to the
  * first mention of a topic in a long chapter. All offsets refer to the
  * original UTF-16 text for exact source-span trimming. */
-export function passageFocus(text: string, query: string): { start: number; end: number } | undefined {
+export function identifierFocus(text: string, query: string): { start: number; end: number } | undefined {
   for (const id of extractStrictIdentifiers(query).slice(0, 8)) {
     const start = strictIdentifierOffset(text, id)
     if (start >= 0) return { start, end: start + id.value.length }
   }
+}
+
+export function passageFocus(text: string, query: string): { start: number; end: number } | undefined {
   if (!/\p{Script=Han}/u.test(query)) return
   const { pairs } = compileLexicalQuery(query)
   if (pairs.length < 2) return
@@ -19,8 +22,9 @@ export function passageFocus(text: string, query: string): { start: number; end:
   const wanted = new Set(pairs)
   let best: { start: number; end: number } | undefined
   let count = 1
-  for (let i = 0; i < text.length - 1; i++) {
-    const term = text.slice(i, i + 2)
+  for (const match of text.matchAll(/(\p{Script=Han})(?=(\p{Script=Han}))/gu)) {
+    const i = match.index
+    const term = match[1] + match[2]
     if (!wanted.has(term)) continue
     active.delete(term)
     active.set(term, i)
@@ -30,8 +34,9 @@ export function passageFocus(text: string, query: string): { start: number; end:
     }
     if (active.size < 2 || active.size < count) continue
     const start = active.values().next().value!
-    if (active.size === count && best && i + 2 - start >= best.end - best.start) continue
-    best = { start, end: i + 2 }
+    const end = i + term.length
+    if (active.size === count && best && end - start >= best.end - best.start) continue
+    best = { start, end }
     count = active.size
   }
   return best

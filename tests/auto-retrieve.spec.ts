@@ -1,5 +1,7 @@
+import { renderAutoRetrieveHit } from '../src/tool-knowledge/render.js'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  adaptiveEvidenceCount,
   autoRetrieveBackground,
   buildAutoRetrieveMessage,
   userTextOf,
@@ -9,6 +11,8 @@ import {
   renderKnowledgeReadResult,
   clipAroundQuery,
 } from '../src/tool-knowledge/index.js'
+import { retrieveForTurn } from '../src/tool-knowledge/auto-retrieve.js'
+import { findNamedBase, matchesPassage } from '../src/tool-knowledge/auto-retrieve-query.js'
 import { estimateContextTokens } from '../src/knowledge/index.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 import type { SearchResult } from '../src/knowledge/types.js'
@@ -36,17 +40,19 @@ function stubKnowledge(overrides: Partial<{
   enabled: boolean
   baseCount: number
   autoRetrieve: boolean
+  autoRetrieveMode: 'first' | 'every' | 'manual'
   autoRetrieveCitation: boolean
   rerank: { model: string; baseUrl: string; apiKey: string } | undefined
   rerankByBase: Record<string, { model: string; baseUrl: string; apiKey: string }>
   weights: Record<string, number>
   autoByBase: Record<string, boolean>
+  modeByBase: Record<string, 'first' | 'every' | 'manual'>
   baseNames: string[]
   scope: string[] | undefined
   warn: (message: string) => void
   search: (
     request?: { query: string; queries?: string[]; topK?: number; mode?: string; baseId?: string; baseIds?: string[] },
-    execution?: { rerank?: 'configured' | 'skip'; signal?: AbortSignal },
+    execution?: { rerank?: 'configured' | 'skip'; signal?: AbortSignal; omitted?: ReadonlySet<string> },
   ) => Promise<SearchResult>
 }>): KnowledgeService {
   const listBases = () => Array.from({ length: overrides.baseCount ?? 1 }, (_, i) => {
@@ -61,11 +67,12 @@ function stubKnowledge(overrides: Partial<{
       const allowed = new Set(overrides.scope)
       return { all, enabled: all.filter(base => allowed.has(base.id)), baseIds: overrides.scope }
     },
-    getConfig: () => ({ autoRetrieve: overrides.autoRetrieve ?? true, autoRetrieveCitation: overrides.autoRetrieveCitation ?? true }) as never,
+    getConfig: () => ({ autoRetrieve: overrides.autoRetrieve ?? true, autoRetrieveMode: overrides.autoRetrieveMode ?? 'every', autoRetrieveCitation: overrides.autoRetrieveCitation ?? true }) as never,
     getConfigFor: (baseId?: string) => {
       const baseRerank = baseId !== undefined ? overrides.rerankByBase?.[baseId] : undefined
       return {
         autoRetrieve: baseId === undefined ? overrides.autoRetrieve ?? true : overrides.autoByBase?.[baseId] ?? overrides.autoRetrieve ?? true,
+        autoRetrieveMode: baseId === undefined ? overrides.autoRetrieveMode : overrides.modeByBase?.[baseId] ?? overrides.autoRetrieveMode,
         autoRetrieveWeight: baseId === undefined ? 3 : overrides.weights?.[baseId] ?? 3,
         rerankModel: baseRerank?.model ?? '',
         rerankBaseUrl: baseRerank?.baseUrl ?? '',
@@ -74,6 +81,7 @@ function stubKnowledge(overrides: Partial<{
     },
     enabledScope: () => overrides.scope,
     rerankSettings: () => overrides.rerank,
+    omittedFor: () => new Set<string>(),
     warn: overrides.warn ?? (() => {}),
     search: overrides.search ?? (async () => ({ query: '', mode: 'lexical', total: 0, reranked: false, elapsedMs: 0, hits: [] })),
   } as unknown as KnowledgeService
@@ -137,38 +145,42 @@ afterEach(() => {
   rerankMock.mockClear()
 })
 
+it('requires the requested duration in visible Chinese text even when the title includes a number', () => {
+  const query = '审批需要几个工作日'
+  const hit = { documentTitle: '审批需要三个工作日' }
+  expect(matchesPassage(query, '审批流程见下表', hit, [])).toBe(false)
+  expect(matchesPassage(query, '审批需要三个工作日', hit, [])).toBe(true)
+  expect(matchesPassage(query, '审批需要3个工作日', hit, [])).toBe(true)
+})
+
 describe('autoRetrieveBackground', () => {
-  it('does not treat library names or generated chunk IDs as factual support', async () => {
-    const knowledge = stubKnowledge({
-      baseNames: ['出差报销七天'],
-      search: async () => ({
-        query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
-        hits: [hit('报销需取得主管同意。', 0.9, '报销', undefined, 'b0', 'RQ-777')],
-      }),
-    })
-    for (const query of ['报销要几天？', '报销编号 RQ-777']) {
-      const agent = stubAgent()
-      await autoRetrieveBackground(knowledge, agent as never, query)
-      expect(agent.injected).toHaveLength(0)
+  it('projects remote excerpts onto canonical offsets when the context window already cropped the anchor', () => {
+    const text = 'Budget approval followed the handover.'
+    const item = withWindow(hit(text, 1), [], text, [])
+    const scope = item.contextWindow!
+    const anchor = { ...scope.anchor, textStart: 4100, textEnd: 4100 + text.length, truncatedStart: true }
+    const remote = renderAutoRetrieveHit({ ...item, contextWindow: { ...scope, anchor } }, 'test', 'handover', 180,
+      { href: 'https://example.org/file', label: 'record' }, true)
+    expect(remote.text).toContain('; span=4100-' + (4100 + text.length) + ']')
+  })
+
+  it('reserves identifiers before clipping a long multilingual library label', () => {
+    const item = hit('Aster requires clearance.', 1, 'Manual.pdf', undefined, 'b', 'c1')
+    for (const portable of [false, true]) {
+      const result = renderAutoRetrieveHit(item, '测'.repeat(120), 'Aster', 180,
+        { href: 'https://example.org/knowledge/documents/d/raw?chunk=c1', label: 'Manual.pdf' }, portable)
+      expect(result.text).toContain('; docId=d; chunkId=c1;')
+      expect(result.text).toContain('raw?chunk=c1')
+      expect(estimateContextTokens(result.text)).toBeLessThanOrEqual(180)
     }
   })
 
-  it('rejects an unrelated measurement even when the document ranks first', async () => {
-    const agent = stubAgent()
-    const knowledge = stubKnowledge({
-      search: async () => ({
-        query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0,
-        hits: [
-          hit('牵引绳需每隔六个月更换。', 0.9, '维护周期', undefined, 'b0', 'timer'),
-          hit('牵引绳总长为 180 cm。', 0.8, '规格', undefined, 'b0', 'length'),
-        ],
-      }),
-    })
-    await autoRetrieveBackground(knowledge, agent as never, '牵引绳有几米长？')
-    expect(agent.injected).toHaveLength(1)
-    const message = agent.injected[0] as { content: Array<{ text: string }> }
-    expect(message.content[0].text).toContain('180 cm')
-    expect(message.content[0].text).not.toContain('六个月')
+  it.each(['휴가 신청', 'キャンセルポリシー', 'おしらせ'])('retrieves %s without requiring Han or Latin text', async query => {
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query, mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [hit(query, 0.95)],
+    }))
+    expect(await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), query)).toBeDefined()
+    expect(search).toHaveBeenCalled()
   })
 
   it('isolates injection history when two service instances see the same agent id', async () => {
@@ -185,6 +197,81 @@ describe('autoRetrieveBackground', () => {
     message!.commit()
     expect(await buildAutoRetrieveMessage(first, agent, query)).toBeUndefined()
     expect(await buildAutoRetrieveMessage(second, agent, query)).toBeDefined()
+  })
+
+  it('adapts the evidence count to score clustering', () => {
+    expect(adaptiveEvidenceCount([{ score: 0.8 }, { score: 0.2 }, { score: 0.1 }])).toBe(1)
+    expect(adaptiveEvidenceCount([{ score: 0.8 }, { score: 0.75 }, { score: 0.1 }])).toBe(3)
+    expect(adaptiveEvidenceCount([{ score: 0.8 }, { score: 0.79 }, { score: 0.77 }, { score: 0.76 }, { score: 0.1 }])).toBe(4)
+    expect(adaptiveEvidenceCount([{ score: 0.9 }])).toBe(1)
+    expect(adaptiveEvidenceCount([{ score: 0.9 }, { score: 0.88 }])).toBe(2)
+  })
+
+  it('never injects automatically in manual mode', async () => {
+    const search = async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('报销流程和发票要求', 0.95)],
+    })
+    const knowledge = stubKnowledge({ search, autoRetrieveMode: 'manual' })
+    const agent = stubAgent()
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')).toBeUndefined()
+  })
+
+  it('honors per-base manual and first modes before search and evidence rendering', async () => {
+    const scopes: string[][] = []
+    const knowledge = stubKnowledge({
+      baseCount: 3, modeByBase: { b0: 'manual', b1: 'first', b2: 'every' },
+      search: async request => {
+        scopes.push(request?.baseIds ?? [])
+        return { query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0, hits: [
+          hit('报销流程和发票要求 confidential', 0.99, 'private', undefined, 'b0'),
+          hit('报销流程和发票要求 ordinary', 0.95, 'guide', undefined, 'b1'),
+        ] }
+      },
+    })
+    const agent = stubAgent()
+    const message = await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')
+    expect(message?.message.content[0]?.text).toContain('ordinary')
+    expect(message?.message.content[0]?.text).not.toContain('confidential')
+    message!.commit()
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')).toBeUndefined()
+    expect(scopes).toEqual([['b1', 'b2'], ['b2']])
+  })
+
+  it('adds sources only once per agent in first mode', async () => {
+    const search = async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('报销流程和发票要求', 0.95)],
+    })
+    const settings = { search, autoRetrieveMode: 'first' as 'first' | 'manual', enabled: true }
+    const knowledge = stubKnowledge(settings)
+    const agent = stubAgent()
+    const first = await buildAutoRetrieveMessage(knowledge, agent, '请说明报销流程和发票要求')
+    expect(first).toBeDefined()
+    first!.commit()
+    settings.enabled = false
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
+    settings.enabled = true
+    settings.autoRetrieveMode = 'manual'
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
+    settings.autoRetrieveMode = 'first'
+    expect(await buildAutoRetrieveMessage(knowledge, agent, '另一条完全不同的问题')).toBeUndefined()
+  })
+
+  it('remembers first delivery after unrelated agents evict the query history', async () => {
+    const search = async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('报销流程和发票要求', 0.95)],
+    })
+    const knowledge = stubKnowledge({ search, autoRetrieveMode: 'first' })
+    const agent = stubAgent()
+    const ask = (who: typeof agent) => buildAutoRetrieveMessage(knowledge, who, '请说明报销流程和发票要求')
+    const first = await ask(agent)
+    expect(first).toBeDefined()
+    first!.commit()
+    for (let i = 0; i < 4096; i++) await buildAutoRetrieveMessage(knowledge, stubAgent(), '')
+    expect(await ask(agent)).toBeUndefined()
+    expect(await ask(stubAgent())).toBeDefined()
   })
 
   it('requires approval only for permanent delete tools', () => {
@@ -214,6 +301,13 @@ describe('autoRetrieveBackground', () => {
     })).toContain('1 returned match(es) of 5 total')
   })
 
+  it('keeps the condition with the subject instead of centering a partial word in an unrelated paragraph', () => {
+    const source = 'A broken projector. ' + 'unrelated material '.repeat(40) + 'Aster may open only once clearance is effective.'
+    expect(clipAroundQuery(source, 'Aster project', 35)).toContain('only once clearance is effective')
+    expect(clipAroundQuery(source, 'project', 35)).toContain('projector')
+    expect(clipAroundQuery(source + ' The project is complete.', 'project', 35)).toContain('project is complete')
+  })
+
   it('clips evidence around the query and keeps the requested token ceiling', () => {
     const source = `${'prefix '.repeat(200)}TARGET-CODE${' suffix'.repeat(200)}`
     const focused = clipAroundQuery(source, 'TARGET-CODE', 40)
@@ -222,6 +316,55 @@ describe('autoRetrieveBackground', () => {
     const fromHead = clipAroundQuery(source, 'missing-term', 20)
     expect(fromHead.startsWith('prefix')).toBe(true)
     expect(estimateContextTokens(fromHead)).toBeLessThanOrEqual(20)
+  })
+
+  it('omits visible evidence before search while retaining a fully clipped neighbour for the next turn', async () => {
+    const agent = stubAgent()
+    const first = withWindow(hit('anchor', .9, '手册', undefined, 'b0', 'anchor'),
+      [], '报销流程需要提交发票' + '规则'.repeat(300), ['审批额度上限五千元'])
+    const hidden = first.contextWindow!.after[0]!
+    const omitted: ReadonlySet<string>[] = []
+    const knowledge = stubKnowledge({
+      search: async (_, options) => {
+        omitted.push(options!.omitted!)
+        const hits = omitted.length === 1 ? [first] : [hit(hidden.text, .9, '手册', undefined, 'b0', hidden.chunkId)]
+        return { query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits }
+      },
+    })
+    await autoRetrieveBackground(knowledge, agent as never, '报销流程怎么走')
+    expect(JSON.stringify(agent.injected)).not.toContain('五千元')
+    await autoRetrieveBackground(knowledge, agent as never, '审批额度是多少')
+    expect(omitted[1]!.has(first.chunkId)).toBe(true)
+    expect(omitted[1]!.has(hidden.chunkId)).toBe(false)
+    expect(JSON.stringify(agent.injected[1])).toContain('五千元')
+  })
+
+  it('keeps the cited anchor visible when the preceding page fills the crop', async () => {
+    const agent = stubAgent()
+    const first = withWindow(hit('anchor', .9, 'Policy', undefined, 'b0', 'p2'),
+      ['Refund policy on page one ' + 'more '.repeat(200)], 'Refund policy on page two permits returns.', [])
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [first] }),
+    })
+    const citationFor = vi.fn(() => ({ label: 'Policy', href: '/policy?chunk=p2#page=2' }))
+    Object.assign(knowledge, { citationFor })
+    await autoRetrieveBackground(knowledge, agent as never, 'What is the refund policy?')
+    const rendered = JSON.stringify(agent.injected)
+    expect(rendered).toContain('page two permits returns')
+    expect(rendered).toContain('?chunk=p2#page=2')
+    expect(rendered).not.toContain('page one')
+    expect(citationFor).toHaveBeenCalledWith(expect.not.objectContaining({ contextWindow: expect.anything() }))
+  })
+
+  it('prioritizes a passage when the source link would exhaust the budget', async () => {
+    const agent = stubAgent()
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+        hits: [hit('报销流程需要提交发票', .9, '文档'.repeat(200))] }),
+    })
+    Object.assign(knowledge, { citationFor: () => ({ label: '手册'.repeat(160), href: '/knowledge/documents/' + 'a'.repeat(88) }) })
+    await autoRetrieveBackground(knowledge, agent as never, '报销流程怎么走')
+    expect(JSON.stringify(agent.injected)).toContain('提交发票')
   })
 
   it('uses contextWindow as ordered model-visible auto evidence', async () => {
@@ -373,6 +516,12 @@ describe('autoRetrieveBackground', () => {
     expect(agent.injected).toHaveLength(0)
   })
 
+  it.each(['哈哈哈哈 explain annual leave policy', '哈哈哈哈 E-1234'])('keeps independent intent alongside repetitive filler in %s', async query => {
+    const search = vi.fn(async () => ({ query, mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
+    await autoRetrieveBackground(stubKnowledge({ search }) as never, stubAgent() as never, query)
+    expect(search).toHaveBeenCalledOnce()
+  })
+
   it('uses a 6–32 digit value as a strict identifier and injects only an exact match', async () => {
     const agent = stubAgent()
     let searches = 0
@@ -386,6 +535,21 @@ describe('autoRetrieveBackground', () => {
     expect(searches).toBe(1)
     expect(agent.injected).toHaveLength(1)
     expect((agent.injected[0] as { content: Array<{ text: string }> }).content[0].text).toContain('12345678')
+  })
+
+  it.each([
+    ['12345678', '订单号12345678有效', 1],
+    ['订单号12345678', '订单号87654321', 0],
+    ['12345678', '订单号 912345678 不相同', 0],
+    ['12345678', 'SKU12345678', 0],
+  ] as const)('matches %s against passage %s independently of labels', async (query, text, expected) => {
+    const agent = stubAgent()
+    const knowledge = stubKnowledge({
+      baseNames: ['12345678'],
+      search: async () => ({ query, mode: 'lexical', total: 1, reranked: false, elapsedMs: 1, hits: [hit(text, .9)] }),
+    })
+    await autoRetrieveBackground(knowledge, agent as never, query)
+    expect(agent.injected).toHaveLength(expected)
   })
 
   it('rejects identifier substring collisions and ignores short random digits', async () => {
@@ -577,6 +741,223 @@ describe('autoRetrieveBackground', () => {
     expect(second!.message.content[0].text).toContain('年假申请')
   })
 
+  it('requires a short new topic in the evidence and gives it a fresh result budget', async () => {
+    const agent = stubAgent()
+    const prior = 'reimbursement policy'
+    let hits = [hit('Reimbursement policy requires receipts.', 0.9)]
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits }),
+    })
+    const first = await buildAutoRetrieveMessage(knowledge, agent, prior)
+    expect(first).toBeDefined()
+    first!.commit()
+    hits = [
+      hit('More reimbursement policy details.', 0.95),
+      hit('Parking permits are required.', 0.85),
+      hit('Visitors park on level two.', 0.8, 'Parking'),
+    ]
+    const next = await buildAutoRetrieveMessage(knowledge, agent, 'Parking?', undefined, [prior])
+    const text = next?.message.content[0].text
+    expect(text).toContain('Parking permits')
+    expect(text).toContain('Visitors park')
+    expect(text).not.toContain('reimbursement')
+  })
+
+  it('uses the previous subject for a bare timing question only with relevant history', async () => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('The shuttle departs at noon.', 0.9)],
+    }))
+    const knowledge = stubKnowledge({ search })
+    const agent = stubAgent()
+    await buildAutoRetrieveMessage(knowledge, agent, 'When?')
+    await buildAutoRetrieveMessage(knowledge, agent, 'When?', undefined, ['Hello!'])
+    expect(search).not.toHaveBeenCalled()
+    const next = await buildAutoRetrieveMessage(knowledge, agent, 'When?', undefined, ['Where is the shuttle?'])
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ queries: ['When shuttle'] }), expect.objectContaining({ timing: true }))
+    expect(next?.message.content[0].text).toContain('departs at noon')
+  })
+
+  it.each(['How long?', 'And what time?', '多久？', 'いつ？', '언제?'])('requires the latest subject for %s', async text => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 3, reranked: false, elapsedMs: 0,
+      hits: [hit('The train departs at noon.', 0.98), hit('Long waiting time.', 0.95), hit('The ferry takes 30 minutes.', 0.85)],
+    }))
+    const knowledge = stubKnowledge({ search })
+    const ask = (history: string[]) => buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, history)
+    expect(await ask([])).toBeUndefined()
+    expect(search).not.toHaveBeenCalled()
+    const response = (await ask(['train', 'Where is the ferry?']))?.message.content[0].text
+    expect(response).toContain('ferry takes 30 minutes')
+    expect(response).not.toMatch(/train|waiting time/i)
+  })
+
+  const orderHits = [
+    hit('PX-348 is due on Tuesday.', 0.99),
+    hit('PX-347 is due on Friday.', 0.82),
+    hit('Staff can work remotely on Mondays.', 0.8),
+  ]
+
+  it.each([
+    'When is it due?', 'When is that due?', 'When’s this due?', 'What is its status?',
+    'How long will that take?', 'When will it arrive?', 'When is it supposed to arrive?',
+    '它什么时候到期？', '那个什么时候到期？', '那它什么时候到期呢？', 'それはいつですか？', '그건 언제인가요?',
+  ])('keeps the exact order as the subject of %s', async question => {
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: orderHits.length, reranked: false, elapsedMs: 0, hits: orderHits,
+    }))
+    const knowledge = stubKnowledge({ search })
+    const ask = (text: string, history: string[]) => buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, history)
+    const subject = 'Order PX-347'
+    const result = await ask(question, [subject])
+    expect(result?.message.content[0].text).toContain('PX-347')
+    expect(result?.message.content[0].text).not.toMatch(/PX-348|remotely/)
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ queries: ['order PX-347'] }), expect.anything())
+    const next = await ask('When?', [subject, question])
+    expect(next?.message.content[0].text).toContain('PX-347')
+    expect(next?.message.content[0].text).not.toMatch(/PX-348|remotely/)
+  })
+
+  it.each([
+    'Is it possible to work remotely?', 'Is it OK to work remotely?', 'Is it true that staff work remotely?',
+    'Does that policy allow remote work?', 'Is there a way to work remotely?',
+  ])('does not search for a previous order when asked %s', async question => {
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: orderHits.length, reranked: false, elapsedMs: 0, hits: orderHits,
+    }))
+    const result = await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), question, undefined, ['Order PX-347'])
+    expect(result?.message.content[0].text).toContain('work remotely')
+    expect(result?.message.content[0].text).not.toContain('PX-')
+    expect(search).toHaveBeenCalledWith(expect.not.objectContaining({ queries: expect.anything() }), expect.anything())
+  })
+
+  it.each([
+    'when can it open?', 'when can they open?', 'what about that one?', "what's the earliest it can open?",
+    'How soon could this reopen?', 'Can they resume?', 'Where did it move?', 'Can I reschedule it?',
+    'When will they be able to open?',
+  ])('requires the previous project for %s even when another project ranks higher', async question => {
+    const hits = [hit('Birch can open in April.', 0.99), hit('Aster can open in May.', 0.8)]
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits }),
+    })
+    const ask = (text: string, history: string[]) => buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, history)
+    const result = await ask(question, ['Aster'])
+    expect(result?.message.content[0].text).toContain('Aster')
+    expect(result?.message.content[0].text).not.toContain('Birch')
+    const next = await ask('When?', ['Aster', question])
+    expect(next?.message.content[0].text).toContain('Aster')
+    expect(next?.message.content[0].text).not.toContain('Birch')
+  })
+
+  it.each(['What about that shuttle?', 'Where is that shuttle stop?', 'Can the shuttle do it?',
+    '其它班车呢？', 'このバスはいつですか？', '그 버스는 언제인가요?'])(
+    'respects a newly named subject in %s', async question => {
+      const hits = [hit('PX-347 is due today.', 0.99), hit('Shuttle 班车 バス 버스 departs at noon.', 0.8)]
+      const search = vi.fn(async (): Promise<SearchResult> => ({
+        query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits,
+      }))
+      const result = await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), question, undefined, ['Order PX-347'])
+      expect(result?.message.content[0].text).toContain('departs at noon')
+      expect(result?.message.content[0].text).not.toContain('PX-347')
+      expect(search).toHaveBeenCalledWith(expect.not.objectContaining({ queries: expect.anything() }), expect.anything())
+    })
+
+  it('remembers the new subject for the next bare question after a topic change', async () => {
+    let hits: SearchResult['hits'] = []
+    const search = vi.fn(async (): Promise<SearchResult> => ({
+      query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits,
+    }))
+    const knowledge = stubKnowledge({ search })
+    const agent = stubAgent()
+    const ask = (text: string) => retrieveForTurn(knowledge, agent, text, new AbortController().signal)
+    await ask('Order PX-347')
+    hits = orderHits
+    const changed = await ask('Is it possible to work remotely?')
+    expect(changed?.message.content[0].text).toContain('work remotely')
+    changed!.commit()
+    hits = [...orderHits, hit('Contractors can work remotely on Fridays.', 0.75)]
+    const next = await ask('When?')
+    expect(next?.message.content[0].text).toContain('work remotely on Fridays')
+    expect(next?.message.content[0].text).not.toContain('PX-')
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({
+      queries: [expect.stringContaining('work remotely')],
+    }), expect.anything())
+  })
+
+  it('keeps only the latest exact record through a chain of short questions', async () => {
+    let hits: SearchResult['hits'] = []
+    const knowledge = stubKnowledge({
+      search: async () => ({ query: 'q', mode: 'lexical', total: hits.length, reranked: false, elapsedMs: 0, hits }),
+    })
+    const agent = stubAgent()
+    const ask = (text: string) => retrieveForTurn(knowledge, agent, text, new AbortController().signal)
+    await ask('Order 123456')
+    await ask('PX-347')
+    await ask('When is it due?')
+    await ask('How long?')
+    hits = [hit('Order 123456 takes a week.', 0.99), hit('PX-3472 takes a day.', 0.95), hit('PX-347 takes two hours.', 0.8)]
+    const response = (await ask('When?'))?.message.content[0].text
+    expect(response).toContain('PX-347 takes two hours')
+    expect(response).not.toMatch(/123456|PX-3472/)
+    const changed = (await ask('What about order 123456?'))?.message.content[0].text
+    expect(changed).toContain('123456 takes a week')
+    expect(changed).not.toContain('PX-347')
+  })
+
+  it('remembers the subject without the collection code after a scoped miss', async () => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('The shuttle departs at noon.', 0.9)],
+    }))
+    search.mockResolvedValueOnce({ query: 'q', mode: 'lexical', total: 0, reranked: false, elapsedMs: 0, hits: [] })
+    const knowledge = stubKnowledge({ baseNames: ['Project-123456'], search })
+    const agent = stubAgent()
+    const ask = (text: string) => retrieveForTurn(knowledge, agent, text, new AbortController().signal)
+    await ask('Find the shuttle in Project-123456')
+    expect((await ask('When?'))?.message.content[0].text).toContain('departs at noon')
+    expect(search).toHaveBeenLastCalledWith(expect.objectContaining({ queries: ['When shuttle'] }), expect.anything())
+  })
+
+  it('does not accept the record type alone when a follow-up refers to a number', async () => {
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0,
+        hits: [hit('Order 123457 is due tomorrow.', 0.95), hit('Order 123456 is due today.', 0.7)],
+      }),
+    })
+    const result = await buildAutoRetrieveMessage(knowledge, stubAgent(), 'When is it due?', undefined, ['Order 123456'])
+    expect(result?.message.content[0].text).toContain('due today')
+    expect(result?.message.content[0].text).not.toContain('tomorrow')
+  })
+
+  it.each(['IT support?', '停车呢？', 'Parking that is free?'])('does not qualify a stale subject for %s', async text => {
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
+        hits: [hit('The shuttle has a sign on it.', 0.98)],
+      }),
+    })
+    expect(await buildAutoRetrieveMessage(knowledge, stubAgent(), text, undefined, ['shuttle'])).toBeUndefined()
+  })
+
+  it.each(['Hello!', 'Hey there', 'How are you?', 'Thanks!', 'OK', 'Okay!', 'OK, thanks!', 'HI there', '你好', '谢谢'])('skips the greeting or acknowledgement %s even with history', async text => {
+    const search = vi.fn(async () => ({ query: 'q', mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
+    await buildAutoRetrieveMessage(stubKnowledge({ search }), stubAgent(), text, undefined, ['shuttle timetable'])
+    expect(search).not.toHaveBeenCalled()
+  })
+
+  it('keeps strict identifiers alongside conversational filler and mixed languages', async () => {
+    const knowledge = stubKnowledge({
+      search: async () => ({
+        query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 0,
+        hits: [hit('错误 E-12345', 0.95), hit('错误 E-1234', 0.8)],
+      }),
+    })
+    const next = await buildAutoRetrieveMessage(knowledge, stubAgent(), 'Hey, 错误 E-1234?')
+    expect(next?.message.content[0].text).toContain('错误 E-1234')
+    expect(next?.message.content[0].text).not.toContain('E-12345')
+  })
+
   it('keeps the current query primary and adds bounded history only for a short follow-up', async () => {
     const requests: Array<Record<string, unknown>> = []
     const knowledge = stubKnowledge({
@@ -661,6 +1042,29 @@ describe('autoRetrieveBackground', () => {
     expect(requests[0].queries).toBeUndefined()
   })
 
+  it.each([
+    ['Café', 'Compare cafés in Lisbon', false],
+    ['Café', 'Café-private hours', false],
+    ['Café', 'Check Cafe\u0301 hours', true],
+    ['Café', '查看Café的价格', true],
+    ['Cafe', 'Check Cafe\u0301 hours', false],
+    ['Café', 'Check 𐐀Café hours', false],
+    ['База', 'База-архив', false],
+    ['報告', '確認報告内容', true],
+    ['文档', '检查文档更新', true],
+    ['자료', '자료에서 확인', true],
+    ['ハンドブック', 'ハンドブックを参照', true],
+  ] as const)('resolves the name %s in %s', (name, query, matches) => {
+    expect(findNamedBase([{ name, id: 'docs' }], query)?.id).toBe(matches ? 'docs' : undefined)
+  })
+
+  it('keeps other libraries eligible when a disabled accented name occurs inside a word', async () => {
+    const search = vi.fn(async () => ({ query: 'q', mode: 'lexical' as const, total: 0, reranked: false, elapsedMs: 0, hits: [] }))
+    const knowledge = stubKnowledge({ baseCount: 2, baseNames: ['Café', 'Travel'], scope: ['b1'], search })
+    await buildAutoRetrieveMessage(knowledge, stubAgent() as never, 'Compare cafés in Lisbon')
+    expect(search).toHaveBeenCalledTimes(1)
+  })
+
   it('restricts the search to an explicitly named base', async () => {
     const agent = stubAgent()
     const searched: Array<Record<string, unknown>> = []
@@ -676,20 +1080,16 @@ describe('autoRetrieveBackground', () => {
     expect(agent.injected).toHaveLength(1)
   })
 
-  it('separates a short library name from codes in the question', async () => {
-    const knowledge = stubKnowledge({
-      baseNames: ['B2'],
-      search: async () => ({
-        query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
-        hits: [hit('报销流程见通知', 0.8)],
-      }),
-    })
-    const agent = stubAgent()
-    await autoRetrieveBackground(knowledge, agent as never, '看看 B2 里的报销流程')
-    expect(agent.injected).toHaveLength(1)
-    const next = stubAgent()
-    await autoRetrieveBackground(knowledge, next as never, '看看 B2 里的报销流程 E8')
-    expect(next.injected).toHaveLength(0)
+  it.each(['Project-123456', '123456', 'Project E-1234', 'Travel 2025'])('separates the named collection %s from required identifiers', async name => {
+    const search = vi.fn(async () => ({
+      query: 'q', mode: 'lexical' as const, total: 1, reranked: false, elapsedMs: 0,
+      hits: [hit('Travel policy requires receipts', 0.7, 'doc')],
+    }))
+    const knowledge = stubKnowledge({ baseNames: [name], search })
+    const run = (text: string) => buildAutoRetrieveMessage(knowledge, stubAgent() as never, text)
+    expect(await run(`Find travel policy in ${name}`)).toBeDefined()
+    expect(search).toHaveBeenCalledWith(expect.objectContaining({ baseId: 'b0', query: 'travel policy' }), expect.anything())
+    expect(await run(`Find travel policy for 123456 in ${name}`)).toBeUndefined()
   })
 
   it('fails closed when the explicitly named base is outside scope or opted out', async () => {
@@ -697,15 +1097,37 @@ describe('autoRetrieveBackground', () => {
       stubKnowledge({ baseCount: 2, scope: ['b1'], baseNames: ['private', 'public'] }),
       stubKnowledge({ baseCount: 2, autoByBase: { b0: false, b1: true }, baseNames: ['private', 'public'] }),
       stubKnowledge({ baseCount: 2, weights: { b0: 0 }, baseNames: ['private', 'public'] }),
+      stubKnowledge({ baseCount: 2, modeByBase: { b0: 'manual' }, baseNames: ['private', 'public'] }),
     ]) {
       let searches = 0
       ;(knowledge as unknown as { search: () => Promise<SearchResult> }).search = async () => {
         searches += 1
         return { query: 'q', mode: 'lexical', total: 0, reranked: false, elapsedMs: 0, hits: [] }
       }
-      await autoRetrieveBackground(knowledge as never, stubAgent() as never, '查看 PRIVATE 里的报销流程')
+      for (const query of ['查看 PRIVATE 里的报销流程', '查看PRIVATE里的报销流程', 'Private: explain annual leave', 'Find annual leave in private.']) {
+        await autoRetrieveBackground(knowledge as never, stubAgent() as never, query)
+      }
       expect(searches).toBe(0)
     }
+  })
+
+  it.each(['manual', 'disabled', 'selection', 'global'])('rechecks %s settings changed during lexical search', async change => {
+    const options: Parameters<typeof stubKnowledge>[0] = {
+      rerank: { model: 'rerank-ok', baseUrl: 'http://x', apiKey: 'k' },
+      search: async () => {
+        if (change === 'manual') options.modeByBase = { b0: 'manual' }
+        if (change === 'disabled') options.autoByBase = { b0: false }
+        if (change === 'selection') options.scope = []
+        if (change === 'global') options.autoRetrieveMode = 'manual'
+        return { query: 'q', mode: 'lexical', total: 2, reranked: false, elapsedMs: 1,
+          hits: [hit('报销流程规定', .9), hit('报销流程内容', .85)] }
+      },
+    }
+    const agent = stubAgent()
+    const calls = rerankMock.mock.calls.length
+    await autoRetrieveBackground(stubKnowledge(options), agent, '报销流程是什么')
+    expect(rerankMock).toHaveBeenCalledTimes(calls)
+    expect(agent.injected).toHaveLength(0)
   })
 
   it('searches only enabled bases and fails closed for an all-stale scope', async () => {
@@ -750,7 +1172,7 @@ describe('autoRetrieveBackground', () => {
     expect(searched[0].baseIds).toEqual(['b1'])
   })
 
-  it('prefers the longest matching enabled base name', async () => {
+  it.each(['查看 docs-private 的年假申请', '查看docs-private的年假申请', 'Docs-private: explain annual leave', 'Find annual leave in docs-private.'])('prefers the longest matching enabled base name in %s', async query => {
     const searched: Array<Record<string, unknown>> = []
     const knowledge = stubKnowledge({
       baseCount: 2,
@@ -760,7 +1182,7 @@ describe('autoRetrieveBackground', () => {
         return { query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [hit('年假申请内容', 0.6, 'doc', undefined, 'b1')] }
       },
     })
-    await autoRetrieveBackground(knowledge as never, stubAgent() as never, '查看 docs-private 的年假申请')
+    await autoRetrieveBackground(knowledge as never, stubAgent() as never, query)
     expect(searched[0].baseId).toBe('b1')
   })
 

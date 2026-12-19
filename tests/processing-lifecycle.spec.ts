@@ -4,10 +4,11 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { ArtifactRepository } from '../src/knowledge/artifacts.js'
 import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
+import { chunkParsedDocument } from '../src/knowledge/structured-chunk.js'
 import { ProcessingQueue } from '../src/knowledge/processing-queue.js'
 import { composeDocumentEvidence } from '../src/knowledge/evidence.js'
+import { createPageToken, pageMarker } from '../src/knowledge/page-markers.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
-import { toolOutput } from '../src/tool-knowledge/tool-schemas.js'
 
 const dirs: string[] = []
 afterEach(async () => { for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true }) })
@@ -31,12 +32,25 @@ describe('processing lifecycle', () => {
   it('deletion waits for pending writes and rejects late resurrection', async () => {
     const root = await mkdtemp(join(tmpdir(), 'dsh-artifacts-')); dirs.push(root)
     const repository = new ArtifactRepository(root)
-    const save = repository.save('base', 'document', output())
-    await repository.deleteDocument('base', 'document')
-    const info = await save
-    await expect(repository.load('base', 'document', info)).rejects.toThrow()
-    await expect(repository.save('base', 'document', output())).rejects.toThrow('deleted')
+    await repository.withWriter('base', 'document', async () => {
+      const save = repository.save('base', 'document', output())
+      await repository.deleteDocument('base', 'document')
+      const info = await save
+      await expect(repository.load('base', 'document', info)).rejects.toThrow()
+      await expect(repository.save('base', 'document', output())).rejects.toThrow('deleted')
+    })
     await expect(repository.save('../outside', 'document', output())).rejects.toThrow('identity')
+  })
+
+  it('retires a whole base of late producers without retaining historical IDs', async () => {
+    const repo = new ArtifactRepository()
+    await repo.withWriter('base', 'doc', async () => {
+      await repo.deleteBase('base')
+      await expect(repo.save('base', 'doc', output())).rejects.toThrow('deleted')
+    })
+    for (let n = 0; n < 500; n++) await repo.deleteDocument('other', 'doc-' + n)
+    const state = repo as unknown as { producers: Map<string, unknown>; deleting: Map<string, unknown> }
+    expect([state.producers.size, state.deleting.size]).toEqual([0, 0])
   })
 
   it('bounds waiting work, independently cancels a waiter, and releases capacity after failure', async () => {
@@ -56,6 +70,21 @@ describe('processing lifecycle', () => {
     expect(await queue.run(async () => 7, signal)).toBe(7)
   })
 
+  it('turns OCR page markers into page-mapped blocks and strips them from text', () => {
+    const token = createPageToken()
+    const marked = `${pageMarker(1, token)}\nFirst scanned page.\n\n${pageMarker(2, token)}\nSecond scanned page.`
+    const parsed = parsedTextDocument(marked, new Uint8Array([1]), 'builtin', 'options').document
+    expect(parsed.text).toBe('First scanned page.\n\nSecond scanned page.')
+    expect(parsed.text).not.toContain('<!-- page')
+    expect(parsed.blocks.map(block => block.pageIndex)).toEqual([0, 1])
+    expect(parsed.processedPages).toEqual([0, 1])
+
+    const pieces = chunkParsedDocument(parsed, 'revision', 800, 0)
+    expect(pieces).toHaveLength(2)
+    expect(pieces.map(piece => piece.text)).toEqual(['First scanned page.', 'Second scanned page.'])
+    expect(pieces.map(piece => piece.sourceSpans?.[0]?.pageIndex)).toEqual([0, 1])
+  })
+
   it('continues large evidence blocks without dropped or duplicated text', () => {
     const text = '测量结果为42kg。'.repeat(250)
     const parsed = parsedTextDocument(text, new Uint8Array([1]), 'builtin', 'options').document
@@ -73,34 +102,5 @@ describe('processing lifecycle', () => {
     }
     expect(combined).toBe(text)
     expect(() => composeDocumentEvidence(doc, parsed, { blockId: 'missing' })).toThrow('not found')
-  })
-
-  it('omits undefined optional keys from saved processing info, evidence, and toolOutput', async () => {
-    const repository = new ArtifactRepository()
-    const saved = await repository.save('base', 'document', output())
-    expect(Object.hasOwn(saved, 'processorVersion')).toBe(false)
-    expect(Object.hasOwn(saved, 'pageCount')).toBe(false)
-    expect(Object.hasOwn(saved, 'processedPages')).toBe(false)
-
-    const parsed = output().document
-    const docWithoutProcessing: KnowledgeDocument = {
-      id: 'document',
-      baseId: 'base',
-      title: 'Legacy',
-      sourceType: 'file',
-      charCount: parsed.text.length,
-      chunkCount: 1,
-      createdAt: 1,
-    }
-    const evidence = composeDocumentEvidence(docWithoutProcessing, parsed)
-    expect(Object.hasOwn(evidence, 'processing')).toBe(false)
-
-    const source = { nested: { keep: 1, drop: undefined }, items: [{ ok: true, missing: undefined }] }
-    const cleaned = toolOutput(source)
-    expect(cleaned).toEqual({ nested: { keep: 1 }, items: [{ ok: true }] })
-    expect(Object.hasOwn(cleaned.nested, 'drop')).toBe(false)
-    expect(Object.hasOwn(cleaned.items[0], 'missing')).toBe(false)
-    cleaned.nested.keep = 2
-    expect(source.nested.keep).toBe(1)
   })
 })

@@ -3,7 +3,7 @@ import { openStore } from '../src/knowledge/store.js'
 import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument } from '../src/knowledge/types.js'
 
 async function memoryStore() {
-  return openStore(undefined)
+  return openStore(undefined, { allowMemory: true })
 }
 
 function base(id: string): KnowledgeBase {

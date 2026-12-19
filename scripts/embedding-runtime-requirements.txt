@@ -1,0 +1,22 @@
+# Runtime used for the verified Linux x86-64 local embedding generation.
+# Python 3.14.4. Install in a dedicated virtual environment.
+certifi==2026.11.20
+charset-normalizer==3.5.3
+filelock==4.3.3
+fsspec==2026.9.0
+hf-xet==1.8.2
+huggingface-hub==0.36.2
+idna==3.21
+numpy==2.5.5
+openvino==2026.5.0
+openvino-telemetry==2026.5.1
+packaging==26.4
+pyyaml==6.0.4
+regex==2026.12.8
+requests==2.34.2
+safetensors==0.8.0
+tokenizers==0.22.2
+tqdm==4.70.1
+transformers==4.57.6
+typing-extensions==4.16.0
+urllib3==2.8.0

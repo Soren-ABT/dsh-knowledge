@@ -13,12 +13,12 @@
  *   images) — llava / qwen2.5vl run fully offline.
  *
  * Captioning is best-effort: a provider failure or an unreachable model
- * leaves the document text untouched (a warn is logged) — imports never
- * block on the vision model.
+ * keeps the parsed text and adds one warning to the saved artifact.
  * @module dsh-knowledge/knowledge/caption
  */
 
-import { httpFetch } from './net.js'
+import { httpFetchPinned, errorBodyText, providerEndpoint } from './net.js'
+import { MAX_PROVIDER_JSON_BYTES, readJsonResponse } from './response-body.js'
 import { extractPdfImages, rgbaToPng } from './ocr.js'
 
 export interface CaptionConfig {
@@ -42,66 +42,46 @@ const MIN_CAPTION_EDGE = 160
 const MAX_CAPTION_PIXELS = 4_000_000
 const CAPTION_PROMPT = '请用简洁的中文描述这张图片/图表的内容：说明它展示的主题、数据趋势或关键结论。若信息不足请直接说无法判断。'
 
-/**
- * Caption the embedded images of a PDF. Returns the descriptions joined into
- * one block (page order), or '' when the provider is off / nothing to
- * caption / the provider failed.
- */
-export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig): Promise<string> {
-  if (config.provider === 'off') return ''
-  const model = config.model.trim()
-  if (model === '') return ''
-  let images: Array<{ page: number; png: Buffer }> = []
-  try {
-    const extracted = await extractPdfImages(bytes)
-    images = extracted
-      .filter(image => image.width >= MIN_CAPTION_EDGE && image.height >= MIN_CAPTION_EDGE
-        && image.width * image.height <= MAX_CAPTION_PIXELS)
-      .slice(0, MAX_CAPTION_IMAGES)
-      .map(image => {
-        const { width, height, data } = image
-        const png = rgbaToPng(width, height, data)
-        return { page: image.page, png }
-      })
-  } catch (error) {
-    console.warn(`[dsh-knowledge] caption image extraction failed: ${error instanceof Error ? error.message : String(error)}`)
-    return ''
-  }
-  if (images.length === 0) return ''
-  const descriptions: string[] = []
-  // Per-image failures collapse into ONE warning per document: with 20 images
-  // per PDF, per-image lines flood the host log for a single root cause
-  // (e.g. an Ollama model not pulled yet).
-  let failures = 0
-  let firstError = ''
-  for (const { page, png } of images) {
+export async function captionPdfImages(bytes: Uint8Array, config: CaptionConfig,
+  { signal, gate, baseId }: import('./processing-gate.js').ProcessingScope = {}): Promise<{ descriptions: Array<{ pageIndex: number; text: string }>; failures: number; attempted: number }> {
+  if (config.provider === 'off') return { descriptions: [], failures: 0, attempted: 0 }
+  if (!config.model.trim()) throw new Error('Missing image caption model')
+  const extract = (attempt?: AbortSignal) => extractPdfImages(bytes, attempt)
+  const extracted = gate ? await gate.parse(baseId, signal, extract) : await extract(signal)
+  const images = extracted
+    .filter(image => image.width >= MIN_CAPTION_EDGE && image.height >= MIN_CAPTION_EDGE
+      && image.width * image.height <= MAX_CAPTION_PIXELS)
+    .slice(0, MAX_CAPTION_IMAGES)
+  const descriptions: Array<{ pageIndex: number; text: string }> = []
+  for (const { page, width, height, data } of images) {
     try {
-      const text = await captionImage(png, config)
-      if (text.trim().length > 0) descriptions.push(`（第 ${page} 页图表描述）${text.trim()}`)
-    } catch (error) {
-      failures += 1
-      if (firstError === '') firstError = error instanceof Error ? error.message : String(error)
+      const describe = (attempt?: AbortSignal) => captionImage(rgbaToPng(width, height, data), config, attempt)
+      const text = gate ? await gate.once(baseId, signal, describe) : await describe(signal)
+      if (text.trim()) descriptions.push({ pageIndex: page - 1, text: `（第 ${page} 页图表描述）${text.trim()}` })
+    } catch {
+      // Never persist a provider response, URL or credentials in a warning.
+      signal?.throwIfAborted()
     }
   }
-  if (failures > 0) {
-    console.warn(`[dsh-knowledge] captioning failed for ${failures}/${images.length} image(s): ${firstError}`)
+  return {
+    descriptions,
+    failures: images.length - descriptions.length,
+    attempted: images.length,
   }
-  if (descriptions.length === 0) return ''
-  return `\n\n[文档图表描述]\n${descriptions.join('\n')}`
 }
 
 /** Describe one PNG through the configured vision provider. */
-async function captionImage(png: Buffer, config: CaptionConfig): Promise<string> {
-  if (config.provider === 'ollama') return captionViaOllama(png, config)
-  return captionViaOpenAI(png, config)
+async function captionImage(png: Buffer, config: CaptionConfig, signal?: AbortSignal): Promise<string> {
+  if (config.provider === 'ollama') return captionViaOllama(png, config, signal)
+  return captionViaOpenAI(png, config, signal)
 }
 
-async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<string> {
+async function captionViaOpenAI(png: Buffer, config: CaptionConfig, signal?: AbortSignal): Promise<string> {
   const baseUrl = config.baseUrl.trim() === '' ? config.embeddingBaseUrl : config.baseUrl.trim()
   if (baseUrl === '') throw new Error('captioning base URL is empty (set it or the embedding base URL)')
   const base64 = png.toString('base64')
-  const response = await httpFetch(`${baseUrl.replace(/\/+$/, '')}/chat/completions`, {
-    method: 'POST',
+  const response = await httpFetchPinned(providerEndpoint(baseUrl, 'chat/completions'), {
+    method: 'POST', signal,
     headers: {
       'content-type': 'application/json',
       ...(config.apiKey !== '' ? { authorization: `Bearer ${config.apiKey}` } : {}),
@@ -118,20 +98,20 @@ async function captionViaOpenAI(png: Buffer, config: CaptionConfig): Promise<str
     }),
     timeoutMs: 120000,
   })
-  if (!response.ok) throw new Error(`caption request failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
-  const json = (await response.json()) as {
+  if (!response.ok) throw new Error(`caption request failed: HTTP ${response.status} ${await errorBodyText(response)}`)
+  const json = await readJsonResponse<{
     choices?: Array<{ message?: { content?: string } }>
-  }
+  }>(response, MAX_PROVIDER_JSON_BYTES)
   const content = json.choices?.[0]?.message?.content
   if (typeof content !== 'string') throw new Error('caption response missing content')
   return content
 }
 
-async function captionViaOllama(png: Buffer, config: CaptionConfig): Promise<string> {
-  const baseUrl = config.baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : config.baseUrl.trim().replace(/\/+$/, '')
+async function captionViaOllama(png: Buffer, config: CaptionConfig, signal?: AbortSignal): Promise<string> {
+  const baseUrl = config.baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : config.baseUrl.trim()
   const base64 = png.toString('base64')
-  const response = await httpFetch(`${baseUrl}/api/chat`, {
-    method: 'POST',
+  const response = await httpFetchPinned(providerEndpoint(baseUrl, 'api/chat'), {
+    method: 'POST', signal,
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
       model: config.model.trim(),
@@ -140,8 +120,8 @@ async function captionViaOllama(png: Buffer, config: CaptionConfig): Promise<str
     }),
     timeoutMs: 180000,
   })
-  if (!response.ok) throw new Error(`ollama caption failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
-  const json = (await response.json()) as { message?: { content?: string } }
+  if (!response.ok) throw new Error(`ollama caption failed: HTTP ${response.status} ${await errorBodyText(response)}`)
+  const json = await readJsonResponse<{ message?: { content?: string } }>(response, MAX_PROVIDER_JSON_BYTES)
   const content = json.message?.content
   if (typeof content !== 'string') throw new Error('ollama caption response missing content')
   return content

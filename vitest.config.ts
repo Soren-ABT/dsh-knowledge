@@ -1,7 +1,9 @@
-import { defineConfig } from 'vitest/config'
+import { configDefaults, defineConfig } from 'vitest/config'
 
 export default defineConfig({
   test: {
+    // Standalone service tests use node:test against the built package.
+    exclude: [...configDefaults.exclude, 'deploy/**'],
     // Pinned explicitly, and the reason matters: this suite loads native addons
     // (mupdf, pdfjs-dist, onnxruntime via the OCR worker, @napi-rs/canvas) and the
     // `threads` pool was measured to crash the whole run with an access violation
@@ -15,5 +17,9 @@ export default defineConfig({
     // later test in the file inherited a temp directory the previous test had
     // already deleted. Restore per test instead of per file.
     unstubEnvs: true,
+    // The in-memory store is an explicit opt-in, never a production fallback.
+    // Test services mount without a storageDomain facility; this is their
+    // documented switch. Tests that assert the 503 path stub it to '0'.
+    env: { DSH_KNOWLEDGE_ALLOW_MEMORY: '1' },
   },
 })

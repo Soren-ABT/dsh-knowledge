@@ -1,40 +1,466 @@
 # Changelog
 
-## Unreleased
+## 3.0.0-rc.1 — Consolidated review release
 
-## 0.6.0 — Local retrieval and large libraries
+The combined plugin, standalone indexer and chat bridge now build from one checkout using published Harness SDK packages. [Release notes](docs/releases/v3.0.0-rc.1.md) cover installation and compatibility.
 
-This stable version includes the 0.6.0 beta changes below. See the [bilingual release notes](./docs/releases/v0.6.0.md) and [benchmark methods](./benchmarks/v0.6.0.md).
+- Keep explicit empty library selections separate from the default search scope.
+- Improve identifier, multilingual and comparison retrieval. Validate embedding results and preserve quoted measurements.
+- Omit absent properties in tool results, share the token estimator and keep host dependencies external.
+- Retain import recovery attempts across planned shutdowns. Prefer an available GPU while preserving the configured memory and CPU reserves.
+- Keep the citation controls and search history readable with plain labels.
 
-- Batch compatible exact vector reads, keep only nearby chunks when composing evidence and use a shared constant-space token estimator. Replace repeated suffix comparisons with linear overlap detection.
-- Reuse bounded SQLite summaries for repeated directory and statistics requests. Invalidate on local writes and external commits. Seek by document for scoped chunk cleanup.
-- Recheck the active chat scope before provider calls and retries. Coordinate group and library metadata updates with concurrent deletion and settings changes.
-- Keep production source maps without duplicating original source text. Development builds retain embedded sources. Exercise the production build once across release checks.
+### Changes since the earlier 0.9.21 development snapshot
 
-- Add an opt-in SQLite INT8 vector index with incremental refresh, original-vector rescoring and exact fallback for uncertain rankings. Expose the executed mode and a per-search exact override in the API, tool and recall panel.
-- Improve Chinese identifier, comparison and long-passage retrieval. Check visible document text for requested measurements before attaching automatic context. Add vector scale, Chinese evidence and multi-domain retrieval benchmarks.
-- Add lazy Chinese bigram and English Porter indexes for larger SQLite collections. Preserve literal identifier searches, scoped filtering and a consistent read snapshot during concurrent replacement.
-- Stream exact vector scans from a dedicated reader, batch compatible query variants, reorder indexed provider responses and check evidence freshness before remote retries. Reuse a derived metadata catalog for list, statistics and duplicate checks.
-- Bound file ingestion across libraries, isolate PDF and OCR workloads and release idle model runtimes. Limit document regex execution and propagate search cancellation.
-- Page the document inventory and preview chunks, suspend hidden polling and load preview tabs on demand. Stream large list responses with optional gzip. Minify production client builds.
-- Add offline environment and dependency checks, isolated source verification, package-level UI and service regression gates, and optional public and local-model evaluation scripts.
+- Keep Linux folder imports bound to a verified filesystem when its device number changes during reboot. Preserve the replacement check and upgrade matching legacy records.
+- Search whole words alongside substrings in SQLite. Retain strong keyword matches in hybrid search and follow dependent facts across documents even in mixed collections.
 
-- Preserve the beginning and end of long Chinese queries (#103), search short mixed-script phrases and distinguish short identifiers such as P2 and P20. Expand sparse CJK results within the selected scope. Exclude zero-score lexical rows from fusion and honor vector weights in memory.
-- Add opt-in `groupByDocument` to the HTTP API, search tool and recall panel (#105). Keep the best ranked excerpt per document in the candidate pool and retain its citation.
-- Use the selected knowledge bases' embedding and rerank settings throughout a search. Skip incompatible remote calls and ignore vectors explicitly tagged with a different model. Allow individual bases to opt out of global reranking.
-- Recheck agent scope before reranking and delivery, preserve partial evidence across follow-ups, and avoid repeating excerpts. Show fallback reasons, score types, copyable citations and empty states in the panel. Limit bulk selection to visible items and confirm deletion against the original selection.
-- Keep the previous raw file and index when a replacement fails. Track directory ownership across path changes and restarts, protect manual uploads and retry cleanup after an interrupted deletion. Restore nested folders, source bytes, retryable failures and processing evidence into an independent copy.
-- Declare host-provided peers for linked bundles (#104). Add a linked-profile smoke test and run the retrieval benchmark against both memory and SQLite, including paraphrases and negative prompts.
-- Keep standalone Node clients alive through local embedding, reranking and shutdown. Replace pending download deadlines on progress and handle IPC backpressure without retrying a queued request.
+- Check the original receipt after a lost deletion response. Warn and refresh the panel if the outcome cannot be confirmed.
+- Allow removal of failed built-in embedding caches and translate cache migration conflicts in the panel.
+- Advance past exhausted evidence blocks even when their heading exceeds the requested token budget.
+- Keep first-only retrieval tied to the chat lifetime. Avoid duplicate and cancelled work when folder scans encounter standalone files.
 
-## 0.6.0-beta.2 — 2026-12-09 — Resumable indexing and reliable retrieval
+- Rebuild a library with embeddings disabled and keyword search selected, even when the source uses vector-only search. Preserve links and context navigation for surviving passages after index repair.
+- Keep binary data units such as GiB and MiB/s together when checking citation highlights.
 
-- Run directory rescans in the background with a task ID, last path, and a summary that can be reopened from the panel. Restore inline PDF previews when the upload has a missing or generic MIME type. Fix titlebar controls and Escape focus in supported host layouts. Allow the global automatic citation request to be disabled while retaining source labels (#83–#89).
-- The conversation scope selector supports all, pinned bases and none. Changes take effect in the panel immediately and are saved in order. Legacy empty lists continue to include future bases.
-- Omit absent tool output fields and preserve the host's JSON validation. Probe only configured Ollama pickers and disable ONNX CPU memory arenas for local model sessions.
-- Report embedding failures with durable counts, preserve completed batches across restarts and publish complete vector generations on retry. Legacy documents with partial vector coverage are flagged for repair.
-- Rank short Chinese keyword matches by coverage and share an exact bounded-memory SQLite vector scan between query variants.
+- Keep a text index available when a first import is renamed and embedding fails. Show the result of the final embedding attempt and give unnamed text imports a visible title.
+- Resolve research passages by their stored index. Stop paging and report an incomplete index if the saved chunk count exceeds the available rows.
 
+- Reject malformed bulk selections as a whole. Require exact settings and model routes so a stray path suffix cannot change global settings.
+- Preserve complete watt-hour and data rate units in citation highlights. Clarify where to import files in a split deployment.
+
+- Show the effective result count and embedding batch size for older libraries without overwriting saved values. Clarify which chat and notification settings each library can override.
+
+- Keep cancelled vector repairs paused during rename and scheduled scans of unchanged files. Deleting a library interrupts an integrity check waiting for read capacity.
+- Reject invalid setting types and missing or blank titles for folder creation and document rename before changing saved data.
+- Document how SharePoint reads and downloads retry short rate limits.
+
+- Preserve a cancelled vector repair until manual retry, even when the prior lexical index had no recorded error.
+- Validate remote embedding model names on save. Report CPU encoder failures under the selected model, including the default.
+- Reject malformed library settings, restore names and export IDs before starting work.
+- Honor a deliberately blank quote in both citation tabs so nearby text cannot produce an unintended highlight.
+
+- Preserve all short search terms on long lexical queries. Reject invalid library metadata with HTTP 400 and clarify where to set the rerank candidate limit.
+
+- Check active CPU models when resuming. Accept byte-identical restorations and keep processing paused on changed or missing files.
+- Close the upload dialog while a replacement runs. Skip busy replacements during reindex and report embedding failures on the original file until retry or expiry.
+
+- Show pending same-name replacements on the original row. Cancel or delete stops both the original task and its staged replacement.
+
+- Show readers only the groups used by their visible bases. Bound chat omissions, expose the rerank candidate limit and retry short Graph throttles once.
+
+- Preserve search results when an embedding repair is cancelled. Offer indexed text for offline tracked non-PDF files and recheck evidence before resuming a research request.
+
+- Speed up exact OCR highlights on dense pages by checking numeric boundaries only at candidate matches.
+
+- Keep cancelled initial repairs out of the integrity queue and refresh idle file lists after renames and schedule changes.
+- Validate recorded original sizes during export. Retain the completed receipt if final cleanup fails and let operators reconnect to a running export. Document the routes and receipts.
+
+- Export an individual knowledge base as a compressed `.tar.7z` snapshot on the indexing server. Estimate size, pause processing, monitor progress, cancel safely and restore the prior pause state. Exclude temporary copies of reference-only originals, mark queued uploads and report cancellation separately from failures. Recover interrupted archive writes on startup.
+
+- Preserve startup repair limits during background checks, interrupt source waits on deletion and reuse copied OCR revisions. Refresh previews after same-size repairs, show accelerator startup and reject malformed citation page fragments in the sidebar.
+
+- Defer interrupted files and unresolved folder moves during integrity checks. Reuse matching completed remote OCR for upload repairs and let removal stop blocked repairs.
+- Show active integrity scans in the pipeline and failed single-device embedding workers in setup.
+
+- Add opt-in integrity scans on the indexing server. Check file hashes and index completeness, reconcile drive changes and report unresolved damage.
+- Preserve complete written measurements in research and citations. Match prose tabs consistently. Keep blank quotes unmarked and reject malformed page hints.
+- Remember manual URL checks, refresh idle lists after other clients upload files, and require an explicit zero to keep local workers resident.
+
+- Show the latest directory scan outcome in the file list, explain blocked overlapping jobs, and limit bulk selection actions to 10,000 roots per batch.
+- Offer a download when a PDF lacks its header and show the resolved local embedding model for saved default settings.
+
+- Keep a blank exact quote from marking the entire passage. Check quantities across tabs in prose while respecting spreadsheet columns.
+- Keep newer settings edits when a save finishes, including when the save clears an override. Track document jobs independently of panel navigation.
+
+- Keep scaled weights and working-day counts intact in quoted evidence. Report busy files inside manual folder rebuilds.
+- Protect the OCR directory while configuration loads, and allow a fresh status check after installation changes.
+- Keep model inventory and embedding choices current. Protect sharing edits and custom reranker registration during saves.
+- Refresh library totals after background changes and clear the file drop indicator on pause.
+
+- Check scaled rates and percentages against the whole quote in text, PDF and OCR.
+- Show the destination for each import conflict and keep overlapping selections queued. Refresh library totals after background imports without interrupting newer dialogs or changing the active library.
+- Protect model download, cache and idle timeout settings during saves.
+
+- Discard stale deletion previews and canceled rebuild probes. Keep Recall Test independent of processing and preserve the current library when an earlier rebuild finishes.
+- Keep verified research available if the usage log fails. Retry with the same run ID and show a warning when recording cannot be confirmed.
+- Lock the scope during settings saves, allow OCR setup status retries and explain how to restore scheduled folder sync after a rebuild.
+
+- Preserve prices per period, rates and grouped units when verifying quotations.
+- Preserve pending reindex progress across duplicate clicks and keep newer selections when a bulk request finishes.
+- Allow setup polling and manual retry to recover from stalled browser requests.
+
+- Keep short quotes and quotes followed by CJK punctuation on their own page. Match retrieved links to the source document and chunk even when passages include archived search headers. Reject quotes that omit a trailing debit sign after a measurement or currency.
+- Let Cancel interrupt recovery checks even while the indexer is paused. Keep status and Cancel available during manual single and bulk reindex requests.
+
+- Link consecutive quotations to their own pages and preserve literal citation markers in line-wrapped quotes.
+- Show processing status and Cancel while refreshing a URL manually. Refresh the document list after cancellation or failure.
+
+- Let chat tools finish writes and reindex documents or whole libraries while bulk embedding is on hold for the local chat model. A manual processing pause still takes priority.
+- Rank keyword results together across different context sizes. Honor shared reranker settings and apply each library’s threshold before taking the top results.
+- Preserve literal references inside quotes, resolve duplicate document names using unique quoted text and keep measurements and spreadsheet cells intact when verifying evidence.
+- Clear the model when switching providers during a rebuild. Keep saved model names visible when an inventory is empty or temporarily unavailable.
+
+- Respect library search modes and relevance settings in combined results. Share query embeddings for libraries using the same encoder.
+- Preserve the SharePoint content date across a library rebuild and subsequent renames.
+- Let a split deployment on shared hardware give local chat priority over bulk CPU and GPU embeddings. Set `DSH_KNOWLEDGE_SHARED_HARDWARE=1` on the indexer.
+
+- Verify signed values on separate worksheet rows independently and retain hyphenated units such as “5-day” and “basis-point” in quotes.
+- Schedule web refreshes from the last successful fetch, including after renaming a document or copying its library.
+
+- Keep signed spreadsheet amounts in separate cells when verifying quotes. Preserve literal citation markers in quotations and link multiple quotes from the same file to their individual passages.
+
+- Allow ordinary chat to continue if knowledge storage cannot open. Explicit knowledge requests still report the storage failure.
+- Verify quoted capitalization and written percentage units. Keep a single Original link when narrowing a citation to an excerpt.
+- Identify the library blocking global encoder changes and show the similarity threshold for automatic and hybrid searches. Use Refresh snapshot for URL sources.
+
+- Keep the previous snapshot when a web server sends only part of a page. New PDF image descriptions link to the page that contains the figure.
+- Preserve sparse worksheet rows and columns when splitting text. Check numeric cells separately and keep duration qualifiers such as “business days” with their values.
+- Show Cancel for active document tasks and distinguish interrupted imports and parse failures from embedding failures.
+
+- Keep currency units with quoted amounts and preserve Unicode characters when shortening research titles.
+- Ignore HTML encoding hints in comments, decode escaped Excel cell text and download web snapshots as Markdown regardless of the page title.
+- Warn before changing the embedding endpoint on a populated base. The API now distinguishes a required rebuild, active indexing and missing sources through separate HTTP 409 codes.
+
+- Preserve headings without body text and paragraphs between embedded graphics. HTML imports read the document title without matching comments.
+- Duration quotes include their units. Reindexing a manual folder reports failures by document.
+- Library initials retain complete Unicode characters. Legacy import settings display the same worker limit the indexer uses.
+
+- Research checks every quotation against the source, including text near omitted dividers. Currency prefixes and temperature units survive OCR spacing.
+- Rename requests follow the indexing time budget and recover lost replies from operation receipts. Open libraries refresh scheduled URL changes.
+- The usage guide distinguishes bridge tools from the combined installation and explains how directory users see library names.
+
+- Chinese currency ranges stay intact when matching text, PDF and OCR quotes. A manual folder reindex reports each failed document.
+- Readable notes remain reachable when a parent folder is hidden. Background imports refresh the table. Empty indexes have an explicit message.
+- Switching to OpenAI-compatible embeddings or captions requires a model name for that provider.
+
+- Both deployments page through libraries and documents. The bridge keeps storage paths on the indexer.
+- Renaming a document preserves its original heading separators. Citation checks recognize clipped currency prefixes and allow product names like Amazon S3 in research answers.
+- Moving the model cache now checks the destination encoder against published vectors before switching.
+- Usage separates service activity from accounts and localizes the account actions and recent sign-ins in Chinese.
+
+- Research checks every source in grouped references before recording a complete run. Currency quotes after ordinary words now match without losing signed currency prefixes.
+- The chunker and citation viewer share heading boundaries, including multiline separators. SQLite keeps a headed passage’s separator when settings change.
+
+- Citation checks recognize signed amounts with prefixed currency symbols. Custom Markdown headings keep passage links, and direct reads link both sides of omitted dividers.
+- Empty libraries show saved groups. Long group menus scroll, and Escape closes Knowledge before sign-in. The guides distinguish the Source and Original tabs and show where to find setup progress.
+
+- Split retrieval waits for the chat bridge to accept evidence. Pausing automatic retrieval keeps the first-delivery history. Heading-only passages remain searchable with custom delimiters.
+- Local rerankers keep failed checks across restarts. Model cards offer removal for incomplete custom entries, localized guidance and a longer self-test timeout. Model selection ignores surrounding spaces.
+- Document menus include Rename. Numeric settings keep partial input until the field loses focus or the user saves.
+
+- Rebuilding with another model on the same provider keeps the saved connection by default. The dimension check uses the source base settings.
+- Quoted amounts preserve currency signs and scales. Custom separators work within native and scanned PDF pages and across blank lines. Explicit passage token limits split uninterrupted text at Unicode code point boundaries.
+
+- Indexing reports completion after publication, including 100% for a fully cached rebuild. Cancelled embeddings no longer create success records.
+- Base settings preserve tab and newline separators and reject OpenAI embedding configurations without an effective endpoint. Currency range checks recognize codes before amounts.
+
+- Smart chunking honors custom separators. Semantic chunking splits oversized passages before embedding. Quote checks keep scaled currency ranges together.
+- Settings preserve stored Ollama aliases, test inherited keys at the configured endpoint and report incomplete refreshes. Document sizes show character counts. The separator field displays escaped newlines.
+
+- Remote rebuilds check vector width before reusing stored embeddings. Citation links retain their document when a passage contains its own source annotation. Quote checks include Chinese multipliers.
+- Base settings follow inherited model endpoints and support clearing masked key overrides. Turning off invocation closes its menu. Both evaluation commands validate all query lengths before searching.
+
+- Re-enabling accelerated embeddings checks the configured files even when the pool is stopped. CPU readiness requires current validation. Connection checks follow URL inheritance and processor edits invalidate previous results.
+- Recall history closes on submission and outside interaction. The usage panel shows small storage totals correctly. Source lists keep their cited page after prose, and quotation checks retain numeric scales.
+
+- Automatic retrieval recognizes Korean and Japanese kana. A new split-server chat lifetime resets First mode. Citations preserve link-only answers and external editions, and reject truncated measurements.
+- The model picker includes verified accelerator installations. Settings operators can enter model IDs without discovery permission. Changing a provider requires an explicit model choice.
+
+- Cancelling a reranker download cleans up only its original transfer. Changing the cache during active model work is blocked. Workers refresh model identity and mirror settings before reuse.
+- The panel excludes deleted libraries from its selection count. Answers keep unique conclusions and citations, and quote checks include Chinese currency scales.
+
+- Library selection waits for saves, and an open folder that disappears during a scan returns you to the root. OCR setup respects directory edits and platform availability.
+- Ranked questions handle sentence-case function words. Citations keep distinct page references, preserve code and substantive notes, and recognize quotes following numbered Chinese clauses.
+
+- Late document reads link to the matching passage. Tracked PDFs stay available while indexing pauses. Research checks scope before asking for confirmation and excludes approval time from its timer.
+
+- Tracked originals survive interrupted imports, reparsing and rebuilds. The split chat bridge follows the indexer’s prompt settings and reports unavailable searches. The indexer can reclaim a stale local socket after a crash.
+
+- Separate Harness and indexing profiles can share one knowledge service. Administrators can switch planning between the indexing model and the active chat model. The research history shows which ran each step.
+- New tracked imports can keep originals at their source. The viewer verifies the indexed digest before showing an external original.
+- Split chat can resolve quotations within overlapping search results. Only the matching words become the highlight.
+
+- Deep research now allows 16 model decisions and five minutes after confirmation. Repeated searches show the attempted query and the reason for retrying.
+
+- Chat uses the model configured in Harness. The plugin no longer bundles, downloads or starts a fallback chat model. Embedding and OCR settings are unchanged.
+- All chat providers share inline citation handling. A quoted filename reference can link to a unique matching passage in this turn's evidence. The Sources list reuses its precise highlight.
+- The expanded research row shows confirmation status once.
+
+- Citation filenames open the highlighted internal copy in Source. The blue original links open the highlighted PDF in Original. Saved replies can recover a quotation on either side of the link. Native PDF highlights now stop mid-line when character positions are available.
+
+- Research sends checked evidence and gaps to chat for independent synthesis. Quotation checks still apply.
+
+- Chat can link a quotation from a whole PDF read to its matching page. Links in Sources reuse verified passage locations.
+- Chat asks for one credit before starting deep research. Cancel continues the original question with ordinary search. Only completed runs count.
+
+- Each configured model can use up to 8,192 output tokens per research step and retry a truncated decision once.
+- Verified research links carry the quoted range into the original PDF viewer. Page line breaks no longer invalidate a matching quote.
+
+- Chat now asks for the direct answer first, followed by supporting evidence. Pre-search acknowledgements default to off. Explicit settings still apply.
+
+- The chat plugin builds Sources from the current turn and separates cited documents from other retrieved evidence. Unverified PDF passages open without a full-page highlight.
+- The research timer follows the Harness text size.
+
+- Ordinary web chat generation stops when the last viewer disconnects. Indexer research continues when the page closes. Harness planning pauses after a configurable delay. The Usage page shows completed investigations and distinct signed-in users. Replayed completions count once.
+
+### Before upgrading
+
+- On first open of a fresh empty library the installed bundle now starts managed OCR setup on Linux x86-64. Watch the progress bar while required models download and validate. See [startup options](docs/it-runbook.md#plan-first-run-downloads) before staging an offline installation.
+
+- Send a single nonempty `baseId` or a `baseIds` list when limiting a search. Conflicting fields and a blank `baseId` return HTTP 400.
+
+- Update managed OCR removal clients to send the reviewed `root` and `revision` from install status. A changed installation returns HTTP 409. See [OCR removal](docs/it-runbook.md#remove-a-managed-ocr-installation).
+- Back up the stopped profile, database, originals, artifacts and job records together. Keep the database filename. Resuming unfinished directory imports and reindexes requires the same absolute profile home and database path. See [backup and restore](docs/USAGE.md#76-backup-and-restore).
+- Check [AD account migration](docs/authentication.md#existing-domain-accounts) before switching from account names to verified SIDs. Give panel users `read` in addition to any operator permissions. Reapprove older delegated schedules before relying on them.
+- On first open, SQLite builds partial indexes to identify empty or malformed vector blobs. Allow time for this scan on large libraries. Reindex affected passages to restore coverage.
+- Check vector coverage after upgrading. Rebuild vectors whose encoder, weights, tokenizer or endpoint cannot be verified. See [local model compatibility](docs/local-embeddings.md).
+- Keep trusted-local access on loopback. Check the proxy Host and `DSH_KNOWLEDGE_TRUSTED_HOSTS` if applicable. Include `x-dsh-knowledge-management: 1` on management writes. The [IT runbook](docs/it-runbook.md) covers staging, sign-in, API use, auditing and recovery.
+
+- Account limits above 9,007,199,254,740,991 bytes now return HTTP 400. Previously stored oversized limits remain editable and are displayed at the maximum.
+- Use the resolved target format for administrator file imports through symbolic links. Both names must have supported extensions.
+- Folder scans and storage estimates include supported host filenames such as `.xlsx`. Browser folder selection continues to skip hidden paths.
+
+- Continue a suspended AD directory import when its owner signs back in, even if automatic recovery on startup is disabled.
+
+### Reading and search
+
+- Ask for deep research in chat to use `knowledge_research`. The selected model can search for missing facts, read neighboring passages and combine verified quotations across documents. The existing `knowledge_search` modes remain available. See the [search guide](docs/search-guide.md#asking-for-a-deeper-search).
+
+- Show **Enabled** in the pipeline header when processing is allowed and the panel has no work to display. **Running** indicates observed activity.
+
+- Reject explicitly partial extraction in corpus and index checks, even when stored vectors are complete.
+- Use the panel language for citation controls and respect accented library names in chat.
+- Validate all evaluation questions and expected titles before searching. Show the actual search mode for each question and stop forced comparisons on fallback.
+- Score evaluation sentences inside individual passages. Keep decimal points, signs and units intact when checking evidence.
+- Recall Test distinguishes a search that never ran from one with zero matches. It explains skipped and failed reranking in the panel language.
+- Open linked Recall Test results at the cited passage and copy document and chunk IDs with the excerpt. PDF transcript and download links follow the page in view.
+- Keep unchanged Graph files out of recent-content searches after permission refreshes. Permission checks still invalidate older viewer requests.
+- Preserve suspended jobs across repeated AD sign-outs. Readers can distinguish a partial run from a successful one when counts are hidden.
+- Open a citation directly at the matching passage. Scroll through the original PDF or extracted text with highlights anchored to the content. Retry individual page images without losing the reading position.
+- Match explicit quotes against text or OCR evidence. Preserve table boundaries, numbered clauses, numeric signs, signed exponents, comparisons, mixed fractions, ranges and case-sensitive units with grouped denominators. Keep Markdown passage matches inside the cited section. Display Word and PowerPoint text literally. Leave ambiguous evidence unhighlighted.
+- Use weighted reciprocal rank fusion in SQLite and memory. Apply relevance thresholds to cosine and reranker scores, including vector fallback when keyword search fails. Report which lanes produced the ranking. Skip model startup for bases with no eligible passages.
+- Respect source permissions, omitted passages and document revisions across automatic retrieval, follow-up searches and neighboring passages. See the [search guide](docs/search-guide.md) for examples and limits.
+- Retain short country codes and numbers next to Chinese text in keyword searches.
+
+### Import, OCR and acceleration
+
+- Flag unconfirmed cancellations, try to prevent a leftover checkpoint from running again and let the operator retry cleanup.
+- Preserve a completed markup-only file if a replacement fails to embed, including during restart recovery.
+
+- Recheck available GPU memory after loading OpenVINO, and calibrate an INT8 fallback even after a delayed start. Skip the duplicate ONNX download on accelerator installations.
+- Offer confirmed cleanup of incomplete, plugin-owned OCR installations in Local Models.
+- Allow a managed OCR installation beside an incomplete legacy installation. Display the final publishing step after cancellation closes.
+- **Pause all** blocks new work across bases, lets admitted writes settle and releases local workers. The panel distinguishes stopping, failed shutdown and completed pause. **Retry stop** keeps admission closed. **Resume all** continues retained work.
+- Share embedding work across CPU, Intel GPU, Intel NPU and a qualified Blackwell GPU. The CUDA lane claims work after waking, yields to interactive work and coordinates memory use with OCR. See [performance measurements](docs/performance.md).
+- Bound concurrent parsing, source bytes and document work across imports and rebuilds. Publish complete document revisions in SQLite, checkpoint in the background and reuse compatible vectors during repair.
+- Preserve native PDF page numbers, recognize scanned pages in mixed PDFs and cache OCR by source and language. Retain accepted remote task IDs to avoid duplicate submissions. Block removal of a managed OCR installation while another instance is scanning.
+- Keep folder structure during interrupted browser uploads. Show accepted, skipped and unsubmitted files separately. After a lost response, check the original [operation receipt](docs/it-runbook.md#operation-receipts).
+
+### Recovery and administration
+
+- Recheck staged file paths and permissions after late SharePoint folder changes. Flag withheld rows during index verification. Keep the original file digest when recovering a matching copy from another folder.
+- Count completed failures immediately even when an earlier file is still processing. Keep interrupted replacements pending and allow keyword searches to finish across a pause.
+
+- **API change** — Recursive document deletion now requires the revisions returned by the delete preview. The panel previews a bulk selection in one request and checks the reviewed contents again before removal.
+- Log explicit administrator retries after a delegated PDF submission loses its reply. Reconcile folder moves even when Graph omits the change type. Show failed recovery separately from processed items.
+- Return an input error for empty or conflicting document submissions. Include disabled accounts and directory outages in sign-in history.
+- Recover flat and tree imports, reindexes, stored-text repairs and pending cleanup. Preserve cancellation and the original account. Show jobs waiting for sign-in. Reject mismatched storage inventories before cleanup.
+- Charge actual storage across concurrent imports, replacements and deletions. Apply quota credits in publication order. Readers can open their own notices.
+- Verify AD group membership, delegated SMB access and restricted drive permissions. Recheck permissions on recovery. Invalidate obsolete scheduled scans and retain Graph continuation state.
+- Separate model, sync, settings and policy controls. Use the selected connection for dimension checks. Keep delayed model lists and scheduled refreshes from overwriting newer choices.
+- Verify the packed artifact by digest before staging. Include user and operator guides, check installed links and exercise worker protocols during release verification.
+
+## 0.9.21
+
+- Scanned-PDF OCR citations select `eng+chi_sim`/`eng+jpn`/`eng+kor` from the installed traineddata; character matching is limited to Han/Kana so short Latin quotes do not match inside unrelated words.
+- Per-run page-marker tokens prevent document text from spoofing citation pages or disappearing from `rawText`.
+- `citation-view` returns the matched page's dimensions.
+- Ollama tags, rerank, and SharePoint JSON bodies are byte-capped.
+- AD login throttle keys by account name, so aliases share one budget.
+- Import duplicate checks use indexed SQLite lookups instead of full document scans.
+
+## 0.9.20
+
+- Scanned PDF citations resolve the cited page through page markers on OCR text and page-indexed chunks.
+- Concurrent citation requests match their own chunk; failed page reads return the unsupported view.
+- CJK scans match characters; Tesseract runs at most two at a time (HTTP 429 beyond that).
+- Embedding and caption JSON bodies cap at 8 MiB.
+- Successful sign-in clears the account-wide failure counter.
+
+## 0.9.19
+
+- Scanned PDFs: the Original sidebar can now highlight a cited passage on a raster page using OCR word boxes. OCR runs at view time and is cached; ingestion is unchanged.
+- Cite: OCR match uses the longest shared token run so punctuation and small recognition differences do not drop the highlight. The page keeps a note that OCR text and bounds can differ.
+- Security: refuse MinerU redirects and oversized JSON, resolve self-hosted MinerU private hosts, fix an unhandled citation cache rejection, and bind model endpoints to resolved addresses.
+- Tests: 955 passing, 7 skipped.
+
+## 0.9.18
+
+- Search and OCR yield CPU/discrete-GPU embedding lanes while they run; `searchActive`/`ocrActive` report state.
+- Import and reindex progress show queue positions.
+- Tests: 896 passing, 7 skipped.
+
+## 0.9.17
+
+- Preempt bulk embedding only for local model providers; remote model requests
+  no longer interrupt indexing.
+- Keep a manual main-GPU pause across interactive requests.
+- Retry auth-store cleanup under parallel load.
+- Tests: 894 passing, 7 skipped.
+
+## 0.9.16
+
+- Interactive preemption: a DSH `agent/request` immediately parks the CPU and
+  discrete-GPU bulk lanes and kills their in-flight batches, requeueing those
+  texts; iGPU/NPU lanes keep working and `agent/status` idle resumes the parked
+  lanes. `POST /knowledge/embeddings/interactive` exposes the same switch.
+- Tests: 891 passing, 7 skipped; `auth-http` cleanup can flake under parallel
+  load (`ENOTEMPTY`) and passes alone.
+
+## 0.9.15
+
+- Accelerator lanes are calibrated against the CPU reference; cosine below 0.99
+  disables the lane. Status reports `calibrated` and `cosine`.
+- The discrete-GPU lane reads free memory from `nvidia-smi` before pulling work
+  and queues while below `localEmbeddingMainGpuMinFreeMiB` (default 2048 MiB).
+- Per-lane status now includes `texts`, `textsPerSecond`, `blockedReason`, and
+  `freeMiB`.
+- Tests: 891 passing, 7 skipped.
+
+## 0.9.14
+
+- The embedding pool adds the discrete NVIDIA GPU as its own lane (`GPU.1`,
+  opt out with `localEmbeddingMainGpu: false`). One process per lane; compiling
+  `GPU.1` and `GPU.0` together degrades both.
+- CPU lanes now size themselves to `cores - localEmbeddingCpuReserve` (default
+  4), use `localEmbeddingCpuThreads` (default 4) each, and get disjoint
+  `taskset` ranges. `localEmbeddingCpuInstances` still overrides the count.
+- Added `POST /knowledge/embeddings/main-gpu` and service helpers to pause the
+  discrete-GPU lane before interactive work.
+- Measured during a rebuild on a 24-core host: 1,166 chunks/min across seven
+  lanes versus 1,065 with four lanes and 786 on one int8 iGPU worker.
+- Tests: 884 passing, 7 skipped.
+
+# Changelog
+
+## 0.9.13
+
+- Multi-lane local embeddings: `localEmbeddingDevice: auto` now runs an Intel iGPU worker, an NPU worker, and configurable CPU workers from one shared queue. Faster lanes naturally take more batches; single-text queries prefer the NPU. Failed lanes are disabled and their in-flight texts requeued once.
+- New `localEmbeddingLanes` (`igpu,npu,cpu`, `cpu:N`, empty to disable) and `localEmbeddingCpuInstances` settings. `GET /knowledge/embeddings/status` reports per-lane state, counters, and throughput.
+- Measured rebuild gain: 1,065 chunks/min versus 786 with the int8 iGPU alone. Embeddings still never use the discrete GPU.
+- Startup recovery no longer double-indexes documents already queued by the chunk repair pass.
+- Tests: 878 passing, 7 skipped.
+
+## 0.9.12
+
+- Feat: the first-run banner offers **Set up missing models**, which starts configured local embedding and reranker downloads plus the managed OCR install. `POST /knowledge/setup-ensure` is admin-only and returns the steps it started.
+- Fix: startup chunk repair skips documents marked `incomplete`, so interrupted-import recovery no longer collides with a second indexer.
+- Tests: 868 passing, 7 skipped. The panel interaction suite skips itself when jsdom is absent in this checkout.
+
+## 0.9.11
+
+- Fix: startup chunk repair skips documents marked `incomplete`; the interrupted-import recovery pass resumes those. Previously both paths indexed the same document and the recovery recorded a spurious "still being indexed" failure.
+- Tests: 867 passing, 1 skipped. The panel interaction suite cannot load because jsdom is absent in this checkout.
+
+## 0.9.6
+
+- Perf: bases above 400k chunks use a 1-bit coarse vector cache (Hamming candidates + exact rescoring), keeping 50k-document libraries within bounded memory.
+- Memory: vector cache stores ids and floats only; document cache capped at 1,000 entries.
+- Tests: binary coarse lane coverage; 844 passing (3 known environment failures).
+
+
+## 0.9.5
+
+- Fix: memory — the document payload cache is a bounded LRU (1,000 entries) and directory import no longer retains full documents in memory, preventing heap exhaustion on multi-thousand-document libraries.
+- Tests: 843 passing (3 known environment failures).
+
+
+## 0.9.4
+
+- Fix: automatic chunk repair and interrupted-import resume are bounded by the documents they would reindex, so startup no longer floods the embedder during a large import.
+- Perf: directory rescans skip unchanged files by size+mtime instead of re-hashing every file; restart/resume of a large corpus drops from minutes to seconds.
+- Tests: recovery ceiling coverage.
+
+
+## 0.9.3
+
+- Security: reader-supplied base config can no longer set embedding/rerank/MinerU URLs or model paths (SSRF and local-path abuse).
+- Security: admins can no longer take ownership of a private base through `PATCH /bases/:id`.
+- Security: constant-time credential comparison, auth throttling, control-body size cap, loopback-only first-run admin setup.
+- Tests: 843 passing (3 known environment failures).
+
+## 0.9.2
+
+- Fix: admin-created bases are shared catalog entries, not private to the admin (readers still get private bases).
+- Build: `tesseract.js` is dev-only; installs no longer require its build script.
+- Docs: minimal `allowBuilds` (onnxruntime-node/protobufjs false) installs without interactive approval; real Samba AD validation recorded.
+- Tests: 839 passing (3 known environment failures).
+
+## 0.9.1
+
+- **Linear document storage**: document metadata moved from the DSH domain JSON unit (whole-file rewrite per document) into SQLite (`knowledge-chunks.sqlite`), with a one-time migration. 5,000 documents now write in ~350 ms instead of growing quadratically; `knowledge.json` drops to config only (~1 KB). Recovery, staged generations and delete-by-base preserved.
+- **Import throughput**: parser queue scales with `importConcurrency`; import progress estimates remaining time from the observed rate.
+- **Reliability**: startup no longer competes silently — reindex and import jobs are visible separately and can be cancelled.
+
+## 0.9.0
+
+- **Hardware-aware embeddings**: optional OpenVINO iGPU worker (`localEmbeddingDevice: igpu`, `ovModelDir`, `ovPython`), pinned to `GPU.0`; refuses the discrete GPU. Measured 6.1× on a 16-text batch with cosine 0.999981 vs CPU.
+- **Managed OvisOCR3 installer**: pinned release/manifest downloads with SHA-256 verification, private CPython/uv venv, staged install, progress/cancel/remove API (`/knowledge/ocr/install-status|install|install/cancel|remove`) and settings card; legacy installs are detected and never modified.
+- **Private bases**: any signed-in reader can create a base that only they can see; search/list/document/raw access are owner-filtered; admins cannot read private content.
+- **Admin usage analytics**: per-user storage/token/latency table, pie/bars/sparkline, `/knowledge/usage` + `/usage/timeseries`.
+- **Notifications**: in-app store and admin list; directory imports emit completion notices.
+- **Pipeline progress**: `/knowledge/pipeline` + panel bars for scan/import/extract/vectorize, current document, failures; `/knowledge/imports` job progress.
+- **Reliability**: deleting a base cancels its in-flight jobs/indexing before taking the base lock; startup rebuilds chunks for file documents left chunkless by an interrupted write; duplicate re-imports count as skipped; OCR is required for onboarding readiness.
+- **Prompts**: per-fact dual-link citations, verbatim blockquotes, DB-first retrieval, skills for document tasks, ask for a path instead of scanning unrelated folders.
+- Tests: 827 passing; known-environment failures limited to jsdom panel spec and startup-permission simulations.
+
+## 0.8.1
+
+- **Adaptive automatic-retrieval count**: 1 passage when only one stands out, up to 6 when scores form a tight cluster (average ~3–4).
+- Tests for the score-clustering rule.
+
+## 0.8.0
+
+- **Automatic retrieval modes**: `every`, `first`, or `manual` (`autoRetrieveMode`), selectable in the panel.
+- **Tool schema lists bases** and accepts `userMessage` or `query` plus `keywords`; subset selection via `baseIds`.
+- **Manual-first prompt** when automatic retrieval is off.
+- **`knowledge_omit_results`**: optional second step to exclude irrelevant chunks from future retrieval; honest prefill/compaction notes.
+- Docs: `docs/retrieval-controls.md`.
+
+## 0.7.4
+
+- **Hybrid search ≈1 s**: queries embed on a dedicated worker (never queued behind indexing) and reranking is capped by `rerankCandidates` (default 12).
+- Measured: 1.3–1.5 s warm on the 443-doc corpus even under indexing load; 0.13 s on a small base; ~3.5 s cold.
+- Performance docs updated with the latency budget.
+
+## 0.7.3
+
+- **Performance notes** (`docs/performance.md`): measured OCR, embedding, ACL and upload limits; guidance for local-vs-remote embeddings.
+- Reverted the experimental interactive-embedding gate (it did not improve default-config latency).
+
+## 0.7.2
+
+- **Large PDFs**: upload body limit raised to 128 MiB (≈96 MiB PDFs); verified with a 58 MB import.
+- Chat citations verified end to end: model cites `travel.md`, link opens the original document.
+
+## 0.7.1
+
+- **Faster ACL checks**: folder-level SMB probes by default; `smb.verifyFiles: true` opts into per-file SHA-256 verification.
+- **Docs**: `localRoot` recommendation, probe modes, and failure behavior.
+- ACL tests cover both folder and file probe modes.
+
+## 0.7.0
+
+- **OvisOCR3-only OCR**: scanned PDFs go through the tuned managed Ovis pipeline (auto-discovered); Paddle/Tesseract paths removed from the UI.
+- **Local model defaults**: Qwen3-Embedding-0.6B + bge-reranker-base, provisioned automatically on startup.
+- **One-drop auto-base**: a base-less drop creates a default base and later drops land in it.
+- **Idempotent imports**: content-hash dedupe, bounded retries, ready only after chunks and vectors commit.
+- **Clickable citations**: search hits carry links to the original PDF (`/knowledge/documents/<id>/raw`), page-anchored when metadata exists.
+- **Auth + ACLs**: none/local/AD sign-in, group policy, per-user SMB ACL probes, shared bases, document/raw filtering.
+- **SharePoint/OneDrive**: Microsoft Graph delta sync with per-item permission snapshots.
+- **Tool schema**: search description now describes the extensive multi-base library.
+- Tests: 42 new/updated targeted tests; typecheck/build green.
 ## 0.6.0-beta.1 — 2026-11-19 — Markdown sources and scoped retrieval
 
 - Import raw Markdown URLs from the panel, HTTP API or agent tool. Bound downloads to 8 MiB and 30 seconds. Concurrent refreshes share one request and publish through the existing generation journal. A failed candidate preserves the previous snapshot and index. Scheduled refreshes use the current settings for each base (#57).

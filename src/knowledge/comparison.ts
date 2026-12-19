@@ -8,7 +8,7 @@ interface Candidate {
   score: number
 }
 
-function subjects(query: string) {
+export function comparisonSubjects(query: string) {
   if (!/分别|各自|对比|比较|不同之处|区别|差异|各是多少/u.test(query)) return []
   const codes = extractStrictIdentifiers(query)
   if (codes.length >= 2) return codes.slice(0, 3).map(code => ({
@@ -45,7 +45,7 @@ export function coverComparison<T extends Candidate>(
   query: string, hits: T[], limit: number, lookup?: (subject: string) => T[],
 ): T[] {
   if (limit < 2) return hits
-  const facets = subjects(query)
+  const facets = comparisonSubjects(query)
   if (facets.length < 2) return hits
   const selected = new Map<string, T>()
   if (hits.length) selected.set(hits[0].id, hits[0])

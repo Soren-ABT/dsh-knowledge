@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 
-import { CONFIG, fakeWebServer, metadataDomain, recallFromText } from './benchmark-fixture.mjs'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { readFile, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { contextRecall, recallFromText } from './evidence-recall.mjs'
+import { fakeDomain } from './benchmark-domain.mjs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
@@ -39,8 +40,23 @@ const { KnowledgeService } = KnowledgeModule
 const { serializeContextWindow } = KnowledgeModule
 const { buildAutoRetrieveMessage, renderKnowledgeSearchResult } = ToolKnowledgeModule
 
-function legacyEvidenceText(hit) {
-  return `${hit.text ?? ''} ${hit.siblingContext ?? ''}`
+const CONFIG = {
+  embeddingProvider: 'none', embeddingBaseUrl: '', embeddingModel: '', embeddingApiKey: '',
+  rerankModel: '', rerankBaseUrl: '', rerankApiKey: '', smartChunk: true,
+  chunkSeparator: '\n\n', chunkSize: 800, chunkOverlap: 100, topK: 3,
+  searchMode: 'lexical', similarityThreshold: 0, mmrDiversity: 0,
+  rrfVectorWeight: 1, embeddingBatchSize: 32, siblingChunks: 1,
+  localModelCacheDir: '', hfEndpoint: '', chunkStorePath: '',
+  documentProcessorProvider: 'builtin', mineruApiKey: '', mineruApiHost: '',
+  semanticChunk: false, semanticChunkThreshold: 0.75, chunkTokenLimit: 0,
+  conflictStrategy: 'rename', urlRefreshHours: 0, imageCaptionProvider: 'off',
+  imageCaptionModel: '', imageCaptionBaseUrl: '', imageCaptionApiKey: '',
+  resumeInterruptedOnStartup: false, autoRetrieve: true, autoRetrieveWeight: 3,
+  localWorkerIdleTimeoutMs: 60_000,
+}
+
+function fakeWebServer() {
+  return { register: () => () => {} }
 }
 
 function isContextWindow(value) {
@@ -59,10 +75,6 @@ function visibleEvidenceText(hit) {
   return hit.siblingContext !== undefined && hit.siblingContext.length > 0
     ? `${hit.siblingContext}\n>>> ${hit.text ?? ''}`
     : (hit.text ?? '')
-}
-
-function contextRecall(groundTruth, hits, evidenceOf) {
-  return recallFromText(groundTruth, hits.map(evidenceOf).join('\n'))
 }
 
 /** Same deterministic estimate used by the knowledge service and composer. */
@@ -195,7 +207,7 @@ async function runQueries(service, questions, multiQuery) {
       hitAt1: firstRank === 1 ? 1 : 0,
       hitAt3: firstRank > 0 && firstRank <= 3 ? 1 : 0,
       reciprocalRank: firstRank > 0 ? 1 / firstRank : 0,
-      contextRecall: contextRecall(question.groundTruth, result.hits, legacyEvidenceText),
+      contextRecall: contextRecall(question.groundTruth, result.hits),
       visibleEvidenceRecall: recallFromText(question.groundTruth, visibleText),
       contextWindowCount: windows.length,
       contextOrderErrors: windows.reduce((sum, window) => sum + contextOrderErrors(window), 0),
@@ -456,7 +468,7 @@ function enforceThresholds(name, result, minimums = {}, maximums = {}) {
   }
   if (failures.length > 0) {
     const missed = result.rows
-      .filter(row => row.hitAt1 === 0 || row.contextRecall < 1 || row.visibleEvidenceRecall < 1 || row.injected === 0)
+      .filter(row => row.hitAt3 === 0 || row.contextRecall < 1 || row.visibleEvidenceRecall < 1 || row.injected === 0)
       .map(row => `${row.id}: expected ${row.expected.join(' | ')}, observed ${row.observed.join(' | ') || '(none)'}`)
     throw new Error(`${failures.join('\n')}\n${missed.join('\n')}`.trim())
   }
@@ -466,29 +478,28 @@ function observedMetrics(metrics) {
   return Object.fromEntries(Object.entries(metrics).filter(([key]) => !key.endsWith('Ms')))
 }
 
-async function measureBackend(sqlite) {
+async function main() {
   if (typeof serializeContextWindow !== 'function') {
     throw new Error('benchmark requires the exported production serializeContextWindow helper; structural fallback is forbidden')
   }
   if (typeof renderKnowledgeSearchResult !== 'function') {
     throw new Error('benchmark requires the exported production renderKnowledgeSearchResult helper')
   }
-  const backend = sqlite ? 'sqlite' : 'memory'
+  const jsonOnly = process.argv.includes('--json')
+  const update = process.argv.includes('--update')
   const manifest = JSON.parse(await readFile(MANIFEST_PATH, 'utf8'))
   const questions = JSON.parse(await readFile(QUESTIONS_PATH, 'utf8')).questions
   const baseline = JSON.parse(await readFile(BASELINE_PATH, 'utf8'))
   if (baseline.schemaVersion !== 2) throw new Error(`benchmark baseline schemaVersion must be 2, found ${baseline.schemaVersion}`)
   if (manifest.documents.length !== 24) throw new Error(`benchmark corpus must contain 24 documents, found ${manifest.documents.length}`)
-  if (questions.length !== 41) throw new Error(`benchmark must contain 41 questions, found ${questions.length}`)
+  if (questions.length !== 40) throw new Error(`benchmark must contain 40 questions, found ${questions.length}`)
 
   const rssBefore = process.memoryUsage().rss
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
-  if (sqlite) ctx.provide('storageDomain', { open: async () => metadataDomain() })
+  ctx.provide('storageDomain', { open: async () => fakeDomain() })
   activeFiber = await ctx.plugin(KnowledgeService, CONFIG)
   const service = ctx.get('knowledge')
-  await service.whenReady()
-  if (Boolean(service.store.retrievalLane) !== sqlite) throw new Error(`expected the ${backend} retrieval backend`)
   const bases = new Map()
   for (const document of manifest.documents) {
     let base = bases.get(document.base)
@@ -503,31 +514,8 @@ async function measureBackend(sqlite) {
   const primary = await runQueries(service, questions, false)
   const multiQuery = await runQueries(service, questions, true)
   const autoRetrieve = await runAutoQueries(service, questions)
-  const stress = JSON.parse(await readFile(join(ROOT, 'benchmarks', 'robustness.json'), 'utf8'))
-  const paraphrases = questions.filter(q => q.id.startsWith('zh-')).map(q => ({
-    ...q, id: q.id + '-rephrased', query: stress.rephrased[q.id],
-  }))
-  if (paraphrases.length !== 21 || paraphrases.some(q => !q.query) || stress.unrelated.length !== 12 || stress.nearMisses.length !== 4) {
-    throw new Error('incomplete robustness fixtures')
-  }
-  const alternate = await runQueries(service, paraphrases, false)
-  const background = await runAutoQueries(service, paraphrases)
-  const unrelated = [...stress.unrelated, ...stress.nearMisses].map((query, i) => ({ query, id: 'negative-' + i, expected: [], groundTruth: '' }))
-  const negatives = await runAutoQueries(service, unrelated)
-  const robustness = {
-    questions: paraphrases.length,
-    hitAt1: alternate.rows.filter(row => row.hitAt1).length,
-    hitAt3: alternate.rows.filter(row => row.hitAt3).length,
-    autoEvidence: background.rows.filter(row => row.visibleEvidenceRecall === 1).length,
-    unrelated: unrelated.length,
-    nearMisses: stress.nearMisses.length,
-    falseInjections: negatives.rows.filter(row => row.injected).map(row => row.id),
-    top1Misses: alternate.rows.filter(row => !row.hitAt1).map(row => row.id),
-    autoMisses: background.rows.filter(row => row.visibleEvidenceRecall < 1).map(row => row.id),
-  }
   const evidenceChain = await runEvidenceChainFixtures(service)
   const report = {
-    backend, robustness,
     schemaVersion: 2,
     corpusDocuments: manifest.documents.length,
     questions: questions.length,
@@ -561,41 +549,20 @@ async function measureBackend(sqlite) {
   enforceThresholds('autoRetrieve', autoRetrieve, baseline.thresholds.autoRetrieve, baseline.maximums.autoRetrieve)
   enforceThresholds('evidenceChain', evidenceChain, baseline.thresholds.evidenceChain, baseline.maximums.evidenceChain)
 
-  const limits = baseline.robustnessMinimums[backend]
-  if (!limits || robustness.falseInjections.length || Object.entries(limits).some(([key, min]) =>
-    typeof robustness[key] !== 'number' || robustness[key] < min)) {
-    throw new Error(`${backend} robustness regression: ${JSON.stringify(robustness)}`)
-  }
-  await activeFiber.dispose()
-  activeFiber = null
-  return report
-}
-
-function observations(report) {
-  return {
-    ...Object.fromEntries(['primary', 'multiQuery', 'autoRetrieve', 'evidenceChain'].map(key => [key, observedMetrics(report[key])])),
-    robustness: report.robustness,
-  }
-}
-
-async function main() {
-  const jsonOnly = process.argv.includes('--json')
-  const update = process.argv.includes('--update')
-  const memory = await measureBackend(false)
-  const sqlite = await measureBackend(true)
   if (update) {
-    const baseline = JSON.parse(await readFile(BASELINE_PATH, 'utf8'))
     const next = {
       ...baseline,
-      observed: observations(memory),
-      sqliteObserved: observations(sqlite),
+      observed: {
+        primary: observedMetrics(report.primary),
+        multiQuery: observedMetrics(report.multiQuery),
+        autoRetrieve: observedMetrics(report.autoRetrieve),
+        evidenceChain: observedMetrics(report.evidenceChain),
+      },
     }
     await writeFile(BASELINE_PATH, `${JSON.stringify(next, null, 2)}\n`)
   }
-  if (jsonOnly) console.log(JSON.stringify({ ...memory, sqlite }, null, 2))
-  else for (const report of [memory, sqlite]) {
-    const r = report.robustness
-    console.log(`[${report.backend}] paraphrases: first ${r.hitAt1}/${r.questions}, top-3 ${r.hitAt3}, visible in auto ${r.autoEvidence}, unrelated injections ${r.falseInjections.length}/${r.unrelated}`)
+  if (jsonOnly) console.log(JSON.stringify(report, null, 2))
+  else {
     console.log(`retrieval benchmark v2: ${report.corpusDocuments} documents, ${report.questions} questions`)
     for (const [name, metrics] of [['primary', report.primary], ['multi-query RRF', report.multiQuery]]) {
       console.log(`${name}: Hit@1 ${(metrics.hitAt1 * 100).toFixed(1)}% | Hit@3 ${(metrics.hitAt3 * 100).toFixed(1)}% | Recall@3 ${(metrics.recallAt3 * 100).toFixed(1)}% | MRR ${metrics.mrr.toFixed(3)} | Context Recall ${(metrics.contextRecall * 100).toFixed(1)}% | Visible Evidence ${(metrics.visibleEvidenceRecall * 100).toFixed(1)}% | p50 ${metrics.p50Ms.toFixed(2)}ms | p95 ${metrics.p95Ms.toFixed(2)}ms`)

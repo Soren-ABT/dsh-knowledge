@@ -1,0 +1,42 @@
+{
+  "status": "Example inventory. Complete the versioned entries and approvals for the actual release.",
+  "project": {
+    "name": "dsh-knowledge",
+    "repositoryLicense": "AGPL-3.0",
+    "licenseFile": "LICENSE",
+    "source": "https://github.com/Soren-ABT/dsh-knowledge",
+    "releaseRecords": ["Git revision", "corresponding source delivery", "third-party notices", "published image digests and content IDs"]
+  },
+  "dependencyGroups": [
+    {
+      "name": "Pinned image base and OS packages",
+      "source": "Role Dockerfiles and SBOM for each exact image",
+      "releaseRecords": ["base name and digest", "package names, versions and license expressions", "platform", "notices and source availability"]
+    },
+    {
+      "name": "DeepSeek Harness and application npm dependencies",
+      "source": "Distro image build, package.json, pnpm-lock.yaml and resolved installed SBOM",
+      "releaseRecords": ["distribution and plugin licenses", "resolved package license expressions and notices", "corresponding source where applicable"]
+    },
+    {
+      "name": "Node runtime and native modules",
+      "source": "Role image SBOM and runtime package notices",
+      "releaseRecords": ["Node version and component notices", "native module ABI and platform", "native component license expressions"]
+    },
+    {
+      "name": "Basalt or Strata executables, Python, libraries and optional projections",
+      "distribution": "Provision separately unless explicitly approved for an exact bundle.",
+      "releaseRecords": ["upstream project and source revision", "engine artifact hashes", "platform and hardware compatibility", "library and auxiliary model terms", "redistribution and commercial-use decision"]
+    },
+    {
+      "name": "GPU driver and container runtime",
+      "distribution": "Provision separately on each inference host.",
+      "releaseRecords": ["driver and runtime versions", "GPU models and architecture", "applicable notices and approved use"]
+    },
+    {
+      "name": "Model weights, OCR models and other separately installed assets",
+      "distribution": "Provision approved assets separately, outside the role images.",
+      "releaseRecords": ["artifact SHA-256 and license", "commercial use and redistribution decision", "origin and version", "approved distribution procedure"]
+    }
+  ]
+}

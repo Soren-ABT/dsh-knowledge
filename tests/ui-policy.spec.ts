@@ -26,6 +26,22 @@ describe('knowledge UI policy', () => {
     expect(panel).toMatch(/setToasts\(prev => prev\.filter\(toast => toast\.id !== id\)\)/)
   })
 
+  it('guards the pipeline poll against out-of-order snapshots without aborting in flight', async () => {
+    const panel = await source('BasePipelinePanel.tsx')
+
+    // Each poll takes a sequence number and only the newest sequence may
+    // publish. A tick that finds a request in flight skips instead of aborting
+    // it: aborting every 2 s stopped a slow host from ever settling a snapshot.
+    // Only unmount/base change and the 10 s request timeout abort.
+    expect(panel).toContain('requestSequence')
+    expect(panel).toMatch(/sequence !== requestSequence\.current/)
+    expect(panel).toContain('inFlight')
+    expect(panel).toMatch(/if \(cancelled \|\| inFlight\) return/)
+    expect(panel).toMatch(/setTimeout\(\(\) => request\.abort\(\), 10_000\)/)
+    expect(panel).toMatch(/inFlight = false/)
+    expect(panel).toMatch(/return \(\) => \{ cancelled = true; controller\?\.abort\(\)/)
+  })
+
   it('previews the real impact and confirms a cascading directory delete', async () => {
     const panel = await source('KnowledgeSection.tsx')
 
@@ -36,8 +52,8 @@ describe('knowledge UI policy', () => {
     expect(panel).toMatch(/impact\.requiresRecursive/)
     expect(panel).toMatch(/kind: 'confirmCascadeDelete'/)
     expect(panel).toMatch(/kind: 'confirmCascadeBulkDelete'/)
-    expect(panel).toMatch(/api\.deleteDocument\(doc\.id, recursive\)/)
-    expect(panel).toMatch(/api\.deleteDocuments\(ids, recursive\)/)
+    expect(panel).toMatch(/api\.deleteDocument\(doc\.id, impact\)/)
+    expect(panel).toMatch(/api\.deleteDocuments\(ids, impacts\)/)
   })
 
   it('never sets the recursive delete flag implicitly', async () => {
@@ -60,7 +76,9 @@ describe('knowledge UI policy', () => {
     try {
       const api = new KnowledgeApi()
       await api.deleteDocument('doc-1')
-      await api.deleteDocuments(['a', 'b'], true)
+      const impact = { documentId: 'a', baseId: 'base', directories: 1, files: 1, chunks: 0, rawSnapshots: 0,
+        requiresRecursive: true, revision: 'a'.repeat(64) }
+      await api.deleteDocuments(['a', 'b'], [impact])
       await api.getDeleteImpact('doc-1')
 
       expect(calls[0]?.method).toBe('DELETE')
@@ -69,8 +87,53 @@ describe('knowledge UI policy', () => {
       expect(calls[0]?.url).not.toContain('recursive')
       // The batch flag travels in the body, exactly as the host reads it.
       expect(calls[1]?.url).toBe('/knowledge/documents')
-      expect(JSON.parse(calls[1]?.body ?? '{}')).toEqual({ ids: ['a', 'b'], recursive: true })
+      expect(JSON.parse(calls[1]?.body ?? '{}')).toEqual({ ids: ['a', 'b'], recursive: true, revisions: { a: impact.revision }, operationId: expect.any(String) })
       expect(calls[2]?.url).toContain('/delete-impact')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it.each(['base', 'single', 'bulk'])('checks the original %s delete receipt without repeating the deletion', async kind => {
+    const api = new KnowledgeApi()
+    let id = ''
+    const fetch = vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'DELETE') {
+        id = JSON.parse(String(init.body ?? '{}')).operationId
+        throw new TypeError('lost response')
+      }
+      expect(url).toBe('/knowledge/operations/' + id)
+      return Response.json({ ok: true, value: { state: 'completed', result: { deleted: true } } })
+    })
+    vi.stubGlobal('fetch', fetch)
+    try {
+      const result = kind === 'base' ? await api.deleteBase('b') : kind === 'single'
+        ? await api.deleteDocument('a') : await api.deleteDocuments(['a'])
+      expect(id).toMatch(/^[a-f0-9]{32}$/)
+      expect(result).toEqual({ deleted: true })
+      expect(fetch.mock.calls.map(([, options]) => options.method)).toEqual(['DELETE', 'GET'])
+    } finally { vi.unstubAllGlobals() }
+  })
+
+  it('sends the trusted-local CSRF header on every mutating call and not on reads', async () => {
+    const calls: Array<{ method: string; headers: Record<string, string> }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      calls.push({
+        method: String(init?.method ?? 'GET'),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      })
+      return Response.json({ ok: true, value: {} })
+    }))
+    try {
+      const api = new KnowledgeApi()
+      await api.startReindexBase('base-1')
+      await api.deleteDocument('doc-1')
+      await api.getConfig()
+      // A body-less mutation is exactly the cross-origin shape the host rejects
+      // without this header.
+      expect(calls[0]).toMatchObject({ method: 'POST', headers: { 'x-dsh-knowledge-management': '1' } })
+      expect(calls[1]).toMatchObject({ method: 'DELETE', headers: { 'x-dsh-knowledge-management': '1' } })
+      expect(calls[2]?.headers['x-dsh-knowledge-management']).toBeUndefined()
     } finally {
       vi.unstubAllGlobals()
     }

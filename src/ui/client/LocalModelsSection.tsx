@@ -6,15 +6,17 @@
  * @module dsh-knowledge/client/LocalModelsSection
  */
 
-import { startVisiblePoll } from './visible-poll.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
-import { KnowledgeApi } from './api.js'
+import { ollamaBase as canonicalServer } from '../../ollama-endpoint.js'
+import { KnowledgeApiError, permanentRequestFailure, type AuthStatus, type KnowledgeApi } from './api.js'
+import { watchSession } from './session-events.js'
 import type { LocalModelSummary } from './api.js'
 import { C, style } from './theme.js'
-import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFolderSearch, IconRefresh, IconScanText, IconTrash, IconX } from './icons.js'
-import type { Translate } from './locales.js'
+import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFolderSearch, IconRefresh, IconTrash, IconX } from './icons.js'
+import type { KnowledgeKey, Translate } from './locales.js'
 import { MineruDeploymentSection } from './MineruDeploymentSection.js'
+import { OcrInstallCard } from './OcrInstallCard.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { DirectoryActions } from './directory-actions.js'
 
@@ -26,95 +28,169 @@ export interface LocalModelsSectionProps {
   directoryActions?: DirectoryActions
 }
 
+function serverFor(input: string): string | undefined {
+  try { return canonicalServer(input) } catch { return undefined }
+}
+
 export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element {
-  const { api, t, directoryActions } = props
+  const { api, t } = props
+  const [access, setAccess] = useState<{ status: AuthStatus; epoch: number }>()
+  const [failure, setFailure] = useState('')
+  useEffect(() => {
+    let epoch = 0
+    const load = () => {
+      const request = ++epoch
+      setAccess(undefined)
+      setFailure('')
+      void api.authStatus().then(status => {
+        if (request === epoch) setAccess({ status, epoch: request })
+      }).catch(error => {
+        if (request === epoch) setFailure(error instanceof Error ? error.message : String(error))
+      })
+    }
+    const stop = watchSession(load)
+    load()
+    return () => { epoch++; stop() }
+  }, [api])
+  if (!access) return <p>{failure || t('authLoading')}</p>
+  const { status } = access
+  if (status.mode !== 'none' && !status.signedIn) return <p>{t('signIn')}</p>
+  const allowed = (permission: 'read' | 'settings' | 'models') => status.mode === 'none' || status.user?.permissions.includes(permission) === true
+  const canConfigure = allowed('read') && allowed('settings')
+  const canModels = allowed('models')
+  if (!canModels && !canConfigure) return <p>{t('modelAccessRequired')}</p>
+  return <LocalModelsControls key={access.epoch} {...props} canModels={canModels} canConfigure={canConfigure} />
+}
+
+export function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boolean; canConfigure: boolean }): JSX.Element {
+  const { api, t, directoryActions, canModels, canConfigure } = props
   const [models, setModels] = useState<LocalModelSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   /** Success/info line from the last action. Kept apart from `error` so the two
    *  cannot overwrite each other, and rendered with success styling instead of
    *  the red error banner. */
   const [notice, setNotice] = useState<string | null>(null)
-  /** Failure reported by the background poll — the only slot it may clear. */
+  /** Failure reported by the 1s background poll — the only slot it may clear. */
   const [pollError, setPollError] = useState<string | null>(null)
   const [busyId, setBusyId] = useState<string | null>(null)
   const [customRerankerId, setCustomRerankerId] = useState('')
   const [customRerankerAccepted, setCustomRerankerAccepted] = useState(false)
+  const [savingMirror, setSavingMirror] = useState(false)
+  const [savingCache, setSavingCache] = useState(false)
+  const [savingTimeout, setSavingTimeout] = useState(false)
   const [mirror, setMirror] = useState('')
   const [mirrorLoaded, setMirrorLoaded] = useState(false)
   const [cacheDir, setCacheDir] = useState('')
-  const [workerIdleTimeoutMs, setWorkerIdleTimeoutMs] = useState(60_000)
-  const [ocrStatus, setOcrStatus] = useState<{ status: string; progress: number; message: string }>({ status: 'idle', progress: 0, message: '' })
-  const [ocrBusy, setOcrBusy] = useState(false)
+  const [idleDraft, setIdleDraft] = useState('60000')
+  const workerIdleTimeoutMs = Number(idleDraft)
+  const validTimeout = idleDraft.trim() !== '' && Number.isInteger(workerIdleTimeoutMs)
+    && workerIdleTimeoutMs >= 0 && workerIdleTimeoutMs <= 86_400_000
   // Ollama: base URL + model picker + pull progress.
-  const [ollamaBase, setOllamaBase] = useState('http://127.0.0.1:11434')
+  const [ollamaBase, setOllamaBase] = useState(canConfigure ? 'http://127.0.0.1:11434' : '')
   const [ollamaModel, setOllamaModel] = useState('')
-  const [ollamaInstalled, setOllamaInstalled] = useState<Array<{ name: string; size?: number }>>([])
+  const endpoint = ollamaBase.trim() || canConfigure ? serverFor(ollamaBase) : undefined
+  const owner = useRef({ endpoint, list: 0 })
+  const [inventory, setInventory] = useState<{ endpoint: string; models: Array<{ name: string; size?: number }> }>()
+  const ollamaInstalled = inventory && inventory.endpoint === endpoint ? inventory.models : []
+  const [pendingDelete, setPendingDelete] = useState<{ server: string; model: string } | null>(null)
+  const changeServer = (raw: string): void => {
+    const next = raw.trim() || canConfigure ? serverFor(raw) : undefined
+    if (owner.current.endpoint !== next) {
+      owner.current = { endpoint: next, list: 0 }
+      setInventory(undefined)
+      setPendingDelete(null)
+      setOllamaBusy(false)
+      setError(null)
+    }
+    setOllamaBase(raw)
+  }
   // In-flight pulls keyed by model — independent of the input field, so
   // editing the input mid-pull never desyncs the progress cards or the
   // cancel buttons (the status API is keyed by model name, not the input).
   // Survives panel close/reopen via listActiveOllamaPulls() on mount.
-  const [pullingModels, setPullingModels] = useState<Array<{ model: string; status: string; progress: number; message: string }>>([])
+  const [pullingModels, setPullingModels] = useState<Array<{ jobId: string; model: string; endpoint: string; status: string; progress: number; message: string }>>([])
   const [ollamaBusy, setOllamaBusy] = useState(false)
   // Recommended Ollama models (embedding + vision), mirroring the local-model registry posture.
   const [ollamaSuggestions, setOllamaSuggestions] = useState<{ ollamaEmbedding: string[]; ollamaVision: string[] }>({ ollamaEmbedding: [], ollamaVision: [] })
 
-  const [pollVersion, setPollVersion] = useState(0)
-  const refresh = useCallback((): void => setPollVersion(version => version + 1), [])
-  const working = busyId !== null || ocrBusy
-  useEffect(() => startVisiblePoll(async signal => {
+  const [stopPolling, setStopPolling] = useState(false)
+  const inventorySequence = useRef(0)
+  const inventoryPending = useRef(false)
+  const refresh = useCallback(async (): Promise<void> => {
+    const sequence = ++inventorySequence.current
+    inventoryPending.current = true
     try {
-      const [inventory, ocrState] = await Promise.allSettled([api.listLocalModels(signal), api.getOcrStatus(signal)])
-      if (signal.aborted) return null
-      if (inventory.status === 'rejected') throw inventory.reason
-      if (ocrState.status === 'rejected') throw ocrState.reason
-      const next = inventory.value
-      const ocr = ocrState.value
-      setModels(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
-      setOcrStatus(current => JSON.stringify(current) === JSON.stringify(ocr) ? current : ocr)
-      // A successful background poll must never erase an action's error.
+      const next = await api.listLocalModels()
+      if (sequence !== inventorySequence.current) return
+      setModels(next)
+      // The poll clears only ITS OWN failure slot. Clearing the shared error slot
+      // here erased every action's message within a second (the poll runs every
+      // second, and several actions call refresh() in their own finally), so a
+      // failed download looked like it had silently succeeded.
       setPollError(null)
-      const active = working || ocr.status === 'downloading' || next.some(model =>
-        model.status === 'downloading' || model.status === 'validating' || model.health === 'checking' || model.runtimeState === 'loading')
-      return active ? 1000 : 10_000
     } catch (err) {
-      if (!signal.aborted) setPollError(err instanceof Error ? err.message : String(err))
-      return 3000
+      if (sequence !== inventorySequence.current) return
+      if (permanentRequestFailure(err)) setStopPolling(true)
+      setPollError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (sequence === inventorySequence.current) inventoryPending.current = false
     }
-  }), [api, pollVersion, working])
+  }, [api])
+
+  useEffect(() => {
+    if (!canModels || stopPolling) return
+    void refresh()
+    const timer = window.setInterval(() => { if (!inventoryPending.current) void refresh() }, 1000)
+    return () => {
+      inventorySequence.current++
+      inventoryPending.current = false
+      window.clearInterval(timer)
+    }
+  }, [refresh, canModels, stopPolling])
 
   // Load the current mirror + cache-dir settings once.
   useEffect(() => {
-    const request = new AbortController()
-    void api.getConfig(request.signal).then(config => {
-      if (request.signal.aborted) return
+    if (!canConfigure) return
+    let active = true
+    void api.getConfig().then(config => {
+      if (!active) return
+      if (!('hfEndpoint' in config)) { setMirrorLoaded(false); return }
       setMirror(config.hfEndpoint)
       setCacheDir(config.localModelCacheDir)
-      setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
+      setIdleDraft(String(config.localWorkerIdleTimeoutMs))
       setMirrorLoaded(true)
-    }).catch(() => { if (!request.signal.aborted) setMirrorLoaded(true) })
-    void api.getModelSuggestions(request.signal).then(suggestions => {
-      if (request.signal.aborted) return
+    }).catch(() => { if (active) setMirrorLoaded(false) })
+    return () => { active = false }
+  }, [api, canConfigure])
+
+  // Load the Ollama recommendations once.
+  useEffect(() => {
+    if (!canModels) return
+    void api.getModelSuggestions().then(suggestions => {
       setOllamaSuggestions({
         ollamaEmbedding: suggestions.ollamaEmbedding ?? [],
         ollamaVision: suggestions.ollamaVision ?? [],
       })
     }).catch(() => {})
-    return () => request.abort()
-  }, [api])
+  }, [api, canModels])
 
   const saveMirror = useCallback(async (): Promise<void> => {
     setError(null)
+    setSavingMirror(true)
     try {
       await api.setConfig({ hfEndpoint: mirror.trim() })
       setMirror(mirror.trim())
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingMirror(false)
     }
   }, [api, mirror])
 
   const saveCacheDir = useCallback(async (): Promise<void> => {
     setError(null)
     setNotice(null)
+    setSavingCache(true)
     try {
       await api.setConfig({ localModelCacheDir: cacheDir.trim() })
       setCacheDir(cacheDir.trim())
@@ -124,18 +200,24 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       setNotice(t('cacheDirSaved'))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingCache(false)
     }
   }, [api, cacheDir, t])
 
   const saveWorkerIdleTimeout = useCallback(async (): Promise<void> => {
     setError(null)
+    if (!validTimeout) return
+    setSavingTimeout(true)
     try {
       const config = await api.setConfig({ localWorkerIdleTimeoutMs: workerIdleTimeoutMs })
-      setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
+      setIdleDraft(String(config.localWorkerIdleTimeoutMs))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingTimeout(false)
     }
-  }, [api, workerIdleTimeoutMs])
+  }, [api, workerIdleTimeoutMs, validTimeout])
 
   const browseCacheDir = useCallback(async (): Promise<void> => {
     setError(null)
@@ -144,11 +226,14 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       setNotice(t('cacheDirPickUnavailable'))
       return
     }
+    setSavingCache(true)
     try {
       const picked = await directoryActions.pickDirectory()
       if (picked !== null) setCacheDir(picked)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setSavingCache(false)
     }
   }, [directoryActions, t])
 
@@ -180,143 +265,128 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setNotice(null)
     try {
       const result = await api.migrateLocalModels(cacheDir.trim())
-      setCacheDir(result.to)
-      if (result.moved > 0) {
-        setNotice(t('cacheDirMigrated').replace('{count}', String(result.moved)).replace('{to}', result.to))
-      } else {
-        // Also silent before: a no-op migration (same dir, or the target
-        // already holds the entries) showed nothing at all.
-        setNotice(t('cacheDirMigrateNone'))
-      }
+      setCacheDir(cacheDir.trim() ? result.to : '')
+      const message = result.moved > 0 ? 'cacheDirMigrated'
+        : result.samePath || result.from === result.to ? 'cacheDirMigrateNone' : 'cacheDirSwitched'
+      setNotice(t(message).replace('{count}', String(result.moved)).replace('{to}', () => result.to))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      const code = err instanceof KnowledgeApiError ? err.code : undefined
+      setError(code === 'cache_busy' ? t('cacheDirBusy') : code === 'cache_overlap' ? t('cacheDirOverlap')
+        : err instanceof Error ? err.message : String(err))
+      const config = await api.getConfig().catch(() => undefined)
+      if (config && 'localModelCacheDir' in config) setCacheDir(config.localModelCacheDir)
     } finally {
       setMigrating(false)
+      if (canModels) void refresh()
     }
-  }, [api, cacheDir, t])
+  }, [api, cacheDir, t, canModels, refresh])
 
-  const tagRequest = useRef<AbortController | null>(null)
-  const [tagsBusy, setTagsBusy] = useState(false)
-  const [tagsError, setTagsError] = useState<string | null>(null)
   const refreshOllamaTags = useCallback(async (): Promise<void> => {
-    tagRequest.current?.abort()
-    const request = new AbortController()
-    tagRequest.current = request
-    setTagsBusy(true)
+    const target = owner.current
+    if (!endpoint || target.endpoint !== endpoint) return
+    const list = ++target.list
+    const current = () => owner.current === target && list === target.list
+    setOllamaBusy(true)
+    setError(null)
     try {
-      const { models } = await api.listOllamaModels(ollamaBase, request.signal)
-      if (!request.signal.aborted) {
-        setOllamaInstalled(models)
-        setTagsError(null)
-      }
+      const { models } = await api.listOllamaModels(endpoint)
+      if (current()) setInventory({ endpoint, models })
     } catch (err) {
-      if (!request.signal.aborted) setTagsError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
+      if (current()) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
     } finally {
-      if (!request.signal.aborted) setTagsBusy(false)
+      if (current()) setOllamaBusy(false)
     }
-  }, [api, ollamaBase, t])
+  }, [api, endpoint, t])
 
-  // Keep failed cards until dismissed, but never keep polling them. A
-  // transient transport error leaves the last progress and retry intact.
+  // Live Ollama pull progress (polled only while a pull is actually running).
+  // The moment a pull leaves the `pulling` state its card clears and, on
+  // success, an installed-model refresh brings the new model into the list.
+  // A failed pull stays visible as an error card until dismissed.
   useEffect(() => {
-    if (!pullingModels.some(pull => pull.status === 'pulling')) return
-    return startVisiblePoll(async signal => {
-      const next: typeof pullingModels = []
-      let finishedReady = false
-      for (const pull of pullingModels) {
-        if (pull.status === 'error') { next.push(pull); continue }
-        const status = await api.getOllamaPullStatus(pull.model, signal).catch(() => null)
-        if (signal.aborted) return null
-        if (status === null) next.push(pull)
-        else if (status.status === 'pulling' || status.status === 'error') next.push({ model: pull.model, ...status })
-        else if (status.status === 'ready') finishedReady = true
-      }
-      // A cancel or a new pull may have landed during the requests.
-      setPullingModels(current => current === pullingModels ? next : current)
-      if (finishedReady) void refreshOllamaTags()
-      return null
+    if (!pullingModels.some(job => job.status === 'pulling')) return
+    let current = true
+    const timer = window.setTimeout(() => {
+      void Promise.all(pullingModels.map(async pull => {
+        const status = pull.status !== 'pulling' ? pull : await api.getOllamaPullStatus(pull.model, pull.jobId).catch(() => null)
+        return status ? { ...pull, ...status } : pull
+      })).then(rows => {
+        if (!current) return
+        const results = new Map(rows.map(row => [row.jobId, row]))
+        setPullingModels(previous => previous.map(row => results.get(row.jobId) ?? row)
+          .filter(row => row.status === 'pulling' || row.status === 'error'))
+        if (rows.some(row => row.status === 'ready')) void refreshOllamaTags()
+      })
     }, 1000)
+    return () => { current = false; window.clearTimeout(timer) }
   }, [api, pullingModels, refreshOllamaTags])
 
+  // Load the installed-model list on mount, and again whenever the Ollama
+  // base URL changes (a different server has a different model set). Without
+  // this the list stayed empty until the user clicked "refresh installed" —
+  // or until a pull happened to finish.
   useEffect(() => {
-    const request = new AbortController()
-    void api.listActiveOllamaPulls(request.signal).then(({ pulls }) => {
-      if (!request.signal.aborted && pulls.length) {
-        setPullingModels(current => [...current, ...pulls.filter(pull => !current.some(item => item.model === pull.model))])
-      }
+    if (canModels) void refreshOllamaTags()
+  }, [refreshOllamaTags, canModels])
+
+  // Restore progress cards after a panel close/reopen: the pull lives in the
+  // service (it survives the component), only the UI state was lost.
+  useEffect(() => {
+    if (!canModels) return
+    let mounted = true
+    void api.listActiveOllamaPulls().then(({ pulls }) => {
+      if (mounted && pulls.length) setPullingModels(prev => [...prev, ...pulls.filter(job => !prev.some(row => row.jobId === job.jobId))])
     }).catch(() => {})
-    return () => request.abort()
-  }, [api])
+    return () => { mounted = false }
+  }, [api, canModels])
 
   // Two-step delete: the first click arms the chip, the second executes.
-  const [pendingDelete, setPendingDelete] = useState<string | null>(null)
-  useEffect(() => {
-    if (pendingDelete === null) return
-    const timer = window.setTimeout(() => setPendingDelete(null), 3000)
-    return () => window.clearTimeout(timer)
-  }, [pendingDelete])
-
-  // Debounce edits and retire the previous server's model list and delete
-  // confirmation immediately when the endpoint changes.
-  useEffect(() => {
-    setOllamaInstalled([])
-    setTagsError(null)
-    setPendingDelete(null)
-    setTagsBusy(false)
-    const timer = window.setTimeout(() => { void refreshOllamaTags() }, 250)
-    return () => {
-      window.clearTimeout(timer)
-      tagRequest.current?.abort()
-    }
-  }, [refreshOllamaTags])
-
   const deleteOllama = useCallback(async (model: string): Promise<void> => {
-    if (pendingDelete !== model) {
-      setPendingDelete(model)
+    const target = owner.current
+    if (!endpoint || target.endpoint !== endpoint || inventory?.endpoint !== endpoint || !inventory.models.some(row => row.name === model)) return
+    if (pendingDelete?.model !== model || pendingDelete.server !== endpoint) {
+      const confirmation = { server: endpoint, model }
+      setPendingDelete(confirmation)
+      window.setTimeout(() => setPendingDelete(current => current === confirmation ? null : current), 3000)
       return
     }
     setPendingDelete(null)
     setOllamaBusy(true)
     setError(null)
     try {
-      await api.deleteOllamaModel(model, ollamaBase)
-      await refreshOllamaTags()
+      await api.deleteOllamaModel(model, endpoint)
+      if (owner.current === target) await refreshOllamaTags()
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
+      if (owner.current === target) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
     } finally {
-      setOllamaBusy(false)
+      if (owner.current === target) setOllamaBusy(false)
     }
-  }, [api, ollamaBase, pendingDelete, refreshOllamaTags, t])
+  }, [api, endpoint, inventory, pendingDelete, refreshOllamaTags, t])
 
   const pullOllama = useCallback(async (): Promise<void> => {
     const model = ollamaModel.trim()
-    if (model === '') return
+    const target = owner.current
+    if (model === '' || !endpoint || target.endpoint !== endpoint) return
     setOllamaBusy(true)
     setError(null)
     try {
-      await api.pullOllamaModel(model, ollamaBase)
-      setPullingModels(prev => prev.some(p => p.model === model)
+      const { jobId, endpoint: label } = await api.pullOllamaModel(model, endpoint)
+      setPullingModels(prev => prev.some(p => p.jobId === jobId)
         ? prev
-        : [...prev, { model, status: 'pulling', progress: 0, message: '' }])
-      // The pull itself runs server-side; the busy flag must not stay set
-      // until the progress poll happens to observe `ready` (which is the
-      // only other path that resets it) — that would leave the refresh/pull
-      // buttons disabled if the ready observation never fires.
-      setOllamaBusy(false)
+        : [...prev, { model, jobId, endpoint: label, status: 'pulling', progress: 0, message: '' }])
     } catch (err) {
-      setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
-      setOllamaBusy(false)
+      if (owner.current === target) setError(String(err instanceof Error ? err.message : err) + ' ' + t('ollamaNeedInstall'))
+    } finally {
+      if (owner.current === target) setOllamaBusy(false)
     }
-  }, [api, ollamaModel, ollamaBase, t])
+  }, [api, ollamaModel, endpoint, t])
 
-  const cancelOllama = useCallback(async (model: string): Promise<void> => {
+  const cancelOllama = useCallback(async (model: string, jobId: string): Promise<void> => {
     try {
-      await api.cancelOllamaPull(model)
-      setPullingModels(prev => prev.filter(p => p.model !== model))
+      await api.cancelOllamaPull(model, jobId)
+      setPullingModels(prev => prev.filter(p => p.jobId !== jobId))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
-    setOllamaBusy(false)
   }, [api])
 
   const download = useCallback(async (id: string): Promise<void> => {
@@ -328,7 +398,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusyId(null)
-      refresh()
+      void refresh()
     }
   }, [api, refresh])
 
@@ -339,7 +409,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      refresh()
+      void refresh()
     }
   }, [api, refresh])
 
@@ -348,7 +418,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.removeLocalModel(id)
-      refresh()
+      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -365,7 +435,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       await api.registerCustomLocalReranker(id)
       setCustomRerankerId('')
       setCustomRerankerAccepted(false)
-      refresh()
+      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -378,7 +448,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     setError(null)
     try {
       await api.selfTestLocalModel(id)
-      refresh()
+      await refresh()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -386,39 +456,11 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     }
   }, [api, refresh])
 
-  const downloadOcr = useCallback(async (): Promise<void> => {
-    setOcrBusy(true)
-    setError(null)
-    try {
-      await api.downloadOcr()
-      refresh()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setOcrBusy(false)
-    }
-  }, [api, refresh])
-
-  const removeOcr = useCallback(async (): Promise<void> => {
-    setOcrBusy(true)
-    setError(null)
-    try {
-      await api.removeOcr()
-      refresh()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setOcrBusy(false)
-    }
-  }, [api, refresh])
-
-  const ocrReady = ocrStatus.status === 'ready'
-
   return (
     <div style={{ minWidth: 0 }}>
       <h2 style={{ fontSize: 17, fontWeight: 650, color: C.text, margin: '0 0 6px' }}>{t('localModelsTitle')}</h2>
       <p style={{ marginTop: 0, marginBottom: 16, fontSize: 13, color: C.muted, lineHeight: 1.65, maxWidth: 760 }}>{t('localModelsDesc')}</p>
-      <MineruDeploymentSection api={api} t={t} pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined} />
+      {mirrorLoaded && <MineruDeploymentSection api={api} t={t} pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined} />}
 
       {mirrorLoaded && (
         <div style={{ marginBottom: 14, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
@@ -427,10 +469,10 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
             <input
               style={style.input}
               placeholder="https://hf-mirror.com"
-              value={mirror}
+              value={mirror} disabled={savingMirror}
               onChange={(e) => setMirror(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} onClick={() => void saveMirror()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={savingMirror} onClick={() => void saveMirror()}>{t('hfMirrorSave')}</button>
           </div>
           <p style={{ marginTop: 8, fontSize: 12, color: C.muted, lineHeight: 1.55 }}>{t('hfMirrorHint')}</p>
         </div>
@@ -443,15 +485,15 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
             <input
               style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
               placeholder="C:\\Users\\you\\.dsh\\cache\\dsh-knowledge\\local-models"
-              value={cacheDir}
+              value={cacheDir} disabled={migrating || savingCache}
               onChange={(e) => setCacheDir(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} onClick={() => void browseCacheDir()}><IconFolderSearch size={13} /> {t('cacheDirBrowse')}</button>
+            <button className="kb-btn" style={style.button} disabled={migrating || savingCache} onClick={() => void browseCacheDir()}><IconFolderSearch size={13} /> {t('cacheDirBrowse')}</button>
           </div>
           <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
-            <button className="kb-btn" style={style.button} onClick={() => void saveCacheDir()}>{t('hfMirrorSave')}</button>
-            <button className="kb-btn" style={style.button} disabled={migrating} onClick={() => void migrateCacheDir()}>
-              <IconFolderInput size={13} /> {t('cacheDirMigrate')}
+            <button className="kb-btn" style={style.button} disabled={migrating || savingCache} onClick={() => void saveCacheDir()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={migrating || savingCache} onClick={() => void migrateCacheDir()}>
+              <IconFolderInput size={13} /> {migrating ? t('cacheDirMigrating') : t('cacheDirMigrate')}
             </button>
             <button className="kb-btn" style={style.button} onClick={() => void openCacheDir()}><IconFolderOpen size={13} /> {t('cacheDirOpen')}</button>
           </div>
@@ -469,17 +511,14 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
               min={0}
               max={86_400_000}
               step={60_000}
-              value={workerIdleTimeoutMs}
-              onChange={(e) => {
-                const next = Number(e.target.value)
-                if (Number.isFinite(next)) setWorkerIdleTimeoutMs(next)
-              }}
+              value={idleDraft} disabled={savingTimeout} required aria-invalid={!validTimeout}
+              onChange={e => setIdleDraft(e.target.value)}
             />
-            <button className="kb-btn" style={style.button} onClick={() => void saveWorkerIdleTimeout()}>{t('hfMirrorSave')}</button>
+            <button className="kb-btn" style={style.button} disabled={savingTimeout || !validTimeout} onClick={() => void saveWorkerIdleTimeout()}>{t('hfMirrorSave')}</button>
           </div>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
             {([{ value: 60_000, label: 'modelIdleEconomy' }, { value: 900_000, label: 'modelIdleWarm' }, { value: 0, label: 'modelIdleResident' }] as const).map(preset => (
-              <button key={preset.value} type="button" style={style.button} onClick={() => setWorkerIdleTimeoutMs(preset.value)}>
+              <button key={preset.value} type="button" style={style.button} disabled={savingTimeout} onClick={() => setIdleDraft(String(preset.value))}>
                 {t(preset.label)}
               </button>
             ))}
@@ -498,13 +537,14 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         <div style={{ ...style.error, marginBottom: 12 }}>{t('statusPollFailed')}: {pollError}</div>
       )}
 
+      {canModels && <>
       <div style={{ marginBottom: 16, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
         <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('customRerankTitle')}</label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <input
             style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
             placeholder="owner/onnx-reranker-model"
-            value={customRerankerId}
+            value={customRerankerId} disabled={busyId !== null}
             onChange={(event) => setCustomRerankerId(event.target.value)}
           />
           <button className="kb-btn" style={style.button} disabled={customRerankerId.trim() === '' || !customRerankerAccepted || busyId !== null} onClick={() => void registerCustomReranker()}>
@@ -513,7 +553,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         </div>
         <p style={{ marginTop: 8, fontSize: 12, color: C.muted, lineHeight: 1.55 }}>{t('customRerankHint')}</p>
         <label style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>
-          <input type="checkbox" checked={customRerankerAccepted} onChange={(event) => setCustomRerankerAccepted(event.target.checked)} />
+          <input type="checkbox" checked={customRerankerAccepted} disabled={busyId !== null} onChange={(event) => setCustomRerankerAccepted(event.target.checked)} />
           {t('customRerankAccept')}
         </label>
       </div>
@@ -535,73 +575,18 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <div style={style.empty}>{t('noLocalModels')}</div>
         )}
       </div>
+      </>}
 
-      {/* Local OCR — scanned PDFs (Cherry's local-document posture) */}
-      <div style={{ ...cardStyle, marginTop: 16 }}>
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
-          <div
-            style={{
-              display: 'flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40,
-              borderRadius: 12, flexShrink: 0, background: ocrReady ? accentSoft : C.surface2,
-              color: ocrReady ? C.accent : C.muted,
-            }}
-          >
-            <IconScanText size={18} />
-          </div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-              <span style={{ fontSize: 13, fontWeight: 600 }}>{t('ocrTitle')}</span>
-              {ocrReady && <span style={readyBadge}>{t('ready')}</span>}
-            </div>
-            <p style={{ marginTop: 2, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('ocrDesc')}</p>
-          </div>
-          {ocrReady && (
-            <button
-              className="kb-dangerbtn"
-              style={style.iconOnlyButton}
-              title={t('ocrRemove')}
-              aria-label={t('ocrRemove')}
-              disabled={ocrBusy}
-              onClick={() => void removeOcr()}
-            >
-              <IconTrash size={14} />
-            </button>
-          )}
-        </div>
-
-        {ocrStatus.status === 'error' && ocrStatus.message !== '' && (
-          <p style={{ marginTop: 8, fontSize: 12, color: C.danger, lineHeight: 1.5 }}>{ocrStatus.message}</p>
-        )}
-
-        {ocrStatus.status === 'downloading' && (
-          <div style={{ marginTop: 12 }}>
-            <div style={{ height: 6, width: '100%', borderRadius: 999, background: C.surface2, overflow: 'hidden' }}>
-              <div style={{ height: '100%', width: `${ocrStatus.progress}%`, borderRadius: 999, background: C.accent, transition: 'width 0.2s' }} />
-            </div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 12, color: C.muted }}>
-              <span>{t('localModelDownloading')}</span>
-              <span>{Math.floor(ocrStatus.progress)}%</span>
-            </div>
-          </div>
-        )}
-
-        {!ocrReady && ocrStatus.status !== 'downloading' && (
-          <div style={{ marginTop: 12, borderTop: `1px solid ${C.border}`, paddingTop: 12 }}>
-            <button
-              className="kb-btn"
-              style={{ ...style.button, width: '100%', justifyContent: 'center' }}
-              disabled={ocrBusy}
-              onClick={() => void downloadOcr()}
-            >
-              {ocrStatus.status === 'error' ? <IconRefresh size={13} /> : <IconDownload size={13} />}
-              {ocrStatus.status === 'error' ? t('localModelRetry') : t('ocrDownload')}
-            </button>
-          </div>
-        )}
-      </div>
+      {/* Managed OvisOCR3 pipeline. The card owns its install state, 2 s
+          active-poll, directory setting and legacy detection. */}
+      {canConfigure && <OcrInstallCard
+        api={api}
+        t={t}
+        pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined}
+      />}
 
       {/* Ollama — pull local models through the Ollama API (embeddings, VLMs) */}
-      <div style={{ ...cardStyle, marginTop: 16 }}>
+      {canModels && <div style={{ ...cardStyle, marginTop: 16 }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 40, height: 40, borderRadius: 12, flexShrink: 0, background: C.surface2, color: C.muted }}>
             <IconBot size={18} />
@@ -615,14 +600,14 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <input
             style={{ ...style.input, flex: 1 }}
             placeholder="http://127.0.0.1:11434"
-            value={ollamaBase} disabled={ollamaBusy}
-            onChange={(e) => setOllamaBase(e.target.value)}
+            value={ollamaBase}
+            aria-invalid={!endpoint}
+            onChange={(e) => changeServer(e.target.value)}
           />
-          <button className="kb-btn" style={style.button} disabled={ollamaBusy || tagsBusy} onClick={() => void refreshOllamaTags()}>
+          <button className="kb-btn" style={style.button} disabled={ollamaBusy || !endpoint} onClick={() => void refreshOllamaTags()}>
             <IconRefresh size={13} />{t('ollamaRefresh')}
           </button>
         </div>
-        {tagsError !== null && <div role="alert" style={style.error}>{tagsError}</div>}
         {ollamaInstalled.length > 0 && (
           <div style={{ marginTop: 10, borderTop: `1px solid ${C.border}`, paddingTop: 10 }}>
             <div style={{ fontSize: 11, color: C.muted, marginBottom: 6 }}>{t('ollamaInstalledTitle')}</div>
@@ -643,13 +628,13 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
                   <span style={{ fontSize: 11, color: C.muted, flexShrink: 0 }}>{formatBytes(item.size)}</span>
                 )}
                 <button
-                  style={{ border: 0, padding: '2px 6px', background: 'transparent', color: pendingDelete === item.name ? C.danger : C.muted, cursor: 'pointer', fontSize: 11, fontWeight: 600, flexShrink: 0 }}
+                  style={{ border: 0, padding: '2px 6px', background: 'transparent', color: pendingDelete?.model === item.name && pendingDelete.server === endpoint ? C.danger : C.muted, cursor: 'pointer', fontSize: 11, fontWeight: 600, flexShrink: 0 }}
                   title={t('ollamaDelete')}
                   aria-label={t('ollamaDelete')}
                   disabled={ollamaBusy}
                   onClick={() => void deleteOllama(item.name)}
                 >
-                  {pendingDelete === item.name ? t('ollamaConfirmDelete') : '×'}
+                  {pendingDelete?.model === item.name && pendingDelete.server === endpoint ? t('ollamaConfirmDelete') : '×'}
                 </button>
               </div>
             ))}
@@ -698,20 +683,20 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           <button
             className="kb-btn"
             style={style.button}
-            disabled={ollamaBusy || ollamaModel.trim() === '' || pullingModels.length > 0}
+            disabled={ollamaBusy || !endpoint || ollamaModel.trim() === ''}
             onClick={() => void pullOllama()}
           >
             <IconDownload size={13} />{t('ollamaPull')}
           </button>
         </div>
         {pullingModels.map(pull => (
-          <div key={pull.model} style={{ marginTop: 10, padding: 10, borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface2 }}>
+          <div key={pull.jobId} style={{ marginTop: 10, padding: 10, borderRadius: 10, border: `1px solid ${C.border}`, background: C.surface2 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, fontWeight: 600, color: C.text }}>
               <span style={{ color: pull.status === 'error' ? C.danger : C.accent, display: 'inline-flex' }}><IconDownload size={13} /></span>
-              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pull.model}</span>
+              <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{pull.model} · {pull.endpoint}</span>
               <button
                 style={{ border: 0, padding: '2px 8px', borderRadius: 6, background: C.surface, color: C.text, cursor: 'pointer', fontSize: 11 }}
-                onClick={() => void cancelOllama(pull.model)}
+                onClick={() => void cancelOllama(pull.model, pull.jobId)}
               >
                 {pull.status === 'error' ? t('localModelCancel') : t('localModelCancel')}
               </button>
@@ -731,10 +716,19 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
             )}
           </div>
         ))}
-      </div>
+      </div>}
     </div>
   )
 }
+
+const modelDescriptions: ReadonlyMap<string, KnowledgeKey> = new Map([
+  ['onnx-community/Qwen3-Embedding-0.6B-ONNX', 'modelQwenDescription'],
+  ['Xenova/bge-small-zh-v1.5', 'modelBgeZhDescription'],
+  ['Xenova/bge-small-en-v1.5', 'modelBgeEnDescription'],
+  ['Xenova/gte-small', 'modelGteDescription'],
+  ['Xenova/multilingual-e5-small', 'modelE5Description'],
+  ['Xenova/bge-reranker-base', 'modelRerankDescription'],
+])
 
 function ModelCard(props: {
   model: LocalModelSummary
@@ -746,6 +740,7 @@ function ModelCard(props: {
   onSelfTest: () => void
 }): JSX.Element {
   const { model, t, busy, onDownload, onCancel, onRemove, onSelfTest } = props
+  const description = model.support === 'experimental' ? 'modelCustomDescription' : modelDescriptions.get(model.id)
   const ready = model.status === 'ready'
   const downloading = model.status === 'downloading'
   const inProgress = downloading || model.status === 'validating'
@@ -775,7 +770,7 @@ function ModelCard(props: {
             {model.support !== undefined && <span style={readyBadge}>{t(model.support === 'official' ? 'officialSupport' : 'experimentalSupport')}</span>}
           </div>
           <p style={{ marginTop: 2, fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {model.subtitle}
+            {description ? t(description) : model.subtitle}
           </p>
           {model.kind === 'embedding' && model.status !== 'not_downloaded' && !downloading && (
             <ModelRuntimeStatus model={model} t={t} />
@@ -784,15 +779,17 @@ function ModelCard(props: {
             <p style={{ marginTop: 4, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('rerankLastValidated')}{new Date(model.lastCheckedAt).toLocaleString()} · {model.latencyMs ?? 0}ms</p>
           )}
         </div>
-        {ready && <div style={{ display: 'flex', gap: 4 }}>
-          {model.kind === 'reranking' && <button className="kb-btn" style={style.iconOnlyButton} title={t('rerankRevalidate')} aria-label={t('rerankRevalidate')} disabled={busy} onClick={onSelfTest}><IconRefresh size={14} /></button>}
+        {(!inProgress && (ready || failed || model.support === 'experimental')) && <div style={{ display: 'flex', gap: 4 }}>
+          {ready && model.kind === 'reranking' && <button className="kb-btn" style={style.iconOnlyButton} title={t('rerankRevalidate')} aria-label={t('rerankRevalidate')} disabled={busy} onClick={onSelfTest}><IconRefresh size={14} /></button>}
           <button className="kb-dangerbtn" style={style.iconOnlyButton} title={t('localModelRemove')} aria-label={t('localModelRemove')} disabled={busy} onClick={onRemove}><IconTrash size={14} /></button>
         </div>}
       </div>
 
       {failed && (
         <p style={{ marginTop: 8, fontSize: 12, color: C.danger, lineHeight: 1.5 }}>
-          {model.message !== '' ? model.message : t('localModelError')}
+          {model.status === 'unhealthy' && model.health === 'unchecked'
+            ? t(model.kind === 'embedding' ? 'embeddingNeedsValidation' : 'modelNeedsValidation')
+            : model.message || t('localModelError')}
         </p>
       )}
 

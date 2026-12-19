@@ -142,6 +142,15 @@ export function IconSearch(props: IconProps): JSX.Element {
   )
 }
 
+export function IconHistory(props: IconProps): JSX.Element {
+  return (
+    <svg {...svgProps(props.size ?? 14, props.color)} aria-hidden="true">
+      <path d="M3 5v5h5M3 10a9 9 0 1 1 1 7" />
+      <path d="M12 7v5l3 2" />
+    </svg>
+  )
+}
+
 export function IconPencil(props: IconProps): JSX.Element {
   return (
     <svg {...svgProps(props.size ?? 12, props.color)}>

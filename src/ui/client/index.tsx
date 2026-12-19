@@ -7,13 +7,18 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { ChatView } from './ChatView.js'
+import { installReaderLayout } from './reader-layout.js'
+import { ResearchConfirmation, selectCredit } from './ResearchConfirmation.js'
+import { ResearchRow } from './ResearchRow.js'
 import { KnowledgeApi } from './api.js'
 import { KnowledgePanel, SidebarKnowledgeAction } from './KnowledgeSection.js'
-import type { Translate } from './KnowledgeSection.js'
 import { LocalModelsSection } from './LocalModelsSection.js'
 import { en, zh } from './locales.js'
 import { createKnowledgePanelStore } from './panel-store.js'
 import { createDirectoryActions } from './directory-actions.js'
+import { installKnowledgeSource } from './source-viewer.js'
+import { installWorkingCollapse } from './working-collapse.js'
 
 /** Dictionary namespace owned by this plugin. */
 const NS = 'settings.knowledge'
@@ -35,10 +40,12 @@ export const inject = ['slots', 'locale']
 export function apply(ctx: Context): void {
   const slots = ctx.get('slots') as SlotsService | undefined
   const locale = ctx.get('locale') as LocaleService | undefined
-  if (slots === undefined || locale === undefined) return
-
-  ctx.effect(() => locale.register(NS, { zh, en }), 'ui-knowledge: dictionaries')
-  const t = locale.bind(NS) as Translate
+  if (locale) ctx.effect(() => locale.register(NS, { zh, en }), 'ui-knowledge: dictionaries')
+  const t = locale?.bind(NS)
+  installKnowledgeSource(ctx, t)
+  installWorkingCollapse(ctx, t)
+  if (typeof document !== 'undefined') ctx.effect(installReaderLayout, 'knowledge: reader composer')
+  if (!slots || !t) return
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()
 
@@ -47,8 +54,20 @@ export function apply(ctx: Context): void {
     id: 'knowledge',
     order: 10,
     label: () => t('nav'),
-    inject: () => ({ store, t }),
+    inject: () => ({ store, t, api }),
   }, SidebarKnowledgeAction))
+
+  slots.inject('conversation.input.dock', () => slots.register({
+    name: 'conversation.input.dock', id: 'knowledge-chat-view', order: 90, inject: () => ({}),
+  }, ChatView))
+
+  slots.inject('conversation.composer', () => slots.register({
+    name: 'conversation.composer', order: -100, select: selectCredit, inject: () => ({ t }),
+  }, ResearchConfirmation))
+
+  slots.inject('tool.call.toolview', () => slots.register({
+    name: 'tool.call.toolview', key: 'knowledge_research', inject: () => ({ t }),
+  }, ResearchRow))
 
   slots.inject('shell.overlay', () => slots.register({
     name: 'shell.overlay',

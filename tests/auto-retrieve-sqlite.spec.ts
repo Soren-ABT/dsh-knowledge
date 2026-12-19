@@ -5,6 +5,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import type { Config } from '../src/knowledge/config.js'
@@ -96,12 +97,12 @@ async function mountService(): Promise<MountedService> {
   const ctx = new Context()
   ctx.provide('webServer', { routes: [], register: () => () => {} })
   ctx.provide('storageDomain', { open: async () => fakeDomain() })
-  await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
+  const fiber = await ctx.plugin(KnowledgeService, { ...TEST_CONFIG, chunkStorePath: join(dir, 'chunks.sqlite') })
   const service = ctx.get('knowledge') as KnowledgeService
   return {
     service,
     async close() {
-      await (service as unknown as { store: { close(): Promise<void> } }).store.close()
+      await fiber.dispose()
       await rm(dir, { recursive: true, force: true })
     },
   }
@@ -124,6 +125,125 @@ afterEach(() => {
 })
 
 describe('auto retrieval through the real SQLite lane', () => {
+  it('scores a local shortlist for chat, with a full semantic lane for research and vocabulary gaps', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Records', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.invalid', embeddingModel: 'fixture',
+        searchMode: 'lexical',
+      } })
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] })))
+      const target = await service.addTextDocument({ baseId: base.id, title: 'Contract', content: 'Cypress permit granted.' })
+      await service.waitForIdle()
+      const other = await service.addTextDocument({ baseId: base.id, title: 'Resolution', content: 'The authorization has passed.' })
+      await service.waitForIdle()
+      const db = new DatabaseSync(join(process.env.DSH_HOME!, 'chunks.sqlite'))
+      try { db.exec('UPDATE passage_count_base SET n=500000') } finally { db.close() }
+      const req = { baseId: base.id, query: 'Cypress permit', topK: 5 }
+      const normal = await service.search({ ...req, mode: 'auto' })
+      expect(normal.hits.map(hit => hit.docId)).toEqual([target.id])
+      expect(normal.hits[0]?.vectorScore).toBeCloseTo(1)
+      const semantic = await service.search({ ...req, query: 'synonymous concept', mode: 'auto' })
+      expect(semantic.hits.map(hit => hit.docId)).toContain(other.id)
+      const global = await service.deepResearch(req)
+      expect(global.retrieval?.vector.succeeded).toBe(true)
+      expect(global.hits.map(hit => hit.docId)).toContain(other.id)
+      const lexical = await service.deepResearch({ ...req, mode: 'lexical' })
+      expect(lexical.retrieval?.vector.attempted).toBe(false)
+    } finally { await close() }
+  })
+
+  it('keeps an exact record set together when many unrelated records are closer in vector space', async () => {
+    const { service, close } = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    try {
+      const base = await service.createBase({ name: 'Permits', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.invalid', embeddingModel: 'fixture',
+      } })
+      for (let i = 0; i < 25; i++) {
+        await service.addTextDocument({ baseId: base.id, title: 'Decision ' + i, content: 'PX-' + (400 + i) + ' granted.' })
+      }
+      await service.waitForIdle()
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [0, 1] }] }))
+      for (const label of ['Handover', 'Directory', 'Signed terms']) {
+        await service.addTextDocument({ baseId: base.id, title: label, content: label + ' for PX-347.' })
+      }
+      await service.waitForIdle()
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+      const result = await service.search({ query: 'PX-347', baseId: base.id, mode: 'hybrid', topK: 4 })
+      expect(result.hits.slice(0, 3).map(hit => hit.documentTitle).sort()).toEqual(['Directory', 'Handover', 'Signed terms'])
+      expect(result.hits[3]?.vectorScore).toBeCloseTo(1)
+    } finally {
+      vi.unstubAllGlobals()
+      await close()
+    }
+  })
+
+  it('retains a distinctive whole word during vector backfill despite dual-lane substring hits', async () => {
+    const { service, close } = await mountService()
+    const send = vi.fn(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+    vi.stubGlobal('fetch', send)
+    try {
+      const base = await service.createBase({ name: 'Mixed', config: {
+        embeddingProvider: 'openai', embeddingBaseUrl: 'https://fixture.invalid', embeddingModel: 'fixture',
+      } })
+      for (let i = 0; i < 36; i++) {
+        await service.addTextDocument({ baseId: base.id, title: 'Catalog ' + i, content: 'Mercuryville news item ' + i })
+      }
+      await service.waitForIdle()
+      send.mockImplementation(async () => new Response('offline', { status: 400 }))
+      const record = await service.addTextDocument({ baseId: base.id, title: 'Record', content: 'Mercury permit granted.' })
+      await service.waitForIdle()
+      expect(service.listChunks(record.id)[0]?.embedding).toBeUndefined()
+      send.mockImplementation(async () => Response.json({ data: [{ embedding: [1, 0] }] }))
+      const request = { baseId: base.id, query: 'Mercury', topK: 8 }
+      const result = await service.search({ ...request, mode: 'hybrid' })
+      expect(result.retrieval?.vector.returnedCount).toBeGreaterThanOrEqual(8)
+      expect(result.retrieval?.lexical.returnedCount).toBeGreaterThanOrEqual(9)
+      expect(result.hits.map(h => h.docId)).toContain(record.id)
+      const common = await service.search({ ...request, query: 'Mercury news', mode: 'hybrid' })
+      expect(common.hits.map(h => h.docId)).toContain(record.id)
+      const vector = await service.search({ ...request, mode: 'vector' })
+      expect(vector.hits.map(h => h.docId)).not.toContain(record.id)
+    } finally {
+      vi.unstubAllGlobals()
+      await close()
+    }
+  }, 20_000)
+
+  it('retrieves a project passage even when substring matches fill the global candidate pool', async () => {
+    const mounted = await mountService()
+    const { service } = mounted
+    try {
+      const encyclopedia = await service.createBase({ name: 'Encyclopedia' })
+      const project = await service.createBase({ name: 'Aster project' })
+      for (let i = 0; i < 26; i++) {
+        await service.addTextDocument({ baseId: encyclopedia.id, title: 'Asterix ' + i,
+          content: 'Asterix and the open exhibition. Asterix comics and cartoons. ' + i })
+      }
+      const rule = 'The Aster site may open three days after handover, once clearance is effective.'
+      const doc = await service.addTextDocument({ baseId: project.id, title: 'Commissioning', content: rule + ' Other details.'.repeat(30) })
+      const query = 'hey uh when is the esoonest aster can be open?'
+      const result = await service.search({ query, topK: 3 })
+      expect(result.hits[0]?.documentTitle).toBe('Commissioning')
+      const mixed = await service.addTextDocument({ baseId: encyclopedia.id, title: 'Meeting', content: rule })
+      const oneLibrary = await service.search({ query, baseId: encyclopedia.id, topK: 1 })
+      expect(oneLibrary.hits[0]?.docId).toBe(mixed.id)
+      expect(result.hits.some(hit => hit.baseId === encyclopedia.id)).toBe(true)
+      expect(new Set(result.hits.map(hit => hit.chunkId)).size).toBe(result.hits.length)
+      expect(textOf(await buildAutoRetrieveMessage(service, agent() as never, query))).toContain('Aster site may open')
+      expect((await service.search({ query: 'Asterix comics', topK: 1 })).hits[0]?.baseId).toBe(encyclopedia.id)
+      const restricted = await service.search({ query, baseIds: [encyclopedia.id] })
+      expect(restricted.hits.every(hit => hit.baseId === encyclopedia.id)).toBe(true)
+      expect((await service.search({ query, baseIds: [] })).hits).toEqual([])
+      const excluded = await service.search({ query, filter: { excludeDocIds: [doc.id] } })
+      expect(excluded.hits.some(hit => hit.docId === doc.id)).toBe(false)
+      const omitted = await service.search({ query }, { omitted: new Set([result.hits[0]!.chunkId]) })
+      expect(omitted.hits.some(hit => hit.chunkId === result.hits[0]!.chunkId)).toBe(false)
+    } finally { await mounted.close() }
+  })
+
   it('labels the mode from the lanes that ran, not from per-row scores (issue #16)', async () => {
     const mounted = await mountService()
     // Every input embeds to the same vector, so the vector lane always scores
@@ -165,13 +285,18 @@ describe('auto retrieval through the real SQLite lane', () => {
 
   it.each([
     ['年假', '年假申请需要提前三天在员工系统提交。', '年假'],
+    ['年假申请', '年假申请需要提前三天在员工系统提交。', '年假申请'],
+    ['E-1234', 'Fault E-1234 indicates a missing document.', 'E-1234'],
+    ['Hey, E-1234?', 'Fault E-1234 indicates a missing document.', 'E-1234'],
+    ['12345678', 'Order 12345678 has arrived.', '12345678'],
+    ['年假怎么申请？', '年假申请需要提前三天在员工系统提交。', '年假申请'],
     ['体检', '年度体检可在健康中心页面预约时段。', '体检'],
     ['发票', '电子发票需要上传原件并填写费用归属。', '发票'],
     ['审批', '普通审批会在两个工作日内完成。', '审批'],
-  ])('lets the short Chinese query %s clear the real auto gate', async (query, content, expected) => {
+  ])('lets the exact or short query %s clear the real auto gate', async (query, content, expected) => {
     const mounted = await mountService()
     try {
-      const base = await mounted.service.createBase({ name: `短中文-${expected}` })
+      const base = await mounted.service.createBase({ name: 'manuals' })
       await mounted.service.addTextDocument({ baseId: base.id, title: expected, content })
 
       const background = await buildAutoRetrieveMessage(mounted.service, agent() as never, query)
@@ -182,6 +307,89 @@ describe('auto retrieval through the real SQLite lane', () => {
     } finally {
       await mounted.close()
     }
+  })
+
+  it('resolves a bare follow-up against the prior subject without returning it for a new topic', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Manuals' })
+      await service.addTextDocument({ baseId: base.id, title: 'Shuttle schedule', content: 'The shuttle departs at noon.' })
+      for (const name of ['Cafeteria', 'Reception', 'Gym', 'Laundry', 'Library']) {
+        await service.addTextDocument({ baseId: base.id, title: name, content: name + ' is on the second floor.' })
+      }
+      const history = ['Where is the shuttle?']
+      const question = (text: string) => buildAutoRetrieveMessage(service, agent() as never, text, undefined, history)
+      expect(textOf(await question('When?'))).toContain('departs at noon')
+      expect(await question('Parking?')).toBeUndefined()
+    } finally { await close() }
+  })
+
+  it('keeps the requested order until the user asks about remote work', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Manuals' })
+      for (const content of ['Order PX-348 is due on Tuesday.', 'Order PX-347 is due on Friday.',
+        'Staff can work remotely on Mondays.']) {
+        await service.addTextDocument({ baseId: base.id, title: content, content })
+      }
+      const order = 'Order PX-347'
+      const remote = 'Is it possible to work remotely?'
+      const ask = async (question: string, history: string[]) =>
+        textOf(await buildAutoRetrieveMessage(service, agent() as never, question, undefined, history))
+      for (const question of ['When is it due?', 'When is that due?']) {
+        const result = await ask(question, [order])
+        expect(result).toContain('PX-347 is due on Friday')
+        expect(result).not.toMatch(/PX-348|remotely/)
+      }
+      for (const result of [await ask(remote, [order]), await ask('When?', [order, remote])]) {
+        expect(result).toContain('work remotely on Mondays')
+        expect(result).not.toContain('PX-')
+      }
+    } finally { await close() }
+  })
+
+  it('keeps short codes separate from greetings and history across scripts', async () => {
+    const { service, close } = await mountService()
+    try {
+      const base = await service.createBase({ name: 'Manuals' })
+      for (const content of ['HI报销条款 甲', 'TX报销条款 乙', 'OK leave rules', 'TX leave rules', 'IT support desk',
+        'Bring it to the support desk', '停车位在东门', 'Shuttle departs at noon.', 'HR timetable.', 'Contact list.']) {
+        await service.addTextDocument({ baseId: base.id, title: content, content })
+      }
+      const ask = async (text: string) => textOf(await buildAutoRetrieveMessage(service, agent() as never, text, undefined, ['shuttle']))
+      for (const query of ['HI报销条款', 'HI 报销条款', 'HI 报销条款 in Manuals']) {
+        const result = await ask(query)
+        expect(result).toContain('甲')
+        expect(result).not.toContain('乙')
+      }
+      const leave = await ask('OK leave')
+      expect(leave).toContain('OK leave')
+      expect(leave).not.toContain('TX leave')
+      const support = await ask('IT support?')
+      expect(support).toContain('IT support')
+      expect(support).not.toMatch(/Bring it|Shuttle/)
+      expect(await ask('停车呢？')).toContain('东门')
+      const short = await buildAutoRetrieveMessage(service, agent() as never, 'What time?', undefined, ['停车'])
+      expect(textOf(short)).toContain('东门')
+      expect(await ask('Hi, when does the shuttle depart?')).toContain('departs at noon')
+      expect(await ask('What time?')).toContain('departs at noon')
+    } finally { await close() }
+  })
+
+  it('does not mistake first place for a strong common-word follow-up', async () => {
+    const mounted = await mountService()
+    try {
+      const base = await mounted.service.createBase({ name: 'manuals' })
+      await mounted.service.addTextDocument({ baseId: base.id, title: 'guide', content: 'travel expenses policy' })
+      const search = vi.spyOn(mounted.service, 'search')
+      const background = await buildAutoRetrieveMessage(mounted.service, agent() as never, 'What about travel?', undefined, ['Explain expenses policy'])
+      expect(search.mock.calls[0]?.[0].queries).toHaveLength(1)
+      const result = await search.mock.results[0]?.value
+      expect(result.scoreKind).toBe('rrf')
+      expect(result.hits[0]?.score).toBeGreaterThan(0.24)
+      expect(result.hits[0]?.lexicalScore).toBeLessThan(0.12)
+      expect(background).toBeUndefined()
+    } finally { await mounted.close() }
   })
 
   it('runs remote rerank exactly once in auto search, skips service rerank, and keeps explicit rerank enabled', async () => {

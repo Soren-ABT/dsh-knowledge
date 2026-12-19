@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "active": "office",
+  "targets": {
+    "office": {
+      "knowledge": "https://kb.internal.example:8780",
+      "bridge": "tls://kb.internal.example:9444",
+      "router": "https://router.internal.example:8790",
+      "fallback": "pinned",
+      "caFile": "/etc/dsh/tls/ca.pem",
+      "client": {
+        "caFile": "/etc/dsh/tls/bridge-ca.pem",
+        "certFile": "/etc/dsh/tls/chat.pem",
+        "keyFile": "/run/secrets/chat.key"
+      }
+    }
+  }
+}

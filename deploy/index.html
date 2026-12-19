@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Knowledge</title>
+    <style>
+      .knowledge-reader {
+        padding: 0;
+        height: 92dvh;
+        width: min(840px, 94vw);
+        max-height: none;
+        border-radius: 12px;
+        border: 1px solid #8885;
+      }
+      .knowledge-reader[open] {
+        display: flex;
+        flex-direction: column;
+      }
+      .knowledge-reader::backdrop {
+        background: #14223860;
+      }
+      .knowledge-reader > header {
+        padding: 12px 16px;
+        display: flex;
+        gap: 8px;
+        border-bottom: 1px solid #8884;
+      }
+      .knowledge-reader > header button {
+        background: transparent;
+        color: inherit;
+        border-radius: 6px;
+        border: 1px solid #8886;
+        padding: 5px 12px;
+        cursor: pointer;
+      }
+      .knowledge-reader > header button[aria-pressed='true'] {
+        background: #245ccd;
+        color: white;
+      }
+      .knowledge-reader > section {
+        flex: 1;
+        min-height: 0;
+        overflow: auto;
+      }
+      :root {
+        font:
+          14px/1.5 system-ui,
+          sans-serif;
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+      }
+      button,
+      input,
+      select,
+      textarea {
+        font: inherit;
+      }
+      #root > main {
+        margin: 12vh auto;
+        max-width: 36rem;
+        padding: 2rem;
+      }
+      #root > main button {
+        background: #245ccd;
+        color: white;
+        border: 0;
+        border-radius: 7px;
+        padding: 9px 16px;
+        cursor: pointer;
+        margin-right: 18px;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --dsw-alias-bg-base: #15171a;
+          --dsw-alias-bg-layer-1: #1c1f23;
+          --dsw-alias-bg-layer-2: #25282e;
+          --dsw-alias-bg-overlay: #202329;
+          --dsw-alias-label-primary: #f4f5f6;
+          --dsw-alias-border-l2: #464b56;
+          --dsw-alias-border-l3: #646a74;
+          --dsw-alias-brand-primary: #84abff;
+          --dsw-alias-state-success-primary: #39bc8b;
+          --dsw-alias-state-error-primary: #ff7c83;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/knowledge/portal.js"></script>
+  </body>
+</html>

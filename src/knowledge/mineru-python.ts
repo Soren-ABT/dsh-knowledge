@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, delimiter, isAbsolute, join, resolve } from 'node:path'
+import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import type { MineruPythonDiscovery, MineruPythonEnvironment } from './mineru-deployment-types.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 
@@ -23,6 +23,29 @@ export function validatePythonExecutable(value: string): string {
   return resolve(value)
 }
 
+// A filename is not a trust decision. Accept system CPython or one exact
+// interpreter provisioned by the host operator, including its resolved target.
+// Never run a PATH result, Conda registration or panel input on name alone.
+async function trustedPython(path: string): Promise<string> {
+  const canonical = validatePythonExecutable(await realpath(path))
+  const configured = process.env.DSH_KNOWLEDGE_MINERU_PYTHON?.trim()
+  const pinned = configured && isAbsolute(configured) ? await realpath(validatePythonExecutable(configured)).catch(() => '') : ''
+  const allowed = canonical === pinned || (process.platform === 'win32'
+    ? Boolean(process.env.ProgramFiles && dirname(dirname(canonical)).toLowerCase() === resolve(process.env.ProgramFiles).toLowerCase()
+        && /^python3\d+$/i.test(basename(dirname(canonical))) && /^python(?:3(?:\.\d+)?)?\.exe$/i.test(basename(canonical)))
+    : ['/usr/bin', '/usr/local/bin'].includes(dirname(canonical))
+      || /^\/Library\/Frameworks\/Python\.framework\/Versions\/3\.\d+\/bin$/.test(dirname(canonical)))
+  if (!allowed) throw new Error('Python interpreter is not provisioned by the operator')
+  if (process.platform !== 'win32') {
+    for (let entry = canonical; ; entry = dirname(entry)) {
+      const info = await stat(entry)
+      if ((info.uid !== 0 && info.uid !== process.getuid?.()) || (info.mode & 0o022)) throw new Error('Python path has untrusted writers')
+      if (entry === dirname(entry)) break
+    }
+  }
+  return canonical
+}
+
 export function parsePythonProbe(executable: string, source: string, output: string): MineruPythonEnvironment {
   const data = JSON.parse(output)
   if (!data || !Array.isArray(data.version) || data.version.length !== 3 || !data.version.every((v: unknown) => Number.isSafeInteger(v) && Number(v) >= 0) || typeof data.release !== 'string' || typeof data.implementation !== 'string' || typeof data.architecture !== 'string' || ![32, 64].includes(data.bits) || typeof data.venv !== 'boolean' || typeof data.ensurepip !== 'boolean' || typeof data.free_threaded !== 'boolean') throw new Error('Invalid Python probe')
@@ -40,9 +63,11 @@ export function parsePythonProbe(executable: string, source: string, output: str
 }
 
 export async function probePythonExecutable(value: string, signal?: AbortSignal, runner: CommandRunner = run, source = 'manual'): Promise<MineruPythonEnvironment> {
-  const executable = validatePythonExecutable(value)
+  let executable = validatePythonExecutable(value)
   signal?.throwIfAborted()
   try {
+    if (runner === run) executable = await trustedPython(executable)
+    signal?.throwIfAborted()
     const info = await stat(executable)
     if (!info.isFile()) throw new Error('Not a file')
     const result = parsePythonProbe(executable, source, await runner(executable, ['-I', '-S', '-c', PROBE], signal))
@@ -62,14 +87,13 @@ export async function discoverPythonEnvironments(signal?: AbortSignal): Promise<
   const add = (path: string, source: string) => {
     try { const normalized = validatePythonExecutable(path); if (!candidates.has(normalized)) candidates.set(normalized, source) } catch { /* not an executable candidate */ }
   }
+  if (process.env.DSH_KNOWLEDGE_MINERU_PYTHON) add(process.env.DSH_KNOWLEDGE_MINERU_PYTHON, 'Host profile')
   const names = process.platform === 'win32' ? ['python.exe', 'python3.exe', ...[10, 11, 12, 13, 14].map(v => `python3.${v}.exe`)] : ['python3', 'python', ...[10, 11, 12, 13, 14].map(v => `python3.${v}`)]
   for (const path of (process.env.PATH ?? process.env.Path ?? '').split(delimiter).slice(0, 128)) {
     if (!path || !isAbsolute(path) || /[\\/]WindowsApps(?:[\\/]|$)/i.test(path)) continue // avoid Store launch aliases
     for (const name of names) add(join(path, name), 'PATH')
   }
-  if (process.platform === 'win32') {
-    try { for (const path of parsePythonLauncherPaths(await run('py.exe', ['-0p'], budget))) add(path, 'Python launcher') } catch { signal?.throwIfAborted() }
-  }
+  // Never launch py.exe by bare name from the service working directory.
   const home = homedir()
   try {
     const registry = join(home, '.conda', 'environments.txt')
@@ -97,7 +121,7 @@ export async function discoverPythonEnvironments(signal?: AbortSignal): Promise<
     budget.throwIfAborted()
     try {
       if (!(await stat(path)).isFile()) continue
-      const canonical = await realpath(path)
+      const canonical = await trustedPython(path)
       const key = process.platform === 'win32' ? canonical.toLowerCase() : canonical
       if (seen.has(key)) continue
       seen.add(key); existing.push([path, source])
