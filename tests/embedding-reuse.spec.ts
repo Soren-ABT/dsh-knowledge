@@ -1,5 +1,5 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -9,6 +9,7 @@ import type { KnowledgeService as KnowledgeServiceType } from '../src/knowledge/
 import { KnowledgeService } from '../src/knowledge/index.js'
 import type { Store } from '../src/knowledge/store.js'
 import type { EmbeddingProvider } from '../src/knowledge/types.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
 
 // Replace the embedding module with a deterministic stub so we can count how
 // often the API would actually be called (the reuse path must not call it).
@@ -240,6 +241,65 @@ describe('embedding hash reuse (Cherry decision A4)', () => {
     const doc = service.listDocuments(base.id)[0]
     const chunk = service.listChunks(doc.id)[0]
     expect(chunk.embeddingModel).toBe('openai:m9')
+  })
+
+  it('backfills unchanged directory files when embeddings are enabled', async () => {
+    // A durable store is required: the unchanged-bytes check compares against
+    // the persisted raw snapshot, which the in-memory store does not keep.
+    const root = await mkdtemp(join(tmpdir(), 'kb-directory-backfill-'))
+    const path = join(root, 'source')
+    await mkdir(path)
+    let dispose = async (): Promise<void> => {}
+    onTestFinished(async () => { await dispose(); await rm(root, { recursive: true, force: true }) })
+    vi.stubEnv('DSH_HOME', root)
+    embedTextsMock.mockClear()
+    const ctx = new Context()
+    ctx.provide('webServer', fakeWebServer())
+    const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+    let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+    ctx.provide('storageDomain', { open: async () => ({
+      name: 'knowledge',
+      global: { get: () => globalValue, set: async (value: unknown) => { globalValue = value } },
+      table: (name: string) => tables[name as keyof typeof tables],
+      close: async () => {},
+    }) })
+    const fiber = await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, chunkStorePath: join(root, 'chunks.sqlite') })
+    const service = ctx.get('knowledge') as unknown as KnowledgeServiceType
+    dispose = async () => { await service.waitForIdle(); await fiber.dispose() }
+    const base = await service.createBase({ name: 'directory-backfill' })
+    await writeFile(join(path, 'note.md'), 'Research evidence with a formula: $E=mc^2$.')
+    const imported = await service.importDirectoryTree(base.id, path)
+    await service.waitForIdle()
+    const store = (service as unknown as { store: Store }).store
+    const file = service.listDocuments(base.id).find(doc => doc.fileName === 'note.md')
+    expect(store.getDocument(file!.id)?.rawFilePath).toBeDefined()
+    expect(file?.embedded).toBe(false)
+    expect(embedTextsMock).not.toHaveBeenCalled()
+
+    // Assign the model straight in the store: renameBase would schedule an
+    // automatic reindexBase backfill of its own, hiding whether this directory
+    // rescan rebuilds the unchanged file. A rescan with no model change sees
+    // identical bytes and must still rebuild files whose chunks have no vectors.
+    const savedBase = store.getBase(base.id)
+    expect(savedBase).toBeDefined()
+    await store.putBase({
+      ...savedBase!,
+      config: { embeddingProvider: 'openai', embeddingBaseUrl: 'http://x', embeddingModel: 'm9', embeddingApiKey: 'k' },
+      updatedAt: Date.now(),
+    })
+    await service.waitForIdle()
+    expect(embedTextsMock).not.toHaveBeenCalled()
+
+    await service.reindexDocument(imported.sourceId)
+    expect(embedTextsMock).toHaveBeenCalled()
+    const vectorized = service.listDocuments(base.id).find(doc => doc.fileName === 'note.md')
+    expect(vectorized?.embedded).toBe(true)
+    expect(service.listChunks(vectorized!.id)[0].embeddingModel).toBe('openai:m9')
+
+    // Now that the file carries vectors, an unchanged rescan is a no-op again.
+    embedTextsMock.mockClear()
+    await service.reindexDocument(imported.sourceId)
+    expect(embedTextsMock).not.toHaveBeenCalled()
   })
 
   it('reuses vectors across documents with identical chunk text', async () => {
