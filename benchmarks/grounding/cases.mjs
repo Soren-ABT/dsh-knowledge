@@ -91,7 +91,8 @@ function government(root, add) {
 
 // A small fictional shared drive. Only these source documents go in the
 // library. No question, rubric, or answer file belongs in the import root.
-async function drive(root, add) {
+// A source-only visitor skips the questions and grading references entirely.
+export async function visitDriveRecords(writeRecord, add) {
   const projects = [
     ['Kestrel', 'reading room', 'Larch'], ['Juniper', 'studio', 'Coral'], ['Camber', 'annex', 'Zephyr'],
     ['Arbor', 'observatory', 'Pebble'], ['Osprey', 'greenhouse', 'Flint'], ['Sorrel', 'lab', 'Reed'],
@@ -99,9 +100,7 @@ async function drive(root, add) {
     ['Heron', 'pavilion', 'Elm'], ['Clover', 'atrium', 'Alpine'], ['Otter', 'auditorium', 'Mica'],
   ]
   const write = async (file, locator) => {
-    const dest = join(root, file)
-    await mkdir(dirname(dest), { recursive: true })
-    await writeFile(dest, locator + '\n')
+    await writeRecord(file, locator)
     return { file, locator }
   }
   let n = 0
@@ -120,6 +119,7 @@ async function drive(root, add) {
     const fees = await write('drive/Finance/Tariffs/' + tag + '.md', 'The initial ' + tag + ' event costs USD ' + price + ' per paying visitor. Staff enter free.')
     await write(folder + 'Superseded/Proposal 01.md', 'Draft for ' + name + ' ' + place + ' ' + tag + ' opening. Proposal 01 suggests opening one day after handover. Unsigned.')
     await write(folder + 'Operations/Visitor parking.md', 'The ' + name + ' parking lot opens ' + date(1) + '. This is unrelated to public access to the ' + place + '.')
+    if (!add) continue
     const ask = (question, expected, ...sources) => add('D' + String(++n).padStart(2, '0'), question, expected, [map, ...sources])
     ask('When can ' + name + ' first let the public in?', date(start) + ' from the later of the wait and effective date.', receipt, rule, clearance)
     ask('May the public enter the ' + name + ' ' + place + ' on ' + date(start - 1) + '? Which requirement would still be missing?',
@@ -141,7 +141,11 @@ export async function buildCases(root, scratch) {
   }
   await literature(root, add)
   government(root, add)
-  await drive(scratch, add)
+  await visitDriveRecords(async (file, locator) => {
+    const dest = join(scratch, file)
+    await mkdir(dirname(dest), { recursive: true })
+    await writeFile(dest, locator + '\n')
+  }, add)
   if (cases.length !== 150 || new Set(cases.map(c => c.question)).size !== 150) throw Error('Invalid case count')
   return cases
 }
