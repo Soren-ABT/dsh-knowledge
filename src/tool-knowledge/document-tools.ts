@@ -24,7 +24,7 @@ const directorySyncSchema = {
   type: 'object', additionalProperties: false,
   properties: {
     sourceId: { type: 'string', required: true },
-    status: { type: 'string', enum: ['synced', 'unchanged', 'partial'], required: true },
+    status: { type: 'string', enum: ['synced', 'unchanged', 'partial', 'cancelled'], required: true },
     created: { type: 'number', required: true }, updated: { type: 'number', required: true },
     unchanged: { type: 'number', required: true }, deleted: { type: 'number', required: true }, failed: { type: 'number', required: true },
     items: { type: 'array', items: directorySyncItemSchema, required: true },

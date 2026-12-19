@@ -354,6 +354,13 @@ export type KnowledgeKey =
   | 'statusProcessing'
   | 'statusParsing'
   | 'statusImporting'
+  | 'indexingActivity'
+  | 'indexingEmbeddedFiles'
+  | 'stopIndexing'
+  | 'indexingStopping'
+  | 'indexingStopped'
+  | 'indexingCancelled'
+  | 'indexingNothingToStop'
   | 'restoreHint'
   | 'restoreKeepModel'
   | 'modelId'
@@ -811,6 +818,13 @@ export const zh: Record<KnowledgeKey, string> = {
   statusProcessing: '嵌入中',
   statusParsing: '解析中',
   statusPending: '等待中',
+  indexingActivity: '索引活动',
+  indexingEmbeddedFiles: '嵌入 {done}/{total}',
+  stopIndexing: '停止处理',
+  indexingStopping: '正在停止…',
+  indexingStopped: '已停止',
+  indexingCancelled: '处理已停止',
+  indexingNothingToStop: '没有正在进行的处理',
   errorInterrupted: '导入因程序关闭而中断——请重建以继续',
   errorDimensionMismatch: '嵌入向量维度不匹配（已切换模型？）——请使用「重建知识库」以新模型重建',
   errorParseFailed: '文档解析失败',
@@ -1254,6 +1268,13 @@ export const en: Record<KnowledgeKey, string> = {
   statusProcessing: 'Embedding',
   statusParsing: 'Parsing',
   statusPending: 'Pending',
+  indexingActivity: 'Indexing activity',
+  indexingEmbeddedFiles: 'Embedding {done}/{total}',
+  stopIndexing: 'Stop processing',
+  indexingStopping: 'Stopping…',
+  indexingStopped: 'Stopped',
+  indexingCancelled: 'Processing stopped',
+  indexingNothingToStop: 'Nothing is running',
   errorInterrupted: 'Import was interrupted by a shutdown — reindex to resume',
   errorDimensionMismatch: 'Embedding dimension mismatch (model switched?) — rebuild the base with the new model',
   errorParseFailed: 'Document parse failed',

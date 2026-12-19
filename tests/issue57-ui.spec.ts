@@ -3,12 +3,13 @@ import { runInNewContext } from 'node:vm'
 import { transform } from 'esbuild'
 import { beforeAll, describe, expect, it, vi } from 'vitest'
 import { Config } from '../src/knowledge/config.js'
+import { en, zh } from '../src/ui/client/locales.js'
 import { C, style } from '../src/ui/client/theme.js'
 
 type Element = { type: unknown; props: Record<string, unknown> & { children?: unknown } }
 const compiled = new Map<string, string>()
 beforeAll(async () => {
-  await Promise.all(['rag-config', 'DirectorySyncControls', 'ModelRuntimeStatus'].map(async name => {
+  await Promise.all(['rag-config', 'DirectorySyncControls', 'ModelRuntimeStatus', 'IndexingActivityPanel'].map(async name => {
     const source = await readFile(new URL(`../src/ui/client/${name}.tsx`, import.meta.url), 'utf8')
     compiled.set(name, (await transform(source, { loader: 'tsx', jsx: 'automatic', format: 'cjs', target: 'es2022' })).code)
   }))
@@ -37,6 +38,7 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
     './use-local-model-status.js': { useLocalModelStatus: () => null },
     './visible-poll.js': { startVisiblePoll: () => () => {} },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
+    './processing-evidence.js': { processingStageLabel: (progress: { stage: string }) => progress.stage },
   }
   runInNewContext(compiled.get(name)!, { module, exports: module.exports, Date, AbortController,
     require: (id: string) => { if (!(id in modules)) throw new Error(`Unexpected UI dependency ${id}`); return modules[id] },
@@ -116,5 +118,62 @@ describe('issue #57 management controls', () => {
     expect(text(unloaded)).toBe('modelRuntimeUnloaded')
     const loaded = renderer('ModelRuntimeStatus', 'ModelRuntimeStatus', { model: { runtimeState: 'loaded', loadDurationMs: 1234, message: '' }, t }).render()
     expect(text(loaded)).toBe('modelRuntimeLoaded · 1.2s')
+  })
+
+  it('turns the scan control into a stop control while a rescan is running', () => {
+    const onScan = vi.fn(), onStop = vi.fn()
+    const props = {
+      source: { sourceId: 's', kind: 'directory', text: 'published', sourcePath: '/home/wiki/published' },
+      busy: false, scanning: true, stopping: false, t,
+      onScan, onStop, onBind: vi.fn(), onInterval: vi.fn(),
+    }
+    const running = renderer('DirectorySyncControls', 'DirectorySyncControls', props).render()
+    const stop = elements(running).find(element => element.type === 'button' && text(element) === 'stopIndexing')!
+    ;(stop.props.onClick as () => void)()
+    expect(onStop).toHaveBeenCalledOnce()
+    expect(onScan).not.toHaveBeenCalled()
+
+    const stopping = renderer('DirectorySyncControls', 'DirectorySyncControls', { ...props, stopping: true }).render()
+    const disabled = elements(stopping).find(element => element.type === 'button' && text(element) === 'indexingStopping')!
+    expect(disabled.props.disabled).toBe(true)
+  })
+
+  it('renders base-level embedding progress, a scrollable per-file feed, and the stop control', () => {
+    const onStop = vi.fn()
+    const now = Date.now()
+    const translate = (key: string) => key === 'indexingEmbeddedFiles' ? 'Embedding {done}/{total}' : key
+    const ui = renderer('IndexingActivityPanel', 'IndexingActivityPanel', {
+      activities: [
+        { id: 'done', baseId: 'b', kind: 'file', status: 'completed', title: 'done.md',
+          startedAt: now - 5000, finishedAt: now - 3000, durationMs: 2000, action: 'updated' },
+        { id: 'live', baseId: 'b', kind: 'file', status: 'running', title: 'slow.md',
+          startedAt: now - 1000, documentId: 'd', phase: 'embedding', progress: 42 },
+      ],
+      activeIndexing: 1, fileCount: 2, embeddedFileCount: 1, embeddingEnabled: true,
+      cancelling: false, onStop, onHide: vi.fn(), t: translate,
+    })
+    const rendered = ui.render()
+    const body = text(rendered)
+    expect(body).toContain('Embedding 1/2')
+    expect(body).toContain('slow.md')
+    expect(body).toContain('statusProcessing 42%')
+    expect(body).toContain('done.md')
+    expect(body).toContain('syncUpdated')
+    expect(body).toContain('2.0 s')
+    const scroll = elements(rendered).find(element => element.props.style !== undefined
+      && (element.props.style as Record<string, unknown>).overflowY === 'auto')
+    expect(scroll).toBeDefined()
+    const stop = elements(rendered).find(element => element.type === 'button' && text(element) === 'stopIndexing')
+    expect(stop).toBeDefined()
+    ;(stop!.props.onClick as () => void)()
+    expect(onStop).toHaveBeenCalledOnce()
+  })
+
+  it('defines the indexing activity and stop labels in both locales', () => {
+    const keys = ['indexingActivity', 'indexingEmbeddedFiles', 'stopIndexing', 'indexingStopping',
+      'indexingStopped', 'indexingCancelled', 'indexingNothingToStop'] as const
+    for (const locale of [zh, en]) {
+      for (const key of keys) expect(locale[key]).toBeTruthy()
+    }
   })
 })

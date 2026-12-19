@@ -397,6 +397,8 @@ async function route(
     }
     if (segments.length === 3) {
       if (segments[2] === 'stats' && method === 'GET') return service.stats(baseId)
+      if (segments[2] === 'indexing-activity' && method === 'GET') return service.indexingActivity(baseId)
+      if (segments[2] === 'cancel-indexing' && method === 'POST') return service.cancelBaseIndexing(baseId)
       if (segments[2] === 'reindex' && method === 'POST') return service.startReindexBase(baseId)
       if (segments[2] === 'files-batch' && method === 'POST') {
         const bodyRequest = body as Partial<AddFilesRequest>

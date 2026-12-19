@@ -111,7 +111,7 @@ const documentSchema = z.object({
   lastDirectorySync: z.object({
       runId: z.string().optional(),
     startedAt: z.number(), finishedAt: z.number(),
-    status: z.enum(['synced', 'unchanged', 'partial', 'failed']),
+    status: z.enum(['synced', 'unchanged', 'partial', 'cancelled', 'failed']),
     created: z.number().int().gte(0), updated: z.number().int().gte(0),
     unchanged: z.number().int().gte(0), deleted: z.number().int().gte(0), failed: z.number().int().gte(0),
     error: z.string().optional(),

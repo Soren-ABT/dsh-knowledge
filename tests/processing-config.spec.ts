@@ -89,6 +89,16 @@ describe('processing client API', () => {
     expect(fetcher.mock.calls[3]).toMatchObject(['/knowledge/documents/doc%2F1/cancel', { method: 'POST' }])
   })
 
+  it('exposes base-wide indexing activity and stop requests', async () => {
+    const fetcher = vi.fn(async () => new Response(JSON.stringify({ ok: true, value: {} })))
+    vi.stubGlobal('fetch', fetcher)
+    const api = new KnowledgeApi()
+    await api.getIndexingActivity('base/1')
+    await api.cancelIndexing('base/1')
+    expect(fetcher.mock.calls[0]).toMatchObject(['/knowledge/bases/base%2F1/indexing-activity', { method: 'GET' }])
+    expect(fetcher.mock.calls[1]).toMatchObject(['/knowledge/bases/base%2F1/cancel-indexing', { method: 'POST' }])
+  })
+
   it('preserves page zero and block offsets in bounded evidence continuation', async () => {
     const fetcher = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => new Response(JSON.stringify({ ok: true, value: {} })))
     vi.stubGlobal('fetch', fetcher)

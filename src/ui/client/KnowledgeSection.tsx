@@ -67,6 +67,7 @@ import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
 import { RagConfigPanel } from './rag-config.js'
 import { DirectoryScanStatus, DirectorySyncControls } from './DirectorySyncControls.js'
+import { IndexingActivityPanel } from './IndexingActivityPanel.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { Translate } from './locales.js'
 import type { KnowledgePanelStore } from './panel-store.js'
@@ -193,6 +194,9 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   // while Cherry's asynchronous job keeps its preparing state visible. The
   // marks clear when the request settles.
   const [optimisticProcessing, setOptimisticProcessing] = useState<Set<string>>(new Set())
+  // Live/completed file steps from the host, rendered as a scrollable feed.
+  const [activityHidden, setActivityHidden] = useState(false)
+  const [cancellingIndexing, setCancellingIndexing] = useState(false)
   const [requestedPage, setPage] = useState(0)
   const [docFilter, setDocFilter] = useState('')
   const [navWidth, setNavWidth] = useState(272)
@@ -262,7 +266,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     if (revision === summaryRevision.current && !signal.aborted) setBases(summaries)
   }, [api])
 
-  const { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick } =
+  const { documentIndex, stats, listError, progress, activities, resetSnapshot, loadBase, reloadDocuments, kickPoll } =
     useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan)
   const busy = pendingActions > 0 || (selectedBaseId !== null && stats === null && listError === null)
 
@@ -470,8 +474,9 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
   const saveBaseConfig = useCallback(async (): Promise<void> => {
     notify('success', t('save'))
+    kickPoll(15_000)
     await Promise.all([reloadDocuments(), api.getConfig().then(setGlobalConfig)])
-  }, [api, notify, reloadDocuments, t])
+  }, [api, notify, reloadDocuments, t, kickPoll])
 
   // ── document actions ─────────────────────────────────────────────────────
 
@@ -517,6 +522,10 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     if (sync.unchanged > 0) parts.push(`${t('syncUnchanged')} ${sync.unchanged}`)
     if (sync.failed > 0) parts.push(`${t('syncFailed')} ${sync.failed}`)
     const summary = parts.join(' · ')
+    if (sync.status === 'cancelled') {
+      notify('info', `${label} · ${t('indexingCancelled')}${summary ? ` · ${summary}` : ''}`)
+      return
+    }
     if (sync.failed > 0 || sync.status === 'failed') {
       let reason: string | undefined
       if ('items' in sync) {
@@ -553,15 +562,23 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       // Reconcile through GET; repeating POST could enqueue a second pass.
       try { snapshot = await api.getDirectoryRescan(doc.id) }
       catch {
-        if (selectedBaseRef.current === doc.baseId) watchScan(scan)
+        if (selectedBaseRef.current === doc.baseId) {
+          watchScan(scan)
+          kickPoll(15_000)
+        }
         return
       }
       if (!snapshot.active && snapshot.last?.runId !== runId) throw startError
     }
     if (selectedBaseRef.current !== doc.baseId) return
-    if (snapshot.active) watchScan(snapshot.active)
-    else finishScan(scan, snapshot)
-  }, [api, watchScan, finishScan])
+    if (snapshot.active) {
+      watchScan(snapshot.active)
+      // The root is indexed while the rescan runs, but the first status poll
+      // may not have started yet: kick it so the base-level progress and feed
+      // appear immediately instead of only inside an expanded folder row.
+      kickPoll(15_000)
+    } else finishScan(scan, snapshot)
+  }, [api, watchScan, finishScan, kickPoll])
 
   const addPath = useCallback((path: string): void => {
     if (selectedBaseId === null) return
@@ -963,7 +980,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     // rows flip parsing → embedding NN% server-side while the request is in
     // flight — the poll must be running to surface that live state (Cherry's
     // reindex job reports progress continuously).
-    setPollKick(kick => kick + 1)
+    kickPoll(15_000)
     await run(async () => {
       const result = await api.reindexDocument(doc.id, mode)
       // A directory rescan reports per-file outcomes: without them a rescan whose
@@ -977,7 +994,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
+  }, [api, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan, kickPoll])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
     await run(async () => {
@@ -999,6 +1016,23 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       notify('error', error instanceof Error ? error.message : String(error))
     }
   }, [api, notify, reloadDocuments, t])
+
+  const stopIndexing = useCallback(async (): Promise<void> => {
+    if (selectedBaseId === null) return
+    setCancellingIndexing(true)
+    try {
+      const result = await api.cancelIndexing(selectedBaseId)
+      notify('info', t(result.cancelled ? 'indexingCancelled' : 'indexingNothingToStop'))
+      // The just-aborted provider request may take a moment to settle; keep
+      // polling briefly so the feed shows the cancellation and the final count.
+      kickPoll(10_000)
+      await reloadDocuments()
+    } catch (error) {
+      notify('error', error instanceof Error ? error.message : String(error))
+    } finally {
+      setCancellingIndexing(false)
+    }
+  }, [api, selectedBaseId, notify, t, reloadDocuments, kickPoll])
 
   // ── bulk selection ────────────────────────────────────────────────────────
 
@@ -1070,7 +1104,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
     const optimisticIds = collectSubtreeIds(ordinary.map(doc => doc.id))
     setOptimisticProcessing(prev => new Set([...prev, ...optimisticIds]))
-    setPollKick(kick => kick + 1)
+    kickPoll(15_000)
     await run(async () => {
       for (const doc of bound) {
         try { await requestDirectoryRescan(doc) }
@@ -1100,7 +1134,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
+  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan, kickPoll])
 
   const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
     // Keep the exact IDs the user confirmed. Selection may change while the
@@ -1209,6 +1243,25 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const localModelStatus = useLocalModelStatus(api, selectedBaseLocalModel)
   const selectedDoc = selectedDocId === null ? null : documentIndex.byId.get(selectedDocId) ?? null
   const lexicalOnly = (selectedBase?.config?.embeddingProvider ?? globalConfig?.embeddingProvider) === 'none'
+  const activeIndexing = progress.size
+  const runningActivity = activities.some(entry => entry.status === 'running')
+  const indexingActive = activeIndexing > 0 || runningActivity
+  const fileDocuments = useMemo(() =>
+    Array.from(documentIndex.byId.values()).filter(doc => doc.sourceType === 'file'), [documentIndex])
+  const embeddedFileCount = fileDocuments.filter(doc => doc.embedded).length
+  const embeddingEnabled = selectedBase !== null
+    && (selectedBase.config?.embeddingProvider ?? globalConfig?.embeddingProvider ?? 'none') !== 'none'
+  // A count/feed from the previously selected base must not linger while the
+  // new base's first poll is still in flight.
+  useEffect(() => {
+    setActivityHidden(false)
+    setCancellingIndexing(false)
+  }, [selectedBaseId])
+  // A new scan/backfill must always reveal the feed again, even if the user
+  // dismissed the previous run's summary.
+  useEffect(() => {
+    if (indexingActive) setActivityHidden(false)
+  }, [indexingActive])
   const currentDirectoryTitle = currentDirectoryId !== null ? documentIndex.byId.get(currentDirectoryId)?.title ?? '' : ''
   const baseSourceGlyph = (kind: 'text' | 'file' | 'url' | 'directory'): JSX.Element => {
     switch (kind) {
@@ -1386,7 +1439,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                       <span style={style.baseSourceGlyph}>{baseSourceGlyph(source.kind)}</span>
                       <span style={style.baseSourceText} title={source.text}>{source.text}</span>
                       {source.kind === 'directory' && (
-                        <DirectorySyncControls source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
+                        <DirectorySyncControls source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} stopping={cancellingIndexing} t={t} onScan={() => scanSource(source.sourceId)}
+                          onStop={() => void stopIndexing()}
                           onBind={() => promptForSourcePath(source)} onInterval={minutes => setSyncInterval(source.sourceId, minutes)} />
                       )}
                       {source.kind !== 'directory' && source.sourcePath !== undefined && (
@@ -1408,6 +1462,20 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
               {directoryScans.map(scan => (
                 <DirectoryScanStatus key={scan.sourceId + '/' + scan.runId} initial={scan} api={api} t={t} onFinish={finishScan} />
               ))}
+
+              {selectedBase !== null && (indexingActive || (!activityHidden && activities.length > 0)) && (
+                <IndexingActivityPanel
+                  activities={activities}
+                  activeIndexing={activeIndexing}
+                  fileCount={fileDocuments.length}
+                  embeddedFileCount={embeddedFileCount}
+                  embeddingEnabled={embeddingEnabled}
+                  cancelling={cancellingIndexing}
+                  onStop={() => void stopIndexing()}
+                  onHide={() => setActivityHidden(true)}
+                  t={t}
+                />
+              )}
 
               {selectedBaseLocalModel !== null && localModelStatus !== null && (localModelStatus.status === 'ready' || localModelStatus.runtimeState === 'loading' || localModelStatus.runtimeState === 'error') && (
                 <ModelRuntimeStatus model={localModelStatus} t={t} />

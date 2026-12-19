@@ -8,7 +8,7 @@
 /** Supported embedding backends. `local` runs in-process (transformers.js); `none` keeps the base lexical-only. */
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
 
-import type { DocumentProcessor, DocumentProcessingInfo, DocumentSourceSpan, MineruTier } from './processing-types.js'
+import type { DocumentProcessor, DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ProcessingProgress } from './processing-types.js'
 export type * from './processing-types.js'
 
 /** Search strategy. `auto` picks hybrid when vectors exist, else lexical. */
@@ -139,7 +139,7 @@ export interface DirectorySyncItem {
 /** Truthful aggregate result for initial directory import and later syncs. */
 export interface DirectorySyncResult {
   readonly sourceId: string
-  readonly status: 'synced' | 'unchanged' | 'partial'
+  readonly status: 'synced' | 'unchanged' | 'partial' | 'cancelled'
   readonly created: number
   readonly updated: number
   readonly unchanged: number
@@ -174,6 +174,30 @@ export interface DirectoryScanProgress {
 export interface DirectoryScanSnapshot {
   readonly active?: DirectoryScanProgress
   readonly last?: DirectorySyncRun
+}
+
+/** One live or recently-finished indexing step for the activity feed.
+ *  Kept in memory per base: it explains what the worker is doing now and how
+ *  long each finished file took, without persisting a log to the store. */
+export interface IndexingActivity {
+  readonly id: string
+  readonly baseId: string
+  readonly kind: 'scan' | 'file'
+  readonly status: 'running' | 'completed' | 'failed' | 'cancelled'
+  readonly title: string
+  readonly startedAt: number
+  readonly finishedAt?: number
+  readonly durationMs?: number
+  readonly documentId?: string
+  readonly action?: DirectorySyncItem['action']
+  readonly message?: string
+  readonly phase?: 'parsing' | 'embedding'
+  /** Embedding progress of the file currently being processed, 0..100. */
+  readonly progress?: number
+  readonly totalChunks?: number
+  readonly processingProgress?: ProcessingProgress
+  /** Items already visited by the live directory scan (scan events only). */
+  readonly processed?: number
 }
 
 /** Additive result returned by the explicit directory-tree import endpoint. */

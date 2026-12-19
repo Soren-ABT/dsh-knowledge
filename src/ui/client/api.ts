@@ -7,8 +7,8 @@
 
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
-import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
-export type { DirectoryScanProgress, DirectoryScanSnapshot }
+import type { DirectoryScanProgress, DirectoryScanSnapshot, IndexingActivity } from '../../knowledge/types.js'
+export type { DirectoryScanProgress, DirectoryScanSnapshot, IndexingActivity }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
 
@@ -105,7 +105,7 @@ export interface DirectorySyncItem {
 /** The truthful aggregate a directory import or rescan returns. */
 export interface DirectorySyncResult {
   sourceId: string
-  status: 'synced' | 'unchanged' | 'partial'
+  status: 'synced' | 'unchanged' | 'partial' | 'cancelled'
   created: number
   updated: number
   unchanged: number
@@ -725,6 +725,14 @@ export class KnowledgeApi {
     error?: { code: string; message: string }
   }>> {
     return this.call('GET', '/indexing-status', undefined, undefined, signal)
+  }
+
+  getIndexingActivity(baseId: string, signal?: AbortSignal): Promise<IndexingActivity[]> {
+    return this.call('GET', `/bases/${encodeURIComponent(baseId)}/indexing-activity`, undefined, undefined, signal)
+  }
+
+  cancelIndexing(baseId: string): Promise<{ cancelled: boolean; active: number }> {
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/cancel-indexing`)
   }
 
   getDocument(documentId: string, opts?: { rawTextLimit?: number }, signal?: AbortSignal): Promise<DocumentDetail> {
