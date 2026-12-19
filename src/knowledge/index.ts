@@ -2268,9 +2268,23 @@ export class KnowledgeService extends Service {
     }
   }
 
-  // A sign-out can interrupt enumeration before a worker exists to
-  // suspend itself. Refund only the exact claim made for this attempt.
-  private async suspendExpiredRecovery(claim: ResumeRecord): Promise<boolean> {
+  // Keep the claim durable until workers have drained and any remaining
+  // roots are checkpointed. A crash before this point still costs a retry.
+  private async suspendShutdownRecovery(claim: ResumeRecord): Promise<void> {
+    if (!this.shutdown.signal.aborted) return
+    const { jobId, attempts, startedAt, baseId } = claim
+    const job = this.jobs.get(jobId)
+    if (job?.explicitCancel || job?.partial || job?.errors.length || this.deletingBases.has(baseId) || !this.store?.getBase(baseId)) return
+    await this.updateResume(jobId, () => this.resumeStore.suspend(jobId, attempts, startedAt))
+  }
+
+  // A stop can interrupt enumeration before a worker exists. An unrelated
+  // source error racing shutdown must still consume the claimed attempt.
+  private async suspendInterruptedRecovery(claim: ResumeRecord, error: unknown): Promise<boolean> {
+    if (this.shutdown.signal.aborted && error === this.shutdown.signal.reason) {
+      await this.suspendShutdownRecovery(claim)
+      return true
+    }
     const actor = this.sourceActor.getStore() ?? this.sourceAdmin.getStore()
     if (!actor || this.authService.sessionActive(actor)) return false
     await this.deferSourceJob(claim.jobId, actor, claim.baseId, claim.attempts)
@@ -2283,7 +2297,10 @@ export class KnowledgeService extends Service {
     if (record.kind === 'reindex' && record.plan) {
       if (this.jobs.get(record.jobId)?.done === false) return
       const next = await this.claimResume(record)
-      if (next && !this.jobs.get(record.jobId)?.explicitCancel) await this.launchReindex(record.baseId, record.plan, next, recovered)
+      if (next && !this.jobs.get(record.jobId)?.explicitCancel) {
+        await this.launchReindex(record.baseId, record.plan, next, recovered)
+        await this.suspendShutdownRecovery(next)
+      }
       return
     }
     if (this.jobs.get(record.jobId)?.done === false) return
@@ -2383,6 +2400,7 @@ export class KnowledgeService extends Service {
           )
           try {
             await started.done
+            await this.suspendShutdownRecovery(next)
           } catch (error) {
             // The partial job retains its durable intent until recovery or cancellation.
             this.ctx.logger.warn(`knowledge: the resumed flat import of ${canonical} failed: ${error instanceof Error ? error.message : String(error)}`)
@@ -2393,7 +2411,7 @@ export class KnowledgeService extends Service {
           await this.forgetResumeJob(record.jobId)
           return
         }
-        if (await this.suspendExpiredRecovery(next)) return
+        if (await this.suspendInterruptedRecovery(next, error)) return
         await this.markResumeFailure(record.jobId, error)
         if (!this.shutdown.signal.aborted) {
           this.showRecoveryFailure(next, next.attempts >= MAX_RESUME_ATTEMPTS)
@@ -2425,7 +2443,7 @@ export class KnowledgeService extends Service {
         treeJob.retainResumeRecord = true
       }
     } catch (error) {
-      if (treeJob.explicitCancel || this.waitingForSignIn.has(record.jobId) || await this.suspendExpiredRecovery(next)) return
+      if (treeJob.explicitCancel || this.waitingForSignIn.has(record.jobId) || await this.suspendInterruptedRecovery(next, error)) return
       treeJob.retainResumeRecord = true
       treeJob.partial = true
       treeJob.errors.push({ file: '.', error: 'Directory recovery stopped before completion.' })
@@ -5515,11 +5533,12 @@ export class KnowledgeService extends Service {
       if (prepared.mode === 'created') await this.deleteTrackedSyncSubtree(prepared.root, prepared.sourcePath, [])
       throw error
     }
+    const items: DirectorySyncItem[] = []
     try {
       if (this.jobs.get(jobId)?.explicitCancel) throw new DOMException('Processing cancelled.', 'AbortError')
       const recovery: { block?: ResumeRecord['quotaBlock'] } = {}
       let sync = await this.quotaRecovery.run(recovery, () =>
-        this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, undefined, undefined, importedBy, quota))
+        this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode, items, undefined, importedBy, quota))
       this.shutdown.signal.throwIfAborted()
       this.assertSourceSession()
       const errors = sync.items
@@ -5572,6 +5591,11 @@ export class KnowledgeService extends Service {
         await this.forgetResumeJob(jobId)
       } else if (this.expiredSourceActor()) {
         await this.deferSourceJob(jobId, this.expiredSourceActor()!, baseId, resume?.attempts)
+      } else if (resume && this.shutdown.signal.aborted && error === this.shutdown.signal.reason) {
+        // The sync may abort before returning its counts. Keep the retry
+        // charged if any file already failed before shutdown.
+        const job = this.jobs.get(jobId)
+        if (job && items.some(item => item.action === 'failed')) job.partial = true
       } else if (this.shutdown.signal.aborted || resume !== undefined) {
         // A graceful stop is resumable too. A resumed attempt that hit an
         // I/O or transient error must keep its record for the next boot.

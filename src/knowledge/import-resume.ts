@@ -375,11 +375,12 @@ export class DirectoryImportResumeStore {
     return next
   }
 
-  /** A confirmed session suspension is not a failed recovery. A crash
+  /** A confirmed suspension is not a failed recovery. A crash
    * before this write still counts, so restart loops remain bounded. */
-  async suspend(jobId: string, charged?: number): Promise<ResumeRecord | undefined> {
+  async suspend(jobId: string, charged?: number, startedAt?: number): Promise<ResumeRecord | undefined> {
     const current = await this.owned(jobId)
-    if (!current || current.retired || !charged || current.attempts !== charged) return current
+    if (!current || current.retired || current.quotaStopped || !charged || current.attempts !== charged
+      || (startedAt !== undefined && current.startedAt !== startedAt)) return current
     const next = { ...current, attempts: charged - 1, updatedAt: Date.now() }
     await this.writeRecord(next)
     return next

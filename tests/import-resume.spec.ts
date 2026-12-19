@@ -1787,6 +1787,91 @@ describe('directory import resume', () => {
     expect(await pendingRecords()).not.toContain(`${jobId}.json`)
   })
 
+  it.each(['flat', 'scan', 'tree', 'reindex'] as const)('preserves the last retry across a graceful stop during %s recovery', async phase => {
+    const first = await mountService()
+    const { id: baseId } = await first.service.createBase({ name: 'planned restart' })
+    const source = join(home, 'planned')
+    await writeSourceFile(source, 'one.md', 'unfinished work')
+    const path = await realpath(source)
+    const jobId = randomUUID()
+    const saved = { jobId, baseId, path, attempts: MAX_RESUME_ATTEMPTS - 1 }
+    if (phase === 'tree') {
+      const root = await first.service.createDirectory(baseId, basename(path))
+      await first.service.setBaseSourcePath(baseId, root.id, path)
+      await first.fiber.dispose()
+      await records().remember({ ...saved, kind: 'tree', sourceId: root.id })
+    } else if (phase === 'reindex') {
+      const { id } = await first.service.addTextDocument({ baseId, title: 'one', content: 'unfinished work' })
+      await first.fiber.dispose()
+      await records().remember({ ...saved, kind: 'reindex', path: chunkStorePath, plan: { roots: [id], mode: 'full' } })
+    } else {
+      await first.fiber.dispose()
+      await records().remember({ ...saved, kind: 'flat' })
+    }
+
+    const method = phase === 'scan' ? 'sourceEntries' : phase === 'reindex' ? 'continueReindex' : 'ingestPathFile'
+    const prototype = KnowledgeService.prototype as unknown as Record<typeof method, () => Promise<unknown>>
+    const blocked = vi.spyOn(prototype, method).mockImplementationOnce(async function (this: KnowledgeService) {
+      await new Promise<void>(resolve => this.serviceSignal.addEventListener('abort', () => resolve(), { once: true }))
+      if (phase === 'scan') return [] // The next checkpoint observes shutdown.
+      this.serviceSignal.throwIfAborted()
+    })
+    try {
+      const running = await mountService({ importConcurrency: 1 })
+      await waitFor(() => blocked.mock.calls.length > 0)
+      // A hard stop here must still consume the attempt.
+      expect(await recordAttempts(jobId)).toBe(MAX_RESUME_ATTEMPTS)
+      await running.fiber.dispose()
+      expect(await recordAttempts(jobId)).toBe(MAX_RESUME_ATTEMPTS - 1)
+    } finally { blocked.mockRestore() }
+
+    const { service } = await mountService()
+    const status = () => phase === 'reindex' ? service.reindexJobStatus(jobId) : service.directoryImportStatus(jobId)
+    await waitFor(() => status()?.done === true)
+    expect(status()).toMatchObject({ errors: [], imported: 1 })
+    expect(await pendingRecords()).toEqual([])
+  })
+
+  it.each(['flat', 'tree'] as const)('keeps a failed file charged when shutdown interrupts the rest of a recovered %s import', async kind => {
+    const first = await mountService()
+    const { id: baseId } = await first.service.createBase({ name: 'failed recovery' })
+    const path = join(home, 'failed')
+    await writeSourceFile(path, 'one.md', 'first')
+    await writeSourceFile(path, 'two.md', 'second')
+    const root = kind === 'tree' ? await first.service.createDirectory(baseId, basename(path)) : undefined
+    if (root) await first.service.setBaseSourcePath(baseId, root.id, await realpath(path))
+    await first.fiber.dispose()
+    const jobId = randomUUID()
+    await records().remember({ jobId, baseId, kind, sourceId: root?.id, path: await realpath(path), attempts: MAX_RESUME_ATTEMPTS - 1 })
+    const prototype = KnowledgeService.prototype as unknown as { ingestPathFile(): Promise<unknown> }
+    const ingest = vi.spyOn(prototype, 'ingestPathFile').mockRejectedValueOnce(new Error('source unavailable'))
+      .mockImplementationOnce(async function (this: KnowledgeService) {
+        await new Promise<void>(resolve => this.serviceSignal.addEventListener('abort', () => resolve(), { once: true }))
+        this.serviceSignal.throwIfAborted()
+      })
+    try {
+      const running = await mountService({ importConcurrency: 1 })
+      await waitFor(() => ingest.mock.calls.length === 2)
+      await running.fiber.dispose()
+      expect(await recordAttempts(jobId)).toBe(MAX_RESUME_ATTEMPTS)
+    } finally { ingest.mockRestore() }
+  })
+
+  it('leaves replaced, quota-stopped and cancelled checkpoints alone when a shutdown drains late', async () => {
+    const store = records()
+    const jobId = randomUUID()
+    const charged = MAX_RESUME_ATTEMPTS
+    await store.remember({ jobId, baseId: 'saved', kind: 'flat', path: home, attempts: charged, startedAt: 20 })
+    await store.suspend(jobId, charged, 10)
+    expect(await recordAttempts(jobId)).toBe(charged)
+    await store.markFailed(jobId, 'out of space', 'quota')
+    await store.suspend(jobId, charged, 20)
+    expect(await store.owned(jobId)).toMatchObject({ attempts: charged, quotaStopped: true })
+    await store.forget(jobId)
+    await store.suspend(jobId, charged, 20)
+    expect(await pendingRecords()).toEqual([])
+  })
+
   it('keeps the record when a graceful teardown interrupts a running flat import', async () => {
     const source = join(home, 'teardown-source')
     await mkdir(source, { recursive: true })
