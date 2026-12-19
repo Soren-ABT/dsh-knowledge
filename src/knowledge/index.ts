@@ -656,6 +656,8 @@ export class KnowledgeService extends Service {
   // A sign-in may arrive during the document pass, before the saved plans
   // have even been listed. Both phases share revisions until boot settles.
   private startupRevisions?: Map<string, string>
+  // The folder job is admitted only after interrupted documents recover.
+  private recoveringBaseId?: string
   private readonly waitingForSignIn = new Map<string, { account: string; status: BackgroundJob }>()
   private resumePass: Promise<void> = Promise.resolve()
   private readonly resumeStore: DirectoryImportResumeStore
@@ -1456,7 +1458,7 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: could not record failed recovery for ${id} because its metadata is unavailable: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
-    const eligible: Array<{ ids: string[]; concurrency: number }> = []
+    const eligible: Array<{ baseId: string; ids: string[]; concurrency: number }> = []
     let count = 0
     for (const [baseId, documents] of groups) {
       if (this.shutdown.signal.aborted) return
@@ -1492,7 +1494,7 @@ export class KnowledgeService extends Service {
         this.ctx.logger.warn(`knowledge: ${documents.length} interrupted documents exceed autoRepairMaxDocuments=${limit} for base ${baseId}; skipping automatic resume`)
         continue
       }
-      eligible.push({ ids: documents, concurrency: config.importConcurrency })
+      eligible.push({ baseId, ids: documents, concurrency: config.importConcurrency })
       count += documents.length
     }
     // Preserve the aggregate safety ceiling across bases. Disabled or
@@ -1506,7 +1508,9 @@ export class KnowledgeService extends Service {
     if (count > 0) this.ctx.logger.info(`knowledge: resuming ${count} interrupted import(s)`)
     for (const group of eligible) {
       if (this.shutdown.signal.aborted) return
-      await this.resumeInterruptedDocuments(group.ids, group.concurrency)
+      this.recoveringBaseId = group.baseId
+      try { await this.resumeInterruptedDocuments(group.ids, group.concurrency) }
+      finally { this.recoveringBaseId = undefined }
     }
   }
 
@@ -4982,6 +4986,7 @@ export class KnowledgeService extends Service {
       baseId,
       publication: base.updatedAt,
       processing: privileged ? this.processingStatus() : this.processingState(),
+      ...(privileged && this.recoveringBaseId === baseId && { recoveringDocuments: true }),
       scanning: {
         total: job?.total ?? documentCount,
         unit: job ? (job.recursiveTree ? 'items' : 'files') : 'documents',

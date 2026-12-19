@@ -32,6 +32,7 @@ interface JobSnapshot {
 }
 
 interface PipelineSnapshot {
+  recoveringDocuments?: boolean
   publication?: number
   processing?: ProcessingSnapshot
   scanning: { total: number; done: boolean; unit?: 'files' | 'items' | 'documents' }
@@ -159,7 +160,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
   const active = (counts && (counts.imports || counts.reindexes || counts.documents))
     || processing?.integrity?.running
     || processing?.embedding?.lanes?.some(lane => lane.pending > 0)
-    || (!base.failed && (snapshot.active.length || [snapshot.import, snapshot.reindex].some(job => job && !job.done && !job.suspended)))
+    || (!base.failed && (snapshot.recoveringDocuments || snapshot.active.length || [snapshot.import, snapshot.reindex].some(job => job && !job.done && !job.suspended)))
   const label = { running: t(active ? 'pipelineRunning' : 'pipelineEnabled'), draining: t('pipelineStopping'), stop_failed: t('pipelineStopFailed'), released: t('pipelinePaused'), resuming: t('pipelineResuming') }[phase]
   const action = phase === 'released' ? 'resume' : 'pause'
   const lanes = new Map<string, { workers: number; completed: number; pending: number; enabled: boolean; available: number; qualified: boolean; reasons: Set<string> }>()
@@ -182,7 +183,8 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
   const count = (key: KnowledgeKey, n: number | string): string => t(key).replace('{n}', String(n))
   const walking = snapshot.active.some(item => item.stage === 'scanning')
   const scanningPct = discovering || walking ? null : scanning.done ? 100 : 0
-  const importPct = discovering ? null : job === null ? 0 : job.total === 0 ? 0 : job.doneCount / job.total * 100
+  const startup = snapshot.recoveringDocuments && !job
+  const importPct = discovering || (startup && !paused) ? null : !job || !job.total ? 0 : job.doneCount / job.total * 100
   const recoveryDetail = job?.cancelled ? t('pipelineCancelled') : snapshot.processing?.paused ? t('pipelinePausedDetail') : t('pipelineRecovering')
   const units = scanning.unit === 'items' ? (scanning.total === 1 ? 'pipelineItem' : 'pipelineItems')
     : scanning.unit === 'documents' ? (scanning.total === 1 ? 'pipelineDocument' : 'pipelineDocuments')
@@ -215,6 +217,8 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
     : parsingActive.length ? count('pipelineProcessing', parsingActive.length)
     : snapshot.active.some(item => item.stage === 'queued') ? t('pipelineWaiting')
     : t('pipelineIdle')
+  const importDetail = startup ? t(paused ? 'pipelinePausedDetail' : 'pipelineRecoveringDocuments')
+    : !job ? t('pipelineIdle') : recovering ? recoveryDetail : progressDetail(job)
   const parsePct = paused || !parsingActive.length ? undefined
     : parsingActive.some(item => item.progress === undefined || item.progress <= 0) ? null
     : parsingActive.reduce((sum, item) => sum + item.progress!, 0) / parsingActive.length
@@ -363,7 +367,7 @@ export function BasePipelinePanel({ t, baseId, canManage = false, compact = fals
       )}
       {!compact && base.value && !base.failed && <>
       <Line label={t('pipelineScan')} detail={scanDetail} value={scanningPct} color="#6366f1" />
-      <Line label={scanning.unit === 'items' ? t('pipelineImportTree') : t('pipelineImport')} detail={job === null ? t('pipelineIdle') : recovering ? recoveryDetail : progressDetail(job)} value={importPct} color="#2563eb" />
+      <Line label={scanning.unit === 'items' ? t('pipelineImportTree') : t('pipelineImport')} detail={importDetail} value={importPct} color="#2563eb" />
       {snapshot.reindex !== null && (!snapshot.reindex.done || snapshot.reindex.suspended || snapshot.reindex.partial || snapshot.reindex.failed > 0 || snapshot.reindex.cancelled) && (
         <Line
           label={t('pipelineReindex')}

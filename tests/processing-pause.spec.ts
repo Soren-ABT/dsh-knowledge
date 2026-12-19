@@ -50,6 +50,34 @@ function config(patch: Partial<Config> = {}): Config {
   } as unknown as Config
 }
 
+it('reports only the base currently recovering and clears the indicator after a failed restart', async () => {
+  const service = await mountService({ resumeInterruptedOnStartup: true })
+  const base = await service.createBase({ name: 'Recovering' })
+  const other = await service.createBase({ name: 'Other' })
+  const doc = await service.addTextDocument({ baseId: base.id, title: 'Saved', content: 'test document' })
+  const internal = service as unknown as {
+    recoverStartupDocuments(ids: string[]): Promise<void>
+    resumeInterruptedDocuments(ids: string[], concurrency: number): Promise<void>
+  }
+  const started = latch(), release = latch()
+  const resume = vi.spyOn(internal, 'resumeInterruptedDocuments').mockImplementation(async () => {
+    started.resolve()
+    await release.promise
+    throw new Error('fixture stopped')
+  })
+  const recovery = internal.recoverStartupDocuments([doc.id])
+  try {
+    await started.promise
+    expect(await service.pipelineSnapshot(base.id)).toMatchObject({ recoveringDocuments: true, import: null })
+    expect(await service.pipelineSnapshot(other.id)).not.toHaveProperty('recoveringDocuments')
+  } finally {
+    release.resolve()
+    await expect(recovery).rejects.toThrow('fixture stopped')
+    resume.mockRestore()
+  }
+  expect(await service.pipelineSnapshot(base.id)).not.toHaveProperty('recoveringDocuments')
+})
+
 it('drains grouped publications when a combined encoder and group edit precedes pause', async () => {
   const service = await mountService()
   const base = await service.createBase({ name: 'settings' })

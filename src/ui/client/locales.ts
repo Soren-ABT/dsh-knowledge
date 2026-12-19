@@ -59,6 +59,7 @@ export type KnowledgeKey =
   | 'pipelineTitle' | 'pipelineEnabled' | 'pipelineRunning' | 'pipelineStopping'
   | 'pipelineStopFailed' | 'pipelinePaused' | 'pipelineResuming'
   | 'pipelineCancelPending' | 'pipelineCancelled' | 'pipelinePausedDetail' | 'pipelineRecovering'
+  | 'pipelineRecoveringDocuments'
   | 'pipelineDiscovering' | 'pipelineFiles' | 'pipelineFile'
   | 'pipelineItems' | 'pipelineItem' | 'pipelineDocuments'
   | 'pipelineDocument' | 'pipelineDone' | 'pipelineQueue'
@@ -678,6 +679,7 @@ export const zh: Record<KnowledgeKey, string> = {
   pipelineCancelled: '已取消',
   pipelinePausedDetail: '已暂停',
   pipelineRecovering: '正在恢复文件夹导入',
+  pipelineRecoveringDocuments: '正在恢复中断的文档',
   pipelineDiscovering: '正在查找文件和文件夹',
   pipelineFiles: '{n} 个文件',
   pipelineFile: '1 个文件',
@@ -1425,6 +1427,7 @@ export const en: Record<KnowledgeKey, string> = {
   pipelineCancelled: 'cancelled',
   pipelinePausedDetail: 'paused',
   pipelineRecovering: 'Recovering folder import',
+  pipelineRecoveringDocuments: 'Resuming interrupted documents',
   pipelineDiscovering: 'Discovering files and folders',
   pipelineFiles: '{n} files',
   pipelineFile: '1 file',

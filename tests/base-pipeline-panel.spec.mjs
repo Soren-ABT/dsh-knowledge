@@ -40,6 +40,19 @@ function snapshot(files) {
 }
 
 describe('BasePipelinePanel polling', () => {
+  it.each([[false, 'Resuming interrupted documents'], [true, 'paused']])('shows startup recovery before a folder job is admitted (paused %s)', async (paused, expected) => {
+    const { window } = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/' })
+    const value = { ...snapshot(2), recoveringDocuments: true, processing: { paused } }
+    window.fetch = async () => Response.json({ ok: true, value })
+    window.eval(fixture)
+    try {
+      window.renderPipeline()
+      const doc = window.document
+      await vi.waitFor(() => expect(doc.body.textContent).toContain('Importing documents' + expected))
+      expect(Boolean(doc.querySelector('progress[aria-label="Importing documents"]:not([value])'))).toBe(!paused)
+    } finally { window.unmountPipeline(); window.close() }
+  })
+
   it.each([[0, false, 'Enabled'], [1, false, 'Running'], [0, true, 'Running']])('shows observed activity separately from permission to run (%i documents, integrity %s)', async (documents, running, label) => {
     const page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
     const { window } = page
