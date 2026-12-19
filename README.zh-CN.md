@@ -6,6 +6,8 @@
 
 ## 本地试用
 
+可直接下载[预构建服务器](https://github.com/averyjohnkucan-arch/dsh-knowledge/releases/download/v3.0.0-rc.1/dsh-knowledge-server-3.0.0-rc.1.tar.gz)，解压后按 README 中的步骤安装依赖并启动。也可以从源码构建。
+
 使用 Node.js 24.9 或更高的 24.x 版本和 pnpm 11.7.0。首次安装需要联网下载锁定的依赖。演示使用三份临时 PDF 和关键词检索，无需 GPU、模型或 Harness 账户。
 
 ```sh

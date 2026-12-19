@@ -4,7 +4,7 @@ Use the [tagged source](https://github.com/averyjohnkucan-arch/dsh-knowledge/tre
 
 ## Reproduce the build
 
-Use Node 24.9 or newer within 24.x and pnpm 11.7.0. Run from the project root. To skip optional CUDA downloads on a CPU machine, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` in the shell before installing.
+Use Node 24.9 or newer within 24.x and pnpm 11.7.0. Run from the project root with `tar` available for server packaging. To skip optional CUDA downloads on a CPU machine, set `ONNXRUNTIME_NODE_INSTALL_CUDA=skip` in the shell before installing.
 
 ```sh
 node scripts/verify-build-policy.mjs
@@ -15,6 +15,7 @@ pnpm run build:server
 node scripts/verify-release.mjs --tag v3.0.0-rc.1
 node scripts/verify-package.mjs
 node deploy/pack-chat.mjs
+node deploy/pack-server.mjs
 ```
 
 ## Check a local installation

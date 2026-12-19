@@ -2,6 +2,10 @@
 
 This guide covers the 3.0.0-rc.1 standalone service and split deployment. [Qualification status](../docs/proxmox/IMPLEMENTATION.md) separates local results from the remaining field tests. Run the desktop demo first. The shared installation requires a private network, service identities, an approved directory and configured inference.
 
+## Prebuilt server
+
+Download the server tarball from the [release](https://github.com/averyjohnkucan-arch/dsh-knowledge/releases/tag/v3.0.0-rc.1) and follow the [server quick start](SERVER.md). To build the archive from a checkout after `pnpm run build:server`, run `node deploy/pack-server.mjs` with `tar` available on the path.
+
 ## Native trial
 
 Install the locked dependencies from the [source setup](../CONTRIBUTING.md#development-setup) using Node 24 and pnpm 11.7.0. Run these from the repository root. The commands apply to Windows PowerShell and Linux shells.

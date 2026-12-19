@@ -6,6 +6,10 @@ Search a document library, follow a claim back to its source, and inspect the ex
 
 ## Try it with three PDFs
 
+**Quickest setup** — download the [prebuilt server](https://github.com/averyjohnkucan-arch/dsh-knowledge/releases/download/v3.0.0-rc.1/dsh-knowledge-server-3.0.0-rc.1.tar.gz), extract it and follow its [README](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/v3.0.0-rc.1/deploy/SERVER.md).
+
+**From source**
+
 Use Node.js 24.9 or later in the 24.x series and pnpm 11.7.0. The first install downloads the pinned packages. The demo uses keyword search and runs on a CPU without a model or a Harness account.
 
 ```sh
@@ -27,7 +31,7 @@ The demo uses a temporary library on loopback. Stop it with Ctrl+C to remove its
 | Deployment | What runs where | Start here |
 | --- | --- | --- |
 | Combined plugin | A Harness profile hosts the tools, index and Knowledge panel. | [Install the full plugin](#install-the-full-plugin) |
-| Standalone server | One process owns the library and serves the browser panel. | [Server configuration](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/v3.0.0-rc.1/deploy/README.md#native-trial) |
+| Standalone server | One process owns the library and serves the browser panel. | [Server configuration](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/v3.0.0-rc.1/deploy/README.md#prebuilt-server) |
 | Split services | A chat bridge connects to a shared indexer. A gateway routes users to their Harness profiles. Model workers can run on separate machines. | [Deployment guide](https://github.com/averyjohnkucan-arch/dsh-knowledge/blob/v3.0.0-rc.1/deploy/README.md#three-guests-or-equivalent-native-processes) |
 
 ## Install the full plugin
