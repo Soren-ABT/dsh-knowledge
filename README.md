@@ -29,7 +29,7 @@
 
 - **持续同步**　跟踪目录变更，原地刷新网页。更新失败时，上一版文档仍可检索。
 - **查到原文**　结合中英文关键词、完整型号和向量检索。扫描件可用本地 OCR，复杂表格和公式可选 [MinerU](./docs/mineru-self-hosted.md)。
-- **限定范围**　按对话选择知识库。15 个工具支持检索、续读、核对来源和管理资料。
+- **限定范围**　按对话选择知识库。17 个工具支持检索、续读、核对来源和管理资料。
 
 ## 性能实测
 
@@ -134,13 +134,14 @@ dsh plugin --profile web add ./dsh-knowledge-0.6.0.tgz
 省略库参数时使用面板启用的范围。显式传入 `baseIds: []` 会返回空结果。永久删除由 DSH 请求确认。
 
 <details>
-<summary>按用途查看 15 个模型工具</summary>
+<summary>按用途查看 17 个模型工具</summary>
 
 | 用途 | 工具 |
 | --- | --- |
 | 浏览知识库、文档和统计 | `knowledge_list_bases`、`knowledge_list_documents`、`knowledge_stats` |
 | 检索、续读和核对证据 | `knowledge_search`、`knowledge_get_document`、`knowledge_read_document`、`knowledge_read_evidence` |
-| 添加资料和刷新 URL | `knowledge_add_document`、`knowledge_import_url`、`knowledge_refresh_url` |
+| 添加资料和刷新 URL | `knowledge_add_document`、`knowledge_import_path`、`knowledge_import_url`、`knowledge_refresh_url` |
+| 管理模型调用范围 | `knowledge_set_base_enabled` |
 | 重建文档或知识库索引 | `knowledge_reindex_document`、`knowledge_reindex_base` |
 | 创建知识库或删除资料 | `knowledge_create_base`、`knowledge_delete_document`、`knowledge_delete_base` |
 

@@ -184,6 +184,37 @@ describe('model-facing knowledge tool contracts', () => {
     expect(baseResult.items.length).toBeGreaterThan(0)
   })
 
+  it('binds a path and toggles base scope without HTTP', async () => {
+    const path = await mkdtemp(join(tmpdir(), 'kb-tool-import-'))
+    const { id } = valueOf<{ id: string }>(await execute(harness.ctx, 'knowledge_create_base', { name: 'path binding' }))
+    onTestFinished(async () => { await harness.knowledge.deleteBase(id); await rm(path, { recursive: true, force: true }) })
+    await writeFile(join(path, 'note.md'), 'Bound note about alpha evidence.')
+    const imported = valueOf<{ kind: string; imported: number; sourceId: string }>(
+      await execute(harness.ctx, 'knowledge_import_path', { baseId: id, path }),
+    )
+    expect(imported).toMatchObject({ kind: 'directory', imported: 1 })
+    const listed = valueOf<{ bases: Array<{ id: string; enabled: boolean; sourceInfo?: Array<{ sourcePath?: string }> }> }>(
+      await execute(harness.ctx, 'knowledge_list_bases', {}),
+    )
+    const base = listed.bases.find(item => item.id === id)
+    expect(base?.enabled).toBe(true)
+    expect(base?.sourceInfo).toContainEqual(expect.objectContaining({ sourcePath: path }))
+
+    await execute(harness.ctx, 'knowledge_set_base_enabled', { baseId: id, enabled: false })
+    expect(valueOf<{ bases: Array<{ id: string; enabled: boolean }> }>(await execute(harness.ctx, 'knowledge_list_bases', {}))
+      .bases.find(item => item.id === id)?.enabled).toBe(false)
+    expectToolError(await execute(harness.ctx, 'knowledge_list_documents', { baseId: id }), /not enabled/i)
+    await execute(harness.ctx, 'knowledge_set_base_enabled', { baseId: id, enabled: true })
+    expect(valueOf<{ bases: Array<{ id: string; enabled: boolean }> }>(await execute(harness.ctx, 'knowledge_list_bases', {}))
+      .bases.find(item => item.id === id)?.enabled).toBe(true)
+
+    await writeFile(join(path, 'note.md'), 'Bound note about beta evidence.')
+    const reindexed = valueOf<{ sync: DirectorySyncResult }>(
+      await execute(harness.ctx, 'knowledge_reindex_document', { baseId: id, documentId: imported.sourceId }),
+    )
+    expect(reindexed.sync).toMatchObject({ status: 'synced', updated: 1, created: 0 })
+  })
+
   it('lists base names once and leaves behavioral guidance in the search tool (#36)', async () => {
     const assembly = await harness.ctx.systemPrompt.assemble()
     const usage = assembly.sections.find(section => section.name === 'knowledge:usage')

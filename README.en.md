@@ -29,7 +29,7 @@ Connect local folders, web pages and notes to [DeepSeek Harness](https://github.
 
 - **Keep sources current.** Sync directories and refresh pages in place. If an update fails, the previous document stays searchable.
 - **Find the passage.** Combine keyword, identifier and vector search across Chinese and English text. Use local OCR for scans or [MinerU](./docs/mineru-self-hosted.md) for complex tables and equations.
-- **Choose the scope.** Select libraries for the conversation. Fifteen tools let agents search, read on, check sources and manage documents.
+- **Choose the scope.** Select libraries for the conversation. Seventeen tools let agents search, read on, check sources and manage documents.
 
 ## Benchmarks
 
@@ -134,13 +134,14 @@ The optional `groupByDocument` parameter for `knowledge_search` and `POST /knowl
 Omitting the base arguments searches the enabled scope. Passing `baseIds: []` returns no hits. DSH asks for confirmation before permanent deletion.
 
 <details>
-<summary>Browse all 15 model tools by task</summary>
+<summary>Browse all 17 model tools by task</summary>
 
 | Task | Tools |
 | --- | --- |
 | Browse bases, documents, and statistics | `knowledge_list_bases`, `knowledge_list_documents`, `knowledge_stats` |
 | Search, read on, and inspect evidence | `knowledge_search`, `knowledge_get_document`, `knowledge_read_document`, `knowledge_read_evidence` |
-| Add sources and refresh URLs | `knowledge_add_document`, `knowledge_import_url`, `knowledge_refresh_url` |
+| Add sources and refresh URLs | `knowledge_add_document`, `knowledge_import_path`, `knowledge_import_url`, `knowledge_refresh_url` |
+| Manage the model invocation scope | `knowledge_set_base_enabled` |
 | Rebuild a document or base index | `knowledge_reindex_document`, `knowledge_reindex_base` |
 | Create a base or delete material | `knowledge_create_base`, `knowledge_delete_document`, `knowledge_delete_base` |
 
