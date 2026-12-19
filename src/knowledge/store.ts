@@ -137,6 +137,11 @@ interface InterruptedImportRecovery {
   resume: string[]
 }
 
+export interface DocumentGenerationCommitOptions {
+  /** Publish a brand-new document whose row has not been written yet. */
+  allowCreate?: boolean
+}
+
 export interface Store {
   readonly catalog: DocumentCatalog
   /** Recovery completed while opening the durable store, reused by the service. */
@@ -157,7 +162,7 @@ export interface Store {
   discardStagedDocumentGeneration(docId: string): Promise<void>
   getStagedDocumentGeneration(docId: string): StagedDocumentGeneration | undefined
   /** Publish complete chunks + recovery metadata, then reconcile DomainKV. */
-  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void>
+  commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options?: DocumentGenerationCommitOptions): Promise<void>
   recoverDocumentGenerations(): Promise<number>
 
   listChunks(baseId: string): KnowledgeChunk[]
@@ -517,15 +522,17 @@ class DomainStore implements Store {
     return this.writeDocuments(async () => { this.chunkDb.discardStagedDocumentGeneration(docId) })
   }
 
-  commitDocumentGeneration(input: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
+  commitDocumentGeneration(input: KnowledgeDocument, chunks: KnowledgeChunk[], options: DocumentGenerationCommitOptions = {}): Promise<void> {
     const doc = copyDocument(input)
     return this.writeDocuments(async () => {
       const current = this.documents.get(doc.id)
-      if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
+      if (this.getBase(doc.baseId) === undefined
+        || (current === undefined ? options.allowCreate !== true
+          : current.baseId !== doc.baseId || current.createdAt !== doc.createdAt)) {
         throw new Error('document_generation_target_missing')
       }
-      if (!doc.embeddingProgress) this.chunkDb.stageDocumentGeneration(doc, chunks)
-      this.chunkDb.publishDocumentGeneration(doc, chunks, current.createdAt)
+      if (!doc.embeddingProgress && current !== undefined) this.chunkDb.stageDocumentGeneration(doc, chunks)
+      this.chunkDb.publishDocumentGeneration(doc, chunks, current?.createdAt ?? doc.createdAt)
       this.catalog.put(doc)
       try {
         await this.metadata.run(() => this.documents.put(doc.id, doc))

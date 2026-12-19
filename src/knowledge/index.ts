@@ -2599,34 +2599,6 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Resolve a direct child by its physical source path. A legacy child can be
-   * adopted only when its name and kind are unique; two candidates are an
-   * explicit ambiguity, never a first-match guess. */
-  private resolveDirectoryChild(
-    children: readonly KnowledgeDocument[],
-    kind: 'file' | 'directory',
-    diskPath: string,
-    name: string,
-    pendingPaths: ReadonlyMap<string, string>,
-  ): { document?: KnowledgeDocument; ambiguous?: readonly KnowledgeDocument[] } {
-    const expectedType: DocumentSourceType = kind === 'directory' ? 'directory' : 'file'
-    const fullPath = join(diskPath, name)
-    const exact = children.filter(child =>
-      child.sourceType === expectedType
-      && child.sourcePath !== undefined
-      && this.sameSourcePath(pendingPaths.get(child.id) ?? child.sourcePath, fullPath),
-    )
-    if (exact.length > 1) return { ambiguous: exact }
-    if (exact.length === 1) return { document: exact[0] }
-    const legacy = children.filter(child =>
-      child.sourceType === expectedType
-      && child.sourcePath === undefined
-      && (kind === 'directory' ? child.title : (child.fileName ?? child.title)) === name,
-    )
-    if (legacy.length > 1) return { ambiguous: legacy }
-    return legacy.length === 1 ? { document: legacy[0] } : {}
-  }
-
   private async syncDirectoryNode(args: {
     rootPath: string
     diskPath: string
@@ -2723,6 +2695,49 @@ export class KnowledgeService extends Service {
       }
     }
 
+    // Resolve children through a path index instead of scanning the whole
+    // directory for every entry: a 2000-file directory would otherwise do
+    // millions of path.resolve() calls during one scan.
+    const childIndex = new Map<string, KnowledgeDocument[]>()
+    const childIndexKeys = new Map<string, string>()
+    const childIndexKey = (child: KnowledgeDocument, kind: 'file' | 'directory'): string => {
+      const sourcePath = child.sourcePath === undefined ? undefined : pendingPaths.get(child.id) ?? child.sourcePath
+      return sourcePath !== undefined
+        ? `path:${kind}:${this.sourcePathKey(sourcePath)}`
+        : `legacy:${kind}:${kind === 'directory' ? child.title : (child.fileName ?? child.title)}`
+    }
+    const unindexChild = (child: KnowledgeDocument): void => {
+      const key = childIndexKeys.get(child.id)
+      if (key === undefined) return
+      const list = childIndex.get(key)
+      if (list !== undefined) {
+        const remaining = list.filter(candidate => candidate.id !== child.id)
+        if (remaining.length === 0) childIndex.delete(key)
+        else childIndex.set(key, remaining)
+      }
+      childIndexKeys.delete(child.id)
+    }
+    const indexChild = (child: KnowledgeDocument): void => {
+      const kind = child.sourceType === 'directory' ? 'directory' : child.sourceType === 'file' ? 'file' : undefined
+      if (kind === undefined) return
+      unindexChild(child)
+      const key = childIndexKey(child, kind)
+      const list = childIndex.get(key) ?? []
+      if (!list.some(candidate => candidate.id === child.id)) list.push(child)
+      childIndex.set(key, list)
+      childIndexKeys.set(child.id, key)
+    }
+    for (const child of children) indexChild(child)
+    const resolveChild = (kind: 'directory' | 'file', name: string): { document?: KnowledgeDocument; ambiguous?: readonly KnowledgeDocument[] } => {
+      const fullPath = join(diskPath, name)
+      const exact = childIndex.get(`path:${kind}:${this.sourcePathKey(fullPath)}`) ?? []
+      if (exact.length > 1) return { ambiguous: exact }
+      if (exact.length === 1) return { document: exact[0] }
+      const legacy = childIndex.get(`legacy:${kind}:${name}`) ?? []
+      if (legacy.length > 1) return { ambiguous: legacy }
+      return legacy.length === 1 ? { document: legacy[0] } : {}
+    }
+
     for (const entry of entries) {
       if (kindConflicts.has(entry.name)) continue
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
@@ -2730,7 +2745,7 @@ export class KnowledgeService extends Service {
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
       if (entry.isDirectory()) {
-        const resolved = this.resolveDirectoryChild(children, 'directory', diskPath, entry.name, pendingPaths)
+        const resolved = resolveChild('directory', entry.name)
         if (resolved.ambiguous !== undefined) {
           items.push({
             relativePath,
@@ -2753,9 +2768,10 @@ export class KnowledgeService extends Service {
             childrenByParent.set(directory.id, children)
           }
           const bound = await this.bindDocumentSourcePath(child, fullPath, childrenByParent.get(child.id))
+          indexChild(bound)
           if (bound !== child && action === 'unchanged') action = 'updated'
-          const childIndex = children.findIndex(candidate => candidate.id === child!.id)
-          if (childIndex >= 0) children[childIndex] = bound
+          const childPosition = children.findIndex(candidate => candidate.id === child!.id)
+          if (childPosition >= 0) children[childPosition] = bound
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
           await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
         } catch (error) {
@@ -2764,7 +2780,7 @@ export class KnowledgeService extends Service {
         continue
       }
       if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
-      const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name, pendingPaths)
+      const resolved = resolveChild('file', entry.name)
       if (resolved.ambiguous !== undefined) {
         items.push({
           relativePath,
@@ -2782,6 +2798,7 @@ export class KnowledgeService extends Service {
           action = 'created'
           children.push(document)
           childrenByParent.set(directory.id, children)
+          indexChild(document)
         } else {
           action = await this.syncDirectoryFile(document, fullPath)
           const refreshed = this.requireStore().getDocument(document.id)
@@ -2789,6 +2806,7 @@ export class KnowledgeService extends Service {
             const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
             if (documentIndex >= 0) children[documentIndex] = refreshed
             document = refreshed
+            indexChild(refreshed)
           }
         }
         items.push(document.embeddingError !== undefined
@@ -2816,12 +2834,12 @@ export class KnowledgeService extends Service {
   }
 
   private async ingestDirectoryFile(baseId: string, parentDirectoryId: string, sourcePath: string, fileName: string): Promise<KnowledgeDocument> {
-    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId)
+    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, true)
   }
 
   /** Persist source/placeholder before parsing, so path imports recover just
    * like uploads if the host stops during a long-running processor call. */
-  private async ingestPathFile(baseId: string, sourcePath: string, fileName: string, parentDirectoryId?: string): Promise<KnowledgeDocument> {
+  private async ingestPathFile(baseId: string, sourcePath: string, fileName: string, parentDirectoryId?: string, directorySweep = false): Promise<KnowledgeDocument> {
     this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     const buffer = await readFile(sourcePath, { signal: this.shutdown.signal })
@@ -2829,12 +2847,22 @@ export class KnowledgeService extends Service {
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
     const controller = new AbortController()
+    // A local markdown/text file with no embedding does no long-running work:
+    // parsing, chunking and the final commit all happen in a few milliseconds.
+    // The placeholder and half-written rows cost two full durable metadata
+    // writes per file without buying crash recovery that matters here. Keep
+    // the full journal for binary processors, for embedding runs, and for
+    // single-file path imports/background jobs; only the directory sweep opts
+    // into the no-interim-write path.
+    const fast = directorySweep && this.getConfigFor(baseId).embeddingProvider === 'none' && isFastTextFile(fileName)
     try {
       this.shutdown.signal.throwIfAborted()
       if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
-      await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
-        ...(mimeType !== undefined ? { mimeType } : {}),
-        sourcePath, rawFilePath, parentDirectoryId, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+      if (!fast) {
+        await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
+          ...(mimeType !== undefined ? { mimeType } : {}),
+          sourcePath, rawFilePath, parentDirectoryId, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
+      }
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
       const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal: controller.signal })
       return await this.ingestDocument({
@@ -2844,7 +2872,9 @@ export class KnowledgeService extends Service {
         fileName,
         ...(mimeType !== undefined ? { mimeType } : {}),
         parentDirectoryId,
-        placeholderId: documentId,
+        ...(fast
+          ? { documentId, skipInterimWrites: true, skipBaseTouch: true }
+          : { placeholderId: documentId }),
         processed,
         rawFilePath,
         sourcePath,
@@ -3577,6 +3607,11 @@ export class KnowledgeService extends Service {
     placeholderId?: string
     /** Lets a restore distinguish its own interrupted write from a user edit. */
     onInitialWrite?(doc: KnowledgeDocument): void
+    /** New-document path that commits once instead of writing placeholder and
+     *  half rows first. Only used when parsing/chunking does no long work. */
+    skipInterimWrites?: boolean
+    /** The directory scan touches the base once after the whole sweep. */
+    skipBaseTouch?: boolean
   }, signal?: AbortSignal): Promise<KnowledgeDocument> {
     signal = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal
     signal.throwIfAborted()
@@ -3632,8 +3667,10 @@ export class KnowledgeService extends Service {
       }
       try {
         signal?.throwIfAborted()
-        await store.putDocument(halfDoc)
-        input.onInitialWrite?.(halfDoc)
+        if (input.skipInterimWrites !== true) {
+          await store.putDocument(halfDoc)
+          input.onInitialWrite?.(halfDoc)
+        }
       } catch (error) {
         if (snapshot !== undefined && store.getDocument(docId)?.rawFilePath !== snapshot) await store.raw?.delete(snapshot)
         throw error
@@ -3656,9 +3693,12 @@ export class KnowledgeService extends Service {
       // Resolve the destination only after the initial write acquired the lock.
       const config = this.getConfigFor(input.baseId)
       const pieces = this.processingChunks(input.processed, config)
-      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, (batch, replace) => store.stageDocumentGeneration(half, batch, replace), signal, half.processing?.revision)
+      const onBatch = input.skipInterimWrites === true
+        ? undefined
+        : (batch: KnowledgeChunk[], replace?: boolean) => store.stageDocumentGeneration(half, batch, replace)
+      const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(input.baseId, half.id, input.title, input.text, config, pieces, onBatch, signal, half.processing?.revision)
       signal?.throwIfAborted()
-      if (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined) {
+      if (input.skipInterimWrites !== true && (store.getDocument(half.id) === undefined || store.getBase(input.baseId) === undefined)) {
         await store.deleteChunks(half.id).catch(() => {})
         return half
       }
@@ -3672,8 +3712,21 @@ export class KnowledgeService extends Service {
         ...completedChunkState(chunks.length),
         updatedAt: Date.now(),
       }
+      if (input.skipInterimWrites === true) {
+        // The fast path checked uniqueness under the lock before parsing but
+        // persisted no reservation; parsing and chunking ran outside the lock.
+        // Re-check under the lock and hold it through the publish so two
+        // concurrent identical imports/scans cannot both create the document.
+        return await this.withBaseWriteLock(input.baseId, async () => {
+          signal?.throwIfAborted()
+          this.assertUniqueContent(input.baseId, contentHash, half.id)
+          await store.commitDocumentGeneration(document, chunks, { allowCreate: true })
+          if (input.skipBaseTouch !== true) await this.touchBaseUnlocked(input.baseId)
+          return document
+        })
+      }
       await store.commitDocumentGeneration(document, chunks)
-      await this.touchBase(input.baseId)
+      if (input.skipBaseTouch !== true) await this.touchBase(input.baseId)
       return document
     } finally {
       if (owner && this.indexing.get(half.id)?.controller === owner) this.indexing.delete(half.id)
@@ -4054,6 +4107,14 @@ const SUPPORTED_DOCUMENT_EXTENSION_SET = new Set<string>(SUPPORTED_DOCUMENT_EXTE
 
 /** Dot-prefixed forms for the host-side directory scan (Cherry's directory import has no cap). */
 const DIRECTORY_EXTENSIONS = new Set(SUPPORTED_DOCUMENT_EXTENSIONS.map(ext => `.${ext}`))
+
+/** Formats whose parser can run a worker, OCR or a remote processor. Plain
+ *  text (including markdown, HTML and code) is decoded in memory. */
+const SLOW_DOCUMENT_EXTENSIONS = new Set(['pdf', 'docx', 'doc', 'pptx', 'ppt', 'xlsx', 'xls', 'epub'])
+
+function isFastTextFile(fileName: string): boolean {
+  return !SLOW_DOCUMENT_EXTENSIONS.has(extensionOf(fileName))
+}
 
 const DIRECTORY_MAX_FILES = 500
 const DIRECTORY_MAX_DEPTH = 8
