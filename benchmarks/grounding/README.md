@@ -13,6 +13,21 @@ The builder rasterizes half the files with extractable text, rounded up. It appl
 
 Use the [local demo](../../deploy/README.md#native-trial) with real OCR. Check each selected file has no extractable text and that the library reports indexed chunks. Ask without a filename or page hint. Compare the passage in **Source** and **Original** with the known text and physical page. Inspect the overlay against the actual pixels, including the first and last word, digits, nearby lines and column boundaries. Change pages, return, then reopen the result. Record missing or ambiguous highlights separately from retrieval misses. An image-only page has no native glyphs for PDFium to grade. Use visual evidence or independent geometry for scans.
 
+## Mixed Wikipedia trial
+
+Put the research documents and the **entire** Wikipedia export into one isolated library. The following example expects a directory of individual Markdown articles, a fresh working directory, and the PDF trial above. It generates the 96 drive records as PDFs, degrades half and distributes the copies and the other trial PDFs across existing article folders. Use the same seed for repeat measurements.
+
+```bash
+node benchmarks/grounding/drive-pdfs.mjs ./drive-input
+mapfile -d '' -t files < <(find ./drive-input/drive -name '*.pdf' -print0)
+python3 -B benchmarks/grounding/prepare_scans.py --output ./drive-trial --seed 42 "${files[@]}"
+python3 -B benchmarks/grounding/mix_library.py --wiki ./articles --output ./mixed --seed 42 ./trial ./drive-trial
+```
+
+Use **Add Data Source** to import only `mixed/library` into an empty base with the intended embedding and OCR providers. The PDF-only demo command ignores Markdown. The mixer copies the articles and verifies each PDF against its scan manifest. Keep the combined export, manifests, original documents, rejected copies and grading files outside the import. Record the reported Wikipedia digest and pass it as `--expected-wiki` on repeat runs. Compare the reported number of articles plus PDFs with the import totals. Mark a partial or interrupted trial incomplete until all source files are accounted for.
+
+Run the same questions against a PDF-only baseline and the mixed library. Leave all folders in scope and omit document IDs from the initial question. Record the ranking of the first supporting passage, all required evidence after follow-ups, unrelated passages retained in the answer and time for cold and warm searches. Test the internal and original links separately. Check that conflicting dates or similar names point to the correct document before crediting an answer. Preserve failed questions for regression tests.
+
 ## Public records
 
 The separate [public-records trial](record-questions.tsv) uses ten PDFs and one HTML chapter from the [edition manifest](records.tsv). Its sixteen development questions cover U.S. Reports, an opinion and dissents, archived statutory sections, city landmarks, a presidential proclamation and a National Archives chronology. Use these records for historical reading comprehension. They do not establish current law.
