@@ -2130,10 +2130,20 @@ export class KnowledgeService extends Service {
     let rebuilt: RebuiltSource
     try {
       if (options.mode === 'rechunk') {
-        const parsed = document.processing !== undefined
-          ? await this.artifacts.load(document.baseId, document.id, document.processing) : undefined
+        let parsed: Awaited<ReturnType<typeof this.artifacts.load>> | undefined
+        if (document.processing !== undefined) {
+          try {
+            parsed = await this.artifacts.load(document.baseId, document.id, document.processing)
+          } catch (error) {
+            // A missing or unreadable structured artifact must not make every
+            // later rescan fail. Keep the old chunk text and re-embed it; the
+            // document's persisted rawText is the next fallback.
+            this.ctx.logger.warn(`knowledge: processing artifact unavailable for "${document.title}", rebuilding from stored text: ${error instanceof Error ? error.message : String(error)}`)
+          }
+        }
         rebuilt = { text: parsed?.text ?? document.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, undefined, false)),
           ...(parsed !== undefined && document.processing !== undefined ? { processed: { text: parsed.text, parsed, processing: { ...document.processing, reused: true } } } : {}),
+          ...(options.bindPath !== undefined ? { bindPath: options.bindPath } : {}),
         }
       } else {
         // Validate against the proposed path, but only publish the binding
@@ -2542,6 +2552,14 @@ export class KnowledgeService extends Service {
       children.push(document)
       childrenByParent.set(document.parentDirectoryId, children)
     }
+    // A directory rescan normally skips unchanged bytes. That is wrong when
+    // the base has an embedding model configured but some stored chunks still
+    // have no vectors (for example after enabling embeddings on an existing
+    // base, or after an interrupted import): those files must be rebuilt even
+    // though the source bytes did not change. One grouped lookup per scan.
+    const missingEmbeddings = this.getConfigFor(root.baseId).embeddingProvider === 'none'
+      ? new Set<string>()
+      : store.docChunkStatus(root.baseId).missingEmbedding
     this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0 })
     try {
       const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource, childrenByParent.get(root.id))
@@ -2558,6 +2576,7 @@ export class KnowledgeService extends Service {
         depth: 0,
         childrenByParent,
         items,
+        missingEmbeddings,
       })
       const current = store.getDocument(root.id)
       if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
@@ -2634,8 +2653,9 @@ export class KnowledgeService extends Service {
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
     items: DirectorySyncItem[]
+    missingEmbeddings: ReadonlySet<string>
   }): Promise<void> {
-    const { rootPath, diskPath, directory, depth, childrenByParent, items } = args
+    const { rootPath, diskPath, directory, depth, childrenByParent, items, missingEmbeddings } = args
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
@@ -2757,7 +2777,7 @@ export class KnowledgeService extends Service {
           const childIndex = children.findIndex(candidate => candidate.id === child!.id)
           if (childIndex >= 0) children[childIndex] = bound
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
+          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, missingEmbeddings })
         } catch (error) {
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
@@ -2783,7 +2803,7 @@ export class KnowledgeService extends Service {
           children.push(document)
           childrenByParent.set(directory.id, children)
         } else {
-          action = await this.syncDirectoryFile(document, fullPath)
+          action = await this.syncDirectoryFile(document, fullPath, missingEmbeddings.has(document.id))
           const refreshed = this.requireStore().getDocument(document.id)
           if (refreshed !== undefined) {
             const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
@@ -2879,18 +2899,24 @@ export class KnowledgeService extends Service {
    * snapshot. A changed source is parsed once up front so an invalid on-disk
    * replacement cannot be silently treated as a successful old-snapshot
    * rebuild. */
-  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string): Promise<'updated' | 'unchanged'> {
+  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string, needsEmbedding: boolean): Promise<'updated' | 'unchanged'> {
     this.currentSyncTarget(document)
     const store = this.requireStore()
     const buffer = await readFile(sourcePath)
     const stored = document.rawFilePath !== undefined ? await store.raw?.read(document.rawFilePath) : undefined
     const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && Buffer.from(stored).equals(buffer)
     if (unchanged && document.embeddingError === undefined) {
-      return this.withBaseWriteLock(document.baseId, async () => {
-        const current = this.currentSyncTarget(document)
-        const bound = await this.bindDocumentSourcePath(current, sourcePath)
-        return bound === current ? 'unchanged' : 'updated'
-      })
+      if (!needsEmbedding) {
+        return this.withBaseWriteLock(document.baseId, async () => {
+          const current = this.currentSyncTarget(document)
+          const bound = await this.bindDocumentSourcePath(current, sourcePath)
+          return bound === current ? 'unchanged' : 'updated'
+        })
+      }
+      // Unchanged bytes with a vector gap reuse the parsed snapshot: only the
+      // chunks and embeddings need rebuilding, not a second parse of a PDF.
+      await this.rebuildLeaf(this.currentSyncTarget(document), { mode: 'rechunk', bindPath: sourcePath })
+      return 'updated'
     }
     await this.rebuildLeaf(this.currentSyncTarget(document), { mode: 'reparse', strictSource: true, bindPath: sourcePath })
     return 'updated'
