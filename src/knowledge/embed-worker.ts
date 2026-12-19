@@ -106,13 +106,14 @@ async function createRunner(
   cacheDir: string,
   hfEndpoint: string | undefined,
   forceDownload = false,
+  cpuThreads?: number,
 ): Promise<Runner> {
   let loadStartedAt = Date.now()
   post({ type: 'progress', id, modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   if (!forceDownload && !await hasOnnxArtifacts(join(cacheDir, modelId))) {
     throw new Error('Local model cache is incomplete. Download the model from settings.')
   }
-  const options = { dtype: 'q8', ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS) }
+  const options = { dtype: 'q8', ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS, cpuThreads) }
   const tf = await loadTransformers()
   applyModelHost(tf.env, hfEndpoint)
   tf.env.cacheDir = cacheDir
@@ -236,14 +237,14 @@ async function createRunner(
 }
 
 const runnerSources = new Map<string, string>()
-async function getRunner(id: number, task: ModelTask, modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload = false, revision?: string): Promise<Runner> {
-  const source = JSON.stringify([cacheDir, revision])
+async function getRunner(id: number, task: ModelTask, modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload = false, revision?: string, cpuThreads?: number): Promise<Runner> {
+  const source = JSON.stringify([cacheDir, revision, cpuThreads])
   const key = `${task}:${modelId}`
   if (forceDownload || runnerSources.get(key) !== source) await disposeRunnersFor(modelId)
   runnerSources.set(key, source)
   const cached = runners.get(key)
   if (cached !== undefined) return cached
-  const pending = createRunner(id, task, modelId, cacheDir, hfEndpoint, forceDownload)
+  const pending = createRunner(id, task, modelId, cacheDir, hfEndpoint, forceDownload, cpuThreads)
   runners.set(key, pending)
   // A failed load (network down, cancelled download, corrupt cache) must not
   // poison the map: drop it so the next request retries instead of reusing a
@@ -306,7 +307,7 @@ function handleMessage(message: unknown): void {
     // `download` intentionally follows the same load path: transformers.js
     // downloads missing artifacts and then verifies that the local pipeline
     // can actually be opened before the manager marks it ready.
-    const runner = await getRunner(id, 'feature-extraction', modelId, cacheDir, hfEndpoint, operation === 'download', message.revision)
+    const runner = await getRunner(id, 'feature-extraction', modelId, cacheDir, hfEndpoint, operation === 'download', message.revision, message.cpuThreads)
     if (operation === 'download' || operation === 'load') {
       return { protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION, id, operation, ok: true as const }
     }

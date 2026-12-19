@@ -5,6 +5,7 @@ export const LOCAL_RERANK_PROTOCOL_VERSION = 1 as const
 export type LocalRerankOperation = 'load' | 'rerank' | 'self_test' | 'dispose' | 'shutdown'
 
 interface RequestBase {
+  readonly cpuThreads?: number
   protocolVersion: typeof LOCAL_RERANK_PROTOCOL_VERSION
   id: number
   operation: LocalRerankOperation

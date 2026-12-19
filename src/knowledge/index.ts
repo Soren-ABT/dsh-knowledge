@@ -33,6 +33,7 @@ import type { DocumentEvidence, ProcessingProgress, ProcessingState, ProcessingS
 import { composeDocumentEvidence } from './evidence.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { nativeOwner, scopeNativeMethods, withNativeOwner, type NativeOwner } from './native-scope.js'
+import { setOnnxCpuReserve } from './onnx-budget.js'
 import { ProcessingGate, ProcessingPausedError } from './processing-gate.js'
 export { ProcessingPausedError } from './processing-gate.js'
 import { processingBudget } from './processor-transport.js'
@@ -2994,6 +2995,7 @@ export class KnowledgeService extends Service {
   }
 
   private applyModelSettings(resolved: KnowledgeConfig): void {
+    setOnnxCpuReserve(resolved.localEmbeddingCpuReserve)
     this.processingQueue.resize(clampInt(resolved.importConcurrency ?? 2, 1, 8, 2))
     setConfiguredOcr3Root(resolved.ocrInstallDir)
     setHfEndpoint(resolved.hfEndpoint)

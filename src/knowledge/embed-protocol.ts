@@ -12,6 +12,7 @@ interface LocalEmbedEnvelope {
 }
 
 export interface LocalEmbedRequest extends LocalEmbedEnvelope {
+  readonly cpuThreads?: number
   readonly modelId: string
   readonly cacheDir: string
   readonly hfEndpoint?: string

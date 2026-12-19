@@ -33,6 +33,7 @@ interface TransformersModule {
 
 interface Runner {
   modelId: string
+  cpuThreads?: number
   rerank(query: string, texts: readonly string[]): Promise<number[]>
   dispose(): Promise<void>
   batchSize(): number
@@ -102,7 +103,7 @@ async function disposeRunner(): Promise<void> {
 async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   // Validate before the load catch blocks. An invalid operator setting
   // should never quarantine a good copy of the model.
-  const options = { dtype: 'q8', trust_remote_code: false, ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS) }
+  const options = { dtype: 'q8', trust_remote_code: false, ...onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS, request.cpuThreads) }
   const tf = await loadTransformers()
   applyModelHost(tf.env, request.hfEndpoint)
   tf.env.cacheDir = request.cacheDir
@@ -180,6 +181,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   let safeBatchSize = 16
   return {
     modelId: request.modelId,
+    cpuThreads: request.cpuThreads,
     async rerank(query, texts) {
       const result = await scoreCrossEncoder(tokenizer, model, query, texts, safeBatchSize)
       safeBatchSize = result.batchSize
@@ -192,7 +194,8 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
 
 async function ensureRunner(request: LocalRerankRequest): Promise<Runner> {
   const source = () => rerankArtifactKey(request.cacheDir, request.modelId)
-  if (activeRunner?.modelId === request.modelId && activeSource && activeSource === await source()) return activeRunner
+  if (activeRunner?.modelId === request.modelId && activeRunner.cpuThreads === request.cpuThreads &&
+      activeSource && activeSource === await source()) return activeRunner
   await disposeRunner()
   activeSource = undefined
   activeRunner = await createRunner(request)

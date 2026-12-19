@@ -2,6 +2,7 @@
 
 import { ChildShutdown } from './child-shutdown.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
+import { onnxPoolThreads } from './onnx-budget.js'
 import { fork, type ChildProcess } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
@@ -305,7 +306,7 @@ function callProcess(
     return Promise.reject(new LocalRerankError('busy', 'local rerank queue is full', true))
   }
   const id = ++ownerState.requestSequence
-  const base = { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id, operation, modelId, cacheDir, hfEndpoint }
+  const base = { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id, operation, modelId, cacheDir, hfEndpoint, cpuThreads: onnxPoolThreads() }
   const request = operation === 'rerank'
     ? { ...base, operation, query: input?.query ?? '', texts: input?.texts ?? [] } as LocalRerankRequest
     : { ...base, operation } as LocalRerankRequest

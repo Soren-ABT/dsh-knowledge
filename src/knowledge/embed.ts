@@ -11,6 +11,7 @@
 import { hasOnnxArtifacts } from './onnx-cache.js'
 import { EmbeddingDimensionError } from './service-errors.js'
 import { keepNativeOwner, nativeState } from './native-scope.js'
+import { onnxPoolThreads } from './onnx-budget.js'
 import { Capacity } from './shared-work.js'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
@@ -514,6 +515,7 @@ function callQueryWorker(operation: 'load' | 'embed' | 'release', payload: { mod
     })
     try { child.send({
       protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
+      cpuThreads: onnxPoolThreads(),
       id,
       operation,
       modelId: payload.modelId,
@@ -615,6 +617,7 @@ function callWorker(
       // already queued and the callback reports an actual transport failure.
       worker.send({
         protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION,
+        cpuThreads: onnxPoolThreads(),
         id,
         operation,
         modelId: payload.modelId,

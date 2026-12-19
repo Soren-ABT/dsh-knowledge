@@ -7,10 +7,32 @@ import { getLocalEmbeddingReadiness, setLocalModelCacheDir } from '../src/knowle
 import { registerCustomLocalReranker, resetRerankCacheStatus, assertLocalRerankerReady, selfTestLocalModel, downloadLocalModel, cancelLocalModelDownload, listLocalModels, hasActiveLocalRerankDownload } from '../src/knowledge/localModels.js'
 import { rerankArtifactKey } from '../src/knowledge/model-fingerprint.js'
 import { applyModelHost, LOCAL_MODEL_RUNTIME, onnxThreadOptions } from '../src/knowledge/local-model-runtime.js'
+import { withNativeOwner } from '../src/knowledge/native-scope.js'
+import { onnxPoolThreads, setOnnxCpuReserve } from '../src/knowledge/onnx-budget.js'
+
+it('shares a per-service CPU budget across three ONNX pools without leaking changes between mounts', async () => {
+  const one = new Map(), two = new Map()
+  await withNativeOwner(one, async () => {
+    expect(onnxPoolThreads(24)).toBe(6)
+    setOnnxCpuReserve(0)
+    await withNativeOwner(two, async () => {
+      expect(onnxPoolThreads(24)).toBe(6)
+      setOnnxCpuReserve(12)
+      expect(onnxPoolThreads(24)).toBe(4)
+      expect(onnxPoolThreads(2)).toBe(1)
+    })
+    expect(onnxPoolThreads(24)).toBe(8)
+    expect(onnxPoolThreads(2048)).toBe(256)
+  })
+})
 
 it('keeps ONNX defaults unless the operator sets a valid CPU thread limit', () => {
   for (const value of [undefined, '', '0']) expect(onnxThreadOptions(value)).toEqual({})
   expect(onnxThreadOptions(' 8 ')).toEqual({ session_options: { intraOpNumThreads: 8 } })
+  expect(onnxThreadOptions(undefined, 6)).toEqual({ session_options: { intraOpNumThreads: 6 } })
+  expect(onnxThreadOptions('  ', 3)).toEqual({ session_options: { intraOpNumThreads: 3 } })
+  expect(onnxThreadOptions('2', 6)).toEqual({ session_options: { intraOpNumThreads: 2 } })
+  expect(onnxThreadOptions('0', 6)).toEqual({})
   for (const value of ['1.5', '-1', '257', '2cores']) expect(() => onnxThreadOptions(value)).toThrow(/ONNX_THREADS/)
 })
 

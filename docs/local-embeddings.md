@@ -6,10 +6,17 @@ needs a trusted Python interpreter and a Qwen3-Embedding-0.6B IR with its
 tokenizer. Single-device settings `igpu`, `npu` and `cpu` exclude the discrete
 GPU. The explicit `cpu` setting uses the Node ONNX worker.
 
-For a CPU worker sharing a machine with chat, set `DSH_KNOWLEDGE_ONNX_THREADS`
-before starting the service. Values from 1 through 256 set the number of
-threads used within an ONNX operation in both the local embedding worker and
-the local reranker. Each process has its own pool. Zero or an unset value keeps the
+The automatic CPU budget leaves four logical cores for other work by default.
+Set `localEmbeddingCpuReserve` to a number from 0 to 64 to change it. The
+Node workers share the remaining capacity equally across bulk embedding,
+query embedding and reranking. Each process uses at least one thread. With 24
+available cores and a reserve of four, each pool uses six threads. Changed
+limits apply on the next request. This limits pool sizes. For strict isolation
+across services, constrain the service with your operating system's CPU controls.
+
+To override automatic sizing, set `DSH_KNOWLEDGE_ONNX_THREADS` before
+starting the service. Values from 1 through 256 set the number of threads
+used within each pool. Zero explicitly selects the
 [ONNX Runtime default](https://onnxruntime.ai/docs/performance/tune-performance/threading.html).
 Compare indexing throughput and interactive search latency under the same
 load. The setting leaves GPU and OpenVINO lane scheduling unchanged.

@@ -6,9 +6,10 @@ export const LOCAL_MODEL_RUNTIME = Object.freeze({
   onnxruntime: '1.30.0',
 } as const)
 
-// Only the Node worker uses these settings. Accelerator pools have their
-// own per-lane limits. Leave thread selection to ONNX unless configured.
-export function onnxThreadOptions(value: string | undefined) {
+// Explicit process settings override the per-mount automatic budget.
+// Zero deliberately opts back into the ONNX runtime's default sizing.
+export function onnxThreadOptions(value: string | undefined, automatic?: number) {
+  if (!value?.trim() && automatic !== undefined) value = String(automatic)
   if (!value?.trim() || value.trim() === '0') return {}
   if (!/^[1-9]\d{0,2}$/.test(value.trim()) || Number(value) > 256)
     throw new Error('DSH_KNOWLEDGE_ONNX_THREADS must be an integer from 0 to 256')
