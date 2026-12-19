@@ -71,7 +71,7 @@ export function registerLibraryTools(ctx: Context): void {
         if (value.totalItems && !(value.nodes ?? value.bases)?.length) return modelText('End of results. Use offset 0 to start again.')
         if (value.nodes !== undefined) {
           if (!value.nodes.length) return modelText('no documents in this base')
-          return modelText(value.nodes.map(n => `${'  '.repeat(Math.min(n.depth, 12))}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n') + more(value))
+          return modelText(value.nodes.map(n => `${'  '.repeat(Math.min(n.depth, 12))}${n.type === 'directory' ? 'Folder ·' : 'File ·'} ${n.title} [${n.status}] (${n.docId})`).join('\n') + more(value))
         }
         if ((value.bases ?? []).length === 0) return [{ type: 'text', text: 'no knowledge bases yet' }]
         return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n') + more(value))

@@ -1222,7 +1222,7 @@ export function installKnowledgeSource(ctx: Context, t: Translate = english): vo
         progress.value = Math.floor(required.reduce((total, step) => total + percent(step), 0) / required.length)
         const triangle = document.createElement('span')
         triangle.className = 'kb-setup-triangle'
-        triangle.textContent = '⚠'
+        triangle.textContent = '!'
         triangle.title = title.textContent
         triangle.setAttribute('role', 'img')
         triangle.setAttribute('aria-label', title.textContent)

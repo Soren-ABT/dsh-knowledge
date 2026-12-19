@@ -1509,7 +1509,7 @@ original can be downloaded.
 3. An attribution line containing the title and heading, `baseId`, `docId`,
    and `chunkId`.
 4. When an original citation exists: the citation label link and a second link
-   whose text is `↗ original` and whose href is the same URL with the `chunk`
+   whose text is `original` and whose href is the same URL with the `chunk`
    parameter removed. The page fragment is kept.
 
 `knowledge_search` returns a `citations` array, index-aligned with the returned
@@ -1521,12 +1521,12 @@ The browser never relies on the model to produce both links. CSS styles chunk
 links as small citation chips and chunkless raw links as blue original chips.
 A document-level `MutationObserver` scans for
 `a[href*="/knowledge/documents/"][href*="chunk="]` anchors and appends an
-`↗ original` sibling when one is missing. It skips an existing sibling with the
+`original` sibling when one is missing. It skips an existing sibling with the
 same resolved href, so a model that copied both links does not get a third.
 
 ### 5.5 Sidebar citation viewer
 
-A filename opens the stored transcript in **Source**. The blue **↗ original** link
+A filename opens the stored transcript in **Source**. The blue **original** link
 opens the continuous PDF reader in **Original**. Both locate the cited passage.
 Built-in PDF and scan transcripts preserve literal signs and spacing. MinerU transcripts render as Markdown.
 For non-PDF files the Original tab falls back to text mode. The reader checks same-origin
@@ -1592,7 +1592,7 @@ the Extracted text view.
 
 ### 5.7 Sidebar Original viewer
 
-The `↗ original` link opens `dsh-knowledge-original`. For a PDF, the tab renders
+The `original` link opens `dsh-knowledge-original`. For a PDF, the tab renders
 the cited page as a PNG and overlays the cited text with normalized amber boxes.
 The page image comes from `GET /knowledge/documents/:id/page-image?page=N&revision=R`
 (`image/png`). The geometry comes from

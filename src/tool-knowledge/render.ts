@@ -474,7 +474,7 @@ export function citationOf(hit: SearchHit, original?: OriginalSourceCitation): s
     } catch {
       // keep the original href when it is not an absolute URL
     }
-    link = ` [${original.label}](${original.href}) [↗ original](${originalHref})`
+    link = ` [${original.label}](${original.href}) [original](${originalHref})`
   }
   return ensureWellFormed(`${quote}\n>\n> — ${source}（baseId=${hit.baseId}; docId=${hit.docId}; chunkId=${hit.chunkId}）${link}`)
 }

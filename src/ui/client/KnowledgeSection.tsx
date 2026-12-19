@@ -58,6 +58,7 @@ import {
   IconDoc,
   IconEye,
   IconFlask,
+  IconHistory,
   IconLink,
   IconMore,
   IconPencil,
@@ -1664,7 +1665,7 @@ function KnowledgeWorkspace(props: {
           {base.name}
         </span>
         <span style={style.baseMeta}>
-          {base.isDefault === true ? `★ ${t('defaultBase')} · ` : ''}
+          {base.isDefault === true ? `${t('defaultBase')} · ` : ''}
           {base.documentCount}{t('docCount')} · {base.charCount?.toLocaleString() ?? '—'} {t('statsChars')}
         </span>
       </span>
@@ -2206,7 +2207,6 @@ function KnowledgeWorkspace(props: {
                             </div>
                           ) : (
                             <div style={style.empty}>
-                              <div style={{ fontSize: 26, marginBottom: 6 }}>📄</div>
                               <div style={{ fontSize: 13, fontWeight: 600, color: C.text, marginBottom: 4 }}>{t('noDocuments')}</div>
                               <div style={{ fontSize: 12 }}>{t('noDocsHint')}</div>
                             </div>
@@ -2799,10 +2799,12 @@ function RecallPanel(props: {
               style={{ ...style.iconOnlyButton, width: 22, height: 22 }}
               onClick={() => setHistoryOpen(v => !v)}
               aria-label={t('recallHistory')}
-            >🕘</button>
+              aria-expanded={historyOpen}
+              title={t('recallHistory')}
+            ><IconHistory size={15} color={C.muted} /></button>
           )}
         </div>
-        <button className="kb-primary" style={style.primary} disabled={!canSearch} onClick={submit}>⚡{t('searchButton')}</button>
+        <button className="kb-primary" style={style.primary} disabled={!canSearch} onClick={submit}>{t('searchButton')}</button>
 
         {hasHistory && historyOpen && (
           <div ref={historyRef} data-kb-popup="" style={{ position: 'absolute', top: 'calc(100% + 4px)', left: 0, right: 0, zIndex: 40, maxHeight: 220, overflowY: 'auto', background: C.overlay, border: `1px solid ${C.border}`, borderRadius: 10, boxShadow: '0 10px 32px rgba(0,0,0,0.18)', padding: 4 }}>
@@ -2812,7 +2814,7 @@ function RecallPanel(props: {
             </div>
             {props.history.map(entry => (
               <div key={entry.id} className="kb-row" style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '5px 8px', borderRadius: 7, cursor: 'pointer' }} onClick={() => { props.onReplay(entry.query); setHistoryOpen(false) }}>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>🕘 {entry.query}</span>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{entry.query}</span>
                 <button
                   style={{ border: 'none', background: 'transparent', color: C.muted, cursor: 'pointer', fontSize: 12 }}
                   aria-label={t('recallHistoryRemove')}
@@ -2857,9 +2859,9 @@ function RecallPanel(props: {
               {result.rerank.error && <> {t(`rerank_${result.rerank.error.code}`)}</>}
             </div>
           )}
-          <div style={{ display: 'flex', gap: 12, fontSize: 12, color: C.muted, paddingBottom: 8, borderBottom: `1px solid ${C.border}`, marginBottom: 8 }}>
-            <span>✨ {result.hits.length} {t('recallResultsSuffix')}</span>
-            <span>⏱ {result.elapsedMs}ms</span>
+          <div style={{ display: 'flex', gap: '4px 12px', flexWrap: 'wrap', fontSize: 12, color: C.muted, paddingBottom: 8, borderBottom: `1px solid ${C.border}`, marginBottom: 8 }}>
+            <span>{result.hits.length} {t('recallResultsSuffix')}</span>
+            <span>{result.elapsedMs} ms</span>
             {result.rerank?.status === 'applied' && <span>{t('reranked')} · {result.rerank.elapsedMs ?? 0}ms</span>}
             {topScore !== null && <span>{t('recallTopScore')}: {topScore.toFixed(3)}</span>}
           </div>

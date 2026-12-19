@@ -368,6 +368,74 @@ describe('issue #59 config scope UI', () => {
     expect(api.updateBase).not.toHaveBeenCalled()
   })
 
+  it.each([[undefined, 4, 0], [0, 0, 64], [12, 12, 3]])('edits the global local CPU reserve without changing thread overrides (saved %s)', async (stored, displayed, next) => {
+    const api = makeApi()
+    const props = baseProps({ localEmbeddingCpuReserve: 2 }, api, {
+      embeddingProvider: 'local', localEmbeddingCpuReserve: stored, localEmbeddingCpuThreads: 8,
+    })
+    const ui = renderer('RagConfigPanel', props)
+    const field = () => elements(ui.render()).find(el => el.props.id === 'embedding-cpu-reserve-wiki')
+    const button = (label: string) => elements(ui.render()).find(el => el.type === 'button' && text(el) === label)!
+    expect(field()).toBeUndefined()
+    ;(button('scopeGlobal').props.onClick as Function)()
+    expect(field()?.props).toMatchObject({ type: 'number', min: 0, max: 64, step: 1, value: displayed })
+    expect(text(ui.render())).toContain('localEmbeddingCpuReserveHint')
+    ;(field()!.props.onChange as Function)({ target: { value: String(displayed) } })
+    expect(button('save').props.disabled).toBe(true)
+    ;(field()!.props.onChange as Function)({ target: { value: String(next) } })
+    expect(button('save').props.disabled).toBe(false)
+    ;(button('save').props.onClick as Function)()
+    await vi.waitFor(() => expect(api.setConfig).toHaveBeenCalledExactlyOnceWith({ localEmbeddingCpuReserve: next }))
+    expect(api.updateBase).not.toHaveBeenCalled()
+    expect(api.probeEmbeddingDimensions).not.toHaveBeenCalled()
+  })
+
+  it('rejects invalid CPU reserves, resets the draft and drops local edits when switching to a remote provider', async () => {
+    const api = makeApi()
+    const props = baseProps({}, api, { embeddingProvider: 'local', localEmbeddingCpuReserve: 7 })
+    const ui = renderer('RagConfigPanel', props)
+    const field = () => elements(ui.render()).find(el => el.props.id === 'embedding-cpu-reserve-wiki')
+    const button = (label: string) => elements(ui.render()).find(el => el.type === 'button' && text(el) === label)!
+    ;(button('scopeGlobal').props.onClick as Function)()
+    for (const value of ['', '-1', '1.5', '65']) {
+      ;(field()!.props.onChange as Function)({ target: { value } })
+      expect(field()!.props['aria-invalid']).toBe(true)
+      expect(text(ui.render())).toContain('localEmbeddingCpuReserveInvalid')
+      expect(button('reset').props.disabled).toBe(false)
+      expect(button('save').props.disabled).toBe(true)
+    }
+    ;(button('8').props.onClick as Function)()
+    expect(button('save').props.disabled).toBe(true)
+    ;(button('save').props.onClick as Function)()
+    expect(api.setConfig).not.toHaveBeenCalled()
+    ;(button('reset').props.onClick as Function)()
+    expect(field()?.props.value).toBe(7)
+    expect(field()?.props['aria-invalid']).toBe(false)
+    ;(field()!.props.onChange as Function)({ target: { value: '0' } })
+    ;(button('scopeBase').props.onClick as Function)()
+    expect(field()).toBeUndefined()
+    expect(button('save').props.disabled).toBe(true)
+    ;(button('scopeGlobal').props.onClick as Function)()
+    expect(field()?.props.value).toBe(7)
+    ;(field()!.props.onChange as Function)({ target: { value: '5' } })
+    const provider = elements(ui.render()).find(el => el.type === 'select' && el.props.value === 'local')!
+    ;(provider.props.onChange as Function)({ target: { value: 'none' } })
+    expect(field()).toBeUndefined()
+    ;(button('save').props.onClick as Function)()
+    await vi.waitFor(() => expect(api.setConfig).toHaveBeenCalledExactlyOnceWith({ embeddingProvider: 'none' }))
+  })
+
+  it('hides the local CPU reserve for remote providers and hosts without an editable global configuration', () => {
+    for (const provider of ['none', 'openai', 'ollama', 'local']) {
+      const props = baseProps({}, makeApi(), { embeddingProvider: provider })
+      if (provider === 'local') Reflect.deleteProperty(props.api, 'setConfig')
+      const ui = renderer('RagConfigPanel', props)
+      const global = elements(ui.render()).find(el => el.type === 'button' && text(el) === 'scopeGlobal')!
+      ;(global.props.onClick as Function)()
+      expect(text(ui.render())).not.toContain('localEmbeddingCpuReserve')
+    }
+  })
+
   it('keeps the base scope save path intact and shows the effective values', async () => {
     const api = makeApi()
     const ui = renderer('RagConfigPanel', baseProps({}, api, { embeddingProvider: 'local', embeddingModel: 'test/model' }))

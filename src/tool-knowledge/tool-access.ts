@@ -113,7 +113,7 @@ export function knowledgeInstructions(names?: string): string {
     + CITATION_GUIDANCE + ' '
     + 'Start the final reply with the direct answer, or say what is unknown. Explain briefly below. Give the conclusion only once, without a heading. Ignore request timestamps and time zones unless relevant to the question. '
     + 'Link sources inline beside the claims they support. The interface adds the source list automatically. Do not append a bibliography. '
-    + 'A linked title opens the passage. The optional ↗ original link opens the stored file. '
+    + 'A linked title opens the passage. The optional original link opens the stored file. '
     + 'Use fenced code blocks for code and tables for comparisons. '
     + 'Exception: when the user asks for help producing, editing, converting or formatting a file/dataset rather than a factual '
     + 'question, use the matching skill or tool instead of searching the knowledge bases. If no file path or attachment is given, '

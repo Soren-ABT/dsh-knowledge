@@ -217,8 +217,8 @@ describe('original-source citation paths', () => {
     expect(rendered).not.toContain('](javascript:')
     expect(rendered).toContain(`${ORIGIN}/knowledge/documents/${DOC_ID}/raw?inline=1&chunk=chunk-1&processingRevision=rev-1`)
     // The secondary link always drops the chunk highlight but keeps the page.
-    expect(rendered).toContain('[↗ original]')
-    expect(rendered).not.toContain('chunk=chunk-1#page=3) [↗ original]')
+    expect(rendered).toContain('[original]')
+    expect(rendered).not.toContain('chunk=chunk-1#page=3) [original]')
   })
 
   it('does not request a citation from a search that returned no passages', () => {

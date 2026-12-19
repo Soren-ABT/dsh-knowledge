@@ -158,7 +158,7 @@ describe('search citation -> original raw route', () => {
 
     const companion = new URL(citation!.href)
     companion.searchParams.delete('chunk')
-    expect(citationOf(hit, citation)).toContain(`[↗ original](${companion.href})`)
+    expect(citationOf(hit, citation)).toContain(`[original](${companion.href})`)
     const store = (knowledge as unknown as { store: Store }).store
     const current = store.getDocument(doc.id)!
     await store.putDocument({ ...current, processing: { ...current.processing!, revision: 'replacement' } })

@@ -76,6 +76,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   // redacted values and partial nested objects that cannot be written back.
   const [committed, setEdits] = useState<Partial<KnowledgeConfig>>({})
   const [draft, setDraft] = useState<{ key: NumericSetting; raw: string }>()
+  const [cpuReserveDraft, setCpuReserveDraft] = useState<string>()
   const current = { ...initial, ...committed }
   // Keep the raw input during typing. Derive the patch for Save without
   // persisting a transient clamp (e.g. 8 → 80 → 800) to the overlap.
@@ -86,6 +87,12 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (draft.key === 'chunkSize' && current.chunkOverlap >= n) edits.chunkOverlap = n - 1
   }
   const values = { ...initial, ...edits }
+  // Keep an invalid reserve visible even if a different numeric field receives focus.
+  const showCpuReserve = scope === 'global' && values.embeddingProvider === 'local' && typeof api.setConfig === 'function'
+  const savedCpuReserve = globalConfig.localEmbeddingCpuReserve ?? 4
+  const cpuReserve = cpuReserveDraft?.trim() ? Number(cpuReserveDraft) : NaN
+  const cpuReserveChanged = showCpuReserve && cpuReserveDraft !== undefined && cpuReserve !== savedCpuReserve
+  const invalidCpuReserve = cpuReserveChanged && (!Number.isInteger(cpuReserve) || cpuReserve < 0 || cpuReserve > 64)
   const escapeSeparator = (value: string) => value.replace(/\n/g, '\\n').replace(/\t/g, '\\t')
   const decodeSeparator = (value: string) => value.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
   const savedValue = (field: keyof KnowledgeConfig) =>
@@ -290,6 +297,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     return watchLocalModel(api, model, scope === 'base' ? base.id : undefined, setLocalStatus)
   }, [api, canModels, values.embeddingProvider, values.embeddingModel, scope, base.id, defaultEncoder])
 
+  const reset = (): void => {
+    setDraft(undefined)
+    setCpuReserveDraft(undefined)
+    setEdits({})
+    setShared(base.config?.shared === true)
+    setSaveError(null)
+  }
+
   // Switching scopes drops unsaved edits on purpose: the two forms describe
   // different rows (base overrides vs. global defaults), so carrying a
   // half-edited value across could apply it to the wrong one.
@@ -297,13 +312,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (saving || next === scope) return
     setScope(next)
     setProcessorGeneration(n => n + 1)
-    setDraft(undefined)
-    setEdits({})
-    setShared(base.config?.shared === true)
-    setSaveError(null)
+    reset()
   }
 
-  const dirty = changedKeys.length > 0
+  const dirty = cpuReserveChanged || changedKeys.length > 0
     || (scope === 'base' && canManageShared && shared !== (base.config?.shared === true))
   const processorKeys = ['documentProcessorProvider', 'mineruLocalUrl', 'mineruLocalApiKey', 'mineruTier'] as const
   const processorDirty = processorKeys.some(key => changedKeys.includes(key))
@@ -375,6 +387,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const clearSaved = () => {
     setEdits(previous => remainingEdits(previous, edits))
     setDraft(previous => previous === draft ? undefined : previous)
+    setCpuReserveDraft(previous => previous === cpuReserveDraft ? undefined : previous)
   }
 
   const saveScope = async (): Promise<void> => {
@@ -428,6 +441,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
       // slot) stay exactly as they are.
       const patch: Record<string, unknown> = {}
       for (const key of changedKeys) patch[key] = savedValue(key)
+      if (cpuReserveChanged) patch.localEmbeddingCpuReserve = cpuReserve
       try {
         const next = await api.setConfig(patch as Partial<KnowledgeConfig>)
         if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
@@ -463,7 +477,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   }
 
   const save = async (): Promise<void> => {
-    if (saving) return
+    if (saving || invalidCpuReserve) return
     setSaving(true)
     try { await saveScope() } finally { setSaving(false) }
   }
@@ -667,6 +681,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             value={values.embeddingProvider}
             onChange={(e) => {
               const provider = e.target.value as EmbeddingProvider
+              if (provider !== 'local') setCpuReserveDraft(undefined)
               if (provider === 'local') {
                 // Keep the current model only when it is actually a
                 // downloaded local model; otherwise auto-pick the first
@@ -807,6 +822,25 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
               {values.embeddingProvider === 'local' && (
                 <div style={style.hint}>{t('embeddingEffectiveBatch')}: {Math.min(values.embeddingBatchSize, 8)} / {Math.min(values.embeddingBatchSize, 128)}</div>
               )}
+            </div>
+          )}
+          {showCpuReserve && (
+            <div style={{ marginTop: 10 }}>
+              <label style={style.label} htmlFor={`embedding-cpu-reserve-${base.id}`}>{t('localEmbeddingCpuReserve')}</label>
+              <input
+                id={`embedding-cpu-reserve-${base.id}`}
+                style={{ ...style.input, width: 100 }}
+                type="number" min={0} max={64} step={1} required
+                value={cpuReserveDraft ?? savedCpuReserve}
+                onChange={event => setCpuReserveDraft(event.target.value)}
+                disabled={busy || saving}
+                aria-invalid={invalidCpuReserve}
+                aria-describedby={`embedding-cpu-reserve-hint-${base.id}`}
+              />
+              <div id={`embedding-cpu-reserve-hint-${base.id}`} style={style.hint}>
+                {t('localEmbeddingCpuReserveHint')}
+                {invalidCpuReserve && <div role="alert" style={{ color: C.danger }}>{t('localEmbeddingCpuReserveInvalid')}</div>}
+              </div>
             </div>
           )}
           {scope === 'base' && needsRebuild && (
@@ -1122,11 +1156,11 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         <button
           style={{ ...style.ghostButton, opacity: dirty ? 1 : 0.45 }}
           disabled={!dirty || busy || saving}
-          onClick={() => { setDraft(undefined); setEdits({}); setShared(base.config?.shared === true); setSaveError(null) }}
+          onClick={reset}
         >
           <IconRefresh size={13} />{t('reset')}
         </button>
-        <button className="kb-primary" style={style.primary} disabled={!dirty || busy || saving} onClick={() => void save()}>
+        <button className="kb-primary" style={style.primary} disabled={!dirty || invalidCpuReserve || busy || saving} onClick={() => void save()}>
           {probing ? t('dimensionProbing') : t('save')}
         </button>
       </div>

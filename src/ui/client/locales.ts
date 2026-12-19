@@ -279,6 +279,9 @@ export type KnowledgeKey =
   | 'batchSize'
   | 'embeddingBatchHint'
   | 'embeddingEffectiveBatch'
+  | 'localEmbeddingCpuReserve'
+  | 'localEmbeddingCpuReserveHint'
+  | 'localEmbeddingCpuReserveInvalid'
   | 'modelRuntimeUnloaded'
   | 'modelRuntimeLoading'
   | 'modelRuntimeLoaded'
@@ -651,7 +654,7 @@ export const zh: Record<KnowledgeKey, string> = {
   viewerBack: '返回原文',
   viewerOpenFile: '打开文件',
   viewerKnowledgeSource: '知识来源',
-  viewerLink: '↗ 原文',
+  viewerLink: '原文',
   viewerSetup: '正在配置模型…',
   viewerDownloading: '正在配置和下载模型…',
   researchInput: '请求', researchOutput: '结果', researchPlan: '研究计划', researchSearch: '检索', researchRead: '阅读', researchVerify: '核对引文', researchReview: '汇总', researchRetry: '重试',
@@ -1014,6 +1017,9 @@ export const zh: Record<KnowledgeKey, string> = {
   batchSize: 'embedding 批大小',
   embeddingBatchHint: '多设备池一次分配最多 128 段，各设备再分批处理。单个本地工作进程每批最多 8 段，内存不足时自动减小。远程服务拒绝过大的批次时会减半重试。修改批量无需重建知识库。',
   embeddingEffectiveBatch: '单进程批次上限 / 多设备分配上限',
+  localEmbeddingCpuReserve: '预留 CPU 核心数',
+  localEmbeddingCpuReserveHint: '自动为本地模型分配 CPU 资源时，为其他任务预留的核心数（0–64，默认 4）。手动设置的线程数保持不变。',
+  localEmbeddingCpuReserveInvalid: '请输入 0 到 64 之间的整数。',
   modelRuntimeUnloaded: '模型未驻留内存，首次使用时加载',
   modelRuntimeLoading: '正在加载模型',
   modelRuntimeLoaded: '模型已加载',
@@ -1395,7 +1401,7 @@ export const en: Record<KnowledgeKey, string> = {
   viewerBack: 'Back to original',
   viewerOpenFile: 'Open file',
   viewerKnowledgeSource: 'Knowledge source',
-  viewerLink: '↗ original',
+  viewerLink: 'original',
   viewerSetup: 'Configuring models…',
   viewerDownloading: 'Configuring and downloading models…',
   researchInput: 'IN', researchOutput: 'OUT', researchPlan: 'Research plan', researchSearch: 'Search', researchRead: 'Read passage', researchVerify: 'Verify quote', researchReview: 'Review findings', researchRetry: 'Retry',
@@ -1758,6 +1764,9 @@ export const en: Record<KnowledgeKey, string> = {
   batchSize: 'Embedding batch size',
   embeddingBatchHint: 'The pool distributes up to 128 passages per dispatch. Each device runs its own batches. A single local worker takes up to eight and can reduce the batch under memory pressure. Remote batch-limit errors halve the request. Changing this setting requires no rebuild.',
   embeddingEffectiveBatch: 'Single worker / pool dispatch limits',
+  localEmbeddingCpuReserve: 'CPU cores to reserve',
+  localEmbeddingCpuReserveHint: 'Automatic CPU sizing for local models sets aside this many cores for other tasks (0–64, default 4). Manual thread settings stay unchanged.',
+  localEmbeddingCpuReserveInvalid: 'Enter a whole number from 0 to 64.',
   modelRuntimeUnloaded: 'Not resident in memory; loads on demand',
   modelRuntimeLoading: 'Loading model',
   modelRuntimeLoaded: 'Model loaded',
