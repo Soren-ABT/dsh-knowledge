@@ -110,6 +110,8 @@ Chats can use all bases, a fixed selection, or none. Selecting All includes futu
 
 Multi-base search shares a query vector only when the embedding provider, model, endpoint and key agree across bases. Otherwise it falls back to keyword search. Reranking also checks the selected bases' settings before sending excerpts to a service.
 
+Base statistics show embedding coverage as fully embedded documents over embeddable documents. Folders are excluded, and an embeddable document is a non-directory document with at least one chunk, so empty and failed-parse documents never count. A document counts as embedded only when every chunk carries a vector from the current embedding model, so vectors left by an earlier model do not count; `knowledge_stats` reports the same `embeddedDocCount` and `embeddableDocCount` fields.
+
 </details>
 
 <details>

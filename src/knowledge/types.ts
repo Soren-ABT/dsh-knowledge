@@ -556,6 +556,14 @@ export interface BaseStats {
   readonly tokenCount: number
   /** Whether the base's chunks carry embeddings. */
   readonly embedded: boolean
+  /** Count of embeddable documents (non-directory documents with at least one
+   *  chunk), the denominator for embedding coverage. Empty and failed-parse
+   *  documents have no chunks and never count. */
+  readonly embeddableDocCount: number
+  /** Documents whose every chunk carries a vector for the base's current
+   *  embedding source (provider+model); stale vectors from another model do
+   *  not count. */
+  readonly embeddedDocCount: number
   readonly embeddingDimensions?: number
   /** True when some embedded chunks were produced by a different embedding model than the one now configured. */
   readonly staleEmbeddings?: boolean

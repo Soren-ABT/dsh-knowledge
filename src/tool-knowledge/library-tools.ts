@@ -12,7 +12,9 @@ function aggregateStats(rows: ReadonlyArray<ReturnType<KnowledgeService['stats']
     charCount: total.charCount + row.charCount,
     tokenCount: total.tokenCount + row.tokenCount,
     embedded: total.embedded || row.embedded,
-  }), { documentCount: 0, storedDocCount: 0, chunkCount: 0, charCount: 0, tokenCount: 0, embedded: false })
+    embeddableDocCount: total.embeddableDocCount + row.embeddableDocCount,
+    embeddedDocCount: total.embeddedDocCount + row.embeddedDocCount,
+  }), { documentCount: 0, storedDocCount: 0, chunkCount: 0, charCount: 0, tokenCount: 0, embedded: false, embeddableDocCount: 0, embeddedDocCount: 0 })
 }
 
 export function registerLibraryTools(ctx: Context): void {
@@ -288,7 +290,7 @@ export function registerLibraryTools(ctx: Context): void {
   ctx.tools.register(defineTool({
     name: 'knowledge_stats',
     description: 'Report aggregate statistics for one knowledge base (or all bases when baseId is omitted): '
-      + 'document, chunk, character, and token counts, and whether embeddings are present.',
+      + 'document, chunk, character, and token counts, whether embeddings are present, and how many documents are fully embedded.',
     parameters: {
       baseId: { type: 'string', description: 'Optional base id; omit to aggregate every base.' },
     },
@@ -302,12 +304,14 @@ export function registerLibraryTools(ctx: Context): void {
           charCount: { type: 'number', required: true },
           tokenCount: { type: 'number', required: true },
           embedded: { type: 'boolean', required: true },
+          embeddableDocCount: { type: 'number', required: true },
+          embeddedDocCount: { type: 'number', required: true },
         },
       },
-      render: (_args, value: { documentCount: number; chunkCount: number; charCount: number; tokenCount: number; embedded: boolean }) => [
+      render: (_args, value: { documentCount: number; chunkCount: number; charCount: number; tokenCount: number; embedded: boolean; embeddableDocCount: number; embeddedDocCount: number }) => [
         {
           type: 'text',
-          text: `${value.documentCount} docs, ${value.chunkCount} chunks, ${value.charCount} chars, ~${value.tokenCount} tokens, embedded: ${value.embedded}`,
+          text: `${value.documentCount} docs, ${value.chunkCount} chunks, ${value.charCount} chars, ~${value.tokenCount} tokens, embedded: ${value.embedded} (${value.embeddedDocCount}/${value.embeddableDocCount} docs)`,
         },
       ],
     },
@@ -322,6 +326,8 @@ export function registerLibraryTools(ctx: Context): void {
         charCount: stats.charCount,
         tokenCount: stats.tokenCount,
         embedded: stats.embedded,
+        embeddableDocCount: stats.embeddableDocCount,
+        embeddedDocCount: stats.embeddedDocCount,
       }
     },
   }))
