@@ -1018,6 +1018,106 @@ describe('local-path import source tracking', () => {
   const storeOf = (service: KnowledgeService): Store =>
     (service as unknown as { store: Store }).store
 
+  it('commits plain-text directory files once instead of writing placeholder and half rows', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    const store = storeOf(service)
+    try {
+      const base = await service.createBase({ name: 'fast directory' })
+      const source = join(dir, 'docs')
+      await mkdir(source)
+      await writeFile(join(source, 'one.md'), '# One\n\nfirst document')
+      await writeFile(join(source, 'two.md'), '# Two\n\nsecond document')
+
+      const putDocument = vi.spyOn(store, 'putDocument')
+      const putBase = vi.spyOn(store, 'putBase')
+      const stage = vi.spyOn(store, 'stageDocumentGeneration')
+      const commit = vi.spyOn(store, 'commitDocumentGeneration')
+      putDocument.mockClear()
+      putBase.mockClear()
+
+      const result = await service.importFromPath(base.id, source)
+      expect(result.imported).toBe(2)
+      expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(2)
+      expect(putDocument.mock.calls.filter(([doc]) => doc.sourceType === 'file')).toHaveLength(0)
+      expect(stage).not.toHaveBeenCalled()
+      expect(commit).toHaveBeenCalledTimes(2)
+      expect(commit.mock.calls.every(([, , options]) => options?.allowCreate === true)).toBe(true)
+      // createDirectory touches the base once, then the finished scan touches it once.
+      expect(putBase).toHaveBeenCalledTimes(2)
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('publishes only one document when two fast directory ingests race on identical content', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    try {
+      const base = await service.createBase({ name: 'fast race' })
+      const parent = await service.createDirectory(base.id, 'docs')
+      const file = join(dir, 'dup.md')
+      await writeFile(file, '# Same\n\nidentical content')
+
+      const internal = service as unknown as {
+        ingestDirectoryFile(baseId: string, parentDirectoryId: string, sourcePath: string, fileName: string): Promise<KnowledgeDocument>
+        buildChunks(this: unknown, ...args: unknown[]): Promise<unknown>
+      }
+      let entered = 0
+      let release!: () => void
+      const gate = new Promise<void>(resolve => { release = resolve })
+      const buildChunks = internal.buildChunks
+      vi.spyOn(internal, 'buildChunks').mockImplementation(async (...args: unknown[]) => {
+        entered += 1
+        if (entered === 2) release()
+        await gate
+        return Reflect.apply(buildChunks, service, args)
+      })
+
+      const results = await Promise.allSettled([
+        internal.ingestDirectoryFile(base.id, parent.id, file, 'dup.md'),
+        internal.ingestDirectoryFile(base.id, parent.id, file, 'dup.md'),
+      ])
+      const published = service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')
+      expect(published).toHaveLength(1)
+      const rejected = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
+      expect(rejected).toHaveLength(1)
+      expect(rejected[0].reason instanceof Error ? rejected[0].reason.message : String(rejected[0].reason)).toMatch(/duplicate/)
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the placeholder and staged journal for single-file plain-text path imports', async () => {
+    const dir = await tempDir()
+    const service = await mount(dir)
+    const store = storeOf(service)
+    try {
+      const base = await service.createBase({ name: 'single file journal' })
+      const file = join(dir, 'single.md')
+      await writeFile(file, '# Single\n\nplain text')
+      const putDocument = vi.spyOn(store, 'putDocument')
+      const stage = vi.spyOn(store, 'stageDocumentGeneration')
+      const commit = vi.spyOn(store, 'commitDocumentGeneration')
+      putDocument.mockClear()
+      stage.mockClear()
+      commit.mockClear()
+
+      await service.importFileFromPath(base.id, file)
+      const placeholders = putDocument.mock.calls.filter(([doc]) =>
+        doc.sourceType === 'file' && doc.incomplete === true && doc.chunkCount === 0 && doc.charCount === 0)
+      expect(placeholders).toHaveLength(1)
+      expect(stage).toHaveBeenCalled()
+      expect(commit.mock.calls.every(([, , options]) => options?.allowCreate !== true)).toBe(true)
+      expect(service.listDocuments(base.id).filter(doc => doc.sourceType === 'file')).toHaveLength(1)
+    } finally {
+      await closeStore(service)
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('keeps URL snapshots and chunks together across concurrent refresh, duplicate content, and a write failure', async () => {
     const dir = await tempDir()
     const service = await mount(dir)
@@ -1144,10 +1244,10 @@ describe('local-path import source tracking', () => {
       const pending = new Promise<void>(resolve => { entered = resolve })
       const gate = new Promise<void>(resolve => { release = resolve })
       const store = storeOf(service)
-      const put = store.putDocument.bind(store)
-      vi.spyOn(store, 'putDocument').mockImplementation(async doc => {
-        if (doc.fileName === 'added.md' && doc.incomplete && doc.chunkCount === 0) { entered(); await gate }
-        return put(doc)
+      const commit = store.commitDocumentGeneration.bind(store)
+      vi.spyOn(store, 'commitDocumentGeneration').mockImplementation(async (doc, chunks, options) => {
+        if (doc.fileName === 'added.md') { entered(); await gate }
+        return commit(doc, chunks, options)
       })
       const scan = service.reindexDocument(imported.sourceId)
       await pending
@@ -1183,11 +1283,11 @@ describe('local-path import source tracking', () => {
       await writeFile(join(source, 'a.md'), 'first example')
       await writeFile(join(source, 'b.md'), 'second example')
       const store = storeOf(service)
-      const put = store.putDocument.bind(store)
+      const commit = store.commitDocumentGeneration.bind(store)
       let paused = false
-      vi.spyOn(store, 'putDocument').mockImplementation(async doc => {
-        if (doc.fileName === 'b.md' && doc.incomplete) { paused = true; await gate }
-        return put(doc)
+      vi.spyOn(store, 'commitDocumentGeneration').mockImplementation(async (doc, chunks, options) => {
+        if (doc.fileName === 'b.md') { paused = true; await gate }
+        return commit(doc, chunks, options)
       })
       const url = `http://127.0.0.1:${address.port}/knowledge/documents/${sourceId}`
       const runId = crypto.randomUUID()

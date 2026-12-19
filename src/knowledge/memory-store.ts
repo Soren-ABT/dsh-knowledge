@@ -2,7 +2,7 @@ import { hashEmbeddingText, searchTextOf, validateDocumentGeneration, type Stage
 import type { ConfigOverrides } from './domain.js'
 import { copyDocument, DocumentCatalog } from './document-catalog.js'
 import { hasCompletedEmptyIndex } from './index-state.js'
-import type { ChunkStats, Store } from './store.js'
+import type { ChunkStats, DocumentGenerationCommitOptions, Store } from './store.js'
 import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument } from './types.js'
 
 function project(chunk: KnowledgeChunk, embeddings: boolean): KnowledgeChunk {
@@ -100,8 +100,13 @@ export class MemoryStore implements Store {
     return doc !== undefined && this.bases.has(doc.baseId) ? this.staged.get(docId) : undefined
   }
 
-  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[]): Promise<void> {
-    this.assertGenerationTarget(doc)
+  async commitDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], options: DocumentGenerationCommitOptions = {}): Promise<void> {
+    const current = this.documents.get(doc.id)
+    if (current === undefined) {
+      if (options.allowCreate !== true || !this.bases.has(doc.baseId)) throw new Error('document_generation_target_missing')
+    } else {
+      this.assertGenerationTarget(doc)
+    }
     validateDocumentGeneration(doc, chunks)
     if (doc.chunkCount !== chunks.length) throw new Error('document generation chunk count mismatch')
     // No await between replacing rows and the document: one observable write.
