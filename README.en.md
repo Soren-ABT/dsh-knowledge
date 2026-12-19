@@ -119,6 +119,8 @@ A file upload returns `indexingStatus: "queued"` and the document `id`. Poll `GE
 
 When replacing a same-name file (`conflict: "replace"`), the previous version stays searchable until the new index is published. If parsing or embedding the replacement fails, the previous source file and index remain in place.
 
+The **Indexing activity** panel at the top of a base shows live progress at base level: the embedded file count plus each file's parsing/embedding stage and elapsed time, visible even when folders are collapsed or you open a subfolder. While work is running, **Stop processing** aborts the current embedding request and stops before the next file or batch starts. The directory sync run is recorded as `cancelled`, completed vector batches are kept, and a later rescan resumes normally without poisoning the base. The HTTP routes are `GET /knowledge/bases/<base-id>/indexing-activity` and `POST /knowledge/bases/<base-id>/cancel-indexing`. A stop applies to that base only; the plugin stops issuing new work immediately, while a single request already sent to a remote embedding service may still finish on the server.
+
 </details>
 
 ## What agents can do

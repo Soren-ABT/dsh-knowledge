@@ -216,4 +216,19 @@ describe('knowledge HTTP transport', () => {
     release()
     await vi.waitFor(() => expect(committed).toEqual(['example']))
   })
+
+  it('routes base indexing activity and cancellation', async () => {
+    const activity = [{ id: 'a1', baseId: 'b/1', kind: 'scan', status: 'completed', title: 'wiki', startedAt: 1 }]
+    const indexingActivity = vi.fn(() => activity)
+    const cancelBaseIndexing = vi.fn(() => ({ cancelled: true, active: 1 }))
+    const base = await serve({ indexingActivity, cancelBaseIndexing })
+    const feed = await read(base + '/bases/b%2F1/indexing-activity')
+    expect(feed.status).toBe(200)
+    expect(JSON.parse(feed.data.toString())).toEqual({ ok: true, value: activity })
+    expect(indexingActivity).toHaveBeenCalledExactlyOnceWith('b/1')
+    const cancel = await read(base + '/bases/b%2F1/cancel-indexing', 'gzip', {})
+    expect(cancel.status).toBe(200)
+    expect(JSON.parse(cancel.data.toString())).toEqual({ ok: true, value: { cancelled: true, active: 1 } })
+    expect(cancelBaseIndexing).toHaveBeenCalledExactlyOnceWith('b/1')
+  })
 })

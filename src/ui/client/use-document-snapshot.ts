@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { BaseStats, DirectoryScanProgress, DocumentSummary, KnowledgeApi } from './api.js'
+import type { BaseStats, DirectoryScanProgress, DocumentSummary, IndexingActivity, KnowledgeApi } from './api.js'
 import { startVisiblePoll } from './visible-poll.js'
 
 export type LiveProgress = Awaited<ReturnType<KnowledgeApi['getIndexingStatus']>>[number]
@@ -55,9 +55,11 @@ export function useDocumentSnapshot(
   const [stats, setStats] = useState<BaseStats | null>(null)
   const [listError, setListError] = useState<string | null>(null)
   const [progress, setProgress] = useState(emptyProgress)
+  const [activities, setActivities] = useState<IndexingActivity[]>([])
   const [pollKick, setPollKick] = useState(0)
   const pending = useRef<AbortController | null>(null)
   const observed = useRef({ active: emptyIndex.active, failed: emptyIndex.failed })
+  const warmUntil = useRef(0)
 
   useEffect(() => () => { pending.current?.abort() }, [])
 
@@ -68,6 +70,15 @@ export function useDocumentSnapshot(
     setStats(null)
     setListError(null)
     setProgress(emptyProgress)
+    setActivities([])
+    warmUntil.current = 0
+  }, [])
+
+  /** Restart the indexing/activity poll; `warmMs` keeps it alive briefly while
+   *  a server-side job starts (config save, rescan, Stop unwinding). */
+  const kickPoll = useCallback((warmMs = 0): void => {
+    if (warmMs > 0) warmUntil.current = Math.max(warmUntil.current, Date.now() + warmMs)
+    setPollKick(kick => kick + 1)
   }, [])
 
   const load = useCallback(async (id: string, reason: LoadReason, parent?: AbortSignal): Promise<boolean> => {
@@ -92,7 +103,7 @@ export function useDocumentSnapshot(
       setProgress(emptyProgress)
       for (const scan of index.scans) watchScan(scan)
       if (reason !== 'open') await refreshSummaries(signal)
-      if (!signal.aborted && reason !== 'poll' && index.active.size > 0) setPollKick(kick => kick + 1)
+      if (!signal.aborted && reason !== 'poll' && index.active.size > 0) kickPoll()
       return !signal.aborted
     } catch (error) {
       if (signal.aborted) return false
@@ -104,7 +115,7 @@ export function useDocumentSnapshot(
       parent?.removeEventListener('abort', abort)
       if (pending.current === request) pending.current = null
     }
-  }, [api, currentBase, watchScan, refreshSummaries])
+  }, [api, currentBase, watchScan, refreshSummaries, kickPoll])
 
   const loadBase = useCallback(async (id: string): Promise<void> => {
     resetSnapshot()
@@ -123,7 +134,12 @@ export function useDocumentSnapshot(
       // A job can finish between the list response and this first status read.
       const previous = observed.current
       try {
-        const entries = await api.getIndexingStatus(signal)
+        const [entries, nextActivities] = await Promise.all([
+          api.getIndexingStatus(signal),
+          typeof api.getIndexingActivity === 'function'
+            ? api.getIndexingActivity(baseId, signal).catch(() => undefined)
+            : Promise.resolve(undefined),
+        ])
         if (signal.aborted || currentBase.current !== baseId) return null
         if (previous !== observed.current) return 800
         const failed = new Set<string>()
@@ -131,9 +147,13 @@ export function useDocumentSnapshot(
         for (const entry of entries) {
           if (entry.baseId !== baseId) continue
           if (entry.status === 'failed') failed.add(entry.docId)
-          else byId.set(entry.docId, entry)
+          // A completed linger entry is not live work: showing it would keep
+          // the spinner up after a Stop until the 60s TTL expires.
+          else if (entry.status === 'running') byId.set(entry.docId, entry)
         }
         const active = new Set(byId.keys())
+        const runningActivity = nextActivities?.some(entry => entry.status === 'running') === true
+        if (nextActivities !== undefined) setActivities(nextActivities)
         if (!sameSet(previous.active, active) || !sameSet(previous.failed, failed)) {
           if (!await load(baseId, 'poll', signal)) return 800
           if (signal.aborted || currentBase.current !== baseId) return null
@@ -152,7 +172,7 @@ export function useDocumentSnapshot(
           return changed ? byId : current
         })
         failures = 0
-        return active.size > 0 ? 800 : null
+        return active.size > 0 || runningActivity || Date.now() < warmUntil.current ? 800 : null
       } catch {
         return ++failures <= 3 ? 800 : null
       }
@@ -167,5 +187,5 @@ export function useDocumentSnapshot(
     }, 15_000)
   }, [documentIndex.scheduled, baseId, load])
 
-  return { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick }
+  return { documentIndex, stats, listError, progress, activities, resetSnapshot, loadBase, reloadDocuments, kickPoll }
 }

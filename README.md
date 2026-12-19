@@ -119,6 +119,8 @@ dsh plugin --profile web add ./dsh-knowledge-0.6.0.tgz
 
 上传同名文件时选择替换（`conflict: "replace"`），旧版文档在新版索引发布前仍可检索。如果新版解析或向量化失败，旧版原文和索引会保留。
 
+面板顶部的「索引活动」在库级别显示实时进度：已嵌入文件数、每个文件的解析/嵌入阶段与耗时；即使目录折叠或进入子文件夹也保持可见。处理中点「停止处理」会中止当前嵌入请求，并在下一个文件或批次开始前停下。目录同步结果记为 `cancelled`，已完成的向量批次保留；停止后重新扫描即可继续，不会损坏该库。HTTP 接口为 `GET /knowledge/bases/<库 ID>/indexing-activity` 和 `POST /knowledge/bases/<库 ID>/cancel-indexing`。停止只作用于该库；服务端会立即停止发起新工作，但已经发给远程嵌入服务的单次请求可能尚未返回。
+
 </details>
 
 ## Agent 可以做什么

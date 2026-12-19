@@ -53,6 +53,12 @@ Automatic context checks the visible title, heading and cropped text separately 
 - The panel fetches a document inventory to support hierarchy and filtering. It mounts 100 rows per page. The client still holds all metadata. Preview tabs fetch on demand. The chunk tab requests 100 records with `includeEmbeddings=false`. Background polling pauses while the window is hidden.
 - Document grep scans at most the first 2,000 characters of each line. It has a 250 ms execution budget. Narrow the expression or use bounded text reads when a scan times out.
 
+## Indexing cancellation and activity
+
+- `POST /knowledge/bases/:id/cancel-indexing` aborts the base's shared run signal plus every live document processor and indexing controller for that base, marks its background jobs cancelled and clears its completed-progress linger entries. It does not stop the host or other bases. `indexingRuns` is replaced after a cancel so a later scan cannot clear an earlier stop request; retry works because the shared signal is recreated on the next run.
+- Every scan/reindex captures the per-base signal at start and combines it with the service shutdown signal and its own controller. The signal is passed to parsing, provider embedding requests and retry sleeps, and checked before each directory entry. Directory sync failures record status `cancelled` with the item counts seen so far; an aborted embedding does not write a 60s `progressLinger` entry.
+- `GET /knowledge/bases/:id/indexing-activity` returns the in-memory per-base feed (maximum 400 entries): scan and per-file steps with start/finish timestamps, duration, action, and, for live entries, the embedding phase/progress and processing stage. The feed is not persisted; the UI polls it with `/indexing-status` while a running entry exists. Only live indexing entries report status `running`; completed linger entries have no status and must not keep the spinner or poll loop alive.
+
 ## Verifying changes
 
 Run `node scripts/doctor.mjs` in a source checkout. It checks Node, SQLite, the matching host version and revision, SDK links and declared dependencies without installing anything. `npm run verify:architecture` checks runtime imports for cycles, service back-references and browser-to-host imports. Computed module names and native worker startup still require integration tests.

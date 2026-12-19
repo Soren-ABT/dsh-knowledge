@@ -90,6 +90,7 @@ import type {
   DirectorySyncResult,
   DirectorySyncRun,
   EmbeddingProvider,
+  IndexingActivity,
   ImportDirectoryRequest,
   ImportUrlRequest,
   InvocationScope,
@@ -104,6 +105,8 @@ import type {
   ReindexDocumentsResult,
   UpdateBaseRequest,
 } from './types.js'
+
+type MutableIndexingActivity = { -readonly [K in keyof IndexingActivity]: IndexingActivity[K] }
 
 export type * from './types.js'
 export { Config } from './config.js'
@@ -170,6 +173,8 @@ const PROGRESS_LINGER_TTL_MS = 60_000
  *  linger: the reported embedding failure expired after 60s, so a user who
  *  looked a minute later saw the job simply vanish with no recorded error. */
 const FAILURE_LINGER_TTL_MS = 10 * 60_000
+/** In-memory activity feed bound per base: old steps roll off as new ones land. */
+const MAX_ACTIVITY_ENTRIES = 400
 /** Embedding batch retry policy (Cherry's job retry contract). */
 const EMBED_MAX_ATTEMPTS = 3
 const EMBED_RETRY_BASE_DELAY_MS = 1000
@@ -237,6 +242,14 @@ export class KnowledgeService extends Service {
   private resolveStore: () => void = () => {}
   private readonly jobs = new Map<string, BackgroundJob>()
   private readonly indexing = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; total: number; progress: number; controller?: AbortController }>()
+  // One cancellation signal per base. Every top-level scan/reindex captures it
+  // at start, so a later scan cannot clear an earlier stop request. The map
+  // entry is replaced after a cancel.
+  private readonly indexingRuns = new Map<string, AbortController>()
+  // Recent completed steps plus live ones. The activity API enriches running
+  // entries with the embedding progress that already lives in `indexing`.
+  private readonly activities = new Map<string, MutableIndexingActivity[]>()
+  private activityCounter = 0
   /**
    * Progress values that linger after a job exits (Cherry's 60s TTL), so the
    * list keeps showing the final percentage until the poll observes the
@@ -618,7 +631,72 @@ export class KnowledgeService extends Service {
   }
 
   private reportBackgroundError(label: string, error: unknown): void {
-    if (!this.shutdown.signal.aborted) this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
+    if (this.shutdown.signal.aborted || isAbortError(error)) return
+    this.ctx.logger.warn(`knowledge: ${label} failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
+
+  /** The signal shared by the work currently started for one base. */
+  private indexingSignal(baseId: string): AbortSignal {
+    let controller = this.indexingRuns.get(baseId)
+    if (controller === undefined || controller.signal.aborted) {
+      controller = new AbortController()
+      this.indexingRuns.set(baseId, controller)
+    }
+    return controller.signal
+  }
+
+  private beginIndexingActivity(baseId: string, input: {
+    kind: 'scan' | 'file'
+    title: string
+    documentId?: string
+  }): MutableIndexingActivity {
+    this.activityCounter += 1
+    const entry: MutableIndexingActivity = {
+      id: `activity-${this.activityCounter}`,
+      baseId,
+      status: 'running',
+      startedAt: Date.now(),
+      ...input,
+    }
+    const list = this.activities.get(baseId) ?? []
+    list.push(entry)
+    if (list.length > MAX_ACTIVITY_ENTRIES) list.splice(0, list.length - MAX_ACTIVITY_ENTRIES)
+    this.activities.set(baseId, list)
+    return entry
+  }
+
+  private finishIndexingActivity(
+    entry: MutableIndexingActivity,
+    patch: Partial<Pick<MutableIndexingActivity, 'status' | 'action' | 'message' | 'documentId'>>,
+  ): void {
+    entry.finishedAt = Date.now()
+    entry.durationMs = Math.max(0, entry.finishedAt - entry.startedAt)
+    Object.assign(entry, patch)
+  }
+
+  /** The live/just-finished processing feed for one base. */
+  indexingActivity(baseId: string): IndexingActivity[] {
+    const store = this.requireStore()
+    if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    return (this.activities.get(baseId) ?? []).map(entry => {
+      const view: MutableIndexingActivity = { ...entry }
+      if (entry.status !== 'running') return view
+      if (entry.kind === 'scan' && entry.documentId !== undefined) {
+        const scan = this.directoryScans.get(entry.documentId)
+        if (scan !== undefined) view.processed = scan.items.length
+      }
+      if (entry.documentId !== undefined) {
+        const active = this.indexing.get(entry.documentId)
+        if (active !== undefined && active.baseId === baseId) {
+          view.phase = active.phase
+          view.progress = active.progress
+          view.totalChunks = active.total
+          const processing = this.processingProgress.get(entry.documentId)
+          if (processing !== undefined) view.processingProgress = processing
+        }
+      }
+      return view
+    })
   }
 
   /**
@@ -958,6 +1036,9 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     }
+    this.indexingRuns.get(id)?.abort()
+    this.indexingRuns.delete(id)
+    this.activities.delete(id)
     // Only reclaim bytes after the authoritative delete succeeds. A failed
     // metadata write must leave a live library searchable and rebuildable.
     await store.deleteBase(id)
@@ -1327,9 +1408,14 @@ export class KnowledgeService extends Service {
           processed: extracted,
         }, taskController.signal)
       } catch (error) {
+        // A deliberate cancel (base Stop or document cancel) aborts the task
+        // controller while the extraction is in flight. That is not a parse
+        // failure: leave the row untouched and record no lingering failure.
+        const cancelled = taskController.signal.aborted || isAbortError(error)
         taskController.abort()
         if (previous && !handedOff && rawFilePath) await store.raw?.delete(rawFilePath)
         if (this.shutdown.signal.aborted) return
+        if (cancelled) return
         if (isMetadataWriteFailure(error)) {
           this.ctx.logger.warn(`knowledge: import metadata write deferred for ${docId}; saved sources retained: ${error instanceof Error ? error.message : String(error)}`)
           if (previous && store.getDocument(docId)?.rawFilePath === previous.rawFilePath && store.getBase(baseId)) {
@@ -1456,13 +1542,15 @@ export class KnowledgeService extends Service {
   private async runDirectoryImport(jobId: string, files: readonly string[]): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
+    const signal = this.indexingSignal(job.baseId)
     for (const file of files) {
-      if (job.cancelled) break
+      if (job.cancelled || signal.aborted) break
       job.current = file
       try {
-        await this.ingestPathFile(job.baseId, file, basename(file))
+        await this.ingestPathFile(job.baseId, file, basename(file), undefined, signal)
         job.imported += 1
       } catch (error) {
+        if (job.cancelled || signal.aborted || isAbortError(error)) break
         job.errors.push({ file, error: error instanceof Error ? error.message : String(error) })
       }
     }
@@ -2052,14 +2140,16 @@ export class KnowledgeService extends Service {
     })
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; signal?: AbortSignal } = {}): Promise<ReindexDocumentResult> {
     return this.trackImport(() => this.reindexTarget(id, options))
   }
 
-  private async reindexTarget(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean }): Promise<ReindexDocumentResult> {
+  private async reindexTarget(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; signal?: AbortSignal }): Promise<ReindexDocumentResult> {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
+    const runSignal = options.signal ?? this.indexingSignal(document.baseId)
+    runSignal.throwIfAborted()
     if (options.mode !== 'rechunk') this.assertSourceBindingReady(document)
     // A directory container has no content of its own: reindexing it means
     // reindexing its whole subtree (Cherry's reindex-subtree semantics).
@@ -2072,7 +2162,7 @@ export class KnowledgeService extends Service {
       // everything else is re-chunked/re-embedded. Legacy containers without
       // a source path fall back to re-indexing the existing children only.
       if (document.sourcePath !== undefined && options.mode === undefined) {
-        return this.rescanDirectory(document).result
+        return this.rescanDirectory(document, undefined, runSignal).result
       }
       // One bad leaf must not abort the rest of the subtree (Cherry's
       // reindex-subtree job keeps going; failing leaves are surfaced, not
@@ -2082,11 +2172,13 @@ export class KnowledgeService extends Service {
       let firstError = ''
       for (const child of store.listDocuments(document.baseId)) {
         this.shutdown.signal.throwIfAborted()
+        runSignal.throwIfAborted()
         if (child.parentDirectoryId !== document.id) continue
         if (this.indexing.has(child.id)) continue
         try {
-          await this.reindexDocument(child.id, options)
+          await this.reindexDocument(child.id, { ...options, signal: runSignal })
         } catch (error) {
+          if (runSignal.aborted || isAbortError(error)) throw error
           failed += 1
           if (firstError === '') firstError = error instanceof Error ? error.message : String(error)
         }
@@ -2104,11 +2196,11 @@ export class KnowledgeService extends Service {
         return refreshed
       })
     }
-    return this.rebuildLeaf(document, options)
+    return this.rebuildLeaf(document, { ...options, signal: runSignal })
   }
 
   private async rebuildLeaf(document: KnowledgeDocument, options: {
-    mode?: 'reparse' | 'rechunk'; strictSource?: boolean; bindPath?: string
+    mode?: 'reparse' | 'rechunk'; strictSource?: boolean; bindPath?: string; signal?: AbortSignal
   }): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const id = document.id
@@ -2124,6 +2216,9 @@ export class KnowledgeService extends Service {
     // file is gone or unreadable — a reindex must never wipe vectors for a
     // source that cannot be rebuilt.
     const controller = new AbortController()
+    const runSignal = options.signal ?? this.indexingSignal(document.baseId)
+    runSignal.throwIfAborted()
+    const signal = AbortSignal.any([controller.signal, runSignal, this.shutdown.signal])
     this.indexingFailures.delete(id)
     this.progressLinger.delete(id)
     this.indexing.set(id, { baseId: document.baseId, title: document.title, phase: 'parsing', total: 0, progress: 0, controller })
@@ -2139,10 +2234,10 @@ export class KnowledgeService extends Service {
         // Validate against the proposed path, but only publish the binding
         // together with the successfully parsed replacement generation.
         const source = options.bindPath ? { ...document, sourcePath: options.bindPath } : document
-        rebuilt = await this.sourceTextOf(source, controller.signal, options.strictSource)
+        rebuilt = await this.sourceTextOf(source, signal, options.strictSource)
         if (options.bindPath) rebuilt.bindPath = options.bindPath
       }
-      return await this.commitRebuiltDocument(document, rebuilt, controller.signal)
+      return await this.commitRebuiltDocument(document, rebuilt, signal)
     } finally {
       this.indexing.delete(id)
       this.processingProgress.delete(id)
@@ -2301,7 +2396,9 @@ export class KnowledgeService extends Service {
         onProgress: progress => { this.processingProgress.set(input.documentId, progress) },
       }), budget.signal)
     } catch (error) {
-      this.ctx.logger.warn(`knowledge: document processor ${processorErrorCode(error)}`)
+      if (!signal.aborted && !isAbortError(error)) {
+        this.ctx.logger.warn(`knowledge: document processor ${processorErrorCode(error)}`)
+      }
       throw error
     } finally {
       budget.dispose()
@@ -2326,7 +2423,7 @@ export class KnowledgeService extends Service {
     // ignored sourcePath. An unreadable path falls through to the stored copy.
     if (document.sourceType === 'file' && document.sourcePath !== undefined) {
       try {
-        const buffer = await readFile(document.sourcePath)
+        const buffer = await readFile(document.sourcePath, signal === undefined ? undefined : { signal })
         if (strictSource && buffer.byteLength === 0) throw new Error('source file is empty')
         if (buffer.byteLength > 0) {
           const fileName = basename(document.sourcePath)
@@ -2429,7 +2526,7 @@ export class KnowledgeService extends Service {
 
   /** Reindexing a tracked directory is the same operation as re-importing its
    * source: one source identity, one diff engine, and one truthful result. */
-  private rescanDirectory(document: KnowledgeDocument, runId: string = crypto.randomUUID()): DirectoryScan {
+  private rescanDirectory(document: KnowledgeDocument, runId: string = crypto.randomUUID(), signal: AbortSignal = this.indexingSignal(document.baseId)): DirectoryScan {
     const pending = this.directoryScans.get(document.id)
     if (pending !== undefined) return pending
     const items: DirectorySyncItem[] = []
@@ -2437,7 +2534,7 @@ export class KnowledgeService extends Service {
       const source = this.requireStore().getDocument(document.id)
       if (source === undefined) throw new NotFoundError('directory source no longer exists')
       this.assertSourceBindingReady(source)
-      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId)
+      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId, signal)
       const current = this.requireStore().getDocument(source.id) ?? source
       return { ...current, sync }
     })
@@ -2502,6 +2599,7 @@ export class KnowledgeService extends Service {
     mode: 'created' | 'synced',
     items: DirectorySyncItem[] = [],
     runId?: string,
+    signal: AbortSignal = this.indexingSignal(root.baseId),
   ): Promise<DirectorySyncResult> {
     const startedAt = Date.now()
     const record = async (run: DirectorySyncRun): Promise<void> => {
@@ -2509,25 +2607,33 @@ export class KnowledgeService extends Service {
       if (current !== undefined) await this.requireStore().putDocument({ ...current, lastDirectorySync: { ...run, ...(runId === undefined ? {} : { runId }) } })
     }
     try {
-      const result = await this.performDirectorySync(root, sourcePath, mode, items)
+      const result = await this.performDirectorySync(root, sourcePath, mode, items, signal)
       const { items: _items, sourceId: _sourceId, ...summary } = result
       const firstFailure = result.items.find(item => item.action === 'failed')
       await record({ ...summary, startedAt, finishedAt: Date.now(),
         ...(firstFailure !== undefined ? { error: safeIndexingErrorMessage(`${firstFailure.relativePath}: ${firstFailure.error?.message ?? 'sync failed'}`) } : {}) })
       return result
     } catch (error) {
-      await record({ startedAt, finishedAt: Date.now(), status: 'failed', created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1,
-        error: safeIndexingErrorMessage(error instanceof Error ? error.message : String(error)) }).catch(writeError => {
+      const cancelled = signal.aborted || isAbortError(error)
+      const count = (action: DirectorySyncItem['action']): number => items.filter(item => item.action === action).length
+      await record({
+        startedAt, finishedAt: Date.now(), status: cancelled ? 'cancelled' : 'failed',
+        created: count('created'), updated: count('updated'), unchanged: count('unchanged'), deleted: count('deleted'),
+        failed: count('failed') > 0 || cancelled ? count('failed') : 1,
+        ...(cancelled ? {} : { error: safeIndexingErrorMessage(error instanceof Error ? error.message : String(error)) }),
+      }).catch(writeError => {
         this.ctx.logger.warn(`knowledge: could not record directory sync failure: ${writeError instanceof Error ? writeError.message : String(writeError)}`)
       })
       throw error
     }
   }
 
-  private async performDirectorySync(root: KnowledgeDocument, sourcePath: string, mode: 'created' | 'synced', items: DirectorySyncItem[]): Promise<DirectorySyncResult> {
+  private async performDirectorySync(root: KnowledgeDocument, sourcePath: string, mode: 'created' | 'synced', items: DirectorySyncItem[], signal: AbortSignal): Promise<DirectorySyncResult> {
+    signal.throwIfAborted()
     const store = this.requireStore()
     if (root.sourceType !== 'directory') throw new Error('directory sync requires a directory source')
     const canonicalSource = await this.canonicalDirectoryPath(sourcePath)
+    signal.throwIfAborted()
     try {
       await readdir(canonicalSource, { withFileTypes: true })
     } catch (error) {
@@ -2542,8 +2648,14 @@ export class KnowledgeService extends Service {
       children.push(document)
       childrenByParent.set(document.parentDirectoryId, children)
     }
-    this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0 })
+    // The scan's own controller lets a single-document cancel abort the root
+    // too; the passed signal covers the base-wide stop.
+    const controller = new AbortController()
+    const scopedSignal = AbortSignal.any([controller.signal, signal, this.shutdown.signal])
+    const scanActivity = this.beginIndexingActivity(root.baseId, { kind: 'scan', title: root.title, documentId: root.id })
+    this.indexing.set(root.id, { baseId: root.baseId, title: root.title, phase: 'parsing', total: 0, progress: 0, controller })
     try {
+      scopedSignal.throwIfAborted()
       const boundRoot = await this.bindDocumentSourcePath(root, canonicalSource, childrenByParent.get(root.id))
       items.push({
         relativePath: '.',
@@ -2558,25 +2670,34 @@ export class KnowledgeService extends Service {
         depth: 0,
         childrenByParent,
         items,
+        signal: scopedSignal,
       })
       const current = store.getDocument(root.id)
       if (current !== undefined) await store.putDocument({ ...current, updatedAt: Date.now() })
       await this.touchBase(root.baseId)
+      const count = (action: DirectorySyncItem['action']): number => items.filter(item => item.action === action).length
+      const failed = count('failed')
+      const changed = count('created') + count('updated') + count('deleted')
+      this.finishIndexingActivity(scanActivity, { status: 'completed' })
+      return {
+        sourceId: root.id,
+        status: failed > 0 ? 'partial' : changed === 0 ? 'unchanged' : 'synced',
+        created: count('created'),
+        updated: count('updated'),
+        unchanged: count('unchanged'),
+        deleted: count('deleted'),
+        failed,
+        items,
+      }
+    } catch (error) {
+      const cancelled = scopedSignal.aborted || isAbortError(error)
+      this.finishIndexingActivity(scanActivity, {
+        status: cancelled ? 'cancelled' : 'failed',
+        ...(cancelled ? {} : { message: safeIndexingErrorMessage(error instanceof Error ? error.message : String(error)) }),
+      })
+      throw error
     } finally {
       this.indexing.delete(root.id)
-    }
-    const count = (action: DirectorySyncItem['action']): number => items.filter(item => item.action === action).length
-    const failed = count('failed')
-    const changed = count('created') + count('updated') + count('deleted')
-    return {
-      sourceId: root.id,
-      status: failed > 0 ? 'partial' : changed === 0 ? 'unchanged' : 'synced',
-      created: count('created'),
-      updated: count('updated'),
-      unchanged: count('unchanged'),
-      deleted: count('deleted'),
-      failed,
-      items,
     }
   }
 
@@ -2634,9 +2755,10 @@ export class KnowledgeService extends Service {
     depth: number
     childrenByParent: Map<string, KnowledgeDocument[]>
     items: DirectorySyncItem[]
+    signal: AbortSignal
   }): Promise<void> {
-    const { rootPath, diskPath, directory, depth, childrenByParent, items } = args
-    if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+    const { rootPath, diskPath, directory, depth, childrenByParent, items, signal } = args
+    signal.throwIfAborted()
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
       items.push({
@@ -2676,6 +2798,7 @@ export class KnowledgeService extends Service {
     // User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
     for (const child of [...children]) {
+      signal.throwIfAborted()
       const path = pendingPaths.get(child.id) ?? child.sourcePath
       if (!path) continue
       if (!this.sameSourcePath(dirname(path), diskPath)) {
@@ -2725,7 +2848,7 @@ export class KnowledgeService extends Service {
 
     for (const entry of entries) {
       if (kindConflicts.has(entry.name)) continue
-      if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+      signal.throwIfAborted()
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
@@ -2757,8 +2880,9 @@ export class KnowledgeService extends Service {
           const childIndex = children.findIndex(candidate => candidate.id === child!.id)
           if (childIndex >= 0) children[childIndex] = bound
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
-          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
+          await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items, signal })
         } catch (error) {
+          if (signal.aborted || isAbortError(error)) throw error
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
         continue
@@ -2774,16 +2898,22 @@ export class KnowledgeService extends Service {
         })
         continue
       }
+      const fileActivity = this.beginIndexingActivity(directory.baseId, {
+        kind: 'file',
+        title: relativePath,
+        ...(resolved.document !== undefined ? { documentId: resolved.document.id } : {}),
+      })
       try {
         let document = resolved.document
         let action: DirectorySyncItem['action']
         if (document === undefined) {
-          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name)
+          document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name, signal,
+            id => { fileActivity.documentId = id })
           action = 'created'
           children.push(document)
           childrenByParent.set(directory.id, children)
         } else {
-          action = await this.syncDirectoryFile(document, fullPath)
+          action = await this.syncDirectoryFile(document, fullPath, signal)
           const refreshed = this.requireStore().getDocument(document.id)
           if (refreshed !== undefined) {
             const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
@@ -2791,10 +2921,24 @@ export class KnowledgeService extends Service {
             document = refreshed
           }
         }
-        items.push(document.embeddingError !== undefined
+        const item: DirectorySyncItem = document.embeddingError !== undefined
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
-          : { relativePath, kind: 'file', documentId: document.id, action })
+          : { relativePath, kind: 'file', documentId: document.id, action }
+        items.push(item)
+        this.finishIndexingActivity(fileActivity, {
+          status: item.action === 'failed' ? 'failed' : 'completed',
+          documentId: document.id,
+          action: item.action,
+          ...(item.error !== undefined ? { message: item.error.message } : {}),
+        })
       } catch (error) {
+        const cancelled = signal.aborted || isAbortError(error)
+        this.finishIndexingActivity(fileActivity, {
+          status: cancelled ? 'cancelled' : 'failed',
+          ...(cancelled ? {} : { message: safeIndexingErrorMessage(error instanceof Error ? error.message : String(error)) }),
+          ...(resolved.document !== undefined ? { documentId: resolved.document.id } : {}),
+        })
+        if (cancelled) throw error
         items.push({ relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) })
       }
     }
@@ -2815,28 +2959,32 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async ingestDirectoryFile(baseId: string, parentDirectoryId: string, sourcePath: string, fileName: string): Promise<KnowledgeDocument> {
-    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId)
+  private async ingestDirectoryFile(baseId: string, parentDirectoryId: string, sourcePath: string, fileName: string, signal?: AbortSignal, onDocument?: (documentId: string) => void): Promise<KnowledgeDocument> {
+    return this.ingestPathFile(baseId, sourcePath, fileName, parentDirectoryId, signal, onDocument)
   }
 
   /** Persist source/placeholder before parsing, so path imports recover just
    * like uploads if the host stops during a long-running processor call. */
-  private async ingestPathFile(baseId: string, sourcePath: string, fileName: string, parentDirectoryId?: string): Promise<KnowledgeDocument> {
-    this.shutdown.signal.throwIfAborted()
+  private async ingestPathFile(baseId: string, sourcePath: string, fileName: string, parentDirectoryId?: string, signal?: AbortSignal, onDocument?: (documentId: string) => void): Promise<KnowledgeDocument> {
+    const baseSignal = AbortSignal.any([signal ?? this.indexingSignal(baseId), this.shutdown.signal])
+    baseSignal.throwIfAborted()
     const store = this.requireStore()
-    const buffer = await readFile(sourcePath, { signal: this.shutdown.signal })
+    const buffer = await readFile(sourcePath, { signal: baseSignal })
+    baseSignal.throwIfAborted()
     const mimeType = mimeTypeForFileName(fileName)
     const documentId = crypto.randomUUID()
     const rawFilePath = await store.raw?.write(baseId, documentId, safeRawExtension(fileName), buffer)
     const controller = new AbortController()
+    const scopedSignal = AbortSignal.any([controller.signal, baseSignal])
     try {
-      this.shutdown.signal.throwIfAborted()
+      scopedSignal.throwIfAborted()
       if (store.getBase(baseId) === undefined) throw new NotFoundError('knowledge base no longer exists')
       await store.putDocument({ id: documentId, baseId, title: fileName, fileName, sourceType: 'file',
         ...(mimeType !== undefined ? { mimeType } : {}),
         sourcePath, rawFilePath, parentDirectoryId, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: true })
       this.indexing.set(documentId, { baseId, title: fileName, phase: 'parsing', total: 0, progress: 0, controller })
-      const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal: controller.signal })
+      onDocument?.(documentId)
+      const processed = await this.extractDocumentText({ baseId, documentId, bytes: buffer, fileName, ...(mimeType !== undefined ? { mimeType } : {}), signal: scopedSignal })
       return await this.ingestDocument({
         baseId,
         title: fileName,
@@ -2849,7 +2997,7 @@ export class KnowledgeService extends Service {
         rawFilePath,
         sourcePath,
         text: processed.text,
-      }, controller.signal)
+      }, scopedSignal)
     } catch (error) {
       // A published SQLite generation is authoritative even if DomainKV needs
       // startup reconciliation. Never delete its referenced raw source.
@@ -2879,10 +3027,12 @@ export class KnowledgeService extends Service {
    * snapshot. A changed source is parsed once up front so an invalid on-disk
    * replacement cannot be silently treated as a successful old-snapshot
    * rebuild. */
-  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string): Promise<'updated' | 'unchanged'> {
+  private async syncDirectoryFile(document: KnowledgeDocument, sourcePath: string, signal: AbortSignal): Promise<'updated' | 'unchanged'> {
     this.currentSyncTarget(document)
+    signal.throwIfAborted()
     const store = this.requireStore()
-    const buffer = await readFile(sourcePath)
+    const buffer = await readFile(sourcePath, { signal })
+    signal.throwIfAborted()
     const stored = document.rawFilePath !== undefined ? await store.raw?.read(document.rawFilePath) : undefined
     const unchanged = stored !== undefined && stored !== null && stored.byteLength > 0 && Buffer.from(stored).equals(buffer)
     if (unchanged && document.embeddingError === undefined) {
@@ -2892,7 +3042,7 @@ export class KnowledgeService extends Service {
         return bound === current ? 'unchanged' : 'updated'
       })
     }
-    await this.rebuildLeaf(this.currentSyncTarget(document), { mode: 'reparse', strictSource: true, bindPath: sourcePath })
+    await this.rebuildLeaf(this.currentSyncTarget(document), { mode: 'reparse', strictSource: true, bindPath: sourcePath, signal })
     return 'updated'
   }
 
@@ -2913,7 +3063,7 @@ export class KnowledgeService extends Service {
    *  aborting the sweep: one unreadable source (a moved folder, an unmounted
    *  drive) must not stop the remaining documents, exactly as the background job
    *  and the bulk endpoint already behave. */
-  async reindexBase(baseId: string): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
+  async reindexBase(baseId: string, signal: AbortSignal = this.indexingSignal(baseId)): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const ids = store.listDocuments(baseId).map(doc => doc.id)
@@ -2924,6 +3074,7 @@ export class KnowledgeService extends Service {
     let failed = 0
     const items: DirectorySyncItem[] = []
     for (const id of this.outermostSelectedIds(ids)) {
+      if (signal.aborted) break
       this.shutdown.signal.throwIfAborted()
       // In-flight documents are skipped (Cherry's REINDEX_ALLOWED_STATUSES),
       // never failed: a base reindex triggered while an import is running must
@@ -2933,13 +3084,14 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        const result = await this.reindexDocument(id)
+        const result = await this.reindexDocument(id, { signal })
         reindexed += 1
         if (result.sync !== undefined) {
           items.push(...result.sync.items)
           failed += result.sync.failed
         }
       } catch (error) {
+        if (signal.aborted || isAbortError(error)) break
         this.shutdown.signal.throwIfAborted()
         failed += 1
         const document = store.getDocument(id)
@@ -2997,10 +3149,11 @@ export class KnowledgeService extends Service {
   private async runReindexJob(jobId: string, baseId: string): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
+    const signal = this.indexingSignal(baseId)
     const store = this.requireStore()
     const roots = this.outermostSelectedIds(store.listDocuments(baseId).map(document => document.id))
     for (const id of roots) {
-      if (job.cancelled) break
+      if (job.cancelled || signal.aborted) break
       const doc = store.getDocument(id)
       if (doc === undefined) continue
       job.current = doc.title
@@ -3015,9 +3168,10 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        await this.reindexDocument(doc.id)
+        await this.reindexDocument(doc.id, { signal })
         job.imported += 1
       } catch (error) {
+        if (job.cancelled || signal.aborted || isAbortError(error)) break
         job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
       }
     }
@@ -3043,14 +3197,16 @@ export class KnowledgeService extends Service {
         skipped += 1
         continue
       }
+      const signal = this.indexingSignal(document.baseId)
       try {
-        const result = await this.reindexDocument(id)
+        const result = await this.reindexDocument(id, { signal })
         reindexed += 1
         if (result.sync !== undefined) {
           items.push(...result.sync.items)
           failed += result.sync.failed
         }
       } catch (error) {
+        if (signal.aborted || isAbortError(error)) break
         failed += 1
         items.push({
           relativePath: document.title,
@@ -3160,6 +3316,7 @@ export class KnowledgeService extends Service {
     > = []
     for (const [docId, entry] of this.indexing) {
       out.push({ docId, baseId: entry.baseId, title: entry.title, phase: entry.phase, progress: entry.progress,
+        status: 'running',
         ...(this.processingProgress.has(docId) ? { processingProgress: this.processingProgress.get(docId)! } : {}),
       })
     }
@@ -3216,6 +3373,54 @@ export class KnowledgeService extends Service {
     parsing?.abort()
     indexing?.abort()
     return { cancelled: parsing !== undefined || indexing !== undefined }
+  }
+
+  /**
+   * Stop every scan/reindex/embedding currently running for a base without
+   * stopping the host. The operation-level signal and the per-document
+   * controllers are both aborted, so queued provider requests and parsers stop
+   * before the next file (or batch) is started.
+   */
+  cancelBaseIndexing(baseId: string): { cancelled: boolean; active: number } {
+    const store = this.requireStore()
+    if (store.getBase(baseId) === undefined) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    const run = this.indexingRuns.get(baseId)
+    if (run !== undefined) {
+      run.abort()
+      this.indexingRuns.delete(baseId)
+    }
+    const activeDocuments = new Set<string>()
+    for (const [docId, entry] of [...this.indexing]) {
+      if (entry.baseId !== baseId) continue
+      activeDocuments.add(docId)
+      entry.controller?.abort()
+    }
+    for (const document of store.listDocuments(baseId)) {
+      const controller = this.processingControllers.get(document.id)
+      if (controller === undefined) continue
+      activeDocuments.add(document.id)
+      controller.abort()
+    }
+    let jobs = 0
+    for (const job of this.jobs.values()) {
+      if (job.baseId !== baseId || job.done) continue
+      job.cancelled = true
+      jobs += 1
+    }
+    let scans = 0
+    for (const sourceId of this.directoryScans.keys()) {
+      if (store.getDocument(sourceId)?.baseId === baseId) scans += 1
+    }
+    // Drop the 60s completed-progress linger for the cancelled base: the
+    // aborted tasks are about to unwind and must not look "processing" to a
+    // polling client after a Stop.
+    for (const [docId, entry] of [...this.progressLinger]) {
+      if (entry.baseId === baseId) this.progressLinger.delete(docId)
+    }
+    return {
+      cancelled: activeDocuments.size > 0 || jobs > 0 || scans > 0,
+      active: activeDocuments.size + jobs,
+    }
   }
 
   async readDocumentEvidence(id: string, options: { revision?: string; pageIndex?: number; blockId?: string; blockOffset?: number; maxTokens?: number } = {}): Promise<DocumentEvidence> {
@@ -3894,8 +4099,10 @@ export class KnowledgeService extends Service {
       } finally {
         const active = this.indexing.get(docId)
         // Cherry's linger: keep the final percentage visible for ~60s so the
-        // UI does not blank it while the row still reads processing.
-        if (active !== undefined) {
+        // UI does not blank it while the row still reads processing. An
+        // aborted build never lingers: cancellation already cleared the base's
+        // entries and must not be resurrected by this unwinding task.
+        if (active !== undefined && signal?.aborted !== true) {
           this.progressLinger.set(docId, {
             baseId,
             title,
@@ -3948,7 +4155,7 @@ export class KnowledgeService extends Service {
   private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
     let attempt = 1
     for (;;) {
-      if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
+      signal?.throwIfAborted()
       try {
         return await this.embedTextsOnce(config, texts, signal)
       } catch (error) {
@@ -4047,6 +4254,10 @@ function safeRawExtension(fileName: string): string {
 function rawExtensionOf(relativePath: string): string {
   const ext = extname(relativePath).toLowerCase()
   return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '.bin'
+}
+
+function isAbortError(error: unknown): boolean {
+  return error instanceof Error && error.name === 'AbortError'
 }
 
 /** Lowercased extensions accepted by addFileDocument (defensive gate; the UI filters first). */

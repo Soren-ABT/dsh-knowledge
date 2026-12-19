@@ -4,15 +4,20 @@ import type { Translate } from './locales.js'
 import { startVisiblePoll } from './visible-poll.js'
 import { C, style } from './theme.js'
 
-export function DirectorySyncControls({ source, busy, scanning, t, onScan, onBind, onInterval }: {
-  source: BaseSourceInfo; busy: boolean; scanning: boolean; t: Translate
-  onScan: () => void; onBind: () => void; onInterval: (minutes: number) => void
+export function DirectorySyncControls({ source, busy, scanning, stopping, t, onScan, onStop, onBind, onInterval }: {
+  source: BaseSourceInfo; busy: boolean; scanning: boolean; stopping?: boolean; t: Translate
+  onScan: () => void; onStop?: () => void; onBind: () => void; onInterval: (minutes: number) => void
 }): JSX.Element {
   const bound = source.sourcePath !== undefined
   const last = source.lastDirectorySync
   return (
     <span style={{ display: 'inline-flex', flex: '1 1 100%', flexWrap: 'wrap', alignItems: 'center', gap: 8 }}>
-      <button type="button" style={style.button} disabled={busy || scanning || !bound} onClick={onScan}>{t('directoryRescan')}</button>
+      <button
+        type="button"
+        style={style.button}
+        disabled={busy || (scanning ? stopping === true : !bound)}
+        onClick={scanning ? onStop : onScan}
+      >{scanning ? t(stopping === true ? 'indexingStopping' : 'stopIndexing') : t('directoryRescan')}</button>
       <button type="button" style={style.button} disabled={busy} onClick={onBind}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>
       {bound ? (
         <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
