@@ -50,6 +50,78 @@ function assertToolRange(name: string, value: number | undefined, min: number, m
 export function registerDocumentTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
+    name: 'knowledge_import_path',
+    description: 'Bind a local absolute path to a knowledge base as a LIVE source: a directory becomes a directory tree '
+      + 'whose containers remember sourcePath (reindex rescans the disk for added/changed/deleted files); a single file '
+      + 'becomes a file document with a live sourcePath. Prefer this over knowledge_add_document for notes that live on disk: '
+      + 'write the file with the file tools, then import it when new or knowledge_reindex_document on its directory when it changed. '
+      + 'No HTTP call or API key is needed; extraction uses the configured embedding provider and lexical search works when none is set.',
+    parameters: {
+      baseId: { type: 'string', required: true, description: 'Target knowledge base id.' },
+      path: { type: 'string', required: true, description: 'Absolute path to a local directory or file.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          kind: { type: 'string', enum: ['directory', 'file'], required: true },
+          imported: { type: 'number', required: true },
+          errors: {
+            type: 'array',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              properties: {
+                file: { type: 'string', required: true },
+                error: { type: 'string', required: true },
+              },
+            },
+            required: true,
+          },
+          directories: { type: 'number' },
+          sourceId: { type: 'string' },
+          mode: { type: 'string', enum: ['created', 'synced'] },
+          sync: directorySyncSchema,
+        },
+      },
+      render: (_args, value: {
+        kind: 'directory' | 'file'
+        imported: number
+        errors: ReadonlyArray<{ file: string; error: string }>
+        directories?: number
+        sourceId?: string
+        mode?: 'created' | 'synced'
+        sync?: DirectorySyncResult
+      }) => modelText(
+        `imported ${value.kind} (${value.imported} file(s)`
+        + (value.directories !== undefined ? `, ${value.directories} director(ies)` : '')
+        + `${value.sourceId !== undefined ? `, source id=${value.sourceId}` : ''}`
+        + `${value.mode !== undefined ? `, ${value.mode}` : ''})`
+        + (value.sync !== undefined
+          ? `\nsync ${value.sync.status}: created=${value.sync.created}, updated=${value.sync.updated}, deleted=${value.sync.deleted}, unchanged=${value.sync.unchanged}, failed=${value.sync.failed}`
+          : '')
+        + value.errors.map(item => `\n${item.file}: ${item.error}`).join(''),
+      ),
+    },
+    async execute(args) {
+      requireBaseEnabled(knowledge, args.baseId)
+      const result = await knowledge.importFromPath(args.baseId, args.path)
+      return {
+        kind: result.kind,
+        imported: result.imported,
+        errors: result.errors.map(item => ({ file: item.file, error: item.error })),
+        ...(result.directories !== undefined ? { directories: result.directories } : {}),
+        ...(result.sourceId !== undefined ? { sourceId: result.sourceId } : {}),
+        ...(result.mode !== undefined ? { mode: result.mode } : {}),
+        ...(result.sync !== undefined
+          ? { sync: { ...result.sync, items: directoryItemsOutput(result.sync.items) } }
+          : {}),
+      }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
     name: 'knowledge_get_document',
     description: 'Read one knowledge-base document in either page mode or anchored context mode. '
       + 'Omit anchorChunkId/anchorIndex to use bounded chunkOffset/chunkLimit pagination. '

@@ -19,7 +19,9 @@ export function registerLibraryTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
     name: 'knowledge_list_bases',
-    description: 'List knowledge bases, or outline one base. Omit baseId to list every base with its document and chunk counts. '
+    description: 'List knowledge bases, or outline one base. Omit baseId to list every base with its document and chunk counts, '
+      + 'whether the model invocation scope enables it, and the live source paths it is bound to. '
+      + 'A base marked disabled is hidden from search and document tools until knowledge_set_base_enabled turns it on. '
       + 'Pass a baseId to outline that base instead: a flat top-down tree of its folders and documents (depth, title, type, status, docId), '
       + 'so you can see how a base is organized and find a document id without searching.',
     parameters: {
@@ -39,8 +41,23 @@ export function registerLibraryTools(ctx: Context): void {
                 id: { type: 'string', required: true },
                 name: { type: 'string', required: true },
                 description: { type: 'string', required: true },
+                group: { type: 'string' },
+                enabled: { type: 'boolean', required: true },
                 documentCount: { type: 'number', required: true },
                 chunkCount: { type: 'number', required: true },
+                sourceInfo: {
+                  type: 'array',
+                  items: {
+                    type: 'object',
+                    additionalProperties: false,
+                    properties: {
+                      sourceId: { type: 'string', required: true },
+                      kind: { type: 'string', enum: ['text', 'file', 'url', 'directory'], required: true },
+                      text: { type: 'string', required: true },
+                      sourcePath: { type: 'string' },
+                    },
+                  },
+                },
               },
             },
           },
@@ -67,7 +84,8 @@ export function registerLibraryTools(ctx: Context): void {
           return modelText(value.nodes.map(n => `${'  '.repeat(n.depth)}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n'))
         }
         if ((value.bases ?? []).length === 0) return [{ type: 'text', text: 'no knowledge bases yet' }]
-        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n'))
+        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks, ${b.enabled ? 'enabled' : 'disabled'}) [id: ${b.id}]`
+          + (b.sourceInfo ?? []).map(s => `\n    source ${s.kind}: ${s.sourcePath ?? s.text} [id: ${s.sourceId}]`).join('')).join('\n'))
       },
     },
     async execute(args) {
@@ -75,14 +93,28 @@ export function registerLibraryTools(ctx: Context): void {
         requireBaseEnabled(knowledge, args.baseId)
         return knowledge.listBaseOutline(args.baseId)
       }
+      const enabledScope = knowledge.enabledScope()
+      const enabled = enabledScope === undefined ? undefined : new Set(enabledScope)
       return {
-        bases: knowledge.enabledBases()
+        bases: knowledge.listBases()
           .map(base => ({
             id: base.id,
             name: base.name,
             description: base.description,
+            ...(base.group !== undefined ? { group: base.group } : {}),
+            enabled: enabled === undefined || enabled.has(base.id),
             documentCount: base.documentCount,
             chunkCount: base.chunkCount,
+            ...(base.sourceInfo !== undefined
+              ? {
+                sourceInfo: base.sourceInfo.map(source => ({
+                  sourceId: source.sourceId,
+                  kind: source.kind,
+                  text: source.text,
+                  ...(source.sourcePath !== undefined ? { sourcePath: source.sourcePath } : {}),
+                })),
+              }
+              : {}),
           })),
       }
     },
@@ -90,10 +122,12 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_create_base',
-    description: 'Create a new, empty knowledge base.',
+    description: 'Create a new, empty knowledge base. It is included automatically when the profile scope is "all bases"; '
+      + 'a pinned or "none" scope must be changed with knowledge_set_base_enabled.',
     parameters: {
       name: { type: 'string', required: true, description: 'Short name for the knowledge base.' },
       description: { type: 'string', description: 'Optional description of what it holds.' },
+      group: { type: 'string', description: 'Optional free-form thematic group label.' },
     },
     output: {
       schema: {
@@ -107,8 +141,57 @@ export function registerLibraryTools(ctx: Context): void {
       render: (_args, value: { id: string; name: string }) => modelText(`created knowledge base "${value.name}" (id ${value.id})`),
     },
     async execute(args) {
-      const base = await knowledge.createBase({ name: args.name, description: args.description })
+      const base = await knowledge.createBase({
+        name: args.name,
+        ...(args.description !== undefined ? { description: args.description } : {}),
+        ...(args.group !== undefined ? { group: args.group } : {}),
+      })
       return { id: base.id, name: base.name }
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'knowledge_set_base_enabled',
+    description: 'Enable or disable one knowledge base for the model invocation scope (the same switch as the panel: '
+      + 'a disabled base is refused by search and document tools). This selection is profile-wide and shared by other sessions. '
+      + 'Use after knowledge_create_base to add a new base to a pinned scope or when the profile scope was explicitly "none", '
+      + 'or to bring back a disabled base.',
+    parameters: {
+      baseId: { type: 'string', required: true, description: 'Knowledge base id.' },
+      enabled: { type: 'boolean', required: true, description: 'true to include the base in the model scope, false to exclude it.' },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          baseId: { type: 'string', required: true },
+          enabled: { type: 'boolean', required: true },
+        },
+      },
+      render: (_args, value: { baseId: string; enabled: boolean }) => modelText(
+        `knowledge base ${value.baseId} is now ${value.enabled ? 'enabled' : 'disabled'} for the model invocation scope`),
+    },
+    async execute(args) {
+      const all = knowledge.listBases()
+      if (!all.some(base => base.id === args.baseId)) throw new Error(`knowledge base not found: ${args.baseId}`)
+      const current = knowledge.getEnabledBaseIds()
+      let next: string[] | null
+      if (args.enabled) {
+        if (current === null) next = [args.baseId]
+        else if (current.length === 0 || current.includes(args.baseId)) next = current
+        else next = [...current, args.baseId]
+      } else if (current === null) {
+        next = null
+      } else if (current.length === 0) {
+        const remaining = all.map(base => base.id).filter(id => id !== args.baseId)
+        next = remaining.length > 0 ? remaining : null
+      } else {
+        const remaining = current.filter(id => id !== args.baseId)
+        next = remaining.length > 0 ? remaining : null
+      }
+      if (next !== current) await knowledge.setEnabledBaseIds(next)
+      return { baseId: args.baseId, enabled: next === null ? false : next.length === 0 || next.includes(args.baseId) }
     },
   }))
 

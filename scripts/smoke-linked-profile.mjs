@@ -74,8 +74,8 @@ try {
   }
   assert.ok(ctx.tools.get('knowledge_search'))
   const names = [...ctx.tools.view().visible.keys()].filter(name => name.startsWith('knowledge_'))
-  assert.equal(names.length, 15)
-  console.log('Linked bundle resolved via DSH app-boot, /knowledge and 15 tools registered')
+  assert.equal(names.length, 17)
+  console.log('Linked bundle resolved via DSH app-boot, /knowledge and 17 tools registered')
 } finally {
   try { for (const fiber of fibers.reverse()) await fiber.dispose() }
   finally { await rm(home, { recursive: true, force: true, maxRetries: 5 }) }
