@@ -145,8 +145,9 @@ export class CitationCatalog {
     }))
 
     // Search results may announce a bounded hit count (`N/M hits shown` or `N result(s)`).
-    const hitHeader = /^(\d+)(?:\/\d+ hits shown| result\(s\))/m.exec(content)
-    const announcedHits = hitHeader ? Number(hitHeader[1]) : undefined
+    const hitHeader = /^(\d+)(?:\/(\d+) hits shown| result\(s\))/m.exec(content)
+    const maxShown = hitHeader ? Number(hitHeader[1]) : undefined
+    const maxRank = hitHeader ? Number(hitHeader[2] ?? hitHeader[1]) : undefined
 
     // Ordinary [source: ...] annotations inside a retrieved passage are not
     // tool headers. Track a SINGLE active outer frame (never a map of nested
@@ -154,8 +155,16 @@ export class CitationCatalog {
     // `[source: ...]` + link pairs inside untrusted text cannot hijack a slot.
     const frames = content.matchAll(/\[source: [^\]\n]*?; docId=([^;\]\n]+); chunkId=([^;\]\n]+);[^\]\n]*\]/g)
     let next = frames.next()
-    let activeFrame: { header: RegExpMatchArray; docId: string; chunkId: string; rank?: number; endOffset: number } | undefined
+    let activeFrame: {
+      header: RegExpMatchArray
+      docId: string
+      chunkId: string
+      rank?: number
+      endOffset: number
+      explicitSpan: boolean
+    } | undefined
     let lastRank = 0
+    let rankedFrames = 0
     let evidenceEnd = 0
 
     for (const { match, label, href, offset, target } of parsedLinks) {
@@ -170,15 +179,16 @@ export class CitationCatalog {
         if (!rankMatch) continue
         const rank = rankMatch[1] ? Number(rankMatch[1]) : undefined
         // While a frame is still open without having closed at its link, do not
-        // allow an unranked `[source: ...]` inside its body to replace it.
+        // allow an unranked `[source: ...]` inside its body to replace it,
+        // unless the prior frame had a verified explicit span that already ended.
         if (activeFrame) {
           if (headerIndex < activeFrame.endOffset) continue
-          if (rank === undefined) continue
-          if (activeFrame.rank !== undefined && rank <= activeFrame.rank) continue
-          if (announcedHits !== undefined && rank > announcedHits) continue
-        } else if (rank !== undefined) {
+          if (rank === undefined && !activeFrame.explicitSpan) continue
+        }
+        if (rank !== undefined) {
           if (rank <= lastRank) continue
-          if (announcedHits !== undefined && rank > announcedHits) continue
+          if (maxRank !== undefined && rank > maxRank) continue
+          if (maxShown !== undefined && rankedFrames >= maxShown) continue
         }
         const docId = header[1]!
         const chunkId = header[2]!
@@ -186,9 +196,11 @@ export class CitationCatalog {
         const start = headerIndex + header[0].length + 1
         const stop = span && start + Number(span[2]) - Number(span[1])
         let endOffset = headerIndex + header[0].length
+        let explicitSpan = false
         if (stop && stop >= start && content[start - 1] === '\n' && content[stop] === '\n') {
           evidenceEnd = stop
           endOffset = stop
+          explicitSpan = true
         } else {
           // Without an explicit span, locate the matching closing link for this
           // outer frame so any nested `[source: ...]` + link inside the body
@@ -203,8 +215,11 @@ export class CitationCatalog {
             endOffset = closing.offset
           }
         }
-        activeFrame = { header, docId, chunkId, rank, endOffset }
-        if (rank !== undefined) lastRank = rank
+        activeFrame = { header, docId, chunkId, rank, endOffset, explicitSpan }
+        if (rank !== undefined) {
+          lastRank = rank
+          rankedFrames++
+        }
       }
 
       if (!target?.chunkId || (bodyEnd >= 0 && offset < bodyEnd)) continue

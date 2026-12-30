@@ -1,3 +1,4 @@
+import type { OriginalSourceCitation } from '../knowledge/citations.js'
 import { serializeExcerpt } from '../knowledge/context-protocol.js'
 import { passageFocus } from '../knowledge/passage-focus.js'
 import type { DocumentEvidence } from '../knowledge/processing-types.js'
@@ -10,6 +11,19 @@ import { configuredCounter } from './token-budget.js'
 type Page = Parameters<typeof renderKnowledgeDocumentPage>[0]
 type Count = (text: string) => number
 const insufficient = 'Insufficient space for cited evidence and metadata. Increase maxTokens.'
+
+function citationTrailer(
+  indices: readonly number[],
+  citations?: ReadonlyMap<number, Pick<OriginalSourceCitation, 'label' | 'href'>>,
+): string {
+  if (!citations?.size) return ''
+  const rows: string[] = []
+  for (const index of indices) {
+    const citation = citations.get(index)
+    if (citation) rows.push(`[chunk ${index}] [${citation.label}](${citation.href})`)
+  }
+  return rows.length ? `\n\nCite each passage with its supplied link.\n${rows.join('\n')}` : ''
+}
 
 /** Check complete strings, including provenance and continuation. BPE
  * joins are not additive, so only a measured candidate may be returned. */
@@ -33,11 +47,27 @@ function retry(count: Count, limit: number) {
   return count(insufficient) <= limit ? insufficient : ''
 }
 
-export function budgetedDocumentPage(value: Page, args: { documentId: string; maxTokens?: number; focus?: string }): string {
+export function budgetedDocumentPage(
+  value: Page,
+  args: {
+    documentId: string
+    maxTokens?: number
+    focus?: string
+    citations?: ReadonlyMap<number, Pick<OriginalSourceCitation, 'label' | 'href'>>
+  },
+): string {
+  const append = (rendered: string, indices: readonly number[]) => {
+    const trailer = citationTrailer(indices, args.citations)
+    return trailer ? ensureWellFormed(rendered + trailer) : rendered
+  }
   const window = value.contextWindow
-  if (value.readMode !== 'context' || !window) return renderKnowledgeDocumentPage(value)
+  if (value.readMode !== 'context' || !window) {
+    return append(renderKnowledgeDocumentPage(value), value.chunks.map(c => c.index))
+  }
   const count = configuredCounter()
-  if (!count) return renderKnowledgeDocumentPage(value)
+  if (!count) {
+    return append(renderKnowledgeDocumentPage(value), [...window.before, window.anchor, ...window.after].map(c => c.index))
+  }
   const limit = args.maxTokens ?? 1600
   const { before, anchor, after, hasMoreBefore, hasMoreAfter } = window
   if (!anchor.text && (anchor.truncatedStart || anchor.truncatedEnd)) return retry(count, limit)
@@ -66,7 +96,8 @@ export function budgetedDocumentPage(value: Page, args: { documentId: string; ma
       ? `[partial context; knowledge_get_document(documentId=${JSON.stringify(args.documentId)}, chunkOffset=${next}, chunkLimit=1)${other}]`
       : processing && processing.completeness !== 'complete' ? '[end of available context]' : '[complete context window]'
     const body = ordered.map(p => `[chunk ${p.index}; UTF-16 ${p.textStart}-${p.textEnd}] ${serializeExcerpt(p, p === part)}`)
-    return ensureWellFormed([header, ...body, more].join('\n\n'))
+    const trailer = citationTrailer(ordered.map(p => p.index), args.citations)
+    return ensureWellFormed([header, ...body, more].join('\n\n') + trailer)
   }
   const full = render(anchor, neighbours.length)
   if (count(full) <= limit) return full

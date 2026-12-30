@@ -172,11 +172,12 @@ function renderSearch(
       if (packed) return ensureWellFormed(packed)
     }
   }
+  const showCitations = options.citationFor !== undefined && limit >= 384
   const header = (count: number) => `${warning}${count}/${value.hits.length} hits shown (${value.scoreKind ?? value.mode})\n`
   const continuation = exact && limit < 384
     ? '\n[More: knowledge_get_document]'
     : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)'
-      + (options.citationFor !== undefined ? ' Use the supplied source link when available. Otherwise cite the source label.' : '')
+      + (showCitations ? ' Use the supplied source link when available. Otherwise cite the source label.' : '')
       + ']'
   const lines: string[] = []
   let remaining = limit - displayTokens(header(value.hits.length) + continuation)
@@ -280,12 +281,13 @@ function renderSearch(
       if (!name) continue
       line = label + '[' + name + '] ' + body
     }
-    if (options.citationFor !== undefined) {
-      const citation = options.citationFor(hit)
+    if (showCitations) {
+      const citation = options.citationFor!(hit)
       const suffix = citation !== undefined
         ? `\nsource: [${citation.label}](${citation.href})`
         : '\n[source unavailable]'
-      if (displayTokens(line + suffix) <= remaining) line += suffix
+      const suffixLimit = value.hits.length > 1 ? Math.min(share, remaining) : remaining
+      if (displayTokens(line + suffix) <= suffixLimit) line += suffix
     }
     const tokens = displayTokens(line)
     if (tokens > remaining) continue

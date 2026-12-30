@@ -275,4 +275,27 @@ describe('original-source citation paths', () => {
     expect(estimateContextTokens(rendered)).toBeLessThanOrEqual(SEARCH_RENDER_MAX_TOKENS)
     expect(rendered.match(/Need more context\?/g)).toHaveLength(1)
   })
+
+  it('omits citation hints and per-hit citation suffixes below 384 tokens', () => {
+    const value: SearchResult = {
+      query: 'needle', mode: 'lexical', total: 1, reranked: false, elapsedMs: 1,
+      hits: [hit({ sourceSpans: [span(2)], processingRevision: 'rev-1' })],
+    }
+    const tightAvailable = renderKnowledgeSearchResult(value, () => 'manual', {
+      maxTokens: 256,
+      citationFor: candidate => originalCitationFor(candidate, pdfDocument(), ORIGIN),
+    })
+    expect(tightAvailable).toContain('needle evidence')
+    expect(tightAvailable).not.toContain('Use the supplied source link when available.')
+    expect(tightAvailable).not.toContain('source: [scan.pdf')
+    expect(tightAvailable).not.toContain('[source unavailable]')
+
+    const tightUnavailable = renderKnowledgeSearchResult(value, () => 'manual', {
+      maxTokens: 256,
+      citationFor: () => undefined,
+    })
+    expect(tightUnavailable).toContain('needle evidence')
+    expect(tightUnavailable).not.toContain('Use the supplied source link when available.')
+    expect(tightUnavailable).not.toContain('[source unavailable]')
+  })
 })
