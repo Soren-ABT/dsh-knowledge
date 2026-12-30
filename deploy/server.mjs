@@ -23,6 +23,76 @@ import { planner, serviceOrigin } from './planner.mjs'
 const local = (host) => host === '127.0.0.1' || host === '::1'
 const asset = (name) => readFile(new URL(name, import.meta.url))
 const DEFAULT_SOURCE_URL = 'https://github.com/Soren-ABT/dsh-knowledge'
+const LOOPBACK_KNOWLEDGE_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i
+
+function configuredTrustedHosts() {
+  const raw = process.env.DSH_KNOWLEDGE_TRUSTED_HOSTS ?? ''
+  return new Set(
+    raw
+      .split(',')
+      .map((entry) => entry.trim().toLowerCase())
+      .filter((entry) => entry !== ''),
+  )
+}
+
+function isLoopbackAddress(address) {
+  if (!address) return false
+  const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
+  return normalized === '::1' || normalized === '127.0.0.1' || normalized.startsWith('127.')
+}
+
+function hasForwardingHeaders(req) {
+  return Object.entries(req.headers).some(
+    ([name, value]) => value !== undefined && (name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-')),
+  )
+}
+
+function isAllowedHost(req, path, { isLocalBind, publicOriginUrl }) {
+  const hostHeader = req.headers.host
+  if (typeof hostHeader !== 'string') return false
+  const normalized = hostHeader.trim().toLowerCase()
+  if (!normalized || /[\s/\\]/.test(normalized)) return false
+  const trusted = configuredTrustedHosts()
+  if (publicOriginUrl) {
+    if (normalized === publicOriginUrl.host.toLowerCase() || trusted.has(normalized)) return true
+    if (
+      (req.method ?? 'GET').toUpperCase() === 'GET' &&
+      path === '/healthz' &&
+      isLoopbackAddress(req.socket?.remoteAddress) &&
+      LOOPBACK_KNOWLEDGE_HOST.test(normalized)
+    ) {
+      return true
+    }
+    return false
+  }
+  if (isLocalBind) {
+    return LOOPBACK_KNOWLEDGE_HOST.test(normalized) || trusted.has(normalized)
+  }
+  return trusted.size === 0 || trusted.has(normalized)
+}
+
+function isAllowedOrigin(originHeader, hostHeader, publicOriginUrl) {
+  if (Array.isArray(originHeader)) return false
+  const origin = originHeader.trim()
+  const lowered = origin.toLowerCase()
+  if (!origin || lowered === 'null') return false
+  let parsed
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (parsed.origin.toLowerCase() !== lowered) return false
+  if (publicOriginUrl) return lowered === publicOriginUrl.origin.toLowerCase()
+  const host = typeof hostHeader === 'string' ? hostHeader.trim().toLowerCase() : ''
+  return Boolean(host && (lowered === `http://${host}` || lowered === `https://${host}`))
+}
+
+function rejectForbidden(res, message) {
+  res.writeHead(403, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+  return res.end(JSON.stringify({ ok: false, error: { code: 'forbidden', message } }))
+}
 
 async function loadJsonStorageBackend() {
   try {
@@ -220,6 +290,8 @@ export async function start(input) {
     }
     if (process.env.KB_VECTOR_PREWARM === '1') await warmRetrieval(service)
     await finishWarmup?.()
+    const publicOriginUrl = config.publicOrigin ? serviceOrigin(config.publicOrigin) : undefined
+    const isLocalBind = local(host)
     const account =
       config.publicOrigin?.startsWith('https://') && service.auth && gatewayAccess(service, config.publicOrigin)
     const serve = (req, res) => {
@@ -235,6 +307,31 @@ export async function start(input) {
         return res.writeHead(400).end()
       }
       const path = parsedUrl.pathname
+      const method = (req.method ?? 'GET').toUpperCase()
+      if (mode === 'none') {
+        if (hasForwardingHeaders(req)) {
+          return rejectForbidden(res, 'Proxied knowledge requests require local or AD authentication')
+        }
+        if (req.socket?.remoteAddress !== undefined && !isLoopbackAddress(req.socket.remoteAddress)) {
+          return rejectForbidden(res, 'Trusted-local knowledge requests must come from this machine')
+        }
+      }
+      if (!isAllowedHost(req, path, { isLocalBind, publicOriginUrl })) {
+        return rejectForbidden(res, 'Untrusted Host header')
+      }
+      if (mode === 'none' || (method !== 'GET' && method !== 'HEAD')) {
+        const rawFetchSite = req.headers['sec-fetch-site']
+        if (rawFetchSite !== undefined) {
+          const values = Array.isArray(rawFetchSite) ? rawFetchSite : [rawFetchSite]
+          if (values.length !== 1 || !['same-origin', 'none'].includes(values[0].trim().toLowerCase())) {
+            return rejectForbidden(res, 'Cross-site knowledge requests are not allowed')
+          }
+        }
+        const originHeader = req.headers.origin
+        if (originHeader !== undefined && !isAllowedOrigin(originHeader, req.headers.host, publicOriginUrl)) {
+          return rejectForbidden(res, 'Cross-origin knowledge requests are not allowed')
+        }
+      }
       let decodedAuthAction
       if (path.startsWith('/knowledge/')) {
         const parts = path

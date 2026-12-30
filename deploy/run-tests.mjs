@@ -26,6 +26,15 @@ if (!files.length) {
   process.exit(1)
 }
 
+if (!existsSync(join(root, 'deploy/dist/portal.js'))) {
+  const buildResult = spawnSync(process.execPath, ['deploy/build.mjs'], {
+    cwd: root,
+    stdio: 'inherit',
+    env: { ...process.env, CUDA_VISIBLE_DEVICES: '' },
+  })
+  if (buildResult.status !== 0) process.exit(buildResult.status ?? 1)
+}
+
 const result = spawnSync(process.execPath, ['--test', ...files], {
   cwd: root,
   stdio: 'inherit',

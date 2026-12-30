@@ -5,7 +5,7 @@ import { certificate } from './certificate.mjs'
 import { writeFile } from 'node:fs/promises'
 import { testHome } from './test-home.mjs'
 import { join } from 'node:path'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { configure, select, profile } from '../infrastructure.mjs'
 import { start, firstRunNotice, warmRetrieval } from '../server.mjs'
@@ -229,4 +229,106 @@ test('startup warms only enabled local encoders through the unmetered path', asy
   await warmRetrieval(service)
   await warmRetrieval({ ...service, isEnabled: () => false })
   assert.deepEqual(calls, [['local', false]])
+})
+
+test('Audit #16A: standalone server rejects DNS rebinding Host, proxy headers, and cross-site/null-Origin CSRF', async (t) => {
+  const sendRaw = (port, method, path, headers = {}, body) =>
+    new Promise((resolve, reject) => {
+      const req = httpRequest({ hostname: '127.0.0.1', port, method, path, headers }, (res) => {
+        let data = ''
+        res.on('data', (chunk) => { data += String(chunk) })
+        res.on('end', () => resolve({ status: res.statusCode, body: data }))
+      })
+      req.on('error', reject)
+      if (body !== undefined) req.write(body)
+      req.end()
+    })
+
+  // 1. Local authMode='none' server rejects foreign Host, proxy headers, and cross-site/null-Origin requests on ALL routes.
+  const { home: noneHome, defer: deferNone } = await testHome(t, 'kb-sec-none-')
+  const noneServer = await start({ home: noneHome, port: 0, knowledge: { authMode: 'none' } })
+  deferNone(noneServer.close)
+  const nonePort = noneServer.port
+
+  assert.equal((await sendRaw(nonePort, 'GET', '/healthz', { host: 'evil.rebind.example' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/', { host: 'evil.rebind.example' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: 'evil.rebind.example' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${nonePort}`, 'x-forwarded-for': '203.0.113.5' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${nonePort}`, 'sec-fetch-site': 'cross-site' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${nonePort}`, 'sec-fetch-site': 'same-site' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${nonePort}`, origin: 'null' })).status, 403)
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${nonePort}`, origin: 'https://evil.example' })).status, 403)
+  assert.equal(
+    (await sendRaw(nonePort, 'POST', '/knowledge/bases', {
+      host: `127.0.0.1:${nonePort}`,
+      'content-type': 'application/json',
+      origin: 'null',
+    }, JSON.stringify({ name: 'csrf' }))).status,
+    403,
+  )
+  // Legitimate loopback same-origin request succeeds, and DSH_KNOWLEDGE_TRUSTED_HOSTS allows configured alias.
+  assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', {
+    host: `127.0.0.1:${nonePort}`,
+    'sec-fetch-site': 'same-origin',
+    origin: `http://127.0.0.1:${nonePort}`,
+  })).status, 200)
+  const prevTrusted = process.env.DSH_KNOWLEDGE_TRUSTED_HOSTS
+  process.env.DSH_KNOWLEDGE_TRUSTED_HOSTS = 'kb.local.alias:8780'
+  try {
+    assert.equal((await sendRaw(nonePort, 'GET', '/knowledge/bases', { host: 'kb.local.alias:8780' })).status, 200)
+  } finally {
+    if (prevTrusted === undefined) delete process.env.DSH_KNOWLEDGE_TRUSTED_HOSTS
+    else process.env.DSH_KNOWLEDGE_TRUSTED_HOSTS = prevTrusted
+  }
+
+  // 2. Configured publicOrigin enforces matching Host (while keeping loopback GET /healthz probe working) and CSRF checks on non-GET/HEAD.
+  const { home: pubHome, defer: deferPub } = await testHome(t, 'kb-sec-pub-')
+  const pubServer = await start({
+    home: pubHome,
+    port: 0,
+    publicOrigin: 'https://kb.corp.example',
+    knowledge: { authMode: 'local' },
+  })
+  deferPub(pubServer.close)
+  const pubPort = pubServer.port
+
+  assert.equal((await sendRaw(pubPort, 'GET', '/knowledge/bases', { host: 'evil.rebind.example' })).status, 403)
+  assert.equal((await sendRaw(pubPort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${pubPort}` })).status, 403)
+  assert.equal((await sendRaw(pubPort, 'GET', '/healthz', { host: 'evil.rebind.example' })).status, 403)
+  assert.equal((await sendRaw(pubPort, 'GET', '/healthz', { host: `127.0.0.1:${pubPort}` })).status, 200)
+  assert.equal((await sendRaw(pubPort, 'GET', '/healthz', { host: 'kb.corp.example' })).status, 200)
+  assert.equal(
+    (await sendRaw(pubPort, 'POST', '/knowledge/bases', {
+      host: 'kb.corp.example',
+      'content-type': 'application/json',
+      'sec-fetch-site': 'cross-site',
+    }, JSON.stringify({ name: 'csrf' }))).status,
+    403,
+  )
+  assert.equal(
+    (await sendRaw(pubPort, 'POST', '/knowledge/bases', {
+      host: 'kb.corp.example',
+      'content-type': 'application/json',
+      origin: 'null',
+    }, JSON.stringify({ name: 'csrf' }))).status,
+    403,
+  )
+  assert.equal(
+    (await sendRaw(pubPort, 'POST', '/knowledge/bases', {
+      host: 'kb.corp.example',
+      'content-type': 'application/json',
+      origin: 'https://evil.example',
+    }, JSON.stringify({ name: 'csrf' }))).status,
+    403,
+  )
+  // Valid publicOrigin + same-origin passes the server guard and reaches route handling.
+  assert.equal(
+    (await sendRaw(pubPort, 'POST', '/knowledge/bases', {
+      host: 'kb.corp.example',
+      'content-type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+      origin: 'https://kb.corp.example',
+    }, JSON.stringify({ name: 'valid-origin' }))).status,
+    200,
+  )
 })
