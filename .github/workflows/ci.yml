@@ -85,6 +85,8 @@ jobs:
       - run: npm run audit:prod
       - run: npm run typecheck
       - run: npm test
+      - name: Run grounding benchmark unit tests
+        run: python3 -B -m unittest discover -s benchmarks/grounding -p 'test_*.py' -v
       - run: npm run build
       - run: node scripts/benchmark-retrieval.mjs
       - run: node scripts/benchmark-zh-evidence.mjs pilot --auto --check
