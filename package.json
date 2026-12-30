@@ -35,6 +35,10 @@
       "types": "./lib/types/ui/client/index.d.ts",
       "default": "./lib/client.js"
     },
+    "./bridge": {
+      "types": "./lib/types/bridge.d.ts",
+      "default": "./lib/bridge.js"
+    },
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./package.json": "./package.json"
   },
@@ -76,6 +80,9 @@
   ],
   "scripts": {
     "build": "node build.mjs",
+    "build:server": "node build.mjs && node deploy/build.mjs",
+    "start:server": "node deploy/server.mjs",
+    "test:server": "node deploy/run-tests.mjs",
     "build:native:vector": "node scripts/build-native-vector.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

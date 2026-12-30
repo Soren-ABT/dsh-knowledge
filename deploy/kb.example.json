@@ -1,0 +1,13 @@
+{
+  "home": "./deploy/state/kb",
+  "host": "127.0.0.1",
+  "port": 8780,
+  "sourceUrl": "https://github.com/Soren-ABT/dsh-knowledge",
+  "knowledge": {
+    "authMode": "local",
+    "embeddingProvider": "none",
+    "rerankModel": "",
+    "autoInstallOcr": false,
+    "externalOriginals": true
+  }
+}

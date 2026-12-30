@@ -105,6 +105,7 @@ const hostExternal = [
 
 const hostEntries = [
   ['src/index.ts', 'lib/index.js'],
+  ['src/bridge.ts', 'lib/bridge.js'],
   ['src/knowledge/index.ts', 'lib/knowledge/index.js'],
   ['src/knowledge/lexical-worker.ts', 'lib/knowledge/lexical-worker.mjs'],
   // Managed MinerU deployment controller used by the local release smoke.

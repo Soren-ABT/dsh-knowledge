@@ -1,0 +1,7 @@
+{
+  "read":["KnowledgeReaders","KnowledgeAdmins"],
+  "settings":["KnowledgeAdmins"],
+  "sync":["KnowledgeAdmins"],
+  "models":["KnowledgeAdmins"],
+  "policy":["KnowledgeAdmins"]
+}

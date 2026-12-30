@@ -1,0 +1,30 @@
+{
+  "host": "0.0.0.0",
+  "healthName": "router.internal.example",
+  "port": 8790,
+  "tls": { "certFile": "/etc/dsh/tls/router.pem", "keyFile": "/etc/dsh/tls/router.key" },
+  "adminSecret": { "file": "/run/secrets/inference-admin" },
+  "statusSecret": { "file": "/run/secrets/inference-status" },
+  "callers": {
+    "harness": { "secret": { "file": "/run/secrets/harness-inference" } },
+    "knowledge": { "secret": { "file": "/run/secrets/knowledge-inference" }, "background": true }
+  },
+  "managers": {
+    "gpu01": {
+      "hostId": "gpu01",
+      "origin": "https://gpu01.internal.example:8791",
+      "enrollmentSecret": { "file": "/run/secrets/gpu01-enrollment" },
+      "controlSecret": { "file": "/run/secrets/gpu01-control" }
+    }
+  },
+  "limits": {
+    "heartbeatTimeoutMs": 10000,
+    "queueTimeoutMs": 30000,
+    "queueLimit": 16,
+    "queuePerUser": 4,
+    "activePerUser": 2,
+    "backgroundSlots": 1,
+    "fallbackAfterMs": 2500
+  },
+  "fallbacks": {}
+}

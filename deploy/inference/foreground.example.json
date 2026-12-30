@@ -1,0 +1,18 @@
+{
+  "host": "127.0.0.1",
+  "port": 8792,
+  "userKey": "employee-workspace-01",
+  "routerOrigin": "https://router.internal.example:8790",
+  "providerSecret": { "env": "DSH_FOREGROUND_API_KEY" },
+  "routerSecret": { "file": "/run/secrets/harness-inference" },
+  "models": {
+    "local-chat": {
+      "name": "Local Chat",
+      "model": "local-model",
+      "revision": "v1",
+      "contextWindow": 65536,
+      "maxTokens": 8192,
+      "fallbackModels": ["local-fast"]
+    }
+  }
+}

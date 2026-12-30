@@ -1,0 +1,7 @@
+{
+  "realm":"CORP.EXAMPLE",
+  "domainController":"dc01.corp.example",
+  "sessionMinutes":10,
+  "pythonPath":"/usr/bin/python3",
+  "kinitPath":"/usr/bin/kinit"
+}
