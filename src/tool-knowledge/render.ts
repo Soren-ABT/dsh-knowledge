@@ -1,4 +1,5 @@
 import { configuredCounter, displayTokens } from './token-budget.js'
+import type { OriginalSourceCitation } from '../knowledge/citations.js'
 import type { VerifiedPassage } from '../knowledge/verification.js'
 import { serializeContextWindow, serializeExcerpt } from '../knowledge/context-protocol.js'
 import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan } from '../knowledge/processing-types.js'
@@ -15,6 +16,10 @@ import { titleTargets } from './passage-links.js'
 
 /** Hard ceiling for the complete model-visible native search rendering. */
 export const SEARCH_RENDER_MAX_TOKENS = 8192
+
+/** Resolve a hit to a clickable original-file citation, or undefined when the
+ *  original bytes are unavailable (deleted document, text/URL source). */
+export type CitationResolver = (hit: SearchHit) => OriginalSourceCitation | undefined
 
 const PRIMARY_EXCERPT_TOKENS = 256
 const SECONDARY_EXCERPT_TOKENS = 144
@@ -108,7 +113,7 @@ export function renderKnowledgeReadResult(value: {
 export function renderKnowledgeSearchResult(
   value: SearchResult,
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
-  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] } = {},
+  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[]; citationFor?: CitationResolver } = {},
 ): string {
   const limit = Number.isFinite(options.maxTokens)
     ? Math.max(128, Math.min(SEARCH_RENDER_MAX_TOKENS, Math.trunc(options.maxTokens!))) : SEARCH_RENDER_MAX_TOKENS
@@ -127,7 +132,7 @@ export function renderKnowledgeSearchResult(
 
 function renderSearch(
   value: SearchResult, baseNameOf: (baseId: string) => string | undefined,
-  options: { fullContext?: boolean; extraQueries?: readonly string[] }, limit: number,
+  options: { fullContext?: boolean; extraQueries?: readonly string[]; citationFor?: CitationResolver }, limit: number,
 ): string {
   const exact = !!configuredCounter()
   // `skipped` is not a failure — the reranker was never invoked (a readiness,
@@ -148,9 +153,10 @@ function renderSearch(
   const warning = (unavailable.length ? `Retrieval incomplete (${unavailable.join(', ')} unavailable).\n` : '')
     + (rerankWarning ? fitPrefixToTokens(safeLabelValue(rerankWarning), limit < 512 ? 12 : 48) + '\n' : '')
   if (!value.hits.length) {
+    const singleLineQuery = value.query.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     const message = value.evidenceStatus === 'insufficient'
       ? 'Insufficient evidence in the selected sources. Try a different query or report the gap.'
-      : `no matches for "${value.query}"`
+      : `no matches for "${singleLineQuery}"`
     return ensureWellFormed(fitPrefixToTokens(warning + message, limit))
   }
 
@@ -167,9 +173,13 @@ function renderSearch(
       if (packed) return ensureWellFormed(packed)
     }
   }
+  const showCitations = options.citationFor !== undefined && limit >= 384
   const header = (count: number) => `${warning}${count}/${value.hits.length} hits shown (${value.scoreKind ?? value.mode})\n`
   const continuation = exact && limit < 384
-    ? '\n[More: knowledge_get_document]' : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)]'
+    ? '\n[More: knowledge_get_document]'
+    : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)'
+      + (showCitations ? ' Use the supplied source link when available. Otherwise cite the source label.' : '')
+      + ']'
   const lines: string[] = []
   let remaining = limit - displayTokens(header(value.hits.length) + continuation)
   const shown = new Map<string, VisibleEvidence>()
@@ -202,7 +212,10 @@ function renderSearch(
     const share = options.fullContext ? remaining : bridge ? (reserve ? Math.floor(remaining / 2) : remaining)
       : parent ? Math.max(fair, Math.floor(remaining * 0.8)) : Math.max(fair, lead)
     const label = searchLabel(hit, index, baseNameOf(hit.baseId), share, parent?.rank)
-    const labelCost = displayTokens(label)
+    const isSourceFrame = label.includes('[source: ') && label.endsWith(']\n')
+    const stampChars = showCitations && label.endsWith(']\n')
+    const stampOverhead = stampChars ? displayTokens('; chars=99999') : 0
+    const labelCost = displayTokens(label) + stampOverhead
     let budget = share - labelCost
     if (budget < 4) continue
     const sourceKey = JSON.stringify([hit.baseId, hit.docId, hit.processingRevision ?? hit.sourceSpans?.[0]?.revision])
@@ -264,13 +277,25 @@ function renderSearch(
     if (!body) continue
     const matches = (hop: NonNullable<SearchHit['hop']>) =>
       cropAnchor === undefined ? proves(hit, ranges, hop) : visibleLink(cropAnchor, hop)
-    let line = label + body
+    let renderedBody = body
     if (hit.hop && !matches(hit.hop)) {
       // A title-only target must show its bridge, even when the ordinary
       // display title is clipped. Never credit generated IDs as evidence.
       const name = bridgeLabel(hit, hit.hop, safeLabelValue)
       if (!name) continue
-      line = label + '[' + name + '] ' + body
+      renderedBody = '[' + name + '] ' + body
+    }
+    const stampedLabel = stampChars
+      ? `${label.slice(0, -2)}; chars=${renderedBody.length}]\n`
+      : label
+    let line = stampedLabel + renderedBody
+    if (stampChars && isSourceFrame) {
+      const citation = options.citationFor!(hit)
+      const suffix = citation !== undefined
+        ? `\nsource: [${citation.label}](${citation.href})`
+        : '\n[source unavailable]'
+      const suffixLimit = value.hits.length > 1 ? Math.min(share, remaining) : remaining
+      if (displayTokens(line + suffix) <= suffixLimit) line += suffix
     }
     const tokens = displayTokens(line)
     if (tokens > remaining) continue
@@ -316,15 +341,15 @@ function searchLabel(hit: SearchHit, index: number, baseName: string | undefined
   const heading = hit.heading && !hit.contextWindow?.anchor.heading
     ? ' / ' + fitPrefixToTokens(safeLabelValue(hit.heading), 20) : ''
   const rank = parent ? `\n[${index + 1} via ${parent} · lexical]` : `\n[${index + 1}] ${hit.score.toFixed(3)}`
+  const short = parent ? rank : `\n[${index + 1}]`
   if (configuredCounter() && share < 170) {
-    const short = parent ? rank : `\n[${index + 1}]`
     const label = `${short} [${ref}; ${name}]\n`
     return displayTokens(label) <= share - 24 ? label : `${short} [${ref}]\n`
   }
   const label = `${rank} [source: ${base}; ${ref}; title=${name}${heading}]\n`
   if (displayTokens(label) <= share * 0.55) return label
   const compact = `${rank} [${ref}; ${name}]\n`
-  return displayTokens(compact) <= share - 16 ? compact : `${parent ? rank : '\n'}[${ref}]\n`
+  return displayTokens(compact) <= share - 16 ? compact : `${short} [${ref}]\n`
 }
 
 function evidenceText(hit: SearchHit): string {
@@ -664,16 +689,45 @@ export function safeLabelValue(value: string): string {
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     .replace(/\[/g, '(')
     .replace(/\]/g, ')')
+    .replace(/;/g, ',')
     .replace(/\s{2,}/g, ' ')
     .trim()
   return normalized.length > LABEL_VALUE_LIMIT ? `${normalized.slice(0, snapSliceEnd(normalized, LABEL_VALUE_LIMIT - 3))}...` : normalized
 }
 
-/** A Markdown citation block for one search hit: quote + source line. */
-export function citationOf(hit: SearchHit): string {
+/** Keep the offset in the label so the viewer can resolve exact spans
+ *  without embedding document prose in URLs. */
+export function portableEvidence(
+  label: string,
+  text: string,
+  { start, end }: { start: number; end: number },
+  citation?: OriginalSourceCitation,
+  offset = 0,
+): string {
+  return label.slice(0, -1) + '; span=' + (offset + start) + '-' + (offset + end) + ']\n' + text.slice(start, end)
+    + (citation ? '\n[' + citation.label + '](' + citation.href + ')' : '')
+}
+
+/** A Markdown citation block for one search hit: quote + source line, plus a
+ *  clickable original-file link when the document still has its raw bytes. */
+export function citationOf(hit: SearchHit, citation?: OriginalSourceCitation | number): string {
+  const resolved = typeof citation === 'object' && citation !== null ? citation : undefined
   const quote = hit.text.split(/\r\n?|\n/).map(line => `> ${line}`).join('\n')
   const source = hit.heading !== undefined && hit.heading.length > 0
     ? `${safeLabelValue(hit.documentTitle)} / ${safeLabelValue(hit.heading)}`
     : safeLabelValue(hit.documentTitle)
-  return ensureWellFormed(`${quote}\n>\n> — ${sourceSpanLabel(hit.sourceSpans)}${source}（baseId=${hit.baseId}; docId=${hit.docId}; chunkId=${hit.chunkId}${revisionLabel(hit)}）`)
+  let link = ''
+  if (resolved !== undefined) {
+    let originalHref = resolved.href
+    try {
+      const url = new URL(resolved.href)
+      url.searchParams.delete('chunk')
+      url.searchParams.delete('excerpt')
+      originalHref = url.toString()
+    } catch {
+      // keep the original href when it is not an absolute URL
+    }
+    link = ` [${resolved.label}](${resolved.href}) [original](${originalHref})`
+  }
+  return ensureWellFormed(`${quote}\n>\n> — ${sourceSpanLabel(hit.sourceSpans)}${source}（baseId=${hit.baseId}; docId=${hit.docId}; chunkId=${hit.chunkId}${revisionLabel(hit)}）${link}`)
 }

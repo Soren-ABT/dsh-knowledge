@@ -42,6 +42,7 @@ function clientEntry(globals: Record<string, unknown> = {}) {
     './locales.js': { en: {}, zh: {} },
     './panel-store.js': { createKnowledgePanelStore: () => ({}) },
     './directory-actions.js': { createDirectoryActions },
+    './source-viewer.js': { installKnowledgeSource: () => {} },
   }, globals)
 }
 
@@ -348,6 +349,7 @@ describe('directory action injection (#42)', () => {
       './locales.js': { en: {}, zh: {} },
       './panel-store.js': { createKnowledgePanelStore: () => ({}) },
       './directory-actions.js': { createDirectoryActions },
+      './source-viewer.js': { installKnowledgeSource: () => {} },
     }, { __DSH_DIRECTORY_PICKER__: nativePicker })
     ;(entry.apply as (ctx: unknown) => void)({ get, effect: (effect: () => unknown) => effect() })
 

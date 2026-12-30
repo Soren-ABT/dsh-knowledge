@@ -47,10 +47,23 @@ parentPort?.on('message', message => {
     try {
       // pdf-parse v1 is CommonJS; the default export is the parser function.
       const mod = await import('pdf-parse')
+      const pages = []
+      const pagerender = pageData => pageData.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false })
+        .then(textContent => {
+          let lastY
+          let text = ''
+          for (const item of textContent.items) {
+            if (lastY == item.transform[5] || !lastY) text += item.str
+            else text += '\n' + item.str
+            lastY = item.transform[5]
+          }
+          pages.push(text)
+          return text
+        })
       // The parent transfers a private, exact-length ArrayBuffer. A Buffer
       // view shares that storage for the lifetime of this parse.
-      const result = await mod.default(Buffer.from(data.buffer, data.byteOffset, data.byteLength))
-      parentPort?.postMessage({ id, ok: true, text: typeof result?.text === 'string' ? result.text : '' })
+      const result = await mod.default(Buffer.from(data.buffer, data.byteOffset, data.byteLength), { pagerender })
+      parentPort?.postMessage({ id, ok: true, text: typeof result?.text === 'string' ? result.text : '', pages })
     } catch (error) {
       parentPort?.postMessage({ id, ok: false, error: error instanceof Error ? error.message : String(error) })
     }

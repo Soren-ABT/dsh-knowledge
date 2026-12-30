@@ -127,3 +127,47 @@ it('never invents completeness or an unusable cursor for stale, missing or overs
     expect(text).not.toContain('complete')
   }
 })
+
+it('budgets optional citations inside budgetedDocumentPage, omits dropped neighbours, and skips retry fallback', () => {
+  configure()
+  const citations = new Map([
+    [0, { label: 'Manual.pdf, p. 1', href: 'http://127.0.0.1:3097/knowledge/documents/doc/raw?inline=1&chunk=c0&processingRevision=r4#page=1' }],
+    [1, { label: 'Manual.pdf, p. 2', href: 'http://127.0.0.1:3097/knowledge/documents/doc/raw?inline=1&chunk=c1&processingRevision=r4#page=2' }],
+    [2, { label: 'Manual.pdf, p. 3', href: 'http://127.0.0.1:3097/knowledge/documents/doc/raw?inline=1&chunk=c2&processingRevision=r4#page=3' }],
+  ])
+
+  // Dropped neighbour chunks must be omitted from the trailer and total tokens must stay <= maxTokens.
+  const dropped = page('Stable anchor.')
+  dropped.contextWindow.before = [excerpt(0, 'old '.repeat(300))]
+  dropped.contextWindow.after = [excerpt(2, 'new '.repeat(300))]
+  const withDropped = budgetedDocumentPage(dropped, { documentId: 'doc', maxTokens: 520, citations })
+  expect(count(withDropped)).toBeLessThanOrEqual(520)
+  expect(withDropped).toContain('>>> Stable anchor.')
+  expect(withDropped).toContain('Cite each passage with its supplied link.')
+  expect(withDropped).toContain('[chunk 1] [Manual.pdf, p. 2]')
+  expect(withDropped).not.toContain('[chunk 0] [Manual.pdf, p. 1]')
+  expect(withDropped).not.toContain('[chunk 2] [Manual.pdf, p. 3]')
+
+  // Cropped anchor still fits anchor citation strictly within maxTokens.
+  const cropped = page('alpha '.repeat(200) + 'TARGET-99 ' + 'omega '.repeat(200))
+  const withCropped = budgetedDocumentPage(cropped, { documentId: 'doc', maxTokens: 520, focus: 'TARGET-99', citations })
+  expect(count(withCropped)).toBeLessThanOrEqual(520)
+  expect(withCropped).toContain('TARGET-99')
+  expect(withCropped).toContain('[chunk 1] [Manual.pdf, p. 2]')
+  expect(withCropped).not.toContain('[chunk 0] [Manual.pdf, p. 1]')
+  expect(withCropped).not.toContain('[chunk 2] [Manual.pdf, p. 3]')
+
+  // retry(count, limit) never gets citations appended (tight budget or empty truncated anchor).
+  const tight = budgetedDocumentPage(page('first'), { documentId: 'doc', maxTokens: 128, citations })
+  expect(tight).toContain('Increase maxTokens')
+  expect(count(tight)).toBeLessThanOrEqual(128)
+  expect(tight).not.toContain('Cite each passage')
+  expect(tight).not.toContain('Manual.pdf')
+
+  const emptyTruncated = page('')
+  emptyTruncated.contextWindow.anchor = { ...emptyTruncated.contextWindow.anchor, truncatedEnd: true }
+  const retried = budgetedDocumentPage(emptyTruncated, { documentId: 'doc', maxTokens: 600, citations })
+  expect(retried).toContain('Increase maxTokens')
+  expect(retried).not.toContain('Cite each passage')
+  expect(retried).not.toContain('Manual.pdf')
+})

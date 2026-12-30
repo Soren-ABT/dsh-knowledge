@@ -46,6 +46,7 @@ const REQUIRED_FILES = [
   'lib/knowledge/rerank-process.mjs',
   'lib/knowledge/graph-process.mjs',
   'lib/knowledge/ocr-process.mjs',
+  'lib/knowledge/citation-pdf-worker.mjs',
   'lib/knowledge/pdf-parse-worker.mjs',
   'lib/tool-knowledge/index.js',
   'lib/client.js',

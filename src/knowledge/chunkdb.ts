@@ -32,6 +32,7 @@ import { searchTextOf } from './retrieval.js'
 import { chunkColumns, decodeEmbedding, docFilterSql, rowToChunk, throwIfDeadlineExpired, type ChunkRow } from './chunk-row.js'
 import { LexicalReader } from './lexical-reader.js'
 import { LexicalDispatch } from './lexical-dispatch.js'
+import { CitationWordStore } from './citation-word-store.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -163,6 +164,7 @@ export class ChunkDatabase implements RetrievalLane {
   private readonly vectorScan: VectorScan
   private readonly reader: LexicalReader
   private readonly dispatch: LexicalDispatch
+  readonly citationWords: CitationWordStore
   private lastCoverage?: { key: string; ids: string[]; missing: string[] }
   private lastStats?: { key: string; value: ChunkStats }
 
@@ -226,6 +228,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateFtsRowidColumn()
     this.migrateEvidenceColumns()
     this.migrateFromBundleLayout()
+    this.citationWords = new CitationWordStore(this.db)
     this.reader = new LexicalReader(this.db)
     this.dispatch = new LexicalDispatch(this.db, this.reader, workerUrl)
   }
@@ -433,6 +436,17 @@ export class ChunkDatabase implements RetrievalLane {
     return rows.map(rowToChunk)
   }
 
+  /** Preceding chunk texts of one document in reading order, without embeddings. */
+  *precedingChunkTexts(docId: string, index: number): Iterable<string> {
+    if (index <= 0) return
+    const stmt = this.db.prepare(
+      'SELECT text FROM chunk INDEXED BY chunk_doc_position WHERE doc_id = ? AND idx < ? ORDER BY idx',
+    )
+    for (const row of stmt.iterate(docId, index) as Iterable<{ text: string }>) {
+      yield row.text
+    }
+  }
+
   /** Fetch several already-merged document ranges in one SQL statement. */
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings = true): KnowledgeChunk[] {
     if (ranges.length === 0) return []
@@ -503,7 +517,7 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.exec('ROLLBACK')
       throw error
     }
-
+    this.citationWords.invalidate(docId)
   }
 
   /**
@@ -609,7 +623,7 @@ export class ChunkDatabase implements RetrievalLane {
       }
       this.db.exec('COMMIT')
     } catch (error) { this.db.exec('ROLLBACK'); throw error }
-
+    this.citationWords.invalidate(doc.id)
   }
 
   pendingDocumentGenerations(): PendingDocumentGeneration[] {
@@ -682,10 +696,11 @@ export class ChunkDatabase implements RetrievalLane {
         started = Date.now()
       }
     }
-
+    this.citationWords.invalidate(docId)
   }
 
   async deleteChunksByBase(baseId: string): Promise<void> {
+    const docIds = (this.db.prepare('SELECT DISTINCT doc_id FROM chunk WHERE base_id = ?').all(baseId) as Array<{ doc_id: string }>).map(row => row.doc_id)
     const stmt = this.db.prepare(
       'DELETE FROM chunk WHERE rowid IN (SELECT rowid FROM chunk WHERE base_id = ? ORDER BY rowid LIMIT ?)',
     )
@@ -698,7 +713,7 @@ export class ChunkDatabase implements RetrievalLane {
         started = Date.now()
       }
     }
-
+    for (const docId of docIds) this.citationWords.invalidate(docId)
   }
 
   /**

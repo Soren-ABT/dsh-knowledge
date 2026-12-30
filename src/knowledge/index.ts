@@ -23,8 +23,8 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
-export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, DocumentChangedError, NotFoundError } from './service-errors.js'
+export { ConflictError, DirectorySourceError, DocumentChangedError, NotFoundError } from './service-errors.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { processingBudget } from './processor-transport.js'
 import { DocumentQueries, reconstructFromChunks, safeIndexingErrorMessage } from './document-queries.js'
@@ -59,6 +59,13 @@ import { knowledgeRoute } from './http.js'
 import { SUPPORTED_DOCUMENT_EXTENSIONS, extensionOf, mimeTypeForFileName, disposePdfParseWorker } from './parse.js'
 import { searchTextOf } from './retrieval.js'
 import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
+import { originalCitationFor, originalCitationPathFor, type OriginalSourceCitation } from './citations.js'
+import { CitationViewer, type CitationTextOptions, type CitationView } from './citation-viewer.js'
+import type { CitationTextWindow } from './citation-text.js'
+import type { PdfPageImage } from './citation-pdf.js'
+import { documentHeaderById, type DocumentHeader } from './document-header.js'
+import { passageText, type PassageText } from './passage-text.js'
+import { Capacity } from './shared-work.js'
 import { completedChunkState, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import { restoreOrder } from './restore.js'
 import type { StorageDomainFacility, Store } from './store.js'
@@ -101,6 +108,7 @@ import type {
   KnowledgeChunk,
   KnowledgeConfig,
   KnowledgeDocument,
+  SearchHit,
   SearchRequest,
   SearchResult,
   PathImportResult,
@@ -278,6 +286,23 @@ export class KnowledgeService extends Service {
   private artifacts = new ArtifactRepository()
   private readonly processingQueue = new ProcessingQueue()
   private readonly processingProgress = new Map<string, ProcessingProgress>()
+  private readonly downloadSlots = new Capacity(4, 32)
+  private readonly citationReadBytes = new Capacity(256 * 1024 * 1024, 32)
+  private readonly citationViewer = new CitationViewer({
+    shutdown: this.shutdown.signal,
+    processing: { paused: false, signal: this.shutdown.signal },
+    downloadSlots: this.downloadSlots,
+    readBytes: this.citationReadBytes,
+    store: () => this.requireStore(),
+    storedText: doc => Promise.resolve(this.storedText(doc)),
+    loadProjection: (...args) => this.artifacts.load(...args),
+    chunkSeparator: id => this.getConfigFor(id).chunkSeparator,
+    readRaw: (id, signal) => {
+      signal.throwIfAborted()
+      return this.getRawFile(id)
+    },
+    warn: message => this.warn(message),
+  })
   private readonly processingControllers = new Map<string, AbortController>()
 
   constructor(ctx: Context, config: Config) {
@@ -338,6 +363,10 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
+    this.ctx.effect(() => async () => {
+      await this.citationViewer.stopBackfill()
+      await Promise.allSettled([this.citationViewer.closeRenderers(), this.citationViewer.drainRecognition()])
+    }, 'knowledge: dispose citation viewer workers')
     if (store === undefined) { this.resolveStore(); return }
     this.artifacts = new ArtifactRepository(store.raw !== undefined
       ? join(dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
@@ -595,6 +624,7 @@ export class KnowledgeService extends Service {
         contentHash: sha256(processed.text), charCount: processed.text.length, tokenCount: estimateTokens(processed.text),
         ...completedChunkState(result.chunks.length), updatedAt: Date.now(),
       }, result.chunks)
+      this.citationViewer.evict(candidate.id)
     } finally { this.indexing.delete(previous.id); this.processingProgress.delete(previous.id) }
   }
 
@@ -1101,7 +1131,10 @@ export class KnowledgeService extends Service {
     this.invalidateReviews()
     await store.deleteBase(id)
     this.invalidateReviews()
-    for (const doc of documents) this.clearDocumentStatus(doc.id)
+    for (const doc of documents) {
+      this.clearDocumentStatus(doc.id)
+      this.citationViewer.evict(doc.id)
+    }
     // The base is already gone. Retry cleanup independently so a locked
     // source cannot suppress removal of chunks or processed evidence.
     for (const cleanup of [
@@ -2133,7 +2166,10 @@ export class KnowledgeService extends Service {
     }
     if (nodes.length === 1) await store.deleteDocument(id)
     else await store.deleteDocuments(nodes.map(doc => doc.id).reverse())
-    for (const doc of nodes) this.clearDocumentStatus(doc.id)
+    for (const doc of nodes) {
+      this.clearDocumentStatus(doc.id)
+      this.citationViewer.evict(doc.id)
+    }
     // One locked file must not leave other removed documents searchable.
     for (const doc of nodes) await store.deleteChunks(doc.id, doc.baseId)
     let failure: unknown
@@ -2190,6 +2226,7 @@ export class KnowledgeService extends Service {
       }
       this.renaming.add(id)
       try { await store.putDocument(next) } finally { this.renaming.delete(id) }
+      this.citationViewer.evict(id)
       return next
     })
   }
@@ -2381,6 +2418,7 @@ export class KnowledgeService extends Service {
       } else {
         await store.commitDocumentGeneration(next, chunks)
       }
+      this.citationViewer.evict(candidate.id)
       candidateCommitted = true
 
       if (rebuilt.previousRawFilePath !== undefined && rebuilt.previousRawFilePath !== rebuilt.rawFilePath) {
@@ -3644,6 +3682,78 @@ export class KnowledgeService extends Service {
     return this.documents.getRawFile(id)
   }
 
+  getDocumentHeader(id: string): DocumentHeader {
+    const header = documentHeaderById(this.requireStore(), id)
+    if (header === undefined) throw new NotFoundError(`document not found: ${id}`)
+    return header
+  }
+
+  getChunk(id: string, includeEmbeddings = false) {
+    return this.requireStore().getChunk(id, includeEmbeddings)
+  }
+
+  private storedText(doc: KnowledgeDocument): PassageText {
+    if (doc.rawText !== undefined) return { text: doc.rawText }
+    const chunks = this.requireStore().listChunksByDoc(doc.id, undefined, undefined, false)
+    return passageText(chunks, doc.contentHash)
+  }
+
+  citationOrigin(): string | undefined {
+    const external = process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
+    if (external) {
+      const url = new URL(external)
+      if (url.origin !== external || !(url.protocol === 'https:' || (url.protocol === 'http:' && url.hostname === '127.0.0.1'))) {
+        throw new Error('Set a public HTTPS origin without a trailing slash.')
+      }
+      return external
+    }
+    try {
+      return this.ctx.webServer.getOrigin()
+    } catch {
+      return undefined
+    }
+  }
+
+  citationFor(hit: SearchHit): OriginalSourceCitation | undefined {
+    if (this.store === undefined) return undefined
+    return originalCitationFor(hit, documentHeaderById(this.store, hit.docId), this.citationOrigin())
+  }
+
+  citationPathFor(hit: SearchHit): string | undefined {
+    if (this.store === undefined) return undefined
+    return originalCitationPathFor(hit, documentHeaderById(this.store, hit.docId))?.href
+  }
+
+  getCitationText(documentId: string, options: CitationTextOptions, signal?: AbortSignal): Promise<CitationTextWindow> {
+    return this.citationViewer.getCitationText(documentId, options, signal)
+  }
+
+  getCitationOriginal(documentId: string, signal?: AbortSignal) {
+    return this.citationViewer.getCitationOriginal(documentId, signal)
+  }
+
+  getCitationView(
+    documentId: string,
+    chunkId?: string,
+    pageIndex?: number,
+    exactQuote?: string,
+    signal?: AbortSignal,
+    pageHint?: number,
+    quoteHint?: string,
+    excerpt?: string,
+    quoteOnly = false,
+  ): Promise<CitationView> {
+    return this.citationViewer.getCitationView(documentId, chunkId, pageIndex, exactQuote, signal, pageHint, quoteHint, excerpt, quoteOnly)
+  }
+
+  getDocumentPageImage(documentId: string, pageIndex: number, expectedRevision?: string, signal?: AbortSignal): Promise<PdfPageImage | undefined> {
+    return this.citationViewer.getDocumentPageImage(documentId, pageIndex, expectedRevision, signal)
+  }
+
+  evictCitationCache(documentId: string): void {
+    this.citationViewer.evict(documentId)
+  }
+
   readDocumentText(id: string, charStart?: number, charEnd?: number) {
     return this.documents.readDocumentText(id, charStart, charEnd)
   }
@@ -3857,6 +3967,7 @@ export class KnowledgeService extends Service {
         updatedAt: Date.now(),
       }
       await store.commitDocumentGeneration(document, chunks)
+      this.citationViewer.evict(document.id)
       await this.touchBase(input.baseId)
       return document
     } finally {
@@ -3871,15 +3982,21 @@ export class KnowledgeService extends Service {
     // The complete text remains searchable. Only staging holds partial vectors.
     const lexical = chunks.map(({ embedding: _embedding, embeddingModel: _model, ...chunk }) => chunk)
     await this.requireStore().commitDocumentGeneration(failed, lexical)
+    this.citationViewer.evict(failed.id)
     return failed
   }
 
   private processingChunks(processed: ProcessedFile | undefined, config: KnowledgeConfig): readonly ChunkPiece[] | undefined {
-    // Keep legacy/plain-text segmentation exactly as before. Only a structured
-    // processor result introduces structural boundaries and source mapping.
-    if (processed === undefined || processed.parsed.provider !== 'mineru-local' || processed.parsed.blocks.length === 0) return undefined
+    // Keep legacy/plain-text segmentation exactly as before. A structured
+    // MinerU result introduces structural boundaries; a built-in PDF result
+    // introduces page boundaries (and therefore pageIndex source spans) even
+    // though its page blocks are plain text.
+    if (processed === undefined || processed.parsed.blocks.length === 0) return undefined
+    const structured = processed.parsed.provider === 'mineru-local'
+    const pageMapped = processed.parsed.blocks.some(block => block.pageIndex !== undefined)
+    if (!structured && !pageMapped) return undefined
     return chunkParsedDocument(processed.parsed, processed.processing.revision, config.chunkSize, config.chunkOverlap, {
-      structured: config.structuredChunking !== false, smartChunk: config.smartChunk,
+      structured: structured ? config.structuredChunking !== false : false, smartChunk: config.smartChunk,
       separator: config.chunkSeparator, tokenLimit: config.chunkTokenLimit,
     })
   }

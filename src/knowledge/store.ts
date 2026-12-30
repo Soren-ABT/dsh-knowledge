@@ -12,13 +12,14 @@
 import { copyDocument, DocumentCatalog } from './document-catalog.js'
 import { MemoryStore } from './memory-store.js'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { isMetadataWriteFailure, MetadataWriter } from './metadata-write.js'
 import { ChunkDatabase, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath } from './chunkdb.js'
 import type { RetrievalLane, StagedDocumentGeneration } from './chunkdb.js'
+import type { CitationWordStore } from './citation-word-store.js'
 import type {
   KnowledgeBase,
   KnowledgeChunk,
@@ -59,6 +60,8 @@ export interface RawFileStore {
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
   read(relativePath: string): Promise<Uint8Array | null>
+  /** Read a bounded header prefix + byte length without materializing the full file. */
+  prefix?(relativePath: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; size: number } | null>
   /** Every stored base-relative path (for orphan-raw reconciliation). */
   listAll(): Promise<string[]>
   /** Remove one document's source file by its stored relative path (missing = no-op). */
@@ -103,6 +106,32 @@ export class RawFileStorage implements RawFileStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
+    }
+  }
+
+  async prefix(relativePath: string, signal?: AbortSignal): Promise<{ bytes: Uint8Array; size: number } | null> {
+    signal?.throwIfAborted()
+    let handle
+    try {
+      handle = await open(this.pathOf(relativePath), 'r')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+    try {
+      const info = await handle.stat()
+      if (!info.isFile()) return null
+      const bytes = Buffer.allocUnsafe(Math.min(info.size, 1024))
+      let at = 0
+      while (at < bytes.length) {
+        signal?.throwIfAborted()
+        const chunk = await handle.read(bytes, at, bytes.length - at, at)
+        if (!chunk.bytesRead) return null
+        at += chunk.bytesRead
+      }
+      return { bytes, size: info.size }
+    } finally {
+      await handle.close()
     }
   }
 
@@ -172,6 +201,8 @@ export interface Store {
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings?: boolean): KnowledgeChunk[]
   /** Several merged document ranges fetched as one storage operation. */
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings?: boolean): KnowledgeChunk[]
+  /** Preceding chunk texts of one document in reading order, without embeddings. */
+  precedingChunkTexts?(docId: string, index: number): Iterable<string>
   putChunks(chunks: KnowledgeChunk[]): Promise<void>
   /**
    * Incrementally persist a batch of chunks WITHOUT clearing the document's
@@ -218,6 +249,8 @@ export interface Store {
   chunkStats(baseIds: readonly string[]): ChunkStats
   /** SQL-backed retrieval lanes (FTS5 + vector scan); absent on in-memory stores. */
   readonly retrievalLane?: RetrievalLane
+  /** SQL-backed derived OCR word boxes for scanned-PDF citations; absent on in-memory stores. */
+  readonly citationWords?: CitationWordStore
   /** Original source bytes of uploaded documents (absent on in-memory stores). */
   readonly raw?: RawFileStore
   /**
@@ -459,6 +492,10 @@ class DomainStore implements Store {
       await this.metadata.run(() => this.documents.put(doc.id, doc))
       if (prior && prior.baseId !== doc.baseId) this.catalog.delete(prior.baseId, doc.id)
       this.catalog.put(doc)
+      if (prior !== undefined && (prior.updatedAt !== doc.updatedAt || prior.rawFilePath !== doc.rawFilePath
+        || prior.processing?.revision !== doc.processing?.revision || prior.contentHash !== doc.contentHash)) {
+        this.chunkDb.citationWords.invalidate(doc.id)
+      }
       if (pending !== undefined) {
         try { this.chunkDb.acknowledgeDocumentGeneration(doc.id) }
         catch (error) { this.catalog.invalidate(); throw error }
@@ -494,7 +531,10 @@ class DomainStore implements Store {
       }
     }
     for (const doc of affected) if (doc) this.catalog.delete(doc.baseId, doc.id)
-    for (const id of ids) this.chunkDb.discardDocumentGenerations(id)
+    for (const id of ids) {
+      this.chunkDb.discardDocumentGenerations(id)
+      this.chunkDb.citationWords.invalidate(id)
+    }
   }
 
   private writeDocuments<T>(operation: () => Promise<T>): Promise<T> {
@@ -588,6 +628,10 @@ class DomainStore implements Store {
 
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings?: boolean): KnowledgeChunk[] {
     return this.chunkDb.listChunksByIndexRanges(ranges, includeEmbeddings)
+  }
+
+  precedingChunkTexts(docId: string, index: number): Iterable<string> {
+    return this.chunkDb.precedingChunkTexts(docId, index)
   }
 
   async putChunks(chunks: KnowledgeChunk[]): Promise<void> {
@@ -750,6 +794,10 @@ class DomainStore implements Store {
 
   get retrievalLane(): RetrievalLane {
     return this.chunkDb
+  }
+
+  get citationWords(): CitationWordStore {
+    return this.chunkDb.citationWords
   }
 
   get raw(): RawFileStore {

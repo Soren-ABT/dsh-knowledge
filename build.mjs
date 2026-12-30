@@ -122,6 +122,9 @@ const hostEntries = [
   ['src/knowledge/graph-process.ts', 'lib/knowledge/graph-process.mjs'],
   // OCR inference process: native ONNX/V8 fatals require process isolation.
   ['src/knowledge/ocr-process.ts', 'lib/knowledge/ocr-process.mjs'],
+  // Citation PDF viewer worker: runs MuPDF page text/render calls off the host
+  // event loop so viewer clicks cannot stall chat or indexing.
+  ['src/knowledge/citation-pdf-worker.mjs', 'lib/knowledge/citation-pdf-worker.mjs'],
   // pdf-parse worker: pdf-parse v1 leaks an unhandled rejection when a document
   // fails to load (its unawaited doc.destroy() never runs), which Node 22
   // escalates to a host-level unhandled rejection on every scanned/corrupt PDF.
