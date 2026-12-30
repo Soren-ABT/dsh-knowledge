@@ -21,6 +21,47 @@ import { installWorkingCollapse } from './working-collapse.js'
 /** Dictionary namespace owned by this plugin. */
 const NS = 'settings.knowledge'
 
+const RESEARCH_STYLE_ID = 'dsh-knowledge-research-styles'
+const RESEARCH_CSS = [
+  '.kb-research{display:flex;flex-direction:column}',
+  '.kb-research:not([data-expanded]){contain:size layout;height:calc(24px + var(--dsh-content-font-delta,0px))}',
+  '.kb-research[data-expanded] [data-open] [data-disclosure-header]:not(.kb-research-body *){position:sticky;top:0;z-index:1;background:var(--dsw-alias-bg-base)}',
+  '.kb-research-row{overflow:hidden}',
+  '.kb-research-icon{flex-shrink:0}',
+  '.kb-research-title{font-weight:400}',
+  '.kb-research-dot{flex:none;width:2px;height:2px;margin:0 8px;border-radius:1px;background:var(--dsw-alias-label-caption)}',
+  '.kb-research-preview,.kb-research-body{min-width:0;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(20px + var(--dsh-content-font-delta-secondary,0px));color:var(--dsw-alias-label-secondary)}',
+  '.kb-research-preview{white-space:nowrap;overflow:hidden;flex:1 1 auto;mask-image:linear-gradient(to right,black calc(100% - 48px),transparent)}',
+  '.kb-research-time{flex:none;font-size:var(--dsh-content-font-size-secondary,13px);line-height:calc(24px + var(--dsh-content-font-delta,0px));font-variant-numeric:tabular-nums;margin-right:10px}',
+  '.kb-research-summary{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--dsh-content-font-size-secondary,13px)}',
+  '.kb-research-io{display:flex;flex-direction:column;margin:4px 0 4px 4px;border:.5px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg);background:var(--dsw-alias-markdown-code-block);font:var(--dsw-font-markdown-code-block-small);color:var(--dsw-alias-label-primary)}',
+  '.kb-research-io>div{display:grid;grid-template-columns:max-content minmax(0,1fr);column-gap:14px;align-items:baseline;padding:12px 16px;max-height:240px;overflow-y:auto}',
+  '.kb-research-io>div+div{border-top:.5px solid var(--dsw-alias-border-l1)}',
+  '.kb-research-io>div>span{color:var(--dsw-alias-label-caption);position:sticky;top:0}',
+  '.kb-research-passage{margin-top:10px;padding:10px 12px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg,10px);background:var(--dsw-alias-bg-base);overflow-wrap:anywhere;font:inherit}',
+  '.kb-research-passage>div{margin-top:6px;font:normal var(--dsh-content-font-size-secondary,13px)/1.55 system-ui;color:var(--dsw-alias-label-primary)}',
+  '.kb-research-passage>a,.kb-research-passage>strong{font:600 var(--dsh-content-font-size-secondary,13px)/1.45 system-ui}',
+  '.kb-credit{margin:6px var(--dsh-composer-side-padding,12px) 12px;padding:16px;border:1px solid var(--dsw-alias-border-l1);border-radius:var(--dsw-radius-lg,12px);background:var(--dsw-alias-markdown-code-block);font-size:14px;color:var(--dsw-alias-label-primary)}',
+  '.kb-credit-detail{margin-top:6px;color:var(--dsw-alias-label-secondary);line-height:1.45;overflow-wrap:anywhere;max-height:6em;overflow-y:auto}',
+  '.kb-credit-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}',
+  '.kb-research-body{padding:4px 0 4px calc(22px + var(--dsh-content-font-delta,0px));white-space:pre-wrap;overflow-wrap:anywhere}',
+].join('\n')
+
+function installResearchStyles(ctx: Context): void {
+  if (typeof document === 'undefined' || !document.head) return
+  ctx.effect(() => {
+    let style = document.getElementById(RESEARCH_STYLE_ID) as HTMLStyleElement | null
+    const created = style === null
+    if (!style) {
+      style = document.createElement('style')
+      style.id = RESEARCH_STYLE_ID
+      style.textContent = RESEARCH_CSS
+      document.head.appendChild(style)
+    }
+    return () => { if (created) style?.remove() }
+  }, 'ui-knowledge: research styles')
+}
+
 interface SlotsService {
   inject(name: string, callback: () => void): void
   register(options: Record<string, unknown>, component: unknown): unknown
@@ -45,6 +86,7 @@ export function apply(ctx: Context): void {
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()
 
+  installResearchStyles(ctx)
   installWorkingCollapse(ctx, t)
 
   slots.inject('sidebar.footer.action', () => slots.register({
