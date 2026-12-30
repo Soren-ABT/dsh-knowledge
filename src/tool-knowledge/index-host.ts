@@ -94,6 +94,7 @@ export interface IndexHostServiceExtension {
   canAccessDocument?(user: IndexReaderUser, docId: string, signal: AbortSignal, strict?: boolean): Promise<boolean>
   filterDocumentIds?(user: IndexReaderUser, docIds: string[], signal: AbortSignal, strict?: boolean): Promise<Set<string>>
   listBasesFor?(user: IndexReaderUser, baseIds: string[], signal: AbortSignal): Promise<Array<{ id: string; name?: string; description?: string; documentCount?: number; chunkCount?: number }>>
+  chunkAtIndex?(docId: string, index: number): { index: number; heading?: string; text: string; sourceSpans?: NonNullable<ReturnType<KnowledgeService['getDocument']>['chunks']>[number]['sourceSpans'] } | undefined
   searchAuthorized?(user: IndexReaderUser, req: Parameters<KnowledgeService['search']>[0], options?: Parameters<KnowledgeService['search']>[1]): ReturnType<KnowledgeService['search']>
 }
 
@@ -233,16 +234,26 @@ async function executeSearchOrRead(
     if (reader && ext.canAccessDocument && !await ext.canAccessDocument(reader, req.documentId, signal, true)) {
       return 'No matching passages.'
     }
-    const doc = requireDocumentEnabled(service, req.documentId)
+    let doc: ReturnType<KnowledgeService['getDocument']>
+    if (reader) {
+      try {
+        doc = service.getDocument(req.documentId, { includeChunks: false })
+      } catch {
+        return 'No matching passages.'
+      }
+    } else {
+      doc = requireDocumentEnabled(service, req.documentId)
+    }
     if (!bases.includes(doc.baseId)) return 'No matching passages.'
-    const full = service.getDocument(req.documentId, { includeChunks: true })
-    const chunk = full.chunks?.find(item => item.index === req.index)
+    const chunk = typeof ext.chunkAtIndex === 'function'
+      ? ext.chunkAtIndex(req.documentId, req.index)
+      : service.getDocument(req.documentId, { includeChunks: true }).chunks?.find(item => item.index === req.index)
     if (!chunk) return 'No matching passages.'
     return renderKnowledgeDocumentPage({
-      title: full.title,
-      chunkCount: full.chunkCount,
+      title: doc.title,
+      chunkCount: doc.chunkCount,
       chunks: [{ index: chunk.index, heading: chunk.heading, text: chunk.text, sourceSpans: chunk.sourceSpans }],
-      processing: full.processing,
+      processing: doc.processing,
       truncated: false,
     })
   }
