@@ -1485,6 +1485,50 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(syncRestoredDocs.data?.value?.some(d => d.id === restoredSecret.id)).toBe(false)
     expect(syncRestoredDocs.data?.value?.some(d => d.fileName === 'allowed.md')).toBe(true)
 
+    // Audit #10A: per-user storageLimitBytes (PUT /admin/users/:userId) enforces HTTP 413 storage_quota_exceeded
+    // for non-admin users on text writes, file uploads, batch uploads, and directory creation while exempting admins ('settings').
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: 0 } })).status).toBe(200)
+    const quotaText = await call('POST', `/bases/${boundShared.id}/documents`, {
+      cookie: syncCookie,
+      body: { title: 'over-quota-note', content: 'blocked by quota' },
+    })
+    expect(quotaText.status).toBe(413)
+    expect(quotaText.data?.error?.code).toBe('storage_quota_exceeded')
+
+    const quotaFile = await call('POST', `/bases/${boundShared.id}/documents`, {
+      cookie: syncCookie,
+      body: { fileName: 'over-quota.md', contentBase64: b64 },
+    })
+    expect(quotaFile.status).toBe(413)
+    expect(quotaFile.data?.error?.code).toBe('storage_quota_exceeded')
+
+    const quotaBatch = await call('POST', `/bases/${boundShared.id}/files-batch`, {
+      cookie: syncCookie,
+      body: { files: [{ fileName: 'batch-quota.md', contentBase64: b64 }] },
+    })
+    expect(quotaBatch.status).toBe(413)
+    expect(quotaBatch.data?.error?.code).toBe('storage_quota_exceeded')
+
+    const quotaDir = await call('POST', `/bases/${boundShared.id}/directories`, {
+      cookie: syncCookie,
+      body: { title: 'over-quota-dir' },
+    })
+    expect(quotaDir.status).toBe(413)
+    expect(quotaDir.data?.error?.code).toBe('storage_quota_exceeded')
+
+    // Admin ('settings') is exempt even if storageLimitBytes: 0 is set on the admin account.
+    expect((await call('PUT', '/admin/users/bob', { cookie: bobCookie, body: { storageLimitBytes: 0 } })).status).toBe(200)
+    expect((await call('POST', `/bases/${boundShared.id}/documents`, {
+      cookie: bobCookie,
+      body: { title: 'admin-bypass-note', content: 'admin exempt from user quota' },
+    })).status).toBe(200)
+    // Clearing quota restores syncer writes.
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: null } })).status).toBe(200)
+    expect((await call('POST', `/bases/${boundShared.id}/documents`, {
+      cookie: syncCookie,
+      body: { title: 'post-quota-note', content: 'allowed after clearing quota' },
+    })).status).toBe(200)
+
     const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
     expect(syncReindexJob.status).toBe(200)
     expect(syncReindexJob.data?.value?.current).toBe('')

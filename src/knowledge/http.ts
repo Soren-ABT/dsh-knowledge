@@ -21,6 +21,7 @@ import { EvidenceRequestError } from './evidence.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 import { requireLocalManagement } from './mineru-management-security.js'
 import { AuthError } from './auth/service.js'
+import { DOCUMENT_ROW_BYTES } from './storage-estimate.js'
 import { chatReaderCookie, splitChatReaderEnabled } from './auth/chat-reader.js'
 import {
   canConfigure,
@@ -763,6 +764,7 @@ async function route(
             throw new NotFoundError(`parent directory not found: ${parentDirectoryId}`)
           }
         }
+        if (authMode !== 'none') service.assertStorageQuota?.(user, DOCUMENT_ROW_BYTES)
         const created = await service.createDirectory(
           baseId,
           typeof body.title === 'string' ? body.title : 'directory',
@@ -784,7 +786,7 @@ async function route(
               url: body.url,
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
               ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
-            } satisfies ImportUrlRequest)
+            } satisfies ImportUrlRequest, searchSignal, authMode !== 'none' ? (user ?? null) : null)
             return redactDocumentResponse(added as unknown as Record<string, unknown>, user, authMode)
           }
           const request = body as Partial<AddTextDocumentRequest & AddFileDocumentRequest>
@@ -808,7 +810,7 @@ async function route(
             title: typeof body.title === 'string' ? body.title : 'untitled',
             content: typeof body.content === 'string' ? body.content : '',
             ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
-          })
+          }, authMode !== 'none' ? (user ?? null) : null)
           return redactDocumentResponse(added as unknown as Record<string, unknown>, user, authMode)
         }
       }

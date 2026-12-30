@@ -198,6 +198,27 @@ describe('Delegated OneDrive end-to-end flow', () => {
       const disconnected = await api<{ disconnected: boolean }>('POST', '/onedrive/disconnect', ownerToken, {})
       expect(disconnected.status).toBe(200)
       expect(disconnected.json.value?.disconnected).toBe(true)
+
+      // Audit #10A: per-user storageLimitBytes enforces HTTP 413 storage_quota_exceeded on OneDrive bind & sync for non-admin users.
+      service.setManagedUser(other.id, { storageLimitBytes: 0 })
+      const otherStart1 = await api<{ url: string }>('POST', '/onedrive/start', otherToken, {})
+      expect(otherStart1.status).toBe(200)
+      const otherAuth1 = new URL(otherStart1.json.value!.url)
+      challengeSeen = otherAuth1.searchParams.get('code_challenge') ?? ''
+      const otherState1 = otherAuth1.searchParams.get('state') ?? ''
+      expect((await api('POST', '/onedrive/complete', otherToken, { callback: `code=c1&state=${encodeURIComponent(otherState1)}` })).status).toBe(200)
+      expect((await api('POST', '/onedrive/preview', otherToken, { path: 'Demo' })).status).toBe(200)
+      const blockedBind = await api('POST', '/onedrive/bind', otherToken, {})
+      expect(blockedBind.status).toBe(413)
+      expect((blockedBind.json as { error?: { code?: string } }).error?.code).toBe('storage_quota_exceeded')
+
+      // With a tight limit that fits bind (512B) but not the synced file (~4944B), bind succeeds and sync returns 413 storage_quota_exceeded.
+      service.setManagedUser(other.id, { storageLimitBytes: 1024 })
+      expect((await api('POST', '/onedrive/bind', otherToken, {})).status).toBe(200)
+      const blockedSync = await api('POST', '/onedrive/sync', otherToken, {})
+      expect(blockedSync.status).toBe(413)
+      expect((blockedSync.json as { error?: { code?: string } }).error?.code).toBe('storage_quota_exceeded')
+      expect((await api('POST', '/onedrive/disconnect', otherToken, {})).status).toBe(200)
     } finally {
       await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() })
       await fiber.dispose()

@@ -80,6 +80,7 @@ import { AuthError, AuthService } from './auth/service.js'
 export { AuthError } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import { documentHeader, documentHeaders, type DocumentHeader } from './document-header.js'
+import { DOCUMENT_ROW_BYTES, estimateFileStorageBytes, storedDocumentBytes } from './storage-estimate.js'
 import { baseSourceLines } from './document-catalog.js'
 import { delegatedSourceId, OneDriveConnector } from './onedrive.js'
 import { OriginalCache } from './original-cache.js'
@@ -339,6 +340,7 @@ export class KnowledgeService extends Service {
         if (existing?.config?.sharepoint?.driveId) {
           return { baseId: existing.id, sourceId: existing.config.sharepoint.driveId }
         }
+        this.assertStorageQuota(user, DOCUMENT_ROW_BYTES)
         const sourceId = delegatedSourceId()
         const created = await this.createBaseUnlocked({
           name,
@@ -364,6 +366,11 @@ export class KnowledgeService extends Service {
             if (doc.externalOriginal) return true
             if (doc.rawFilePath && store.raw) return (await store.raw.read(doc.rawFilePath)) !== null
             return doc.chunkCount > 0 || doc.rawText !== undefined
+          },
+          checkQuota: (additionalBytes: number) => {
+            const chunkSize = this.getConfigFor(baseId).chunkSize
+            const delta = additionalBytes > 0 ? estimateFileStorageBytes(additionalBytes, chunkSize) : 0
+            this.assertStorageQuota(user, delta)
           },
           ingest: input => this.ingestGraphItem(input, true),
           remove: async (_baseId, documentId) => { await this.deleteDocument(documentId) },
@@ -746,6 +753,31 @@ export class KnowledgeService extends Service {
     const updated = this.requireStore().setManagedUser(userId, patch)
     if (updated.disabled) this.authService.revokeUser(userId)
     return updated
+  }
+
+  private userStorageUsageBytes(userId: string): number {
+    const store = this.requireStore()
+    let total = 0
+    for (const base of store.listBases()) {
+      const ownedBase = base.config?.ownerId === userId
+      for (const doc of store.listDocuments(base.id)) {
+        if (!ownedBase && doc.importedBy !== userId) continue
+        total += storedDocumentBytes(doc.fileSize, doc.charCount, doc.chunkCount)
+      }
+    }
+    return total
+  }
+
+  assertStorageQuota(actor: SessionUser | null | undefined, additionalBytes: number): void {
+    if (this.authMode === 'none' || !actor) return
+    if (actor.permissions.includes('settings')) return
+    const limit = this.requireStore().managedUser?.(actor.id)?.storageLimitBytes
+    if (limit === undefined) return
+    const delta = Number.isFinite(additionalBytes) && additionalBytes > 0 ? additionalBytes : 0
+    const current = this.userStorageUsageBytes(actor.id)
+    if (current + delta > limit) {
+      throw new AuthError(413, 'storage_quota_exceeded', `Storage quota exceeded (${current + delta} > ${limit} bytes)`)
+    }
   }
 
   listAuthEvents(limit = 100) {
@@ -2020,6 +2052,13 @@ export class KnowledgeService extends Service {
       if (snapshot.some(doc => this.indexing.has(doc.id) || this.processingControllers.has(doc.id))) {
         throw new ConflictError('source is still being indexed; retry after processing completes')
       }
+      if (actor !== null) {
+        const restoreBytes = snapshot.reduce(
+          (sum, doc) => sum + storedDocumentBytes(doc.fileSize, doc.charCount, doc.chunkCount),
+          0,
+        )
+        this.assertStorageQuota(actor, Math.max(DOCUMENT_ROW_BYTES, restoreBytes))
+      }
       return { source: current, ordered: snapshot }
     })
     // A model change overrides only the selected fields, including an
@@ -2432,16 +2471,19 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async addTextDocument(request: AddTextDocumentRequest): Promise<KnowledgeDocument> {
+  async addTextDocument(request: AddTextDocumentRequest, actor: SessionUser | null = null): Promise<KnowledgeDocument> {
     this.shutdown.signal.throwIfAborted()
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     if (request.content.trim().length === 0) throw new Error('document content is empty')
+    const byteLength = encodeUtf8(request.content).byteLength
+    this.assertStorageQuota(actor, estimateFileStorageBytes(byteLength, this.getConfigFor(request.baseId).chunkSize))
     return this.trackImport(() => this.ingestDocument({
       baseId: request.baseId,
       title: request.title.trim(),
       sourceType: 'text',
       ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
+      ...(actor !== null ? { importedBy: actor.id } : {}),
       text: request.content,
     }))
   }
@@ -2524,6 +2566,15 @@ export class KnowledgeService extends Service {
         }
       }
       if (replacing && !request.contentBase64.trim()) throw new Error('replacement file content is required')
+      const rawBytes = decodeBase64(request.contentBase64)
+      if (actor !== null) {
+        const chunkSize = this.getConfigFor(request.baseId).chunkSize
+        const incomingBytes = estimateFileStorageBytes(rawBytes.byteLength, chunkSize)
+        const baseOwnerId = store.getBase(request.baseId)?.config?.ownerId
+        const replacedOwned = replacing !== undefined && (baseOwnerId === actor.id || replacing.importedBy === actor.id)
+        const replacedBytes = replacedOwned ? storedDocumentBytes(replacing.fileSize, replacing.charCount, replacing.chunkCount) : 0
+        this.assertStorageQuota(actor, Math.max(0, incomingBytes - replacedBytes))
+      }
       let resolvedFileName = request.fileName
       let resolvedTitle = request.title?.trim() || replacing?.title || request.fileName
       if (conflictStrategyNow === 'rename' && existing) {
@@ -2549,6 +2600,8 @@ export class KnowledgeService extends Service {
         title: resolvedTitle,
         sourceType: 'file',
         fileName: resolvedFileName,
+        fileSize: rawBytes.byteLength,
+        ...(actor !== null ? { importedBy: actor.id } : {}),
         ...(manual ? { sourceDetached: true } : {}),
         ...(mimeType !== undefined ? { mimeType } : {}),
         ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
@@ -2562,7 +2615,7 @@ export class KnowledgeService extends Service {
       // it, and a crash before/during parse is recoverable from the file
       // instead of being a lost upload.
       const newRawFilePath = store.raw !== undefined
-        ? await store.raw.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), decodeBase64(request.contentBase64))
+        ? await store.raw.write(request.baseId, newDocId, safeRawExtension(resolvedFileName), rawBytes)
         : undefined
       try {
         this.shutdown.signal.throwIfAborted()
@@ -2765,6 +2818,14 @@ export class KnowledgeService extends Service {
       if (request.files.some(file => file.contentBase64 === undefined)) return { status: 'clean' }
     }
     const strategy = request.conflict === 'detect' ? 'rename' : request.conflict
+    if (actor !== null) {
+      const chunkSize = this.getConfigFor(request.baseId).chunkSize
+      const batchBytes = request.files.reduce(
+        (sum, file) => sum + estimateFileStorageBytes(decodeBase64(file.contentBase64 ?? '').byteLength, chunkSize),
+        0,
+      )
+      this.assertStorageQuota(actor, batchBytes)
+    }
     const accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> = []
     for (const file of request.files) {
       const doc = await this.addFileDocument({
@@ -3182,17 +3243,21 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async addUrlDocument(request: ImportUrlRequest, signal?: AbortSignal): Promise<KnowledgeDocument> {
+  async addUrlDocument(request: ImportUrlRequest, signal?: AbortSignal, actor: SessionUser | null = null): Promise<KnowledgeDocument> {
     this.assertDestination(request.baseId, request.parentDirectoryId)
+    this.assertStorageQuota(actor, DOCUMENT_ROW_BYTES)
     const docId = crypto.randomUUID()
     const result = await this.runUrlTask(docId, request.baseId, request.title ?? request.url, async taskSignal => {
       const active = signal ? AbortSignal.any([taskSignal, signal]) : taskSignal
       const extracted = await fetchUrlDocument(request.url, active)
+      const byteLength = encodeUtf8(extracted.text).byteLength
+      this.assertStorageQuota(actor, estimateFileStorageBytes(byteLength, this.getConfigFor(request.baseId).chunkSize))
       const document = await this.ingestDocument({
         documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url,
         title: request.title?.trim() || extracted.title || request.url,
         urlTitleOverride: Boolean(request.title?.trim()),
         parentDirectoryId: request.parentDirectoryId, text: extracted.text,
+        ...(actor !== null ? { importedBy: actor.id } : {}),
       }, active)
       return { document, changed: true }
     })
@@ -5062,6 +5127,7 @@ export class KnowledgeService extends Service {
     sourcePath?: string
     sourceHash?: string
     fileSize?: number
+    importedBy?: string
     externalOriginal?: boolean
     acl?: readonly SharePointAclEntry[]
     sharePointDriveId?: string
@@ -5119,7 +5185,8 @@ export class KnowledgeService extends Service {
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
         ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
-        ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : {}),
+        ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : prior?.fileSize !== undefined ? { fileSize: prior.fileSize } : {}),
+        ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : prior?.importedBy !== undefined ? { importedBy: prior.importedBy } : {}),
         ...(input.externalOriginal === true ? { externalOriginal: true } : {}),
         ...(input.acl !== undefined ? { acl: input.acl } : {}),
         ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),
