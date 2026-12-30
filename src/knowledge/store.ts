@@ -29,6 +29,11 @@ import type {
 import { hasCompletedEmptyIndex } from './index-state.js'
 export { completedChunkState, hasCompletedEmptyIndex } from './index-state.js'
 
+export interface DocumentCoverage {
+  withChunks: Set<string>
+  missingEmbedding: Set<string>
+}
+
 export interface ChunkStats {
   count: number
   embedded: boolean
@@ -188,7 +193,9 @@ export interface Store {
   /** Actual chunk count per document, for reconciling stale document metadata. */
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number>
   /** Per-doc chunk presence + embedding coverage in one pass (document lists). */
-  docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> }
+  docChunkStatus(baseId: string, documentIds?: readonly string[]): DocumentCoverage
+  /** Optional fast path for idle listings with a reliable snapshot revision. */
+  docChunkSnapshot?(baseId: string, previous?: ReadonlySet<string>): { revision?: string; coverage?: DocumentCoverage }
   /**
    * Startup self-healing, returning:
    * - `removed`: documents a crashed import left behind with nothing to
@@ -687,8 +694,17 @@ class DomainStore implements Store {
     }
   }
 
-  docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> } {
-    return this.chunkDb.docChunkStatus(baseId)
+  docChunkStatus(baseId: string, documentIds?: readonly string[]): DocumentCoverage {
+    return this.chunkDb.docChunkStatus(baseId, documentIds)
+  }
+
+  docChunkSnapshot(baseId: string, previous?: ReadonlySet<string>) {
+    let revision: string | undefined
+    const coverage = this.chunkDb.docChunkStatusUnless(baseId, key => {
+      revision = this.catalog.listingRevision(baseId, key)
+      return revision !== undefined && previous?.has(revision) === true
+    })
+    return { revision, coverage }
   }
 
   async reconcileOrphanRaws(): Promise<number> {
@@ -806,7 +822,7 @@ class DomainStore implements Store {
     await this.documentWriteChain
     await this.globalWriteChain
     await this.metadata.drain()
-    this.chunkDb.close()
+    await this.chunkDb.close()
     this.catalog.invalidate()
     await this.domain.close()
   }

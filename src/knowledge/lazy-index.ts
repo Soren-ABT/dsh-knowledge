@@ -20,7 +20,6 @@ export function nonBlockingIndexWrite<T>(db: DatabaseSync, run: () => T): T {
  * time and resumes from an atomic cursor. Interactive reads can continue
  * on the original lane until the new index is ready. */
 export abstract class LazyIndex {
-  private ready = false
   private stopped = false
   private task?: NodeJS.Immediate
 
@@ -31,9 +30,15 @@ export abstract class LazyIndex {
   protected dirty(): boolean { return false }
   protected flush(_limit: number): void {}
 
+  /** Test in the caller's snapshot without scheduling writes on read-only connections. */
+  readable(): boolean {
+    // Explicit preparation or another connection can complete the index
+    // before our queued callback fires. Trust only the current snapshot.
+    return !this.stopped && this.cursor() === -1 && !this.dirty()
+  }
+
   available(): boolean {
-    if (this.stopped || this.task) return false
-    if ((this.ready || this.cursor() === -1) && !this.dirty()) return this.ready = true
+    if (this.readable()) return true
     this.schedule()
     return false
   }
@@ -43,7 +48,9 @@ export abstract class LazyIndex {
     return value === undefined ? undefined : Number(value)
   }
 
-  private schedule(): void {
+  /** A worker can ask the writer to recheck an index after its snapshot. */
+  schedule(): void {
+    if (this.stopped || this.task) return
     this.task = setImmediate(() => {
       this.task = undefined
       if (this.stopped) return
@@ -63,7 +70,7 @@ export abstract class LazyIndex {
 
   step(): boolean {
     if (this.stopped) throw new Error('index is closed')
-    if (this.ready && !this.dirty()) return true
+    if (this.readable()) return true
     return nonBlockingIndexWrite(this.db, () => this.writeBlock())
   }
 
@@ -90,7 +97,7 @@ export abstract class LazyIndex {
       if (cursor === -1 && this.dirty()) this.flush(BLOCK)
       const ready = cursor === -1 && !this.dirty()
       this.db.exec('COMMIT')
-      return this.ready = ready
+      return ready
     } catch (error) {
       this.db.exec('ROLLBACK')
       throw error

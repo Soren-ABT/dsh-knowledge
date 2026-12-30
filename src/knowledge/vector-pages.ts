@@ -152,10 +152,37 @@ export class VectorPages extends LazyIndex {
   }
 }
 
+// Resolve exclusions on the snapshot, never from a cached doc -> block
+// map. A document can move without the vector or stable FTS key changing.
+// Replaying more than 8,192 extra source rows can outweigh a direct scan.
+const MAX_EXCLUDED_BLOCKS = 64
+function* excludedBlocks(db: DatabaseSync, docs: string, scope: string): Generator<void, Set<number> | undefined> {
+  const blocks = new Set<number>()
+  // Project NULL outside the scope so a foreign document sharing a block
+  // cannot suppress that page. Keep checkpoints even on rejected rows.
+  const rows = db.prepare(`
+    SELECT CASE WHEN base_id IN (SELECT value FROM json_each(?)) THEN fts_rowid END AS seq
+    FROM chunk INDEXED BY chunk_doc_position
+    WHERE doc_id IN (SELECT value FROM json_each(?))
+  `)
+  let visited = 0
+  for (const { seq } of rows.iterate(scope, docs)) {
+    if (++visited > MAX_EXCLUDED_BLOCKS * BLOCK_ROWS) return
+    if (seq !== null) {
+      if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0) return
+      blocks.add(Math.floor((seq - 1) / BLOCK_ROWS))
+      if (blocks.size > MAX_EXCLUDED_BLOCKS) return
+    }
+    if (visited % BLOCK_ROWS === 0) yield
+  }
+  return blocks
+}
+
 /** Yield once per bounded page. Restrict the scan in SQLite to the selected
  * bases and compatible model labels, including legacy unlabeled vectors. */
 function* readVectorPages(
   db: DatabaseSync, baseIds: string[], model: string | undefined, candidates: QuantizedCandidates,
+  omitted?: ReadonlySet<number>,
 ): Generator<void> {
   const from = 'SELECT block,dimensions,size,data FROM vector_page_v2 WHERE base_id = ?'
   const pages = db.prepare(model === undefined ? from
@@ -167,7 +194,9 @@ function* readVectorPages(
       const size = row.size as number
       // Oversized vectors are counted but never loaded by the optional
       // path. Queries in those dimensions always take the exact path.
-      if (dim > MAX_DIMENSIONS) candidates.total += size
+      if (omitted?.has(row.block as number)) {
+        if (row.data) releaseVectorBuffer(row.data as Uint8Array)
+      } else if (dim > MAX_DIMENSIONS) candidates.total += size
       else {
         const data = row.data as Uint8Array
         candidates.accept(row.block as number, base, dim, size, data)
@@ -176,6 +205,17 @@ function* readVectorPages(
       yield
     }
   }
+}
+
+/** Shared by exact scans and page replay. SQL fragments come from the
+ * chunk store and use bound parameters for every user-provided value. */
+export interface VectorScope {
+  readonly baseIds: string[]
+  readonly model?: string
+  readonly restriction: string
+  readonly params: string[]
+  /** The same bound JSON array used by the exclusion SQL fragment. */
+  readonly excludedDocuments?: string
 }
 
 /** Reads use only the snapshot connection. Commit to these scores after
@@ -188,17 +228,20 @@ export class VectorPageSearch {
     this.scores = new VectorScores(scores.queries.map(q => q.values), scores.limit)
   }
 
-  *run(db: DatabaseSync, request: {
-    baseIds: string[]; model?: string; restriction: string; params: string[]
-  }, changed: boolean): Generator<void> {
-    const { baseIds, model, restriction, params } = request
+  *run(db: DatabaseSync, request: VectorScope, changed: boolean): Generator<void> {
+    const { baseIds, model, restriction, params, excludedDocuments } = request
+    const scope = JSON.stringify(baseIds)
+    let omitted: Set<number> | undefined
+    if (excludedDocuments) {
+      omitted = yield* excludedBlocks(db, excludedDocuments, scope)
+      if (!omitted) return
+    }
     const shortlist = new QuantizedCandidates(this.scores.queries)
-    yield* readVectorPages(db, baseIds, model, shortlist)
+    yield* readVectorPages(db, baseIds, model, shortlist, omitted)
     // A fully invalidated scope can use the faster ordinary source scan.
-    if (changed && shortlist.total === 0) return
+    if ((changed || omitted?.size) && shortlist.total === 0) return
     const picked = shortlist.collect(this.scores.limit)
     const bases = new Map(baseIds.map((id, i) => [id, i]))
-    const scope = JSON.stringify(baseIds)
     // Reapply scope restrictions to the source. CROSS JOIN fixes the
     // loop order to bounded lookups by the stable unique key.
     const select = 'SELECT c.rowid AS rid, c.base_id, c.embedding FROM'
@@ -216,14 +259,23 @@ export class VectorPageSearch {
     // Each dirty block is absent from the page table. Seek and stream
     // just those ranges, without an in-memory dirty list or a cliff at a
     // fixed edit count. LEFT JOIN gives a checkpoint even for empty blocks.
-    if (changed) {
+    // Excluded documents must not affect the heap cutoff or totals. Skip
+    // their complete blocks above and replay the allowed rows here, once
+    // per block even when a recent write also invalidated that block.
+    if (changed || omitted?.size) {
+      const ranges = omitted?.size ? `(
+        SELECT block FROM vector_dirty_v2
+        UNION ALL SELECT value FROM json_each(?) AS blocks
+          WHERE NOT EXISTS (SELECT 1 FROM vector_dirty_v2 WHERE block = blocks.value)
+      )` : 'vector_dirty_v2'
       const patch = db.prepare(`
-        ${select} vector_dirty_v2 d LEFT JOIN ${source}
+        ${select} ${ranges} d LEFT JOIN ${source}
         ON c.fts_rowid > d.block * ${BLOCK_ROWS} AND c.fts_rowid <= (d.block + 1) * ${BLOCK_ROWS}
           AND c.embedding IS NOT NULL ${guard}
       `)
       let scanned = 0
-      for (const row of patch.iterate(scope, ...params)) {
+      const args = omitted?.size ? [JSON.stringify([...omitted]), scope, ...params] : [scope, ...params]
+      for (const row of patch.iterate(...args)) {
         accept(row)
         if (++scanned % 16 === 0) yield
       }

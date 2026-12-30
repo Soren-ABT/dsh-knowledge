@@ -1,0 +1,19 @@
+{
+  "created": "2026-12-26T13:58:38.931Z",
+  "lockSha256": "23477533e648e40ca010a8dadc755b7dfb5d279b8783d262291569ff6fb6b02f",
+  "files": {
+    "evaluation-lock.json": "8d9c8f39945aa93d5ed6891c4ec85cf3fa1d71e49ab36429d36c505ead3ba025",
+    "engine-frozen.mjs": "97cfc68faae48e4f21958300ea7969900a0bb64381f479da6b93d34c414ece72",
+    "engine-before.mjs": "8e55d81f28ee8ee750c34a8c795122ab0c71d643f258c66706d06ce53203b114",
+    "banner-alias.mjs": "f0115035ec404cd9391cf7ab0e5889c2f7bfb4a3c9dd296bfd6e42af214d3bd1",
+    "build.mjs": "030627996dca31de1efa97cb9b4fc02a34c221c1931ae3ed25090be717af6a59",
+    "run.mjs": "148b560a6cd9011cf4f6f0adc1d161a127e4d66497d2429dfb92853367b3da42",
+    "score.mjs": "d9b5c030d2b8f39e40afcf4117343f247e2bf3b2c2216b33812cf579b01da5ac",
+    "PROTOCOL.md": "5756ec866445f084d977bcad4df5ffdd00107606d1c3670a83bece62914c7846"
+  },
+  "failure": "At the initial 2026-12-26 21:57:34+08 run, import of engine-frozen.mjs failed with SyntaxError: Identifier createRequire has already been declared (line 27014). The error arose before the dataset stream opened. No query scored. No report created.",
+  "reason": "R2 esbuild banner imports createRequire, also imported by a dependency in the frozen bundle.",
+  "change": "Only the first-line banner binding and its use are renamed to __r3CreateRequire in memory on import of engine-frozen.mjs. All locked source, engine files, loader, scoring and dataset bytes are unchanged on disk. No other module is transformed.",
+  "command": "node --import ./banner-alias.mjs ./run.mjs --run",
+  "loaded": "cdcbf3f5d24b446e05bc8c61d3f4df5a705d8c939df134a929af1739b9e50269"
+}

@@ -47,6 +47,38 @@ beforeAll(async () => {
   fixture = result.outputFiles[0].text
 })
 
+it('reuses the displayed inventory and never commits a validator from a failed scheduled refresh', async () => {
+  const row = { id: 'doc', baseId: 'b', title: 'Manual', sourceType: 'directory', syncIntervalMinutes: 15,
+    charCount: 0, chunkCount: 0, createdAt: 1 }
+  const totals = { documentCount: 1, charCount: 0, tokenCount: 0, chunkCount: 0 }
+  const listDocumentSnapshot = vi.fn()
+    .mockResolvedValueOnce({ documents: [row], etag: 'first' })
+    .mockResolvedValueOnce({ documents: [{ ...row, title: 'Partial' }], etag: 'partial' })
+    .mockResolvedValueOnce({ etag: 'first' })
+    .mockResolvedValueOnce({ documents: [{ ...row, title: 'Updated' }], etag: 'updated' })
+  const api = page.window.panelApi
+  Object.assign(api, {
+    listDocumentSnapshot, listBases: vi.fn(api.listBases), getIndexingStatus: vi.fn(async () => []),
+    stats: vi.fn().mockResolvedValueOnce(totals).mockRejectedValueOnce(new Error('offline')).mockResolvedValue(totals),
+  })
+  const refresh = () => doc.dispatchEvent(new page.window.Event('visibilitychange'))
+  doc.querySelector('.kb-card').click()
+  await vi.waitFor(() => expect(api.getIndexingStatus).toHaveBeenCalled())
+  const check = doc.querySelector('main [role="checkbox"][aria-label="Manual"]')
+  check.click()
+  await vi.waitFor(() => expect(check.getAttribute('aria-checked')).toBe('true'))
+  refresh()
+  await vi.waitFor(() => expect(listDocumentSnapshot.mock.calls[1]?.[1].aborted).toBe(true))
+  refresh()
+  await vi.waitFor(() => expect(api.listBases).toHaveBeenCalledOnce())
+  expect(check.isConnected).toBe(true)
+  expect(check.getAttribute('aria-checked')).toBe('true')
+  expect(doc.body.textContent).not.toContain('Partial')
+  refresh()
+  await vi.waitFor(() => expect(doc.querySelector('main [aria-label="Updated"]')).toBeTruthy())
+  expect(listDocumentSnapshot.mock.calls.map(call => call[2])).toEqual([undefined, 'first', 'first', 'first'])
+})
+
 describe('bound directory rescan (#84)', () => {
   it('reconnects after a lost acknowledgement and reattaches after the panel is closed', async () => {
     const source = { sourceId: 'root-doc', kind: 'directory', text: 'Manuals', sourcePath: '/manuals' }

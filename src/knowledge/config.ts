@@ -86,6 +86,13 @@ export interface Config {
    * "use the knowledge base" instruction or a knowledge_search call.
    */
   autoRetrieve: boolean
+  /** Trusted startup only. Never returned from resolveConfig or the HTTP API. */
+  evidenceVerifierBaseIds?: string
+  evidenceVerifierBaseUrl?: string
+  evidenceVerifierModel?: string
+  evidenceVerifierApiKey?: string
+  evidenceVerifierReasoning?: boolean
+  evidenceVerifierReviewMissing?: boolean
   /**
    * Ask the model to cite the injected source labels (default true). Off keeps
    * the evidence and the untrusted-content boundary, but drops the "cite the
@@ -125,7 +132,7 @@ export const Config: Schema<Config> = Schema.object({
   chunkOverlap: Schema.number().default(200),
   topK: Schema.number().default(6),
   searchMode: Schema.union(['auto', 'hybrid', 'vector', 'lexical']).default('auto'),
-  vectorIndex: Schema.union(['exact', 'int8']).default('exact'),
+  vectorIndex: Schema.union(['exact', 'int8', 'compact']).default('exact'),
   similarityThreshold: Schema.number().default(0),
   mmrDiversity: Schema.number().default(0),
   rrfVectorWeight: Schema.number().default(1),
@@ -154,6 +161,12 @@ export const Config: Schema<Config> = Schema.object({
   imageCaptionApiKey: Schema.string().default(''),
   resumeInterruptedOnStartup: Schema.boolean().default(true),
   autoRetrieve: Schema.boolean().default(true),
+  evidenceVerifierBaseIds: Schema.string().default(''),
+  evidenceVerifierBaseUrl: Schema.string().default(''),
+  evidenceVerifierModel: Schema.string().default(''),
+  evidenceVerifierApiKey: Schema.string().default(''),
+  evidenceVerifierReasoning: Schema.boolean().default(false),
+  evidenceVerifierReviewMissing: Schema.boolean().default(false),
   autoRetrieveCitation: Schema.boolean().default(true),
   injectUsagePrompt: Schema.boolean().default(true),
   autoRetrieveWeight: Schema.number().default(3),
@@ -189,7 +202,8 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     chunkOverlap,
     topK,
     searchMode: overrides.searchMode ?? config.searchMode,
-    vectorIndex: (overrides.vectorIndex ?? config.vectorIndex) === 'int8' ? 'int8' : 'exact',
+    vectorIndex: (overrides.vectorIndex ?? config.vectorIndex) === 'int8' ? 'int8'
+      : (overrides.vectorIndex ?? config.vectorIndex) === 'compact' ? 'compact' : 'exact',
     similarityThreshold: clampNumber(overrides.similarityThreshold ?? config.similarityThreshold, 0, 1, 0),
     mmrDiversity: clampNumber(overrides.mmrDiversity ?? config.mmrDiversity, 0, 1, 0),
     rrfVectorWeight,

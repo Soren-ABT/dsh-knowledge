@@ -6,13 +6,13 @@
  */
 
 import type { KnowledgeChunk, SearchMode } from './types.js'
-import { isShortCode, rankedQueryWords } from './lexical-query.js'
+import { compileLexicalQuery, isShortCode, rankedQueryWords } from './lexical-query.js'
 import { refinePassages } from './han-relevance.js'
 import { coverComparison } from './comparison.js'
-import { containsStrictIdentifier, identifierFragments, rankingIdentifiers } from './identifier.js'
+import { containsStrictIdentifier, identifierFragments, rankingIdentifiers, type StrictIdentifier } from './identifier.js'
 
 /** The search/embedding text of a chunk: context (title/heading path) + body. */
-export function searchTextOf(chunk: KnowledgeChunk): string {
+export function searchTextOf(chunk: Pick<KnowledgeChunk, 'text' | 'context'>): string {
   return chunk.context !== undefined && chunk.context.length > 0 ? `${chunk.context}\n${chunk.text}` : chunk.text
 }
 
@@ -139,36 +139,87 @@ export function maximalMarginalRelevance(
   lambda: number,
   topK: number,
 ): RankedHit[] {
-  const withEmbedding = hits.filter(hit => {
+  // Missing vectors and incompatible model widths give no diversity signal.
+  // Keep their fused positions, even when an index is only partially built.
+  const slots: number[] = []
+  const remaining: { hit: RankedHit; embedding: number[]; penalty: number }[] = []
+  for (let i = 0; i < hits.length; i++) {
+    const hit = hits[i]
     const embedding = byId.get(hit.id)?.embedding
-    return embedding !== undefined && embedding.length === queryVector.length
-  })
-  const withoutEmbedding = hits.filter(hit => !withEmbedding.includes(hit))
-  if (withEmbedding.length < 2) return [...hits]
-
-  const selected: RankedHit[] = []
-  const remaining = [...withEmbedding]
-  const target = Math.min(withEmbedding.length, topK)
-  while (selected.length < target && remaining.length > 0) {
+    if (embedding === undefined || embedding.length !== queryVector.length) continue
+    slots.push(i)
+    remaining.push({ hit, embedding, penalty: 0 })
+  }
+  const result = [...hits]
+  if (remaining.length < 2) return result
+  // The maximum similarity to the selected set changes only through the
+  // latest addition. Each pair needs at most one dot product, O(nk) total.
+  let last: number[] | undefined
+  const target = Math.min(remaining.length, topK)
+  let count = 0
+  while (count < target) {
     let bestIndex = 0
     let bestScore = Number.NEGATIVE_INFINITY
     for (let i = 0; i < remaining.length; i += 1) {
-      const hit = remaining[i]
-      const embedding = byId.get(hit.id)!.embedding!
-      let maxSimilarity = 0
-      for (const picked of selected) {
-        const pickedEmbedding = byId.get(picked.id)!.embedding!
-        maxSimilarity = Math.max(maxSimilarity, cosineSimilarity(embedding, pickedEmbedding))
+      const candidate = remaining[i]
+      if (last && lambda !== 1 && candidate.penalty < 1) {
+        candidate.penalty = Math.max(candidate.penalty, cosineSimilarity(candidate.embedding, last))
       }
-      const score = lambda * hit.score - (1 - lambda) * maxSimilarity
+      const score = lambda * candidate.hit.score - (1 - lambda) * candidate.penalty
       if (score > bestScore) {
         bestScore = score
         bestIndex = i
       }
     }
-    selected.push(remaining.splice(bestIndex, 1)[0])
+    const [picked] = remaining.splice(bestIndex, 1)
+    result[slots[count++]] = picked.hit
+    last = picked.embedding
   }
-  return [...selected, ...remaining, ...withoutEmbedding]
+  for (const { hit } of remaining) result[slots[count++]] = hit
+  return result
+}
+
+function lookupIdentifier(query: string): StrictIdentifier | undefined {
+  const ids = rankingIdentifiers(query)
+  if (ids.length) {
+    // INC-123456 can yield both the ticket and its numeric component. Avoid
+    // pinning one side of a genuine comparison between different tickets.
+    const key = ids.find(id => id.kind === 'compound') ?? ids[0]
+    if (ids.every(id => id === key || (key.kind === 'compound' && id.kind === 'numeric'
+      && containsStrictIdentifier(key.value, id)))) return key
+    return
+  }
+  const codes = compileLexicalQuery(query).short.filter(isShortCode)
+  if (codes.length === 1) return { value: codes[0], kind: 'compound' }
+}
+
+/** Keep stable ties in the original display order. */
+export function lexicalLeader(hits: readonly RankedHit[]): number {
+  let best = 0
+  for (let i = 1; i < hits.length; i++) {
+    if ((hits[i].lexicalScore ?? 0) > (hits[best].lexicalScore ?? 0)) best = i
+  }
+  return hits.length ? best : -1
+}
+
+/** A literal lookup can lose its exact match to a suffix collision voted for
+ * by both lanes, especially when the exact row is still awaiting its vector.
+ * Reserve just the first slot for a verified lexical winner. Keep RRF scores
+ * and the remainder of the fused/diversified ranking intact. */
+export function preferHybridLiteral(
+  query: string, hits: RankedHit[], byId: ReadonlyMap<string, Pick<KnowledgeChunk, 'text' | 'context'>>,
+): RankedHit[] {
+  if (hits.length < 2 || !/[0-9_.]/.test(query)) return hits
+  const identifier = lookupIdentifier(query)
+  if (!identifier) return hits
+  const best = lexicalLeader(hits)
+  if (best === 0) return hits
+  const matches = (hit: RankedHit) => {
+    const chunk = byId.get(hit.id)
+    return chunk !== undefined && containsStrictIdentifier(searchTextOf(chunk), identifier)
+  }
+  if (matches(hits[0]) || !matches(hits[best])) return hits
+  return [hits[best], ...hits.slice(0, best), ...hits.slice(best + 1)]
 }
 
 // ── orchestration ───────────────────────────────────────────────────────────
@@ -187,6 +238,10 @@ export interface RankOptions {
   mmrLambda: number
   queryVector?: number[]
   rrfVectorWeight?: number
+  /** The semantic router may have adjusted the neutral configuration. */
+  automaticFusion?: boolean
+  /** Same optional local collection step as the SQLite branch. */
+  refineHybrid?: (dense: Lane, sparse: Lane, base: RankedHit[]) => RankedHit[]
 }
 
 export interface RankedHit {
@@ -194,6 +249,106 @@ export interface RankedHit {
   score: number
   vectorScore?: number
   lexicalScore?: number
+}
+
+// A two-lane shortlist has a very different depth from query-variant
+// consensus (RRF_K=60). With k=1, either lane's first result beats a
+// document ranked fourth in both lanes at equal weights. Keep the two raw
+// scores: neither a fused rank nor a missing lane is a confidence estimate.
+const HYBRID_K = 1
+const CALIBRATED_K = 5
+const CALIBRATION_DEPTH = 40
+type Lane = readonly Pick<RankedHit, 'id' | 'score'>[]
+
+/** Relative separation within a lane. A nearly flat top ten has little
+ * evidence for its leader. The small floor dampens rounding noise; never
+ * compare raw BM25 and cosine values to each other. */
+function leaderSeparation(hits: Lane): number {
+  const range = hits[0].score - hits[Math.min(9, hits.length - 1)].score
+  return (hits[0].score - hits[1].score) / (range + 0.01)
+}
+
+// Measure asymmetric agreement. A lane's leaders are more credible when
+// they also appear in the other shortlist. Bound this work for in-memory
+// stores where a lane may contain the entire corpus.
+function confirmedLeaders(lane: Lane, other: Lane): number {
+  let count = 0
+  for (let i = 0; i < 5; i++) {
+    for (let j = 0; j < Math.min(20, other.length); j++) {
+      if (lane[i].id !== other[j].id) continue
+      count++
+      break
+    }
+  }
+  return count / 5
+}
+
+function fusionPolicy(vector: Lane, lexical: Lane, weight: number, query: string | undefined, automatic: boolean) {
+  const fixed = { vectorWeight: weight, calibrated: false }
+  // Preserve explicit weights and cross-language penalties.
+  if (!automatic || weight < 1 || !query || vector.length < 3 || lexical.length < 3) return fixed
+  for (const lane of [vector, lexical]) {
+    for (let index = 0; index < Math.min(CALIBRATION_DEPTH, lane.length); index++) {
+      const score = lane[index].score
+      if (!Number.isFinite(score) || score < 0 || score > 1 || (index && score > lane[index - 1].score)) return fixed
+    }
+  }
+  const preferText = /["“《`]|分别|各自|对比|比较|区别|差异|\b(?:compare|versus|vs)\b/iu.test(query)
+    || rankingIdentifiers(query).length > 0
+  const margin = leaderSeparation(vector) - leaderSeparation(lexical)
+  if (preferText || Math.min(vector.length, lexical.length) < 10) {
+    // Keep the existing text prior for literals, comparisons and short lists.
+    if (weight !== 1) return fixed
+    const bounded = Math.max(0.5, Math.min(preferText ? 0.85 : 2, 0.85 * Math.exp(1.25 * margin)))
+    return { vectorWeight: bounded, calibrated: false }
+  }
+  const agreement = confirmedLeaders(vector, lexical) - confirmedLeaders(lexical, vector)
+  // Halve the automatic semantic boost on the log scale before combining
+  // it with query-local evidence. Neither lane can get over twice the vote.
+  const prior = Math.sqrt(weight) * Math.exp(1.25 * margin + 0.5 * agreement)
+  return { vectorWeight: Math.max(0.5, Math.min(2, prior)), calibrated: true }
+}
+
+// Use a less top-heavy k=5 for two deep lists. The cubed relative score
+// limits tail votes. Flat scores fall back smoothly to rank alone.
+function calibratedVote(lane: Lane) {
+  const tail = lane[Math.min(CALIBRATION_DEPTH, lane.length) - 1].score
+  const range = lane[0].score - tail
+  const share = 0.5 * range / (range + 0.01)
+  return (index: number) => {
+    const relative = range && index < CALIBRATION_DEPTH ? (lane[index].score - tail) / range : 0
+    const rank = (CALIBRATED_K + 1) / (CALIBRATED_K + 1 + index)
+    return ((1 - share) * rank + share * relative ** 3) / (HYBRID_K + 1)
+  }
+}
+
+export function fuseHybrid(
+  vector: Lane,
+  lexical: Lane,
+  weight: number,
+  query?: string,
+  automatic = weight === 1,
+): RankedHit[] {
+  const { vectorWeight, calibrated } = fusionPolicy(vector, lexical, weight, query, automatic)
+  const denseVote = calibrated ? calibratedVote(vector) : undefined
+  const textVote = calibrated ? calibratedVote(lexical) : undefined
+  const maxScore = (vectorWeight + 1) / (HYBRID_K + 1)
+  const merged = new Map<string, RankedHit>()
+  for (let i = 0; i < vector.length; i++) {
+    const { id, score } = vector[i]
+    const vote = denseVote ? vectorWeight * denseVote(i) : vectorWeight / (HYBRID_K + i + 1)
+    merged.set(id, { id, vectorScore: score, score: vote })
+  }
+  for (let i = 0; i < lexical.length; i++) {
+    const { id, score } = lexical[i]
+    const hit = merged.get(id) ?? { id, score: 0 }
+    hit.lexicalScore = score
+    hit.score += textVote ? textVote(i) : 1 / (HYBRID_K + i + 1)
+    merged.set(id, hit)
+  }
+  const hits = [...merged.values()]
+  for (const hit of hits) hit.score /= maxScore
+  return hits
 }
 
 /** Rank candidates with the selected strategy, then threshold + top-k. */
@@ -214,10 +369,15 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   const lexical = new Map<string, number>()
   if (mode !== 'vector') {
     const scorer = buildBm25(candidates)
+    // The word tokenizer intentionally skips isolated letters and digits.
+    // Keep whole keys like X-1 eligible via the same exact-match fallback
+    // used by the SQL lane, without admitting their one-letter fragments.
+    const literalOnly = identifiers.slice(0, 8).filter(key => !tokenize(key.value).length)
     for (const candidate of candidates) {
       if (codes.length && !scorer.score(candidate.id, codes)) continue
       const score = normalizeBm25(scorer.score(candidate.id, queryTokens))
       if (score > 0) lexical.set(candidate.id, score)
+      else if (literalOnly.some(key => containsStrictIdentifier(candidate.text, key))) lexical.set(candidate.id, 0.25)
     }
     if (lexical.size > 1 && (identifiers.length || /[\p{Script=Han}_]/u.test(query))) {
       const ordered = candidates.filter(c => lexical.has(c.id))
@@ -254,24 +414,23 @@ export function rank(query: string, candidates: readonly RankableChunk[], option
   } else if (mode === 'lexical') {
     ranked = [...lexical.entries()].map(([id, score]) => ({ id, score, lexicalScore: score }))
   } else {
-    const vectorOrder = [...vector.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
-    const lexicalOrder = [...lexical.entries()].sort((a, b) => b[1] - a[1]).map(([id]) => id)
-    const weight = options.rrfVectorWeight ?? 1
-    const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [weight, 1])
-    const maxFused = (weight + 1) / (RRF_K + 1)
-    ranked = candidates.filter(candidate => fused.has(candidate.id)).map(candidate => ({
-      id: candidate.id,
-      score: (fused.get(candidate.id) ?? 0) / maxFused,
-      vectorScore: vector.get(candidate.id),
-      lexicalScore: lexical.get(candidate.id),
-    }))
+    const ordered = (scores: Map<string, number>) => [...scores].sort((a, b) => b[1] - a[1])
+      .map(([id, score]) => ({ id, score }))
+    const dense = ordered(vector), sparse = ordered(lexical)
+    ranked = fuseHybrid(dense, sparse, options.rrfVectorWeight ?? 1, query, options.automaticFusion)
+    if (options.refineHybrid) ranked = options.refineHybrid(dense, sparse, ranked)
   }
 
   ranked.sort((a, b) => b.score - a.score)
 
-  if (options.mmr && options.mmrLambda > 0 && options.queryVector !== undefined) {
+  const diversify = options.mmr && options.mmrLambda > 0 && options.queryVector !== undefined
+  const literal = mode === 'hybrid' && (identifiers.length > 0 || codes.length > 0)
+  if (diversify || literal) {
     const byId = new Map(candidates.map(candidate => [candidate.id, candidate]))
-    ranked = maximalMarginalRelevance(ranked, byId, options.queryVector, options.mmrLambda, Math.max(options.topK * 3, 12))
+    if (diversify) {
+      ranked = maximalMarginalRelevance(ranked, byId, options.queryVector!, options.mmrLambda, Math.max(options.topK * 3, 12))
+    }
+    if (literal) ranked = preferHybridLiteral(query, ranked, byId)
   }
 
   return ranked.filter(hit => hit.score >= options.threshold).slice(0, options.topK)

@@ -1,0 +1,92 @@
+{
+  "dataset": "HotpotQA distractor validation, document retrieval only",
+  "frozen": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+  "source": "https://huggingface.co/datasets/hotpotqa/hotpot_qa/resolve/1908d6afbbead072334abe2965f91bd2709910ab/distractor/validation-00000-of-00001.parquet",
+  "sha256": "c20b638ca82b21d04fe12e14ff417ad05153d4d215a65de54497fca4e972f7c6",
+  "node": "v24.16.0",
+  "pyarrow": "25.0.1",
+  "esbuild": "0.28.2",
+  "bundle": "466421743d9c2b663ea9c1c2a2b29dcb9fa0839145368ecc99ec7b3aa6ec2319",
+  "files": {
+    "PROTOCOL.md": "78b522eb16e8a942ebe89371dab101be8500528e2eeec804c6dedd699d89c02f",
+    "read.py": "d136327aaf40741cf28fd25f315f7526a887f46b0d54b3b948989aafe92918c6",
+    "build.mjs": "f933cf9902f051c7aed6e2cfd3975c6e95f930f1d80a62b60de279fd1c70060e",
+    "run.mjs": "6d816c38f5eb08c452c401b7471f1c60f61e521880f6d329bd97047ab58b8837",
+    "score.mjs": "89ee98e59bcee998bf4b8cbb84321dc1c526b02fd60b08aed824380d487025f0"
+  },
+  "lockSha256": "b395447735488ab2a37c56e8e3addef6e023f177989f72bc04c1e7f1bba664a5",
+  "frozenAt": "2026-12-26T13:18:24.391Z",
+  "started": "2026-12-26T13:18:36.561Z",
+  "ended": "2026-12-26T13:18:45.236Z",
+  "queries": 7405,
+  "stats": {
+    "candidatesByCount": {
+      "2": 21,
+      "3": 7,
+      "4": 9,
+      "5": 6,
+      "6": 8,
+      "7": 2,
+      "8": 4,
+      "9": 3,
+      "10": 7345
+    },
+    "missingSupportQueries": 0,
+    "repeatedTitleQueries": 0,
+    "queriesWithHopHit": 2430,
+    "changedTop5Order": 1741,
+    "changedTop5Set": 1001,
+    "warnings": 0
+  },
+  "results": {
+    "all2": {
+      "lexical": 0.36191762322754895,
+      "multiHop": 0.4305199189736664,
+      "delta": 0.0686022957461175,
+      "ci95": [
+        0.06022957461174882,
+        0.07711006076975017
+      ],
+      "improved": 776,
+      "tied": 6361,
+      "regressed": 268
+    },
+    "all5": {
+      "lexical": 0.7205941931127616,
+      "multiHop": 0.7738014854827819,
+      "delta": 0.053207292370020254,
+      "ci95": [
+        0.047535449020931805,
+        0.05901417960837272
+      ],
+      "improved": 443,
+      "tied": 6913,
+      "regressed": 49
+    },
+    "recall2": {
+      "lexical": 0.6557731262660365,
+      "multiHop": 0.6882511816340311,
+      "delta": 0.0324780553679946,
+      "ci95": [
+        0.028156650911546253,
+        0.03686698176907495
+      ],
+      "improved": 803,
+      "tied": 6280,
+      "regressed": 322
+    },
+    "recall5": {
+      "lexical": 0.8556380823767724,
+      "multiHop": 0.8823092505064146,
+      "delta": 0.026671168129642132,
+      "ci95": [
+        0.023835246455097908,
+        0.02964213369345037
+      ],
+      "improved": 447,
+      "tied": 6906,
+      "regressed": 52
+    }
+  },
+  "contrast": "multiHop minus lexical, paired percentile 95% CI, xorshift32 seed 20261226, 10000 resamples"
+}

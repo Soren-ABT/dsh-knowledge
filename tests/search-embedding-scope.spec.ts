@@ -66,6 +66,17 @@ async function mount(backend: 'memory' | 'sqlite') {
   return { service, send, base, add, store }
 }
 
+it('keeps compact pages on idempotent saves and releases them when switching backends', async () => {
+  const { service, store } = await mount('sqlite')
+  const drop = vi.spyOn(store.retrievalLane!, 'dropVectorIndex')
+  await service.setConfig({ vectorIndex: 'compact' })
+  expect(drop).toHaveBeenCalledTimes(1)
+  await service.setConfig({ vectorIndex: 'compact' })
+  expect(drop).toHaveBeenCalledTimes(1)
+  await service.setConfig({ vectorIndex: 'int8' })
+  expect(drop).toHaveBeenCalledTimes(2)
+})
+
 it('cannot restart a dropped index when a pending embedding returns', async () => {
   const { service, send, base, add, store } = await mount('sqlite')
   const baseId = await base('policies')

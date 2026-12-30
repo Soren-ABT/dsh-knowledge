@@ -49,7 +49,12 @@ export function compileLexicalQuery(query: string) {
   const tokens = queryWords(query.match(/[\p{L}\p{N}_]+/gu) ?? [])
   for (const token of tokens) {
     const chars = [...token]
-    if (chars.length <= 2) short.add(token)
+    // In a sentence, short function words must not become mandatory LIKE
+    // filters. A distractor containing "up" can otherwise exclude a much
+    // stronger match for "how did we end up choosing the material?".
+    // Keep standalone literals, uppercase acronyms and two-character codes.
+    const fillerInSentence = tokens.length > 3 && /^(?:I|up|am|us|so|oh|eh|ah)$/.test(token)
+    if (chars.length <= 2 && !fillerInSentence) short.add(token)
     let cursor = 0
     let searchableRun = false
     while (cursor < chars.length) {

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { hasCompletedEmptyIndex } from './index-state.js'
 import type { BaseSourceInfo, DirectoryScanProgress, DocumentSourceType, DocumentSummary, KnowledgeDocument } from './types.js'
 
@@ -49,8 +50,29 @@ function keyFor(doc: KnowledgeDocument): string | undefined {
 
 class BaseIndex {
   readonly rows = new Map<string, KnowledgeDocument>()
+  private documentEpochs?: WeakMap<KnowledgeDocument, object>
   private hashes?: KeyIndex
   private files?: KeyIndex
+  private listing?: { coverage: string; revision: string }
+  private metadataEpoch?: object
+
+  epoch(): object { return this.metadataEpoch ??= {} }
+
+  documentEpoch(id: string): object | undefined {
+    const doc = this.rows.get(id)
+    if (!doc) return
+    const epochs = this.documentEpochs ??= new WeakMap()
+    let token = epochs.get(doc)
+    if (!token) epochs.set(doc, token = {})
+    return token
+  }
+
+  // Keep one opaque token, never a second copy of the inventory. A new
+  // catalog or base (including delete/recreate) cannot reuse an old token.
+  listingRevision(coverage: string): string {
+    if (this.listing?.coverage !== coverage) this.listing = { coverage, revision: randomUUID() }
+    return this.listing.revision
+  }
 
   // Most bases are only browsed. Create secondary maps independently
   // on the first write that actually needs each kind of collision check.
@@ -72,6 +94,22 @@ class BaseIndex {
 
   readonly childCounts = new Map<string, number>()
   private roots?: KnowledgeDocument[]
+  private directories?: Map<string | undefined, KnowledgeDocument[]>
+  private scheduled = 0
+
+  // Only browsed bases need a directory index. Preserve the same order as
+  // the public listing and keep references to the resident records.
+  directory(parent?: string) {
+    if (!this.directories) {
+      this.directories = new Map()
+      for (const doc of this.rows.values()) {
+        const rows = this.directories.get(doc.parentDirectoryId)
+        if (rows) rows.push(doc)
+        else this.directories.set(doc.parentDirectoryId, [doc])
+      }
+    }
+    return { rows: this.directories.get(parent) ?? [], scheduled: this.scheduled > 0 }
+  }
   readonly totals = { documentCount: 0, storedDocCount: 0, chunkCount: 0, charCount: 0, tokenCount: 0 }
 
   // A base header needs four roots. Keep only those references, rebuilding
@@ -88,6 +126,10 @@ class BaseIndex {
   }
 
   apply(doc: KnowledgeDocument, delta: 1 | -1): void {
+    this.metadataEpoch = undefined
+    this.listing = undefined
+    this.directories = undefined
+    if ((doc.syncIntervalMinutes ?? 0) > 0) this.scheduled += delta
     const totals = this.totals
     totals.documentCount += delta
     totals.storedDocCount += doc.rawFilePath !== undefined ? delta : 0
@@ -117,6 +159,11 @@ class BaseIndex {
  * generation that has not yet been acknowledged by the metadata store. */
 export class DocumentCatalog {
   private bases?: Map<string, BaseIndex>
+  // One browsed folder, bounded independently of the number of libraries.
+  private search?: {
+    rows: KnowledgeDocument[]; term: string; matches: KnowledgeDocument[]
+    titles: string[]; files: string[]; urls: string[]
+  }
   constructor(
     private readonly snapshot: () => Iterable<KnowledgeDocument>,
     // Store implementations already isolate caller-owned objects at every
@@ -125,7 +172,7 @@ export class DocumentCatalog {
     private readonly ownership: 'copy' | 'store' = 'copy',
   ) {}
 
-  invalidate(): void { this.bases = undefined }
+  invalidate(): void { this.bases = undefined; this.search = undefined }
 
   private get(baseId: string): BaseIndex | undefined {
     if (!this.bases) {
@@ -144,17 +191,22 @@ export class DocumentCatalog {
     if (!base) this.bases.set(doc.baseId, base = new BaseIndex())
     const old = base.rows.get(doc.id)
     if (old === doc) return
+    if (this.search?.rows[0]?.baseId === doc.baseId) this.search = undefined
     if (old) base.apply(old, -1)
     base.rows.set(doc.id, doc)
     base.apply(doc, 1)
   }
 
-  drop(baseId: string): void { this.bases?.delete(baseId) }
+  drop(baseId: string): void {
+    this.bases?.delete(baseId)
+    if (this.search?.rows[0]?.baseId === baseId) this.search = undefined
+  }
 
   delete(baseId: string, id: string): void {
     const base = this.bases?.get(baseId)
     const doc = base?.rows.get(id)
     if (!base || !doc) return
+    if (this.search?.rows[0]?.baseId === baseId) this.search = undefined
     base.apply(doc, -1)
     base.rows.delete(id)
     if (!base.rows.size) this.drop(baseId)
@@ -163,6 +215,105 @@ export class DocumentCatalog {
   list(baseId: string): KnowledgeDocument[] {
     const rows = this.get(baseId)?.rows
     return rows ? Array.from(rows.values(), copyDocument) : []
+  }
+
+  listingRevision(baseId: string, coverage: string): string | undefined {
+    return this.get(baseId)?.listingRevision(coverage)
+  }
+
+  /** Independent of the current UI page and its vector coverage revision. */
+  metadataRevision(baseId: string): object | undefined {
+    return this.get(baseId)?.epoch()
+  }
+
+  /** Stable only while this record belongs to this catalog. An unchanged
+   * metadata token does not vouch for the separately stored chunk text. */
+  documentRevision(baseId: string, documentId: string): object | undefined {
+    return this.get(baseId)?.documentEpoch(documentId)
+  }
+
+  // Keep one filtered view. Appending to a query can only remove matches.
+  // A metadata write discards it, including on replacement under the same ID.
+  private filter(rows: KnowledgeDocument[], query: string): KnowledgeDocument[] {
+    const term = query.trim().toLowerCase()
+    if (!term || !rows.length) return rows
+    let view = this.search
+    if (view?.rows !== rows) {
+      view = { rows, term: '', matches: rows, titles: [], files: [], urls: [] }
+      this.search = view
+    }
+    if (view.term === term) return view.matches
+    const { titles, files, urls } = view
+    const direct = (doc: KnowledgeDocument) => doc.title.toLowerCase().includes(term) ||
+      doc.fileName?.toLowerCase().includes(term) || doc.url?.toLowerCase().includes(term)
+    if (view.matches.length < rows.length / 16 && term.includes(view.term)) {
+      view.matches = view.matches.filter(direct)
+    } else if (titles.length) {
+      view.matches = rows.filter((doc, i) => i < titles.length
+        ? titles[i].includes(term) || files[i].includes(term) || urls[i].includes(term) : direct(doc))
+    } else {
+      // Fold only on first search. The uncached tail is always searched too.
+      let budget = 8 * 1024 * 1024
+      view.matches = rows.filter(doc => {
+        if (budget <= 0) return direct(doc)
+        const title = doc.title.toLowerCase(), file = doc.fileName?.toLowerCase() ?? '', url = doc.url?.toLowerCase() ?? ''
+        budget -= title.length + file.length + url.length + 12
+        if (budget >= 0) { titles.push(title); files.push(file); urls.push(url) }
+        return title.includes(term) || file.includes(term) || url.includes(term)
+      })
+    }
+    view.term = term
+    return view.matches
+  }
+
+  page(
+    baseId: string,
+    request: { parent?: string; query: string; page: number; size: number },
+    coverage: (ids: string[]) => Omit<ListingState, 'indexing'>,
+    indexing: ListingState['indexing'],
+    scanIds: Iterable<string>,
+    activeScan: (id: string, title: string) => DirectoryScanProgress | undefined,
+  ) {
+    const base = this.get(baseId)
+    const { rows, scheduled } = base?.directory(request.parent) ?? { rows: [], scheduled: false }
+    const matches = this.filter(rows, request.query)
+    const page = Math.min(request.page, Math.max(0, Math.ceil(matches.length / request.size) - 1))
+    const visible = matches.slice(page * request.size, (page + 1) * request.size)
+    // Source actions and the up button must still work on a filtered page.
+    const ids = new Set(visible.map(doc => doc.id))
+    const context: KnowledgeDocument[] = []
+    const add = (doc?: KnowledgeDocument): void => {
+      if (doc && !ids.has(doc.id)) { ids.add(doc.id); context.push(doc) }
+    }
+    if (request.parent !== undefined) add(base?.rows.get(request.parent))
+    for (const doc of base?.directory().rows.slice(0, 4) ?? []) {
+      if (doc.sourceType === 'directory') add(doc)
+    }
+    const active: string[] = []
+    const importing = new Set<string>()
+    for (const id of indexing.keys()) {
+      const doc = base?.rows.get(id)
+      if (!doc) continue
+      active.push(id)
+      let parent = doc.parentDirectoryId
+      while (parent !== undefined && !importing.has(parent)) {
+        importing.add(parent)
+        parent = base?.rows.get(parent)?.parentDirectoryId
+      }
+    }
+    const scans: DirectoryScanProgress[] = []
+    for (const id of scanIds) {
+      const doc = base?.rows.get(id)
+      const scan = doc && activeScan(id, doc.title)
+      if (scan) scans.push(scan)
+    }
+    const state = { ...coverage([...ids]), indexing }
+    const summaries = base ? this.project(base, [...visible, ...context], state, activeScan) : []
+    return {
+      page, count: matches.length, total: rows.length, scheduled, scans, active,
+      importing: [...ids].filter(id => importing.has(id)),
+      documents: summaries.slice(0, visible.length), context: summaries.slice(visible.length),
+    }
   }
 
   /** Project public fields directly from the snapshot. Never clone internal
@@ -174,8 +325,15 @@ export class DocumentCatalog {
   ): DocumentSummary[] {
     const base = this.get(baseId)
     if (!base) return []
+    return this.project(base, base.rows.values(), state, activeScan)
+  }
+
+  private project(
+    base: BaseIndex, rows: Iterable<KnowledgeDocument>, state: ListingState,
+    activeScan?: (id: string, title: string) => DirectoryScanProgress | undefined,
+  ): DocumentSummary[] {
     const summaries: DocumentSummary[] = []
-    for (const doc of base.rows.values()) {
+    for (const doc of rows) {
       const active = state.indexing.get(doc.id)
       const embedded = state.withChunks.has(doc.id) && !state.missingEmbedding.has(doc.id)
       const summary: WritableSummary = {

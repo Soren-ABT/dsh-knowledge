@@ -105,6 +105,9 @@ export async function rerankCandidates(
   legacyTimeoutMs?: number,
 ): Promise<Map<string, number>> {
   const options = normalizeExecutionOptions(optionsOrTopN, legacyTimeoutMs)
+  // Match the provider decision made by the search and auto-retrieval
+  // gates. Whitespace around local: must never select the HTTP branch.
+  model = model.trim()
   throwIfAborted(options.signal)
   if (candidates.length === 0) return new Map()
   const safeQuery = ensureWellFormed(query)

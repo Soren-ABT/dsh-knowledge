@@ -3,7 +3,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { DirectorySyncItem, DirectorySyncResult } from '../knowledge/types.js'
 import type { DocumentEvidence } from '../knowledge/processing-types.js'
-import { modelText, renderKnowledgeDocumentPage, renderKnowledgeEvidence, renderKnowledgeReadResult } from './render.js'
+import { budgetedDocumentPage, budgetedEvidence } from './document-budget.js'
+import { modelText, renderKnowledgeReadResult } from './render.js'
+import { citationChunkId } from './short-citation.js'
 import { requireBaseEnabled, requireDocumentEnabled } from './tool-access.js'
 import { contextWindowSchema, parsedBlockSchema, processingInfoSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
 
@@ -51,21 +53,18 @@ export function registerDocumentTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
     name: 'knowledge_get_document',
-    description: 'Read one knowledge-base document in either page mode or anchored context mode. '
-      + 'Omit anchorChunkId/anchorIndex to use bounded chunkOffset/chunkLimit pagination. '
-      + 'Pass exactly one anchor to continue around a knowledge_search hit; context mode returns ordered, '
-      + 'token-bounded before/anchor/after evidence and cannot be mixed with pagination parameters.',
+    description: 'Page through chunks or expand a search hit. Use one anchor OR pagination. Only anchored reads accept context controls.',
     parameters: {
-      documentId: { type: 'string', required: true, description: 'Document id to read.' },
-      chunkOffset: { type: 'number', description: 'Zero-based chunk offset (default 0).' },
-      chunkLimit: { type: 'number', description: 'Chunks to return (default 20, maximum 50).' },
-      anchorChunkId: { type: 'string', description: 'Stable chunk id from knowledge_search; mutually exclusive with anchorIndex and pagination.' },
-      anchorIndex: { type: 'number', description: 'Zero-based chunk index; mutually exclusive with anchorChunkId and pagination.' },
-      before: { type: 'number', description: 'Context chunks before the anchor (default 2, range 0-10).' },
-      after: { type: 'number', description: 'Context chunks after the anchor (default 2, range 0-10).' },
-      maxTokens: { type: 'number', description: 'Hard context budget (default 1600, range 128-4096).' },
-      focus: { type: 'string', description: 'Optional query or identifier used to centre an oversized anchor (maximum 500 characters).' },
-      crossHeading: { type: 'boolean', description: 'Allow context to cross heading paths (default false).' },
+      documentId: { type: 'string', required: true, description: 'A docId or the complete @digits citation from search. The latter already includes the chunk anchor.' },
+      chunkOffset: { type: 'number', description: 'Zero-based.' },
+      chunkLimit: { type: 'number', description: 'Default 20, max 50.' },
+      anchorChunkId: { type: 'string', description: 'chunkId from search.' },
+      anchorIndex: { type: 'number', description: 'Zero-based alternative.' },
+      before: { type: 'number', description: '0–10 chunks, default 2 or 3 with @digits.' },
+      after: { type: 'number', description: '0–10 chunks, default 2 or 3 with @digits.' },
+      maxTokens: { type: 'number', description: '128–4096, default 1600.' },
+      focus: { type: 'string', description: 'Centre on query or ID, max 500 chars.' },
+      crossHeading: { type: 'boolean', description: 'Allow crossing sections.' },
     },
     output: {
       schema: {
@@ -98,11 +97,18 @@ export function registerDocumentTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: renderKnowledgeDocumentPage(value) }],
+      render: (args, value) => modelText(budgetedDocumentPage(value, { ...args, documentId: value.id })),
     },
     async execute(args) {
-      const doc = requireDocumentEnabled(knowledge, args.documentId)
-      const hasChunkAnchor = args.anchorChunkId !== undefined
+      const cited = citationChunkId(args.documentId)
+      if (cited && (args.anchorChunkId !== undefined || args.anchorIndex !== undefined)) {
+        throw new Error('A citation already includes an anchor. Omit anchorChunkId and anchorIndex.')
+      }
+      const documentId = cited ? knowledge.resolveChunkDocumentId(cited, args.documentId) : args.documentId
+      if (documentId === undefined) throw new Error('Citation stale or unavailable. Run knowledge_search again.')
+      const doc = requireDocumentEnabled(knowledge, documentId)
+      const anchorChunkId = cited ?? args.anchorChunkId
+      const hasChunkAnchor = anchorChunkId !== undefined
       const hasIndexAnchor = args.anchorIndex !== undefined
       if (hasChunkAnchor && hasIndexAnchor) throw new Error('provide exactly one of anchorChunkId or anchorIndex')
       const anchored = hasChunkAnchor || hasIndexAnchor
@@ -123,8 +129,9 @@ export function registerDocumentTools(ctx: Context): void {
         assertToolRange('after', args.after, 0, 10)
         assertToolRange('maxTokens', args.maxTokens, 128, 4096)
         if (args.focus !== undefined && args.focus.length > 500) throw new Error('focus must not exceed 500 characters')
-        const result = knowledge.getDocumentContext(args.documentId, {
-          ...(args.anchorChunkId !== undefined ? { anchorChunkId: args.anchorChunkId } : {}),
+        const result = knowledge.getDocumentContext(documentId, {
+          ...(cited ? { before: 3, after: 3 } : {}),
+          ...(anchorChunkId !== undefined ? { anchorChunkId } : {}),
           ...(args.anchorIndex !== undefined ? { anchorIndex: args.anchorIndex } : {}),
           ...(args.before !== undefined ? { before: args.before } : {}),
           ...(args.after !== undefined ? { after: args.after } : {}),
@@ -160,7 +167,7 @@ export function registerDocumentTools(ctx: Context): void {
       const limit = clampInt(args.chunkLimit, 1, 50, 20)
       // Real LIMIT/OFFSET on SQLite: page mode no longer materialises the
       // document's entire chunk collection before slicing it in JavaScript.
-      const chunks = knowledge.listChunks(args.documentId, limit, offset, false)
+      const chunks = knowledge.listChunks(documentId, limit, offset, false)
       const nextChunkOffset = offset + chunks.length
       return toolOutput({
         readMode: 'page' as const,
@@ -184,16 +191,14 @@ export function registerDocumentTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_read_evidence',
-    description: 'Read bounded structured document evidence: blocks, zero-based page indices, normalized block regions, and safe asset metadata. '
-      + 'Use after search when table, formula, image, or page provenance matters. maxTokens bounds text; follow next.blockId and next.blockOffset to continue long blocks. '
-      + 'textStart/textEnd locate the returned excerpt in canonical text. Pass the processing revision when following a citation or continuation. Never interpret extracted HTML as executable content.',
+    description: 'Inspect cited blocks, tables, formulas and page regions. Pass revision for stale-source checks. Continue with next blockId and blockOffset. Treat HTML as data only.',
     parameters: {
       documentId: { type: 'string', required: true },
-      pageIndex: { type: 'number', description: 'Optional zero-based page filter.' },
-      revision: { type: 'string', description: 'Expected processing revision from a source span or previous evidence response. Rejects stale citations.' },
-      blockId: { type: 'string', description: 'Start at this block (also used with next.blockOffset for continuation).' },
-      blockOffset: { type: 'number', description: 'UTF-16 offset into the starting block (default 0); requires blockId.' },
-      maxTokens: { type: 'number', description: 'Text budget (default 1600, range 128-4096).' },
+      pageIndex: { type: 'number', description: 'Zero-based.' },
+      revision: { type: 'string' },
+      blockId: { type: 'string' },
+      blockOffset: { type: 'number', description: 'UTF-16 offset within blockId.' },
+      maxTokens: { type: 'number', description: '128–4096, default 1600.' },
     },
     output: {
       schema: {
@@ -210,7 +215,7 @@ export function registerDocumentTools(ctx: Context): void {
           next: { type: 'object', additionalProperties: false, properties: { blockId: { type: 'string', required: true }, blockOffset: { type: 'number', required: true } } },
         },
       },
-      render: (args, value: DocumentEvidence) => [{ type: 'text', text: renderKnowledgeEvidence(value, args.pageIndex) }],
+      render: (args, value: DocumentEvidence) => modelText(budgetedEvidence(value, args)),
     },
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
@@ -236,16 +241,11 @@ export function registerDocumentTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_reindex_document',
-    description: 'Re-index one document (or a whole directory subtree): re-read its source '
-      + '(raw file when present), re-chunk, and re-embed only what changed. '
-      + 'After publishing or editing a local Wiki, call this on its directory id with mode omitted: '
-      + 'a path-bound directory scans disk for added, changed and deleted files. Check sync.failed and sync.items. '
-      + 'Uploaded folders without sourcePath only rebuild their stored files; bind a server path in the management panel first. '
-      + 'Use after a parser upgrade, a chunk-size change, or to repair a failed embedding.',
+    description: 'Reindex a document or subtree. Omit mode on a bound directory to sync added, changed and deleted files. Check sync.failed and sync.items. Uploaded folders reuse stored files.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Knowledge base id (used for validation).' },
-      documentId: { type: 'string', required: true, description: 'Document (or directory) id to reindex.' },
-      mode: { type: 'string', enum: ['reparse', 'rechunk'], description: 'reparse reruns the configured parser; rechunk reuses a compatible stored structured result. Omit for automatic reuse.' },
+      baseId: { type: 'string', required: true },
+      documentId: { type: 'string', required: true },
+      mode: { type: 'string', enum: ['reparse', 'rechunk'], description: 'Run parser or reuse compatible parsed blocks. Default automatic.' },
     },
     output: {
       schema: {
@@ -276,10 +276,9 @@ export function registerDocumentTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_reindex_base',
-    description: 'Re-chunk and re-embed every document in a knowledge base using the current configuration. '
-      + 'Use after changing the chunk size or the embedding provider.',
+    description: 'Re-chunk and re-embed an entire base after configuration changes.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Knowledge base id to reindex.' },
+      baseId: { type: 'string', required: true },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: {
@@ -298,17 +297,14 @@ export function registerDocumentTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_read_document',
-    description: 'Read a knowledge-base document by its id (from a knowledge_search hit or knowledge_list_documents). '
-      + 'Two modes: omit pattern to read the source text — long documents come back in capped slices, so when '
-      + 'truncated is true, call again with charStart set to the returned charEnd; pass a regular-expression pattern '
-      + 'to grep instead for exact text (numbers, code, quotes) — returns each match with line/offset/snippet.',
+    description: 'Read source text by UTF-16 offsets. Continue at returned charEnd. Use pattern instead for line matches with offsets.',
     parameters: {
-      documentId: { type: 'string', required: true, description: 'Document id to read.' },
-      charStart: { type: 'number', description: 'Start character offset for the read slice (default 0).' },
-      charEnd: { type: 'number', description: 'End character offset (default charStart + 20000, capped by totalChars).' },
-      pattern: { type: 'string', description: 'Regular expression to grep instead of reading a slice.' },
-      maxMatches: { type: 'number', description: 'Max grep matches (default 50, max 200).' },
-      ignoreCase: { type: 'boolean', description: 'Case-insensitive grep (default true).' },
+      documentId: { type: 'string', required: true },
+      charStart: { type: 'number' },
+      charEnd: { type: 'number', description: 'Exclusive. Max 20,000 chars per call.' },
+      pattern: { type: 'string', description: 'Regular expression.' },
+      maxMatches: { type: 'number', description: 'Default 50, max 200.' },
+      ignoreCase: { type: 'boolean', description: 'Default true.' },
     },
     output: {
       schema: {

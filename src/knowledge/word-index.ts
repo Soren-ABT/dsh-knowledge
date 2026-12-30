@@ -2,16 +2,35 @@ import type { DatabaseSync } from 'node:sqlite'
 import { LazyIndex } from './lazy-index.js'
 import { MAX_MATCH_TERMS, isShortCode, queryWords, sampleTerms } from './lexical-query.js'
 
-/** Only natural-language sentences benefit from stemming. The trigram lane
- * remains authoritative for abbreviations, paths, short substrings, mixed
- * scripts and identifiers. Never interpret user punctuation as FTS syntax. */
 export function englishTerms(query: string): string[] {
   if (/[_@\\/]|[\p{Script_Extensions=Han}\p{Script_Extensions=Hiragana}\p{Script_Extensions=Katakana}\p{Script=Hangul}]/u.test(query)) return []
   const words = query.match(/[\p{L}\p{N}]+/gu) ?? []
-  if (words.length < 3 || words.some(isShortCode)) return []
+  if (words.length < 3) {
+    // Only stem plain word pairs or an apparent inflection. Guard the
+    // original spelling so quotes, camelCase, acronyms and codes stay literal.
+    const text = query.trim()
+    // Avoid interpreting endings such as -ss, -us and -is as plural cues.
+    if (/^[A-Za-z][a-z]{3,}$/.test(text) && /(?:[^sui]s|ed|ing)$/.test(text)) return [text.toLowerCase()]
+    if (!/^[A-Za-z][a-z]{2,}\s+[A-Za-z][a-z]{2,}$/.test(text)) return []
+  }
   const tokens = queryWords(words)
-  if (tokens.filter(word => /^[a-z]{3,}$/i.test(word)).length < 2) return []
+  const count = tokens.filter(word => /^[a-z]{3,}$/i.test(word)).length
+  if (count < 2) return []
+  // Route codes to the word index only with ample natural-language context.
+  // Never sample a mandatory code out of a long expression.
+  if (words.some(isShortCode)) {
+    if (count < 3 || words.length > MAX_MATCH_TERMS || /[`"]/.test(query)) return []
+    if ((query.match(/\S+/g)?.length ?? 0) < 6) return []
+  }
   return sampleTerms([...new Set(tokens.map(term => term.toLowerCase()))], MAX_MATCH_TERMS)
+}
+
+/** An isolated code is a constraint even in prose. Inside a hyphenated
+ * word a two-character segment is one of several possible spelling cues. */
+export function requiredWordCodes(query: string, terms: string[]): string[] {
+  if (!terms.some(isShortCode)) return []
+  const compounds = query.match(/[\p{L}\p{N}]+(?:-[\p{L}\p{N}]+)*/gu) ?? []
+  return [...new Set(compounds.filter(isShortCode).map(token => token.toLowerCase()))]
 }
 
 const ADMIT = "GLOB '*[A-Za-z][A-Za-z][A-Za-z]*'"

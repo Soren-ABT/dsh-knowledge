@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { KnowledgeService } from '../knowledge/index.js'
+import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { ensureWellFormed } from '../knowledge/text-safety.js'
 
 export function knowledgeDestructiveApprovalReason(name: string): string | undefined {
@@ -32,8 +33,19 @@ export function registerToolAccess(ctx: Context): void {
       if (!knowledge.isEnabled()) return ''
       const bases = knowledge.resolveInvocationScope().enabled.filter(base => knowledge.getConfigFor(base.id).injectUsagePrompt !== false)
       if (bases.length === 0) return ''
-      const names = bases.map(base => base.name).join(', ')
-      return ensureWellFormed('Available knowledge bases: ' + names + '.')
+      // This runs on every turn. Never split a name into a plausible but
+      // different base. The list tool remains available for the full roster.
+      const names: string[] = []
+      let spent = 0
+      for (const { name } of bases) {
+        const label = name.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()
+        const cost = estimateContextTokens(label + ', ')
+        if (!label || spent + cost > 160) continue
+        names.push(label)
+        spent += cost
+      }
+      const more = names.length < bases.length ? ' See knowledge_list_bases for the full list.' : ''
+      return ensureWellFormed(names.length ? 'Available knowledge bases: ' + names.join(', ') + '.' + more : more.trim())
     },
   })
 

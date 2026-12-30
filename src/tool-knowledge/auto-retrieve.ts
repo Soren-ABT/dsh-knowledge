@@ -1,13 +1,22 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { KnowledgeService } from '../knowledge/index.js'
-import { estimateContextTokens, serializeContextWindow } from '../knowledge/context-protocol.js'
+import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import {
-  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, containsStrictIdentifier, findNamedBase,
-  evidenceConstraint, planAutoRetrieveQueries, retrievalIntent, sharesKeywords,
+  AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, comparesIdentifiers, containsStrictIdentifier, findNamedBase,
+  evidenceConstraint, keywordConstraint, planAutoRetrieveQueries, retrievalIntent,
 } from './auto-retrieve-query.js'
-import { selectAutoRetrieveEvidence } from './auto-retrieve-selection.js'
-import { clipAroundQuery, fitHeadTailToTokens, renderAutoRetrieveBackground, renderAutoRetrieveHit } from './render.js'
+import { compactAutoWindows, repeatedPassage, trimCoveredNeighbours, VisibleEvidence } from './auto-retrieve-overlap.js'
+import { qualifierConstraint } from './auto-retrieve-qualifiers.js'
+import { requestedValue } from './requested-value.js'
+import { localEvidenceGate, localSearchPlan } from './auto-retrieve-local.js'
+import { linkedEvidence } from './linked-evidence.js'
+import { createAnswerCheck, type AnswerCheck } from './answer-check.js'
+import {
+  comparisonCoverage, LEXICAL_MIN_SCORE, selectAutoRetrieveEvidence, type AutoRetrieveCandidate, type EvidenceGate,
+} from './auto-retrieve-selection.js'
+import { quantityChecks } from './quantity-evidence.js'
+import { clipAroundQuery, fitHeadTailToTokens, renderAutoRetrieveBackground, renderAutoRetrieveHit, renderVerifiedBackground } from './render.js'
 
 export function registerAutoRetrieve(ctx: Context): void {
   const knowledge = ctx.knowledge
@@ -23,14 +32,20 @@ export function registerAutoRetrieve(ctx: Context): void {
     const admitted = decision.messages.filter(message => ids.has(message.id))
     const text = userTextOf(admitted)
     if (text.length === 0) return decision
-    // Follow-up context stores only bounded, cleaned retrieval queries, never
-    // arbitrary full user messages. A deictic follow-up ("那第二步呢？") can
-    // still resolve its topic without growing agent memory with long prompts.
-    const background = await buildAutoRetrieveMessage(knowledge, agent, text, signal)
-    const history = retrievalHistories.get(knowledge)?.get(agent.id)
-    if (!history || signal.aborted) return decision
+    // Bind to the history selected by this request, even for a search with
+    // no hits. A scope or series change can replace it while we are waiting.
+    const turn: AdmittedTurn = {}
+    const background = await prepareBackground(knowledge, agent, text, signal, undefined, turn)
+    const binding = turn.binding
+    if (signal.aborted || !binding || retrievalHistories.get(knowledge)?.get(agent.id) !== binding.history) return decision
+    const { history, order } = binding
     const remembered = cleanRetrieveQuery(text)
-    if (remembered) history.recent = [...history.recent, remembered].slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
+    if (remembered) {
+      // A slow request must not evict a more recent turn or reverse the
+      // priority of the two bounded, cleaned follow-up queries.
+      history.recent = [...history.recent, { order, text: remembered }]
+        .sort((a, b) => a.order - b.order).slice(-AUTO_RETRIEVE_CONTEXT_TURNS)
+    }
     if (background === undefined) return decision
     // DSH brands UserMessage#id as MessageId; our literal cannot name the
     // brand, and the runtime accepts any unique string (the inject path has
@@ -118,10 +133,16 @@ const AUTO_RETRIEVE_MAX_MEMORY = 50
 
 interface RetrievalHistory {
   readonly scopeKey: string
-  recent: string[]
+  recent: { order: number; text: string }[]
+  sequence: number
+  lastCommitted: number
   lastInjection: number
   keywords: string[]
   chunks: Set<string>
+}
+
+interface AdmittedTurn {
+  binding?: { history: RetrievalHistory; order: number }
 }
 
 const retrievalHistories = new WeakMap<KnowledgeService, Map<string, RetrievalHistory>>()
@@ -134,7 +155,7 @@ function retrievalHistory(knowledge: KnowledgeService, agentId: string, scopeKey
   }
   let history = agents.get(agentId)
   if (!history || history.scopeKey !== scopeKey) {
-    history = { scopeKey, recent: [], lastInjection: 0, keywords: [], chunks: new Set() }
+    history = { scopeKey, recent: [], sequence: 0, lastCommitted: 0, lastInjection: 0, keywords: [], chunks: new Set() }
     agents.set(agentId, history)
   }
   return history
@@ -146,6 +167,8 @@ const autoRetrieveLogStates = new WeakMap<KnowledgeService, Map<string, string>>
 
 /** A folded auto-retrieve background message with a producer-owned source. */
 export interface AutoRetrieveBackground {
+  /** Available to a trusted answer producer for verified backgrounds only. */
+  readonly answerCheck?: AnswerCheck
   readonly message: {
     role: 'user'
     content: ReadonlyArray<{ type: 'text'; text: string }>
@@ -160,12 +183,23 @@ export interface AutoRetrieveBackground {
  *  the triggering pre-step batch. Returns undefined when nothing clears the
  *  gates (best-effort; never throws). State is committed separately, after a
  *  caller has successfully folded or injected the returned message. */
-export async function buildAutoRetrieveMessage(
+export function buildAutoRetrieveMessage(
   knowledge: KnowledgeService,
   agent: AutoRetrieveAgent,
   text: string,
   signal?: AbortSignal,
   contextText?: string | readonly string[],
+): Promise<AutoRetrieveBackground | undefined> {
+  return prepareBackground(knowledge, agent, text, signal, contextText)
+}
+
+async function prepareBackground(
+  knowledge: KnowledgeService,
+  agent: AutoRetrieveAgent,
+  text: string,
+  signal?: AbortSignal,
+  contextText?: string | readonly string[],
+  turn?: AdmittedTurn,
 ): Promise<AutoRetrieveBackground | undefined> {
   try {
     if (signal?.aborted) return undefined
@@ -193,8 +227,10 @@ export async function buildAutoRetrieveMessage(
     // when the new scope uses another remote reranker.
     const baseIds = bases.map(base => base.id)
     const history = retrievalHistory(knowledge, agent.id, JSON.stringify([...baseIds].sort()))
+    const order = ++history.sequence
+    if (turn) turn.binding = { history, order }
     const now = Date.now()
-    const queryPlan = planAutoRetrieveQueries(text, contextText ?? history.recent)
+    const queryPlan = planAutoRetrieveQueries(text, contextText ?? history.recent.map(entry => entry.text))
     const currentQuery = queryPlan.primary
     if (currentQuery.length === 0) return undefined
     const throttled = now - history.lastInjection < AUTO_RETRIEVE_MIN_INTERVAL_MS
@@ -212,27 +248,80 @@ export async function buildAutoRetrieveMessage(
     const sameTopic = prevKeywords.length > 0 && topicSignal.some(keyword => prevKeywords.includes(keyword))
     if (signal?.aborted) return undefined
 
-    // One wall-clock budget covers lexical retrieval plus the optional remote
-    // rerank. The search itself is explicitly forbidden from invoking a
-    // configured reranker, preventing local model startup and remote double
-    // billing on this latency-critical path.
+    const background = (rendered: { text: string; deliveredKeys: string[] }): AutoRetrieveBackground => {
+      let committed = false
+      return {
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: rendered.text }],
+          source: { kind: 'dsh-knowledge' },
+          id: crypto.randomUUID(),
+        },
+        commit() {
+          if (committed) return
+          committed = true
+          // A late delivery still contributes its visible evidence, but must
+          // not reset the throttle for the newest delivered topic.
+          if (order > history.lastCommitted) {
+            history.lastCommitted = order
+            history.lastInjection = Date.now()
+            history.keywords = topicSignal
+          }
+          const nextInjected = history.chunks
+          for (const key of rendered.deliveredKeys) nextInjected.add(key)
+          while (nextInjected.size > AUTO_RETRIEVE_MAX_MEMORY) {
+            const oldest = nextInjected.values().next().value as string | undefined
+            if (oldest === undefined) break
+            nextInjected.delete(oldest)
+          }
+        },
+      }
+    }
+
+    const verify = knowledge.evidenceVerifierFor?.(baseIds)
+    // Share one budget across model readiness, retrieval and any rerank.
+    // No pre-step may activate a cold model or use a remote embedding.
     const deadlineAt = Date.now() + AUTO_RETRIEVE_RERANK_TIMEOUT_MS
     const budgetSignal = AbortSignal.timeout(AUTO_RETRIEVE_RERANK_TIMEOUT_MS)
     const executionSignal = signal !== undefined ? AbortSignal.any([signal, budgetSignal]) : budgetSignal
     const searchRequest = {
       query: currentQuery,
       ...(queryPlan.enhanced !== undefined ? { queries: [queryPlan.enhanced] } : {}),
-      topK: AUTO_RETRIEVE_CANDIDATE_POOL,
+      topK: verify ? 16 : AUTO_RETRIEVE_CANDIDATE_POOL,
+      ...(verify ? { multiHop: true } : {}),
       mode: 'lexical' as const,
       ...(namedBase ? { baseId: namedBase.id } : { baseIds }),
     }
     const searchStartedAt = Date.now()
     let searchResult: SearchResult
+    const plan = localSearchPlan(knowledge, baseIds)
+    const currentPlan = () => !executionSignal.aborted && retrievalHistories.get(knowledge)?.get(agent.id) === history
+      && plan?.current()
+    let warmLocalModel: string | undefined
     try {
-      searchResult = await awaitWithSignal(
-        knowledge.search(searchRequest, { rerank: 'skip', signal: executionSignal, deadlineAt }),
-        executionSignal,
-      )
+      if (plan) {
+        const status = await awaitWithSignal(knowledge.getLocalModelStatus(plan.model), executionSignal).catch(() => undefined)
+        if (!currentPlan()) return undefined
+        if (status?.status === 'ready' && status.runtimeState === 'loaded' && status.model === plan.model) {
+          warmLocalModel = plan.model
+        }
+      }
+      const options = { rerank: 'skip' as const, signal: executionSignal, deadlineAt, ...(warmLocalModel || verify ? { invocation: true } : {}) }
+      const lexical = () => awaitWithSignal(knowledge.search(searchRequest, options), executionSignal)
+      if (warmLocalModel) {
+        try {
+          searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, mode: 'hybrid' },
+            { ...options, warmLocalModel }), executionSignal)
+        } catch {
+          // The worker can be evicted between the status probe and dispatch.
+          // Retry only the original authorized lexical request, never a load.
+          if (!currentPlan() || Date.now() >= deadlineAt) return undefined
+          searchResult = await lexical()
+        }
+        if (!currentPlan()) return undefined
+      } else {
+        searchResult = await lexical()
+      }
       clearAutoRetrieveFailure(knowledge, 'search')
       clearAutoRetrieveFailure(knowledge, 'planner')
     } catch (error) {
@@ -250,30 +339,69 @@ export async function buildAutoRetrieveMessage(
       return undefined
     }
 
+    const hasVectors = searchResult.mode === 'hybrid' || searchResult.mode === 'vector'
+      || searchResult.scoreKind === 'vector_similarity' || searchResult.retrieval?.vector?.succeeded === true
+      || searchResult.hits.some(hit => hit.vectorScore !== undefined)
+    if (hasVectors && (!warmLocalModel || searchResult.retrieval?.requestedMode !== 'hybrid'
+      || searchResult.retrieval.effectiveMode !== searchResult.mode)) return undefined
+    if (warmLocalModel && (searchResult.reranked || searchResult.scoreKind === 'rerank')) return undefined
     // Remove previously delivered evidence before relevance gates, rerank, and
     // seat allocation. An old top hit can no longer consume the winner slot or
     // prevent a genuinely fresh lower-ranked delta from being injected.
-    const injected = history.chunks
+    const injected = new VisibleEvidence(history.chunks)
+    if (verify) {
+      const current = () => !signal?.aborted && retrievalHistories.get(knowledge)?.get(agent.id) === history
+        && (!plan || plan.current())
+      const passages = await verify(text, searchResult.hits, current, signal)
+      if (!passages?.length || !current() || passages.length > (throttled && sameTopic ? 1 : AUTO_RETRIEVE_TOP_K)) return
+      const counts = new Map<string, number>()
+      let fresh = false
+      for (const { hit, ranges } of passages) {
+        if (ranges.some(([start, end]) => !injected.contains(hit.chunkId, start, end))) fresh = true
+        const count = (counts.get(hit.baseId) ?? 0) + 1
+        if (count > knowledge.getConfigFor(hit.baseId).autoRetrieveWeight) return
+        counts.set(hit.baseId, count)
+      }
+      if (!fresh) return
+      const verified = renderVerifiedBackground(passages, id => bases.find(b => b.id === id)?.name ?? id,
+        knowledge.getConfig().autoRetrieveCitation !== false, identifiers)
+      if (!verified) return
+      return { ...background(verified), answerCheck: createAnswerCheck(text, passages, verified.sections, verified.origins) }
+    }
     const relevanceQuery = queryPlan.enhanced ?? currentQuery
-    const supportsQuestion = evidenceConstraint(text)
+    const quantities = quantityChecks(text)
+    const supportsDetail = evidenceConstraint(text, quantities)
+    const compatible = qualifierConstraint(text, currentQuery)
+    const value = requestedValue(text)
+    const supportsQuestion = (visible: string, title: string, body?: string) =>
+      (!value || value(body ?? '')) && compatible(visible) && supportsDetail(visible, title)
+    const comparison = comparesIdentifiers(text, identifiers)
+    const sharesTopic = keywordConstraint(relevanceQuery, namedBase?.name, comparison ? identifiers : undefined)
+    const coverage = comparison
+      ? { required: true, checks: identifiers.map(id => (excerpt: string) => containsStrictIdentifier(excerpt, id)) }
+      : quantities.length > 1 ? { required: false, checks: quantities } : comparisonCoverage(text)
     const basesById = new Map(bases.map(base => [base.id, base]))
     const nameOf = (id: string): string => basesById.get(id)?.name ?? id
-    const scored = searchResult.hits
-      .filter(hit => basesById.has(hit.baseId))
-      .map(hit => pruneInjectedEvidence(hit, injected))
-      .filter((hit): hit is SearchHit => hit !== undefined)
-      .map(hit => ({
-        hit,
-        score: hit.score,
-        ...renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery),
-      }))
-      .filter(candidate => candidate.evidenceKeys.some(key => !injected.has(key)))
-      .filter(candidate => sharesKeywords(relevanceQuery, candidate.matchText, namedBase?.name))
-      .filter(candidate => supportsQuestion(candidate.matchText, candidate.hit.documentTitle))
-      .filter(candidate => identifiers.every(identifier => containsStrictIdentifier(candidate.matchText, identifier)))
-      .sort((a, b) => b.score - a.score)
-
+    const preview = (hit: SearchHit, score = hit.score): AutoRetrieveCandidate => ({
+      hit, score, ...renderAutoRetrieveHit(hit, nameOf(hit.baseId), relevanceQuery),
+    })
+    const relevant = ({ hit, matchText, bodyText }: AutoRetrieveCandidate) =>
+      sharesTopic(matchText) && supportsQuestion(matchText, hit.documentTitle, bodyText) && (comparison
+        ? identifiers.some(identifier => containsStrictIdentifier(matchText, identifier))
+        : identifiers.every(identifier => containsStrictIdentifier(matchText, identifier)))
+    const hits = searchResult.hits.filter(hit => basesById.has(hit.baseId))
+    const delivered = hits.filter(hit => injected.contains(hit.chunkId, 0, hit.text.length))
+    const scored = hits
+      .filter(hit => !delivered.some(old => old === hit || repeatedPassage(old, hit)))
+      .map(hit => preview(history.chunks.size ? trimCoveredNeighbours(hit, injected) : hit))
+      .filter(candidate => !injected.covers(candidate) && relevant(candidate))
     if (scored.length === 0) return undefined
+    const localGate = warmLocalModel && (hasVectors || searchResult.scoreKind === 'rrf')
+      ? localEvidenceGate(knowledge, searchResult, scored, { query: currentQuery, text, identifiers, comparison, relevant })
+      : undefined
+    if (!localGate) scored.sort((a, b) => b.score - a.score)
+    // Do not send an incomplete comparison to a remote provider.
+    if (coverage?.required && !coverage.checks.every(check => scored.some(candidate => check(candidate.matchText)))) return undefined
     const participating = [...new Set(scored.map(candidate => candidate.hit.baseId))].map(id => ({ id }))
     // The user can disable invocation, change scope or opt out while retrieval
     // is in flight. Check before sending evidence off-device and again before
@@ -291,10 +419,29 @@ export async function buildAutoRetrieveMessage(
     const commonReranker = () => namedBase !== undefined
       ? rerankSettingsForBase(knowledge, namedBase.id)
       : knowledge.rerankSettings(participating)
-    const rerank = commonReranker()
+    // A local hybrid request never sends its candidates to a remote service,
+    // even if the vector lane failed or returned no hits.
+    const rerank = warmLocalModel ? undefined : commonReranker()
     let ranked = scored
-    let scoreKind: 'lexical' | 'rerank' = 'lexical'
+    let scoreKind: EvidenceGate = localGate ?? 'lexical'
     const remote = rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1
+    const localModel = 'local:Xenova/bge-reranker-base'
+    const permitsLocalScoring = () => knowledge.getConfig().rerankModel?.trim() === localModel
+      && participating.every(({ id }) => knowledge.getConfigFor(id).rerankModel?.trim() === localModel)
+    if (localGate && hasVectors && typeof knowledge.scoreAutoEvidence === 'function' && permitsLocalScoring()) {
+      const eligible = scored.filter(localGate)
+      if (!eligible.length || !stillEnabled() || !currentPlan()) return undefined
+      const question = fitHeadTailToTokens(relevanceQuery, 128)
+      const tokens = Math.max(1, Math.min(352, 480 - estimateContextTokens(question)))
+      const scores = await awaitWithSignal(knowledge.scoreAutoEvidence(question, eligible.map(candidate => ({
+        hit: candidate.hit, text: clipAroundQuery(candidate.matchText, relevanceQuery, tokens),
+      })), deadlineAt, executionSignal), executionSignal)
+      if (scores === null || !stillEnabled() || !currentPlan() || !permitsLocalScoring()) return undefined
+      if (scores && scores.length === eligible.length && scores.every(n => Number.isFinite(n) && n >= 0 && n <= 1)) {
+        ranked = eligible.map((candidate, i) => ({ ...candidate, score: scores[i] })).sort((a, b) => b.score - a.score)
+        scoreKind = 'rerank'
+      }
+    }
     if (remote) {
       try {
         const { rerankCandidates } = await import('../knowledge/rerank.js')
@@ -305,12 +452,18 @@ export async function buildAutoRetrieveMessage(
         if (remainingMs <= 0) throw new DOMException('auto-retrieve rerank deadline expired', 'TimeoutError')
         const rerankQuery = fitHeadTailToTokens(relevanceQuery, 128)
         const evidenceBudget = Math.max(1, Math.min(352, 480 - estimateContextTokens(rerankQuery)))
+        // Share a score only for byte-identical input in this request, after
+        // checking every participating base. Keep distinct citation targets.
+        const inputs = new Map<string, string>()
+        const ids = scored.map(candidate => {
+          const text = clipAroundQuery(candidate.matchText, relevanceQuery, evidenceBudget)
+          const id = inputs.get(text) ?? candidate.hit.chunkId
+          inputs.set(text, id)
+          return id
+        })
         const scores = await awaitWithSignal(rerankCandidates(
           rerank.baseUrl, rerank.model, rerank.apiKey, rerankQuery,
-          scored.map(candidate => ({
-            id: candidate.hit.chunkId,
-            text: clipAroundQuery(candidate.matchText, relevanceQuery, evidenceBudget),
-          })),
+          [...inputs].map(([text, id]) => ({ id, text })),
           {
             topN: AUTO_RETRIEVE_CANDIDATE_POOL,
             timeoutMs: remainingMs,
@@ -321,10 +474,10 @@ export async function buildAutoRetrieveMessage(
         ), executionSignal)
         if (signal?.aborted) return undefined
         if (budgetSignal.aborted) throw abortReason(budgetSignal)
-        const reranked = scored
-          .filter(candidate => scores.has(candidate.hit.chunkId))
-          .map(candidate => ({ ...candidate, score: scores.get(candidate.hit.chunkId)! }))
-          .sort((a, b) => b.score - a.score)
+        const reranked = scored.flatMap((candidate, index) => {
+          const score = scores.get(ids[index])
+          return score === undefined ? [] : [{ ...candidate, score }]
+        }).sort((a, b) => b.score - a.score)
         if (reranked.length > 0) {
           ranked = reranked
           scoreKind = 'rerank'
@@ -357,6 +510,7 @@ export async function buildAutoRetrieveMessage(
     const chosen = selectAutoRetrieveEvidence(
       ranked, scoreKind, throttled && sameTopic ? 1 : AUTO_RETRIEVE_TOP_K,
       id => basesById.has(id) ? knowledge.getConfigFor(id).autoRetrieveWeight : 0,
+      coverage,
     )
     if (chosen.length === 0 || signal?.aborted) return undefined
 
@@ -365,32 +519,34 @@ export async function buildAutoRetrieveMessage(
     const current = remote && typeof knowledge.listChunks === 'function'
       ? chosen.filter(({ hit }) => knowledge.listChunks(hit.docId, 1, hit.index, false)[0]?.id === hit.chunkId)
       : chosen
-    const rendered = renderAutoRetrieveBackground(current, nameOf, relevanceQuery, identifiers,
-      knowledge.getConfig().autoRetrieveCitation !== false, supportsQuestion)
+    const compact = compactAutoWindows(current, preview,
+      candidate => relevant(candidate) && (!localGate || localGate(candidate)), coverage)
+    // A referenced target need not repeat the original subject. Only fill
+    // a free local seat when its premise is visible, never send an otherwise
+    // ineligible passage to a reranker or bypass a provider's ranking.
+    let companion: AutoRetrieveCandidate | undefined
+    if (!remote && scoreKind !== 'rerank' && !identifiers.length && compact.length === 1 && !(throttled && sameTopic)) {
+      const first = compact[0]
+      const target = linkedEvidence(text, first.hit, first.anchorText ?? '', hits)
+      const score = localGate
+        ? searchResult.retrieval?.lexical.succeeded ? target?.lexicalScore : undefined
+        : target?.score
+      if (target && score !== undefined && Number.isFinite(score) && score >= LEXICAL_MIN_SCORE
+        && knowledge.getConfigFor(target.baseId).autoRetrieveWeight >= 2) {
+        const next = preview(trimCoveredNeighbours(target, injected))
+        if (next.anchorText && !injected.covers(next) && sharesTopic(next.matchText) && compatible(next.matchText)
+          && supportsDetail(next.matchText, target.documentTitle, true)
+          && linkedEvidence(text, first.hit, first.anchorText ?? '', [{ ...target, text: next.anchorText, contextWindow: undefined }])) {
+          companion = next
+        }
+      }
+    }
+    const rendered = renderAutoRetrieveBackground(companion ? [...compact, companion] : compact, nameOf, relevanceQuery, identifiers,
+      knowledge.getConfig().autoRetrieveCitation !== false, (match, title, body) =>
+        supportsQuestion(match, title, body) || (companion?.matchText === match && companion.hit.documentTitle === title), comparison)
     if (rendered === undefined || signal?.aborted) return undefined
 
-    let committed = false
-    return {
-      message: {
-        role: 'user',
-        content: [{ type: 'text', text: rendered.text }],
-        source: { kind: 'dsh-knowledge' },
-        id: crypto.randomUUID(),
-      },
-      commit() {
-        if (committed) return
-        committed = true
-        history.lastInjection = Date.now()
-        history.keywords = topicSignal
-        const nextInjected = history.chunks
-        for (const key of rendered.deliveredKeys) nextInjected.add(key)
-        while (nextInjected.size > AUTO_RETRIEVE_MAX_MEMORY) {
-          const oldest = nextInjected.values().next().value as string | undefined
-          if (oldest === undefined) break
-          nextInjected.delete(oldest)
-        }
-      },
-    }
+    return background(rendered)
   } catch (error) {
     // Best-effort: auto-retrieval must never break a turn.
     if (signal?.aborted) return undefined
@@ -412,30 +568,6 @@ export async function autoRetrieveBackground(
     agent.inject(background.message)
     background.commit()
   }
-}
-
-/** Keep a fresh anchor while removing neighbour excerpts already shown in an
- * earlier turn. This prevents overlapping ContextWindows from re-injecting
- * old evidence without discarding a genuinely new adjacent chunk. */
-function pruneInjectedEvidence(hit: SearchHit, injected: ReadonlySet<string>): SearchHit | undefined {
-  if (injected.has(hit.chunkId)) return undefined
-  const window = hit.contextWindow
-  if (window === undefined) return hit
-  if (injected.has(window.anchor.chunkId)) return undefined
-  const before = window.before.filter(excerpt => !injected.has(excerpt.chunkId))
-  const after = window.after.filter(excerpt => !injected.has(excerpt.chunkId))
-  const removedBefore = before.length !== window.before.length
-  const removedAfter = after.length !== window.after.length
-  const next = {
-    ...window,
-    before,
-    after,
-    estimatedTokens: 0,
-    hasMoreBefore: window.hasMoreBefore || removedBefore,
-    hasMoreAfter: window.hasMoreAfter || removedAfter,
-  }
-  next.estimatedTokens = estimateContextTokens(serializeContextWindow(next))
-  return { ...hit, contextWindow: next }
 }
 
 function rerankSettingsForBase(

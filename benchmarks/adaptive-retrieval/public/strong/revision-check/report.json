@@ -1,0 +1,222 @@
+{
+  "algorithm": "SHA-256 of LF-terminated UTF-8 JSON array per row. String identifiers, verbatim text, integer scores. Sort complete encoded records by JS UTF-16 order for sortedHash. No trimming or Unicode normalization.",
+  "scriptSha256": "3ca2f7aef85849c7b9e1fc1e10ca6762271f443dc31c7dbb73e5aa894c0213a3",
+  "EcomRetrieval": {
+    "oldCorpusAndQueries": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+    "oldQrels": "39c90699b034ec22ac45b3abf5b0bbb5ffd421f9",
+    "revision": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+    "tables": {
+      "corpus": {
+        "old": {
+          "sha256": "ad50bc86e74f45ac57ad5b2f475e564a6baef4b286d0af803ac673e26ba0e059",
+          "columns": [
+            "id",
+            "text"
+          ],
+          "count": 100902,
+          "distinctKeys": 100902,
+          "nonemptyTitles": 0,
+          "orderedHash": "b6c1e45c1f6e32aca1be696f878447e26a8bf507af66e7d1f724e9f5d8f85a72",
+          "sortedHash": "3ba4780b17675b6778290b2c81d1100d1f60f7074f53fe98e60e9f0057a1e4b5"
+        },
+        "current": {
+          "sha256": "e4db38c8577794240eb1dcfca049d648b845fde6ae261d0c7200347f125e5fd6",
+          "columns": [
+            "_id",
+            "text",
+            "title"
+          ],
+          "count": 100902,
+          "distinctKeys": 100902,
+          "nonemptyTitles": 0,
+          "orderedHash": "b6c1e45c1f6e32aca1be696f878447e26a8bf507af66e7d1f724e9f5d8f85a72",
+          "sortedHash": "3ba4780b17675b6778290b2c81d1100d1f60f7074f53fe98e60e9f0057a1e4b5"
+        },
+        "differences": {
+          "missingKeys": 0,
+          "extraKeys": 0,
+          "changedValues": 0
+        },
+        "sameInOrder": true,
+        "sameLogicalRows": true
+      },
+      "queries": {
+        "old": {
+          "sha256": "ddf99eba426a21182755979e5c8f3b0afe93808096437779a7ab2d6a316df686",
+          "columns": [
+            "id",
+            "text"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "fea7a4ff2fd45385aa990ff7edefb68ba4d8b13bf96fc176c9fba32ed7561867",
+          "sortedHash": "fea7a4ff2fd45385aa990ff7edefb68ba4d8b13bf96fc176c9fba32ed7561867"
+        },
+        "current": {
+          "sha256": "76714d9693b2dbe21f76fb861e7e690e92e7ae99eabd9c919ff15ec6f87b90fe",
+          "columns": [
+            "_id",
+            "text"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "fea7a4ff2fd45385aa990ff7edefb68ba4d8b13bf96fc176c9fba32ed7561867",
+          "sortedHash": "fea7a4ff2fd45385aa990ff7edefb68ba4d8b13bf96fc176c9fba32ed7561867"
+        },
+        "differences": {
+          "missingKeys": 0,
+          "extraKeys": 0,
+          "changedValues": 0
+        },
+        "sameInOrder": true,
+        "sameLogicalRows": true
+      },
+      "qrels": {
+        "old": {
+          "sha256": "189c199c2a3c615f8ec476549039e00f8e49f18905ede786d4003237d71d2933",
+          "columns": [
+            "qid",
+            "pid",
+            "score"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "f31d8686259f4f9a32bd425a5bb4ef5e4013793fcc90065867a8786b5c193a91",
+          "sortedHash": "f31d8686259f4f9a32bd425a5bb4ef5e4013793fcc90065867a8786b5c193a91"
+        },
+        "current": {
+          "sha256": "de45bf6ecc224813abfb2125eeb178d69228116471fea11cc5590caf2462fcab",
+          "columns": [
+            "query-id",
+            "corpus-id",
+            "score"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "f31d8686259f4f9a32bd425a5bb4ef5e4013793fcc90065867a8786b5c193a91",
+          "sortedHash": "f31d8686259f4f9a32bd425a5bb4ef5e4013793fcc90065867a8786b5c193a91"
+        },
+        "differences": {
+          "missingKeys": 0,
+          "extraKeys": 0,
+          "changedValues": 0
+        },
+        "sameInOrder": true,
+        "sameLogicalRows": true
+      }
+    }
+  },
+  "MedicalRetrieval": {
+    "oldCorpusAndQueries": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+    "oldQrels": "37b8efec53c54c3d9c6af212f6710b62ccdf895c",
+    "revision": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+    "tables": {
+      "corpus": {
+        "old": {
+          "sha256": "12396859662981d743670222d6805c5cadfd0e54d13dcb60afe3fe99e6fa836d",
+          "columns": [
+            "id",
+            "text"
+          ],
+          "count": 100999,
+          "distinctKeys": 100999,
+          "nonemptyTitles": 0,
+          "orderedHash": "4daaf93a0ff53039d399f04a8baa07f5ac160384a9395583687803b3196b3a6b",
+          "sortedHash": "91c72d9a0fc2a04cc23dcc5eaa25103324a9a1cac33cbf081110b281af560b8d"
+        },
+        "current": {
+          "sha256": "ac480b58f2b3668585b5a544440af29d46a5070740b9f8088d3db81c6fbcb900",
+          "columns": [
+            "_id",
+            "text",
+            "title"
+          ],
+          "count": 100999,
+          "distinctKeys": 100999,
+          "nonemptyTitles": 0,
+          "orderedHash": "4daaf93a0ff53039d399f04a8baa07f5ac160384a9395583687803b3196b3a6b",
+          "sortedHash": "91c72d9a0fc2a04cc23dcc5eaa25103324a9a1cac33cbf081110b281af560b8d"
+        },
+        "differences": {
+          "missingKeys": 0,
+          "extraKeys": 0,
+          "changedValues": 0
+        },
+        "sameInOrder": true,
+        "sameLogicalRows": true
+      },
+      "queries": {
+        "old": {
+          "sha256": "902c339479228740210e96db9c119ebc82cb19b18942e5352e8c9a58431ee8a0",
+          "columns": [
+            "id",
+            "text"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "433d061060a9d0b63b28fbd949c34ffa28a3112ee2df80cebfc0368c520bd5d7",
+          "sortedHash": "1eaba97556e4ed43ef831f980047554356051d2e95760bb6937e1af06e0a120d"
+        },
+        "current": {
+          "sha256": "772c356849c5a7ff8a4348bdc9dc9a07e4e0a80899c33f66a143c20c21259c7f",
+          "columns": [
+            "_id",
+            "text"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "433d061060a9d0b63b28fbd949c34ffa28a3112ee2df80cebfc0368c520bd5d7",
+          "sortedHash": "1eaba97556e4ed43ef831f980047554356051d2e95760bb6937e1af06e0a120d"
+        },
+        "differences": {
+          "missingKeys": 0,
+          "extraKeys": 0,
+          "changedValues": 0
+        },
+        "sameInOrder": true,
+        "sameLogicalRows": true
+      },
+      "qrels": {
+        "old": {
+          "sha256": "e240f2ce1be409b5e0ab5efae8af9a8387d0fdca7abe37a3bb499b081be8c544",
+          "columns": [
+            "qid",
+            "pid",
+            "score"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "823f1fb09f8d7599409b71168b42011ad5d8c51bac78bd183e4874e2b576a656",
+          "sortedHash": "476618847989f246b3ac501b6f85330d4e45ed55f7b025e750479af19ea42c40"
+        },
+        "current": {
+          "sha256": "cf879a5802402a31f541b21d6f70cb878575e901fc1594b645c8ef7bbf66e2db",
+          "columns": [
+            "query-id",
+            "corpus-id",
+            "score"
+          ],
+          "count": 1000,
+          "distinctKeys": 1000,
+          "nonemptyTitles": 0,
+          "orderedHash": "823f1fb09f8d7599409b71168b42011ad5d8c51bac78bd183e4874e2b576a656",
+          "sortedHash": "476618847989f246b3ac501b6f85330d4e45ed55f7b025e750479af19ea42c40"
+        },
+        "differences": {
+          "missingKeys": 0,
+          "extraKeys": 0,
+          "changedValues": 0
+        },
+        "sameInOrder": true,
+        "sameLogicalRows": true
+      }
+    }
+  }
+}

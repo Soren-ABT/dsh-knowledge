@@ -407,3 +407,53 @@ describe('auto retrieval through the real SQLite lane', () => {
     }
   })
 })
+describe('reviewed SQLite auto retrieval', () => {
+  it.each(['accepted', 'omission', 'revoked', 'edited', 'opt-out', 're-enable', 'redirect'] as const)('checks %s before delivery', async scenario => {
+    const mounted = await mountService()
+    const { service } = mounted
+    try {
+      const base = await service.createBase({ name: '资料库' })
+      const content = '山谷展会领票地点在南馆，归还时间为周六。'
+      const doc = await service.addTextDocument({ baseId: base.id, title: '展会规定', content })
+      const dispose = service.registerEvidenceVerifier({ baseIds: [base.id], baseUrl: 'https://example.invalid/v1',
+        model: 'review', apiKey: 'private-test' })
+      expect(JSON.stringify(service.getConfig())).not.toContain('private-test')
+      const question = '山谷展会在哪里领票？何时归还？'
+      let calls = 0
+      const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
+        calls++
+        const data = JSON.parse(JSON.parse(String(init?.body)).messages[1].content)
+        if (scenario === 'redirect') return Response.redirect('https://example.invalid/redirection')
+        if (calls === 1) {
+          if (scenario === 'opt-out') await service.setEnabledBaseIds(null)
+          if (scenario === 're-enable') {
+            await service.setEnabled(false)
+            await service.setEnabled(true)
+          }
+          expect(data).not.toHaveProperty('sources')
+        } else {
+          expect(data.sources).toEqual([{ source: 1, title: '展会规定', whole: true, text: content }])
+          if (scenario === 'revoked') dispose()
+          if (scenario === 'edited') await service.deleteDocument(doc.id)
+        }
+        const reply = calls === 1 ? { groups: [['展会领票地点'], ['展会归还时间']] }
+          : { complete: true, proofs: (scenario === 'omission' ? [1] : [1, 2]).map(id => ({
+            id, value: id === 1 ? '南馆' : '周六', citations: [{ source: 1, sentence: 1 }],
+          })) }
+        return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: JSON.stringify(reply) } }] }))
+      })
+      const response = await buildAutoRetrieveMessage(service, { ...agent(), inject() {} }, question)
+      if (scenario === 'accepted') {
+        expect(textOf(response)).toContain(content)
+        expect(response?.message).not.toHaveProperty('answerCheck')
+        expect(response?.answerCheck?.check({ parts: [{ ids: [1, 2], text: '南馆领票，周六归还。', refs: [[1, 1]] }] }))
+          .toMatchObject({ ok: true, result: { citations: [{ quote: content }] } })
+      } else expect(response).toBeUndefined()
+      expect(fetch).toHaveBeenCalledTimes(['opt-out', 're-enable', 'redirect'].includes(scenario) ? 1 : 2)
+      dispose()
+    } finally {
+      vi.restoreAllMocks()
+      await mounted.close()
+    }
+  })
+})

@@ -1,6 +1,7 @@
 /** Versioned IPC contract shared by the local-rerank parent and child. */
 
 export const LOCAL_RERANK_PROTOCOL_VERSION = 1 as const
+export const WARM_RERANK_MODEL = 'Xenova/bge-reranker-base'
 
 export type LocalRerankOperation = 'load' | 'rerank' | 'self_test' | 'dispose' | 'shutdown'
 
@@ -15,7 +16,7 @@ interface RequestBase {
 
 export type LocalRerankRequest =
   | (RequestBase & { operation: 'load' })
-  | (RequestBase & { operation: 'rerank'; query: string; texts: string[] })
+  | (RequestBase & { operation: 'rerank'; query: string; texts: string[]; warmOnly?: true })
   | (RequestBase & { operation: 'self_test' })
   | (RequestBase & { operation: 'dispose' })
   | (RequestBase & { operation: 'shutdown' })

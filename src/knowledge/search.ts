@@ -1,11 +1,21 @@
 import { clampInt } from './bounds.js'
+import { adaptableQuestion, adaptiveFusion, canAdaptFusion, type LiteralBaseline } from './adaptive-fusion.js'
+import { NEIGHBOR_DEPTH } from './neighborhood.js'
 import type { LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
-import { DEFAULT_LOCAL_MODEL, embedTexts, isLocalModelDownloaded } from './embed.js'
+import { DEFAULT_LOCAL_MODEL, embedTexts, embedWarmLocal, isLocalModelDownloaded } from './embed.js'
 import { embeddingBatchSize, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { embeddingKey } from './embedding-key.js'
+import { expandMultiHop } from './multi-hop.js'
+import { LINK_POOL, pairQuestion, pairSelection } from './link-ranking.js'
+import { rankingIdentifiers } from './identifier.js'
+import { sourceEligible } from './source-library.js'
+import { GRAPH_SEEDS } from './source-neighbors.js'
+import { adaptiveSpans, questionClause, semanticOffsets, semanticQuery, semanticSpans, semanticWeight } from './semantic-query.js'
+import { screenEvidence } from './evidence-support.js'
+import { reviewEvidence } from './answerability.js'
 import { throwIfAborted } from './net.js'
-import { maximalMarginalRelevance, rank, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
-import { attachContextWindows, searchHitOf, type DocumentCheck, type SearchCandidate } from './search-context.js'
+import { fuseHybrid, maximalMarginalRelevance, preferHybridLiteral, rank, reciprocalRankFusion, RRF_K, searchTextOf, type RankedHit } from './retrieval.js'
+import { attachContextWindows, searchHitOf, type DocumentCheck, type SearchCandidate, type SearchFocus } from './search-context.js'
 import { SearchReranker } from './search-rerank.js'
 import type { Store } from './store.js'
 import type {
@@ -14,12 +24,14 @@ import type {
 
 /** Per-call execution controls that are deliberately kept out of the public
  * search request/HTTP contract. Proactive retrieval uses these controls to
- * obtain lexical candidates without accidentally invoking a configured
- * reranker. */
+ * avoid starting providers and rerankers in the background. */
 export interface SearchExecutionOptions {
   /** Only model-facing searches inherit the live invocation switch and selection. */
   readonly invocation?: boolean
+  readonly warmLocalModel?: string
   readonly rerank?: 'configured' | 'skip'
+  /** A consumer rendering whole windows can skip all auxiliary focus work. */
+  readonly skipAdaptiveFocus?: boolean
   readonly signal?: AbortSignal
   /** Absolute deadline for synchronous retrieval lanes. Internal callers use
    * this alongside signal so SQLite can interrupt itself while JS is blocked. */
@@ -30,6 +42,10 @@ export interface SearchExecutionOptions {
 const LANE_CANDIDATE_CAP = 200
 
 const SEARCH_EVIDENCE_TOKENS = 768
+
+/** Intermediate variants only need current anchors for RRF. Defer reranking
+ * and excerpt composition until the result is ready for a caller. */
+type EvidenceStage = { allowRerank: boolean; focus: SearchFocus } | null
 
 /** Only select from the ranked pool. Keep the winning chunk and its original
  * location, scores and evidence intact, even when the document has siblings. */
@@ -57,8 +73,14 @@ interface PreparedVectorLane {
 }
 
 interface SearchPlan {
+  /** Invocation-local only. Preserve the winning variant and avoid encoding the primary twice. */
+  primaryVector?: number[]
+  primaryQuery?: string
+  variantFocus?: (hit: SearchCandidate) => string
+  radius: number
   scope: string[]
   invocation?: boolean
+  warmLocalModel?: string
   config: KnowledgeConfig
   requestedMode: SearchMode
   documentFilter?: RetrievalDocumentFilter
@@ -104,13 +126,17 @@ export class KnowledgeSearch {
     const selection = resolveSearchFilter(store, request.filter, scope)
     const documentFilter = {
       ...selection.documentFilter,
-      // Context rendering, reranking and RRF never read candidate vectors.
+      // Adaptive fusion opts in separately for the two primary lanes.
       includeEmbeddings: config.mmrDiversity > 0 && request.mmr !== false && requestedMode !== 'lexical',
     }
     const requestedBases = new Set(scope)
     const matchesDocument: DocumentCheck = doc => requestedBases.has(doc.baseId)
       && (selection.matchesDocument?.(doc) ?? true)
-    const plan: SearchPlan = { scope, config, requestedMode, documentFilter, matchesDocument, vectorUnavailable: false }
+    // Following a reference also permits reading a short continuation in
+    // this same document. Honour an explicit zero and the existing token cap.
+    const radius = request.multiHop === true && config.siblingChunks > 0
+      ? Math.max(3, config.siblingChunks) : config.siblingChunks
+    const plan: SearchPlan = { scope, config, requestedMode, documentFilter, matchesDocument, vectorUnavailable: false, radius }
     if (!scope.length || requestedMode === 'lexical' || documentFilter?.docIds?.length === 0) return plan
 
     const sources = scope.length === 1 ? [config] : scope.map(id => this.getConfigFor(id))
@@ -126,7 +152,8 @@ export class KnowledgeSearch {
     plan.embedding = sources[0]
     plan.vectorFilter = {
       ...documentFilter, embeddingModel: embeddingKey(plan.embedding),
-      ...(config.vectorIndex === 'int8' ? { vectorMode: request.exactVector ? 'exact' : 'int8' } : {}),
+      ...(config.vectorIndex === 'int8' || config.vectorIndex === 'compact'
+        ? { vectorMode: request.exactVector ? 'exact' : config.vectorIndex } : {}),
     }
     return plan
   }
@@ -135,6 +162,13 @@ export class KnowledgeSearch {
    * even if the user enables more libraries while a search is in flight. */
   private invocationCurrent(plan: SearchPlan): boolean {
     if (!plan.invocation) return true
+    if (plan.warmLocalModel !== undefined) {
+      const matches = (config: KnowledgeConfig) => config.searchMode === 'hybrid'
+        && config.embeddingProvider === 'local' && config.embeddingModel.trim() === plan.warmLocalModel
+      if (!plan.warmLocalModel || plan.requestedMode !== 'hybrid' || !plan.embedding
+        || !matches(plan.embedding) || !matches(this.getConfigFor())
+        || !plan.scope.every(id => matches(this.getConfigFor(id)))) return false
+    }
     const store = this.getStore()
     if (!store.getEnabled()) return false
     const ids = store.getEnabledBaseIds()
@@ -150,7 +184,8 @@ export class KnowledgeSearch {
   /** Settings may have changed while a provider was preparing an embedding. */
   private embeddingCurrent(plan: SearchPlan): boolean {
     // A user can disable the index while a remote embedding is in flight.
-    if (plan.vectorFilter?.vectorMode === 'int8' && this.getConfigFor().vectorIndex !== 'int8') {
+    if ((plan.vectorFilter?.vectorMode === 'int8' || plan.vectorFilter?.vectorMode === 'compact')
+      && this.getConfigFor().vectorIndex !== plan.vectorFilter.vectorMode) {
       plan.vectorFilter = { ...plan.vectorFilter, vectorMode: 'exact' }
     }
     const source = plan.embedding
@@ -163,30 +198,162 @@ export class KnowledgeSearch {
     throwIfAborted(execution.signal)
     throwIfDeadline(execution.deadlineAt)
     const query = request.query.trim()
-    if (query.length === 0) return emptySearchResult(query, request.mode ?? 'lexical', 0)
+    if (request.adaptive && request.semantic) request = { ...request, semantic: false }
+    let focused = false
+    const complete = (result: SearchResult): SearchResult => {
+      if (!request.adaptive && !request.requireEvidence && !request.semantic) return result
+      const evidence = request.requireEvidence ? screenEvidence(result) : undefined
+      return { ...result, elapsedMs: Date.now() - startedAt,
+        ...(request.adaptive ? { semanticRoute: focused ? 'focus' : 'base' } as const
+          : request.semantic ? { semanticRoute: 'forced' } as const : {}),
+        ...(evidence ? { evidenceStatus: evidence.status, hits: evidence.hits } : {}) }
+    }
+    if (query.length === 0) return complete(emptySearchResult(query, request.mode ?? 'lexical', 0))
     if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
     const variants = normalizeQueryVariants(query, request.queries)
     const plan = this.plan(request)
+    if (request.semantic === true || request.adaptive === true) plan.primaryQuery = query
     const { scope, config, requestedMode, embedding } = plan
     if (!scope.length || plan.documentFilter?.docIds?.length === 0) {
-      return emptySearchResult(query, requestedMode, Date.now() - startedAt)
+      return complete(emptySearchResult(query, requestedMode, Date.now() - startedAt))
     }
-    if (execution.invocation) {
+    if (execution.invocation || execution.warmLocalModel !== undefined) {
       plan.invocation = true
+      plan.warmLocalModel = execution.warmLocalModel
       this.checkInvocation(plan)
     }
-    const allowRerank = execution.rerank !== 'skip' && this.canRerank(config, scope)
+    const allowRerank = plan.warmLocalModel === undefined && execution.rerank !== 'skip' && this.canRerank(config, scope)
+    const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
+    const paired = request.multiHop === true && request.adaptive === true && request.groupByDocument === true
+      && scope.length === 1 && !embedding && !config.rerankModel.trim() && variants.length === 1
+      && topK > 1 && topK <= LINK_POOL && execution.deadlineAt === undefined && plan.warmLocalModel === undefined
+      && pairQuestion(query)
+    const graph = paired && request.filter === undefined && rankingIdentifiers(query).length === 0
+      && sourceEligible(this.getStore(), scope[0])
+    const followLinks = async (first: SearchResult): Promise<SearchResult> => {
+      if (paired) {
+        throwIfAborted(execution.signal)
+        this.checkInvocation(plan)
+        if (graph) {
+          // Defer the graph ranking models until an eligible request.
+          const { sourceSelection } = await import('./source-selection.js')
+          throwIfAborted(execution.signal)
+          this.checkInvocation(plan)
+          const store = this.getStore()
+          const selected = await sourceSelection(store, scope[0], first, topK, plan.matchesDocument,
+            plan.radius, SEARCH_EVIDENCE_TOKENS, () => this.checkInvocation(plan), execution.signal)
+          throwIfAborted(execution.signal)
+          this.checkInvocation(plan)
+          if (selected && store === this.getStore()) return { ...first, ...selected, graphRanked: true,
+            total: Math.max(first.total, selected.hits.length),
+            scoreKind: 'graph_fusion', elapsedMs: Date.now() - startedAt }
+          first = { ...first, hits: attachContextWindows(this.getStore(), first.hits.slice(0, LINK_POOL),
+            query, plan.radius, SEARCH_EVIDENCE_TOKENS, plan.matchesDocument) }
+        }
+        const selected = pairSelection(this.getStore(), scope[0], first, topK, plan.documentFilter,
+          plan.matchesDocument, plan.radius, SEARCH_EVIDENCE_TOKENS)
+        if (selected) return { ...first, hits: selected, pairRanked: true, elapsedMs: Date.now() - startedAt }
+        first = { ...first, hits: first.hits.slice(0, topK) }
+      }
+      if (request.multiHop !== true || !first.hits.length || topK === 1) return first
+      this.checkInvocation(plan)
+      const result = await expandMultiHop(first, {
+        adaptive: request.adaptive,
+        metadata: request.adaptive ? {
+          catalog: this.getStore().catalog, filter: plan.documentFilter, check: plan.matchesDocument,
+        } : undefined,
+        topK, scope, groupByDocument: request.groupByDocument, filter: request.filter,
+        signal: execution.signal, deadlineAt: execution.deadlineAt,
+        lexical: (probe, options) => {
+          this.checkInvocation(plan)
+          if (!probe.baseId || !scope.includes(probe.baseId)) throw new Error('invalid follow-up scope')
+          // Reuse the original resolved document predicates. Never route text
+          // from an untrusted hit into an embedding provider or reranker.
+          const local: SearchPlan = { ...plan, scope: [probe.baseId], requestedMode: 'lexical',
+            documentFilter: { ...plan.documentFilter, includeEmbeddings: false },
+            embedding: undefined, warmLocalModel: undefined, vectorFilter: undefined, vectorUnavailable: false }
+          return this.searchSingle({ ...probe, threshold: request.threshold }, local,
+            { allowRerank: false, focus: probe.query }, startedAt, options.signal, options.deadlineAt)
+        },
+        refresh: hits => {
+          this.checkInvocation(plan)
+          return attachContextWindows(this.getStore(), hits, hit => hit.hop?.focus ?? plan.variantFocus?.(hit) ?? query,
+            plan.radius, SEARCH_EVIDENCE_TOKENS, plan.matchesDocument)
+        },
+      })
+      this.checkInvocation(plan)
+      return { ...result, elapsedMs: Date.now() - startedAt }
+    }
+    const focusSentences = async (result: SearchResult) => {
+      if ((!request.adaptive && request.semantic !== true) || (request.adaptive && execution.skipAdaptiveFocus)
+        || embedding?.embeddingProvider !== 'local'
+        || !result.retrieval?.vector.succeeded || execution.deadlineAt !== undefined
+        || plan.warmLocalModel !== undefined || !this.embeddingCurrent(plan)) return result
+      const model = embedding.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
+      const batch = embeddingBatchSize('local', embedding.embeddingBatchSize)
+      const clause = questionClause(query)
+      const rewrite = semanticQuery(clause ?? query, model)
+      const extra = request.adaptive ? rewrite !== query : !!clause
+      const spans = request.adaptive
+        ? adaptiveSpans(query, result.hits, model, Math.min(4, batch - Number(extra))) : semanticSpans(result.hits)
+      if (!spans.length || !plan.primaryVector?.length) return result
+      this.checkInvocation(plan)
+      const vectors: number[][] = plan.primaryVector ? [plan.primaryVector] : []
+      const inputs = spans.map(s => s.text)
+      if (extra) inputs.unshift(rewrite)
+      for (let i = 0; vectors.length && i < inputs.length && this.embeddingCurrent(plan); i += batch) {
+        const texts = inputs.slice(i, i + batch)
+        const part = await embedWarmLocal(model, texts, execution.signal)
+        throwIfAborted(execution.signal)
+        this.checkInvocation(plan)
+        if (!part || part.length !== texts.length) break
+        vectors.push(...part)
+      }
+      if (extra && vectors.length > 1) {
+        const [focused] = vectors.splice(1, 1)
+        // Keep some weight on the complete question for pronoun resolution.
+        if (focused.length === vectors[0].length) vectors[0] = focused.map((v, i) => 0.7 * v + 0.3 * vectors[0][i])
+      }
+      const offsets = this.embeddingCurrent(plan) ? semanticOffsets(spans, vectors) : undefined
+      // Even a failed optional inference can yield while a document changes.
+      const live = attachContextWindows(this.getStore(), result.hits, plan.variantFocus ?? query,
+        plan.radius, SEARCH_EVIDENCE_TOKENS, plan.matchesDocument)
+      const hits = live.map(hit => {
+        const chosen = offsets?.get(hit.chunkId)
+        const window = hit.contextWindow
+        if (!chosen || !window) return hit
+        const part = [window.anchor, ...window.before, ...window.after].find(p => p.chunkId === chosen.chunkId)
+        if (!part || chosen.start < part.textStart || !part.text.startsWith(chosen.text, chosen.start - part.textStart)) return hit
+        return { ...hit, semanticFocus: chosen.start, semanticChunkId: chosen.chunkId }
+      })
+      focused = hits.some(h => h.semanticFocus !== undefined)
+      return { ...result, hits, elapsedMs: Date.now() - startedAt }
+    }
+    const finish = async (first: SearchResult) => {
+      const source = await followLinks(await focusSentences(first))
+      const result = complete(source)
+      const directory = process.env.DSH_KNOWLEDGE_QA_DIR?.trim()
+      if (!request.requireEvidence || !directory || result.evidenceStatus === 'unavailable'
+        || execution.deadlineAt !== undefined || plan.warmLocalModel !== undefined) return result
+      const reviewed = await reviewEvidence(source, directory, () => {
+        this.checkInvocation(plan)
+        return attachContextWindows(this.getStore(), source.hits, plan.variantFocus ?? query, plan.radius,
+          SEARCH_EVIDENCE_TOKENS, plan.matchesDocument)
+      },execution.signal)
+      return reviewed ? { ...result, ...reviewed, elapsedMs: Date.now()-startedAt } : result
+    }
     if (variants.length === 1) {
-      return this.searchSingle({ ...request, query, queries: undefined }, plan, allowRerank, startedAt, execution.signal, execution.deadlineAt)
+      return finish(await this.searchSingle({ ...request, query, queries: undefined, ...(paired ? { topK: graph ? GRAPH_SEEDS : LINK_POOL } : {}) }, plan, { allowRerank, focus: query },
+        startedAt, execution.signal, execution.deadlineAt))
     }
 
-    const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     const subTopK = request.groupByDocument ? 50 : Math.min(50, Math.max(topK * 2, 12))
     const store = this.getStore()
     const lane = store.retrievalLane
     let prepared: PreparedVectorLane[] | undefined
     if (lane?.vectorMany && embedding) {
-      prepared = await this.embedVariants(plan, embedding, variants, execution)
+      const inputs = request.semantic === true ? variants.map(q => semanticQuery(q, queryModel(embedding))) : variants
+      prepared = await this.embedVariants(plan, embedding, inputs, execution)
       const available = prepared.filter((entry): entry is PreparedVectorLane & { embedding: number[] } => entry.embedding !== undefined)
       if (available.length && this.embeddingCurrent(plan)) {
         try {
@@ -203,10 +370,10 @@ export class KnowledgeSearch {
       queries: undefined,
       groupByDocument: false, // fuse chunks first so a shared anchor keeps every vote
       topK: subTopK,
-    }, plan, false, startedAt, execution.signal, execution.deadlineAt, prepared?.[index])))
+    }, plan, null, startedAt, execution.signal, execution.deadlineAt, prepared?.[index])))
     throwIfAborted(execution.signal)
-    return this.finishMultiQuerySearch(plan, query, results, topK, request.threshold, startedAt,
-      allowRerank, execution.signal, request.groupByDocument)
+    return finish(await this.finishMultiQuerySearch(plan, query, results, topK, request.threshold, startedAt,
+      allowRerank, execution.signal, request.groupByDocument))
   }
 
   /** One retrieval pass. Multi-query orchestration lives in search() so each
@@ -214,7 +381,7 @@ export class KnowledgeSearch {
   private async searchSingle(
     request: SearchRequest,
     plan: SearchPlan,
-    allowRerank: boolean,
+    stage: EvidenceStage,
     startedAt: number,
     signal?: AbortSignal,
     deadlineAt?: number,
@@ -227,13 +394,34 @@ export class KnowledgeSearch {
     const query = request.query.trim()
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     const threshold = request.threshold ?? config.similarityThreshold
+    const input = request.semantic === true && embedding ? semanticQuery(query, queryModel(embedding)) : query
+    const vectorWeight = request.semantic === true && embedding
+      ? semanticWeight(query, config.rrfVectorWeight, queryModel(embedding)) : config.rrfVectorWeight
+
+    // Only the primary, single-query hybrid request can opt in. Preserve
+    // explicit weighting, MMR, constrained automatic lookups, and every
+    // local-only follow-up. No query variant or model call is added.
+    const adaptive = request.adaptive === true && !!stage && !!embedding
+      && (requestedMode === 'hybrid' || requestedMode === 'auto')
+      && deadlineAt === undefined && plan.warmLocalModel === undefined
+      && !config.rerankModel.trim() && config.rrfVectorWeight === 1 && !(config.mmrDiversity > 0 && request.mmr !== false)
+      && (adaptableQuestion(query) || (!request.groupByDocument && canAdaptFusion(query, queryModel(embedding))))
+    const limit = candidateLimit(topK, request.groupByDocument)
+    let refined = false
+    type Lane = readonly Pick<RankedHit, 'id' | 'score'>[]
+    const refine = (dense: Lane, sparse: Lane, initial: RankedHit[], vector: number[],
+      pool: Map<string, KnowledgeChunk>, original?: LiteralBaseline) => {
+      const updated = embedding && adaptiveFusion(query, queryModel(embedding), vector, dense, sparse, initial, pool, original)
+      refined = updated !== undefined
+      return updated ?? initial
+    }
 
     const lane = store.retrievalLane
     if (lane !== undefined) {
-      const poolSize = candidateLimit(topK, request.groupByDocument)
-
-      const vector = prepared !== undefined ? prepared.embedding : embedding ? await this.embedQuery(plan, embedding, query, signal) : undefined
+      const vector = prepared !== undefined ? prepared.embedding : embedding ? await this.embedQuery(plan, embedding, input, signal) : undefined
       const queryVector = vector && this.embeddingCurrent(plan) ? vector : undefined
+      const poolSize = adaptive && queryVector ? Math.max(NEIGHBOR_DEPTH, limit) : limit
+      if (plan.primaryQuery === query) plan.primaryVector = queryVector
       let ranked: RankedHit[] = []
       const byId = new Map<string, KnowledgeChunk>()
       let total = 0
@@ -251,12 +439,18 @@ export class KnowledgeSearch {
         vectorAttempted = true
         try {
           if (prepared?.error !== undefined) throw prepared.error
-          vec = prepared?.result ?? await lane.vector(queryVector, scope, poolSize, plan.vectorFilter, deadlineAt, signal)
+          const filter = adaptive ? { ...plan.vectorFilter, includeEmbeddings: true } : plan.vectorFilter
+          vec = prepared?.result ?? await lane.vector(queryVector, scope, poolSize, filter, deadlineAt, signal)
           vectorSucceeded = true
           vectorReturned = vec.hits.length
           total = Math.max(total, vec.total)
-          for (const hit of vec.hits) byId.set(hit.id, hit)
+          for (const hit of vec.hits) {
+            byId.set(hit.id, adaptive && hit.embedding && !compatibleVector(hit, plan)
+              ? { ...hit, embedding: undefined } : hit)
+          }
         } catch (error) {
+          throwIfAborted(signal)
+          throwIfDeadline(deadlineAt)
           vectorError = retrievalErrorCode(error)
           this.warn(`vector retrieval failed, using lexical retrieval: ${safeErrorMessage(error)}`)
         }
@@ -271,7 +465,9 @@ export class KnowledgeSearch {
       if (requestedMode !== 'vector' || vec === undefined) {
         lexicalAttempted = true
         try {
-          lex = await lane.lexical(query, scope, poolSize, documentFilter, deadlineAt)
+          const collect = adaptive && vec && vec.hits.length >= NEIGHBOR_DEPTH
+          const filter = collect ? { ...documentFilter, includeEmbeddings: true } : documentFilter
+          lex = await lane.lexical(query, scope, collect ? poolSize : limit, filter, deadlineAt, signal)
           lexicalSucceeded = true
           lexicalReturned = lex.hits.length
           total = Math.max(total, lex.total)
@@ -282,29 +478,30 @@ export class KnowledgeSearch {
               ? { ...hit, embedding: undefined } : hit)
           }
         } catch (error) {
+          throwIfAborted(signal)
+          throwIfDeadline(deadlineAt)
           lexicalError = retrievalErrorCode(error)
           this.warn(`lexical retrieval failed: ${safeErrorMessage(error)}`)
         }
       }
 
       if (vec !== undefined && lex !== undefined) {
-        // Hybrid/auto: fuse both lanes with Reciprocal Rank Fusion; the vector
-        // lane carries the configured relative weight.
-        const vectorOrder = vec.hits.map(hit => hit.id)
-        const lexicalOrder = lex.hits.map(hit => hit.id)
-        const vectorWeight = config.rrfVectorWeight
-        const fused = reciprocalRankFusion([vectorOrder, lexicalOrder], [vectorWeight, 1])
-        const maxFused = (vectorWeight + 1) / (RRF_K + 1)
-        const vectorScores = new Map(vec.hits.map(hit => [hit.id, hit.score]))
-        const lexicalScores = new Map(lex.hits.map(hit => [hit.id, hit.score]))
-        ranked = [...new Set([...vectorOrder, ...lexicalOrder])].map(id => ({
-          id,
-          score: (fused.get(id) ?? 0) / maxFused,
-          vectorScore: vectorScores.get(id),
-          lexicalScore: lexicalScores.get(id),
-        }))
+        ranked = fuseHybrid(vec.hits, lex.hits, vectorWeight, query, config.rrfVectorWeight === 1)
+        if (adaptive && queryVector && this.embeddingCurrent(plan)) {
+          const original = poolSize > limit && !adaptableQuestion(query)
+            ? fuseHybrid(vec.hits.slice(0, limit), lex.hits.slice(0, limit), vectorWeight, query, true)
+            : ranked
+          ranked = refine(vec.hits, lex.hits, ranked, queryVector, byId, { ranking: original, chunks: byId })
+        }
+        // Never let the wider collection window supply extra RRF votes
+        // when validation rejected one or both neighborhoods.
+        if (!refined && poolSize > limit) {
+          ranked = fuseHybrid(vec.hits.slice(0, limit), lex.hits.slice(0, limit),
+            vectorWeight, query, config.rrfVectorWeight === 1)
+        }
       } else if (vec !== undefined) {
-        ranked = vec.hits.map(hit => ({ id: hit.id, score: hit.score, vectorScore: hit.score }))
+        const selected = poolSize > limit ? vec.hits.slice(0, limit) : vec.hits
+        ranked = selected.map(hit => ({ id: hit.id, score: hit.score, vectorScore: hit.score }))
       } else if (lex !== undefined) {
         ranked = lex.hits.map(hit => ({ id: hit.id, score: hit.score, lexicalScore: hit.score }))
       }
@@ -328,9 +525,10 @@ export class KnowledgeSearch {
           ranked = maximalMarginalRelevance(ranked, byId, queryVector, config.mmrDiversity, Math.max(topK * 3, 12))
         }
       }
+      if (vec && lex) ranked = preferHybridLiteral(query, ranked, byId)
       throwIfAborted(signal)
       return this.finishSearch(store, plan, query, ranked, byId, topK, threshold, total, startedAt, laneStatus,
-        allowRerank, signal, request.groupByDocument)
+        stage, signal, request.groupByDocument, refined)
     }
 
     const allowed = documentFilter?.docIds !== undefined ? new Set(documentFilter.docIds) : undefined
@@ -340,8 +538,9 @@ export class KnowledgeSearch {
     if (chunks.length === 0) return emptySearchResult(query, requestedMode, 0)
 
     const byId = new Map(chunks.map(chunk => [chunk.id, chunk]))
-    const vector = embedding ? await this.embedQuery(plan, embedding, query, signal) : undefined
+    const vector = embedding ? await this.embedQuery(plan, embedding, input, signal) : undefined
     const queryVector = vector && this.embeddingCurrent(plan) ? vector : undefined
+    if (plan.primaryQuery === query) plan.primaryVector = queryVector
     const vectorOnly = requestedMode === 'vector' && queryVector !== undefined
     const candidates = chunks.flatMap(chunk => {
       const values = compatibleVector(chunk, plan)
@@ -351,14 +550,28 @@ export class KnowledgeSearch {
 
     // Retrieval produces a candidate pool; rerank (if configured) re-scores it
     // before the threshold + Top K cut, exactly like Cherry Studio's pipeline.
-    const poolSize = Math.min(chunks.length, candidateLimit(topK, request.groupByDocument))
+    const poolSize = Math.min(chunks.length, limit)
     const ranked = rank(query, candidates, {
       mode: requestedMode,
       topK: poolSize,
       threshold: 0,
       mmr: request.mmr ?? config.mmrDiversity > 0,
       mmrLambda: config.mmrDiversity,
-      rrfVectorWeight: config.rrfVectorWeight,
+      rrfVectorWeight: vectorWeight,
+      automaticFusion: config.rrfVectorWeight === 1,
+      refineHybrid: adaptive && queryVector ? (dense, sparse, initial) => {
+        const pool = new Map<string, KnowledgeChunk>()
+        for (const lane of [dense, sparse]) {
+          for (const { id } of lane.slice(0, NEIGHBOR_DEPTH)) {
+            const chunk = byId.get(id)
+            if (chunk && compatibleVector(chunk, plan)) pool.set(id, chunk)
+          }
+        }
+        // The in-memory fusion keeps its full reserve. Only the two
+        // prefixes need compatible embeddings, but an earlier literal
+        // match may occur in a text-only reserve.
+        return refine(dense, sparse, initial, queryVector, pool, { ranking: initial, chunks: byId })
+      } : undefined,
       queryVector,
     })
     throwIfAborted(signal)
@@ -374,7 +587,7 @@ export class KnowledgeSearch {
       },
     )
     return this.finishSearch(store, plan, query, ranked, byId, topK, threshold, chunks.length, startedAt, retrieval,
-      allowRerank, signal, request.groupByDocument)
+      stage, signal, request.groupByDocument, refined)
   }
 
   /** Merge independent query rankings with RRF, then optionally rerank once. */
@@ -396,8 +609,21 @@ export class KnowledgeSearch {
     const fused = reciprocalRankFusion(orders)
     const maxFused = results.length / (RRF_K + 1)
     const byId = new Map<string, SearchHit>()
+    // Keep the first (normally primary) variant as the focus, favouring
+    // lexical support over a vector-only vote for locating exact excerpts.
+    // The cross-encoder still scores against the original user query.
+    const lexicalFocus = new Map<string, string>()
+    const firstFocus = new Map<string, string>()
     for (const result of results) {
-      for (const hit of result.hits) if (!byId.has(hit.chunkId)) byId.set(hit.chunkId, hit)
+      for (const hit of result.hits) {
+        if (!byId.has(hit.chunkId)) {
+          byId.set(hit.chunkId, hit)
+          firstFocus.set(hit.chunkId, result.query)
+        }
+        if (hit.lexicalScore !== undefined && !lexicalFocus.has(hit.chunkId)) {
+          lexicalFocus.set(hit.chunkId, result.query)
+        }
+      }
     }
     const candidates = [...byId.values()]
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
@@ -410,7 +636,11 @@ export class KnowledgeSearch {
     // finishSearch (raw cosine for a vector query). After fusion the score is
     // an RRF rank value, so the vector threshold must not be re-applied here —
     // only rerank relevance scores share the threshold's 0–1 semantics.
-    const applied = await this.selectCurrent(store, plan, query, candidates, topK, threshold, false, allowRerank, signal, group)
+    plan.variantFocus = hit => lexicalFocus.get(hit.chunkId) ?? firstFocus.get(hit.chunkId) ?? query
+    const applied = await this.selectCurrent(store, plan, query, candidates, topK, threshold, false, {
+      allowRerank,
+      focus: plan.variantFocus,
+    }, signal, group)
     return {
       query,
       mode,
@@ -441,20 +671,21 @@ export class KnowledgeSearch {
     // vector lane contributed reported `mode: "lexical"` whenever no single row
     // happened to carry both scores.
     retrieval: RetrievalStatus,
-    allowRerank = true,
+    stage: EvidenceStage,
     signal?: AbortSignal,
     group?: boolean,
+    refined = false,
   ): Promise<SearchResult> {
     throwIfAborted(signal)
     const candidates = initial.map(hit => searchHitOf(byId.get(hit.id), hit))
       .filter((hit): hit is SearchCandidate => hit !== undefined)
     const applied = await this.selectCurrent(store, plan, query, candidates, topK, threshold,
-      retrieval.effectiveMode === 'vector', allowRerank, signal, group)
+      retrieval.effectiveMode === 'vector', stage, signal, group, retrieval.effectiveMode === 'hybrid')
 
     return {
       query,
       mode: retrieval.effectiveMode,
-      scoreKind: applied.reranked ? 'rerank' : scoreKindForMode(retrieval.effectiveMode),
+      scoreKind: applied.reranked ? 'rerank' : refined ? 'adaptive_fusion' : scoreKindForMode(retrieval.effectiveMode),
       retrieval,
       total,
       reranked: applied.reranked,
@@ -469,18 +700,19 @@ export class KnowledgeSearch {
    * Re-apply grouping after validation so a fresh sibling can still win. */
   private async selectCurrent(
     store: Store, plan: SearchPlan, query: string, candidates: SearchCandidate[],
-    topK: number, threshold: number, cosine: boolean, allowRerank: boolean, signal?: AbortSignal, group?: boolean,
+    topK: number, threshold: number, cosine: boolean, stage: EvidenceStage, signal?: AbortSignal, group?: boolean,
+    hybrid = false,
   ): Promise<Pick<SearchResult, 'hits' | 'rerank' | 'reranked'>> {
     const { config, matchesDocument } = plan
     this.checkInvocation(plan)
     const applied = await this.reranker.apply(store, config, query, candidates, group ? candidates.length : topK, {
-      allowed: () => allowRerank && this.invocationCurrent(plan) && this.canRerank(config, plan.scope),
-      matchesDocument, signal,
+      allowed: () => stage?.allowRerank === true && this.invocationCurrent(plan) && this.canRerank(config, plan.scope),
+      matchesDocument, signal, focus: stage?.focus, hybrid: hybrid && !group,
     })
     throwIfAborted(signal)
     this.checkInvocation(plan)
     const current = (hits: SearchCandidate[]) => attachContextWindows(
-      store, hits, query, config.siblingChunks, SEARCH_EVIDENCE_TOKENS, matchesDocument,
+      store, hits, stage?.focus ?? null, plan.radius, SEARCH_EVIDENCE_TOKENS, matchesDocument,
     )
     // Only cosine and rerank scores share the threshold's relevance scale.
     const above = (hits: SearchCandidate[], relevance: boolean) => relevance ? hits.filter(hit => hit.score >= threshold) : hits
@@ -541,6 +773,11 @@ export class KnowledgeSearch {
       this.checkInvocation(plan)
       if (!this.embeddingCurrent(plan)) return queries.map(() => ({}))
       const batch = queries.slice(out.length, out.length + size)
+      if (plan.warmLocalModel !== undefined) {
+        const vectors = await embedWarmLocal(plan.warmLocalModel, batch, signal)
+        for (let i = 0; i < batch.length; i++) out.push({ embedding: vectors?.[i] })
+        continue
+      }
       if (batch.length === 1) {
         out.push({ embedding: await this.embedQuery(plan, config, batch[0], signal) })
         continue
@@ -572,6 +809,11 @@ export class KnowledgeSearch {
 
   private async embedQuery(plan: SearchPlan, config: KnowledgeConfig, query: string, signal?: AbortSignal): Promise<number[] | undefined> {
     try {
+      if (plan.warmLocalModel !== undefined) {
+        const vectors = await embedWarmLocal(plan.warmLocalModel, [query], signal)
+        this.checkInvocation(plan)
+        return vectors?.[0]
+      }
       const [vector] = await embedTexts(
         config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal,
         () => this.invocationCurrent(plan) && this.embeddingCurrent(plan),
@@ -597,6 +839,10 @@ export class KnowledgeSearch {
     this.warn(`embedding failed${status ? ' (' + status + ')' : ''}, using lexical retrieval`)
     return undefined
   }
+}
+
+function queryModel(config: KnowledgeConfig): string {
+  return config.embeddingModel.trim() || (config.embeddingProvider === 'local' ? DEFAULT_LOCAL_MODEL : '')
 }
 
 /**

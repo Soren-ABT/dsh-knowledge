@@ -1,0 +1,184 @@
+{
+  "revisions": {
+    "published": "b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee",
+    "local": "fb4ab1ed9d3447b64c79e305c8913340327668b5"
+  },
+  "commonUnchanged": [
+    ".gitattributes",
+    "1_Pooling/config.json",
+    "2_Dense/config.json",
+    "2_Dense/pytorch_model.bin",
+    "README.md",
+    "config.json",
+    "config_sentence_transformers.json",
+    "modules.json",
+    "pytorch_model.bin",
+    "sentence_bert_config.json",
+    "special_tokens_map.json",
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "vocab.txt"
+  ],
+  "changed": [],
+  "added": [
+    "2_Dense/model.safetensors",
+    "model.safetensors"
+  ],
+  "removed": [],
+  "trees": {
+    "published": {
+      ".gitattributes": {
+        "size": 1519,
+        "oid": "a6344aac8c09253b3b630fb776ae94478aa0275b",
+        "lfs": null
+      },
+      "1_Pooling/config.json": {
+        "size": 297,
+        "oid": "b68441c3f37d8bee79501ca0afe536bf19753928",
+        "lfs": null
+      },
+      "2_Dense/config.json": {
+        "size": 116,
+        "oid": "795e85185bfaa6e7ecc714be842bb25299c22aa6",
+        "lfs": null
+      },
+      "2_Dense/pytorch_model.bin": {
+        "size": 7348796,
+        "oid": "eada138c3f4b6163e6271d0059a77c433c2b8c51",
+        "lfs": "1820b6f84bfe5d4c2b8382b3e59245ac02d3c0dd058f158d432d4f3c46d8dabf"
+      },
+      "README.md": {
+        "size": 1387,
+        "oid": "e44944291416378f451df3f2a09774b733f6b64c",
+        "lfs": null
+      },
+      "config.json": {
+        "size": 647,
+        "oid": "df7e4db82b6b5f04eea5af187e7a7bbd9284288f",
+        "lfs": null
+      },
+      "config_sentence_transformers.json": {
+        "size": 205,
+        "oid": "5a7219b64ecba7385972175ae84ed500bd045c7b",
+        "lfs": null
+      },
+      "modules.json": {
+        "size": 341,
+        "oid": "8885f9a958fdc9be2d592c125ff53438ec8b04d8",
+        "lfs": null
+      },
+      "pytorch_model.bin": {
+        "size": 1302216550,
+        "oid": "413cf67130773d6d3b2a268d1f441858ea965c6d",
+        "lfs": "670ec6d47e302c08aef1608fa7d632478cb7d78d5d0db2e82f6b1e596dac939a"
+      },
+      "sentence_bert_config.json": {
+        "size": 53,
+        "oid": "f789d99277496b282d19020415c5ba9ca79ac875",
+        "lfs": null
+      },
+      "special_tokens_map.json": {
+        "size": 695,
+        "oid": "9bbecc17cabbcbd3112c14d6982b51403b264bfa",
+        "lfs": null
+      },
+      "tokenizer.json": {
+        "size": 439377,
+        "oid": "82b2e57a947d76646c17642f21af18da43d6d950",
+        "lfs": null
+      },
+      "tokenizer_config.json": {
+        "size": 1463,
+        "oid": "2487f2c85e5018c2e98dfc16bdaa13de236220a1",
+        "lfs": null
+      },
+      "vocab.txt": {
+        "size": 109540,
+        "oid": "ca4f9781030019ab9b253c6dcb8c7878b6dc87a5",
+        "lfs": null
+      }
+    },
+    "local": {
+      ".gitattributes": {
+        "size": 1519,
+        "oid": "a6344aac8c09253b3b630fb776ae94478aa0275b",
+        "lfs": null
+      },
+      "1_Pooling/config.json": {
+        "size": 297,
+        "oid": "b68441c3f37d8bee79501ca0afe536bf19753928",
+        "lfs": null
+      },
+      "2_Dense/config.json": {
+        "size": 116,
+        "oid": "795e85185bfaa6e7ecc714be842bb25299c22aa6",
+        "lfs": null
+      },
+      "2_Dense/model.safetensors": {
+        "size": 7347392,
+        "oid": "7d3f0464c5322ec28df4a719a996bdc207d89155",
+        "lfs": "1bc36494c57e541f1bf2459387e2f8c64c4c91421b09efba6325db2654b6207b"
+      },
+      "2_Dense/pytorch_model.bin": {
+        "size": 7348796,
+        "oid": "eada138c3f4b6163e6271d0059a77c433c2b8c51",
+        "lfs": "1820b6f84bfe5d4c2b8382b3e59245ac02d3c0dd058f158d432d4f3c46d8dabf"
+      },
+      "README.md": {
+        "size": 1387,
+        "oid": "e44944291416378f451df3f2a09774b733f6b64c",
+        "lfs": null
+      },
+      "config.json": {
+        "size": 647,
+        "oid": "df7e4db82b6b5f04eea5af187e7a7bbd9284288f",
+        "lfs": null
+      },
+      "config_sentence_transformers.json": {
+        "size": 205,
+        "oid": "5a7219b64ecba7385972175ae84ed500bd045c7b",
+        "lfs": null
+      },
+      "model.safetensors": {
+        "size": 1302134568,
+        "oid": "86e8215fd3410a85241cf91f37a0ac46f0344f88",
+        "lfs": "740b6bc960b37b80eb192c858e8e16efe599ef909a2d9864b4b7e0469984050f"
+      },
+      "modules.json": {
+        "size": 341,
+        "oid": "8885f9a958fdc9be2d592c125ff53438ec8b04d8",
+        "lfs": null
+      },
+      "pytorch_model.bin": {
+        "size": 1302216550,
+        "oid": "413cf67130773d6d3b2a268d1f441858ea965c6d",
+        "lfs": "670ec6d47e302c08aef1608fa7d632478cb7d78d5d0db2e82f6b1e596dac939a"
+      },
+      "sentence_bert_config.json": {
+        "size": 53,
+        "oid": "f789d99277496b282d19020415c5ba9ca79ac875",
+        "lfs": null
+      },
+      "special_tokens_map.json": {
+        "size": 695,
+        "oid": "9bbecc17cabbcbd3112c14d6982b51403b264bfa",
+        "lfs": null
+      },
+      "tokenizer.json": {
+        "size": 439377,
+        "oid": "82b2e57a947d76646c17642f21af18da43d6d950",
+        "lfs": null
+      },
+      "tokenizer_config.json": {
+        "size": 1463,
+        "oid": "2487f2c85e5018c2e98dfc16bdaa13de236220a1",
+        "lfs": null
+      },
+      "vocab.txt": {
+        "size": 109540,
+        "oid": "ca4f9781030019ab9b253c6dcb8c7878b6dc87a5",
+        "lfs": null
+      }
+    }
+  }
+}

@@ -8,6 +8,7 @@ import type { KnowledgeChunk, KnowledgeDocument, SearchHit } from './types.js'
  * current title once the live document and chunk are verified together. */
 export type SearchCandidate = Omit<SearchHit, 'documentTitle'>
 export type DocumentCheck = (document: KnowledgeDocument) => boolean
+export type SearchFocus = string | ((hit: SearchCandidate) => string)
 
 export function searchHitOf(chunk: KnowledgeChunk | undefined, hit: RankedHit): SearchCandidate | undefined {
   if (chunk === undefined) return undefined
@@ -27,18 +28,19 @@ export function searchHitOf(chunk: KnowledgeChunk | undefined, hit: RankedHit): 
 }
 
 /** Attach token-bounded ordered context to all hits while loading all merged
- * document ranges through one storage operation. */
+ * document ranges through one storage operation. A null focus means a
+ * pre-fusion pass: validate live anchors but never read or compose siblings. */
 export function attachContextWindows(
   store: Store,
   hits: readonly SearchCandidate[],
-  focus: string,
+  focus: SearchFocus | null,
   radius: number,
   maxTokens: number,
   matchesDocument?: DocumentCheck,
   reserveTokens?: (title: string) => number,
 ): SearchHit[] {
   if (hits.length === 0) return []
-  const safeRadius = clampInt(radius, 0, 10, 0)
+  const safeRadius = focus === null ? 0 : clampInt(radius, 0, 10, 0)
   const ranges = mergeChunkRanges(hits.map(hit => ({
     docId: hit.docId,
     fromIdx: Math.max(0, hit.index - safeRadius),
@@ -71,12 +73,19 @@ export function attachContextWindows(
       || anchor.baseId !== hit.baseId || anchor.index !== hit.index || anchor.text !== hit.text
       || anchor.heading !== hit.heading || anchor.processingRevision !== hit.processingRevision
       || (document.processing && document.processing.revision !== hit.processingRevision)) return []
+    const { siblingContext: _oldSibling, contextWindow: _oldWindow, sourceSpans: _oldSpans, ...base } = hit
+    const verified = {
+      ...base,
+      ...(anchor.sourceSpans !== undefined ? { sourceSpans: anchor.sourceSpans } : {}),
+      documentTitle: document.title,
+    }
+    if (focus === null) return verified
     const neighbours = nearbyChunks(byDoc.get(hit.docId)!, anchor.index, safeRadius)
     const contextWindow = composeContextWindow(neighbours, anchor, {
       before: safeRadius,
       after: safeRadius,
       maxTokens: Math.max(1, maxTokens - (reserveTokens?.(document.title) ?? 0)),
-      focus,
+      focus: typeof focus === 'string' ? focus : focus(hit),
       documentChunkCount: document.chunkCount,
     })
     const legacy = safeRadius > 0
@@ -86,11 +95,8 @@ export function attachContextWindows(
         .map(chunk => `${chunk.heading !== undefined ? `[${chunk.heading}] ` : ''}${chunk.text}`)
         .join('\n\n')
       : ''
-    const { siblingContext: _oldSibling, contextWindow: _oldWindow, sourceSpans: _oldSpans, ...base } = hit
     return {
-      ...base,
-      ...(anchor.sourceSpans !== undefined ? { sourceSpans: anchor.sourceSpans } : {}),
-      documentTitle: document.title,
+      ...verified,
       contextWindow,
       ...(legacy.length > 0 ? { siblingContext: legacy } : {}),
     }

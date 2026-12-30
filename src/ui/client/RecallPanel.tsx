@@ -10,6 +10,9 @@ import { C, style } from './theme.js'
 export interface RecallDraft {
   query: string
   groupByDocument: boolean
+  semantic?: boolean
+  requireEvidence?: boolean
+  multiHop?: boolean
   exactVector?: boolean
   history: readonly string[]
 }
@@ -61,6 +64,9 @@ export function RecallPanel(props: {
     try {
       const response = await api.search({
         query, baseId, ...(draft.groupByDocument ? { groupByDocument: true } : {}),
+        ...(draft.semantic ? { adaptive: true, mode: 'hybrid' as const } : {}),
+        ...(draft.requireEvidence ? { requireEvidence: true } : {}),
+        ...(draft.multiHop ? { multiHop: true } : {}),
         ...(props.indexed && draft.exactVector ? { exactVector: true } : {}),
       }, controller.signal)
       // Some hosts can finish a request even after the fetch was cancelled.
@@ -126,6 +132,15 @@ export function RecallPanel(props: {
         {t('recallGroupByDocument')}
         <span style={{ color: C.muted }}>{t('recallGroupByDocumentHint')}</span>
       </label>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12 }}>
+        {(['semantic', 'multiHop', 'requireEvidence'] as const).map(key => (
+          <label key={key} style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 }}>
+            <input type="checkbox" style={{ accentColor: C.accent, margin: 0 }} checked={!!draft[key]}
+              onChange={e => update({ [key]: e.target.checked })} />
+            {t(key === 'semantic' ? 'recallSemantic' : key === 'multiHop' ? 'recallMultiHop' : 'recallRequireEvidence')}
+          </label>
+        ))}
+      </div>
       {props.indexed && <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', fontSize: 12 }}>
         <input type="checkbox" style={{ accentColor: C.accent, margin: 0 }} checked={!!draft.exactVector}
           onChange={event => update({ exactVector: event.target.checked })} />
@@ -143,8 +158,10 @@ export function RecallPanel(props: {
       ) : (
         <div style={{ flex: 1, minHeight: 0, overflowY: 'auto' }} className="kb-scroll">
           <RecallSummary result={result} t={t} />
+          {result.evidenceStatus === 'insufficient' && <div role="status" style={style.warningHint}>{t('recallInsufficient')}</div>}
+          {result.evidenceStatus === 'unavailable' && <div role="alert" style={style.warningHint}>{t('recallEvidenceUnavailable')}</div>}
           {result.hits.map((hit, index) => (
-            <RecallResultCard key={hit.chunkId} hit={hit} index={index} kind={result.scoreKind} t={t} />
+            <RecallResultCard key={hit.chunkId} hit={hit} index={index} kind={hit.hop?.scoreKind ?? result.scoreKind} t={t} />
           ))}
         </div>
       )}
@@ -158,13 +175,15 @@ const modeLabel: Record<SearchMode, KnowledgeKey> = {
 
 function scoreLabel(kind: SearchResult['scoreKind'], t: Translate): string {
   if (kind === 'rrf') return 'RRF'
+  if (kind === 'adaptive_fusion') return t('recallAdaptiveFusion')
+  if (kind === 'graph_fusion') return t('recallGraphFusion')
   if (kind === 'vector_similarity') return t('recallSimilarity')
   if (kind === 'rerank') return t('reranked')
   return t('recallRelevance')
 }
 
 function formatScore(score: number, kind: SearchResult['scoreKind']): string {
-  return score.toFixed(kind === 'rrf' ? 4 : 3)
+  return score.toFixed(kind === 'rrf' || kind === 'adaptive_fusion' || kind === 'graph_fusion' ? 4 : 3)
 }
 
 function RecallSummary({ result, t }: { result: SearchResult; t: Translate }): JSX.Element {
@@ -198,7 +217,7 @@ function RecallSummary({ result, t }: { result: SearchResult; t: Translate }): J
       <span>{hits.length} {t('recallResultsSuffix')}</span>
       <span>{result.elapsedMs} ms</span>
       {rerank?.status === 'applied' && <span>{t('reranked')} · {rerank.elapsedMs ?? 0} ms</span>}
-      {hits.length > 0 && <span>{t('recallTopScore')} {formatScore(Math.max(...hits.map(hit => hit.score)), result.scoreKind)}</span>}
+      {hits.some(hit => !hit.hop) && <span>{t('recallTopScore')} {formatScore(Math.max(...hits.filter(hit => !hit.hop).map(hit => hit.score)), result.scoreKind)}</span>}
     </div>
     {hits.length === 0 && !failed && <div style={style.empty}>
       <strong style={{ color: C.text }}>{t('recallNoMatches')}</strong>
@@ -241,7 +260,9 @@ function RecallResultCard(props: { hit: SearchHit; index: number; t: Translate; 
           <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{hit.documentTitle}</span>
           <span style={{ fontSize: 12, color: C.muted, flexShrink: 0 }}>#{hit.index + 1}</span>
         </span>
-        <span style={{ fontSize: 12, color: C.muted, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>{scoreLabel(props.kind, t)} {formatScore(hit.score, props.kind)}</span>
+        <span style={{ fontSize: 12, color: C.muted, textAlign: 'right', flexShrink: 0, fontVariantNumeric: 'tabular-nums' }}>
+          {hit.hop && t('recallLinked') + ' · '}{scoreLabel(props.kind, t)} {formatScore(hit.score, props.kind)}
+        </span>
         <button style={{ ...style.iconOnlyButton, width: 20, height: 20 }} aria-label={t('recallCopy')} onClick={() => void copy()}>
           {copyState === 'copied' ? <IconCheck size={12} color={C.success} /> : '⧉'}
         </button>

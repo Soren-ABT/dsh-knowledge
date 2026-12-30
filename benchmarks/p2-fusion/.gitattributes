@@ -1,0 +1,5 @@
+# Keep the original line endings and terminal newlines covered by lock.json.
+*.mjs text eol=lf
+protocol.md text eol=lf
+data.mjs whitespace=-blank-at-eof
+evaluate.mjs whitespace=-blank-at-eof

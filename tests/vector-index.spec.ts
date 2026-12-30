@@ -121,6 +121,78 @@ describe('optional int8 vector pages', () => {
     expect(await db.vector([1, 0], ['a'], 4)).toEqual(exact)
   })
 
+  it('excludes before ranking and counts each allowed row once across omitted, dirty and shared blocks', async () => {
+    const { db, raw, dirty } = await fileStore(0)
+    const chunks = Array.from({ length: 896 }, (_, i) => ({
+      ...row(i, i % 113 === 0 ? vector(1, 8193) : i % 9 ? vector(i) : [1]),
+      baseId: i % 5 === 0 ? 'hidden' : i % 3 ? 'a' : 'b',
+      embeddingModel: i % 7 === 0 ? 'other' : i % 11 === 0 ? undefined : 'test',
+    }))
+    // Put all perfect matches in excluded docs across a block boundary.
+    for (const i of [121, 127, 129, 131]) chunks[i].embedding = vector(101)
+    db.putChunkBatch(chunks)
+    raw.exec("UPDATE chunk SET doc_id = 'foreign' WHERE base_id = 'hidden'")
+    await db.prepareVectorIndex()
+    const indexed = await db.vector(vector(101), ['a'], 10, int8)
+    expect(indexed.vectorMode).toBe('int8')
+    expect(await db.vector(vector(101), ['a'], 10, { ...int8, excludeDocIds: ['foreign'] })).toEqual(indexed)
+    raw.exec(`UPDATE chunk SET embedding = embedding WHERE chunk_id IN ('k5','k380');
+      UPDATE chunk SET embedding = x'abcdef' WHERE chunk_id = 'k60'`)
+    expect(dirty()).toBe(2)
+    const scope = ['b', 'a', 'b']
+    const queries = [vector(101), vector(202), [1]]
+    const excludeDocIds = ['d6', 'd6', 'd23', 'missing']
+    const options = { embeddingModel: 'test', includeEmbeddings: false }
+    const allowed = [...new Set(chunks.map(chunk => chunk.docId))].filter(id => !excludeDocIds.includes(id))
+    const reference = await db.vectorMany(queries, scope, 10, { ...options, docIds: allowed })
+    const fast = await db.vectorMany(queries, scope, 10, { ...options, excludeDocIds, vectorMode: 'int8' })
+    expect(fast[0].reranked).toBeLessThan(fast[0].total)
+    expect(fast).toEqual(reference.map(result => ({ ...result, vectorMode: 'int8', reranked: fast[0].reranked })))
+    expect(fast[0].hits.every(hit => !excludeDocIds.includes(hit.docId))).toBe(true)
+  })
+
+  it('pins exclusion seeks, pages and source patches together and releases the reader on abort', async () => {
+    const { db, raw } = await fileStore(0)
+    db.putChunkBatch(rows(640).map((chunk, i) => ({ ...chunk, docId: i < 150 ? 'skip' : 'keep' })))
+    await db.prepareVectorIndex()
+    forceSlices()
+    const filter = { ...int8, excludeDocIds: ['skip'] }
+    const run = (signal?: AbortSignal) => db.vector([1, 0], ['a'], 1, filter, undefined, signal)
+    const first = run()
+    // A doc-id edit alone does not invalidate vector codes.
+    raw.exec("UPDATE chunk SET doc_id = 'skip' WHERE chunk_id = 'k150'")
+    const cancel = new AbortController()
+    const stopped = run(cancel.signal)
+    cancel.abort()
+    await expect(stopped).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(first).resolves.toMatchObject({ total: 490, vectorMode: 'int8', hits: [{ id: 'k150' }] })
+    // Interrupt at different checkpoints in the seek, page and replay
+    // loops. Each call must release its reader for the following one.
+    for (const delay of [0, 1, 3, 6, 10]) {
+      const active = new AbortController()
+      const interrupted = run(active.signal)
+      for (let i = 0; i < delay; i++) await tick()
+      active.abort()
+      await expect(interrupted).rejects.toMatchObject({ name: 'AbortError' })
+    }
+    await expect(run()).resolves.toMatchObject({ total: 489, vectorMode: 'int8', hits: [{ id: 'k151' }] })
+    await expect(db.vector([1, 0], ['a'], 1, { ...int8, excludeDocIds: ['keep', 'skip'] }))
+      .resolves.toMatchObject({ total: 0, vectorMode: 'exact', hits: [] })
+  })
+
+  it('uses bounded exact fallback when exclusions are broad or touch the whole scope', async () => {
+    const { db } = await fileStore(0)
+    db.putChunkBatch(rows(66 * BLOCK_ROWS).map((chunk, i) => ({
+      ...chunk, docId: i % BLOCK_ROWS ? 'keep' : i < 65 * BLOCK_ROWS ? 'skip' : 'other',
+    })))
+    await db.prepareVectorIndex()
+    for (const excludeDocIds of [['skip'], ['keep', 'skip', 'other'], ['x'.repeat(17000)]]) {
+      const exact = await db.vector([1, 0], ['a'], 3, { excludeDocIds })
+      const actual = await db.vector([1, 0], ['a'], 3, { ...int8, excludeDocIds })
+      expect(actual).toEqual({ ...exact, vectorMode: 'exact' })
+    }
+  })
+
   it('uses exact cosine for the pooled shortlist and preserves base, model, legacy and dimension semantics', async () => {
     const db = new ChunkDatabase(':memory:')
     onTestFinished(() => db.close())

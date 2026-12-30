@@ -1,0 +1,222 @@
+{
+  "split": "test",
+  "started": "2026-12-26T13:57:36.019Z",
+  "node": "v24.16.0",
+  "platform": "win32",
+  "workload": "One full document per chunk, title in context. ChunkDatabase.lexical, Top40, unique doc IDs.",
+  "metrics": "Linear-grade trec_eval ndcg_cut. Positive labels for recall, hit and secondary binary nDCG. Macro means.",
+  "latency": "Milliseconds from lexical call to document IDs. Serial paired queries in test TSV order, alternating AB/BA. Index ready, first call included.",
+  "bootstrap": {
+    "seed": 20261226,
+    "draws": 10000,
+    "generator": "xorshift32",
+    "method": "paired query resampling with replacement, 95% percentile intervals (unadjusted)"
+  },
+  "harnessSha256": {
+    "english/engine.mjs": "288d6ebcdf4848a5d9e805d2593f2d50eee742fd835949246e17431b0f55065c",
+    "english/evaluate.mjs": "05deda83fbecd0ba32c5405133235a0d227102cf1c94cce1db39127564296dc4",
+    "english/metrics.mjs": "8e1143a40605dc5debb5fc96873386ced177700d67685eede31e5a8cb01d4db1",
+    "before/scripts/benchmark-ranking.mjs": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7",
+    "before/src/knowledge/chunkdb.ts": "2a2395f59b91e9f8a8a166e1c8dbad66cb60349eeb487cfab849fed3518cac9a",
+    "before/src/knowledge/lexical-reader.ts": "44c608b160224e2088d98fd01bfb8f303ed07ad561ae38b711b7f7b6d32cdffe",
+    "before/src/knowledge/word-index.ts": "699e2cddbe60b78a12a15307b019b3a853e4ac6176b201362b0da3f2af6fa0a2",
+    "before/src/knowledge/lexical-query.ts": "fe1088efde3bf586da4df65205e0e1d34e8d23ef056af790a2b95b44fe155651",
+    "before/src/knowledge/lexical-worker.ts": "c30a9eb3adce68ec265d23885390746adbab513afa510018780193901cf6d498",
+    "frozen/src/knowledge/chunkdb.ts": "86cce10f550165eb29f83eb103e7954ecd618579863cf06bb5e6774a0f56ac10",
+    "frozen/src/knowledge/lexical-reader.ts": "92c198952cee0938db146585f38bea3e7cbcfb00ca54ca117cb9d49426b62f4d",
+    "frozen/src/knowledge/word-index.ts": "600392a98ee337ea564623161e0e136400e276684fd4b070adc64e4c5b9031c4",
+    "frozen/src/knowledge/lexical-query.ts": "fe1088efde3bf586da4df65205e0e1d34e8d23ef056af790a2b95b44fe155651",
+    "frozen/src/knowledge/lexical-worker.ts": "c30a9eb3adce68ec265d23885390746adbab513afa510018780193901cf6d498"
+  },
+  "results": {
+    "scifact": {
+      "dataset": "BEIR/SciFact",
+      "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/scifact.zip",
+      "md5": "5f7d1de60b170fc8027bb7898e2efca1",
+      "measuredSha256": "536e14446a0ba56ed1398ab1055f39fe852686ecad24a6306c80c490fa8e0165",
+      "documents": 5183,
+      "chunks": 5183,
+      "queries": 300,
+      "changed": 0,
+      "before": {
+        "bundlesSha256": {
+          "lane.mjs": "38749c69ce27474d27a3819beab604125528c708067c2aa6e576fc6c34ae8a26",
+          "lexical-worker.mjs": "36c32ef26aadeaac4b1204cd7efcda192dde1e089167ace37b74888c88791426"
+        },
+        "insertMs": 4045.4408,
+        "prepareMs": 525.0592000000006,
+        "ndcg10": 0.6928715775785973,
+        "recall10": 0.8061666666666667,
+        "hit1": 0.5866666666666667,
+        "binaryNdcg10": 0.6928715775785973,
+        "meanMs": 10.90997533333335,
+        "p50Ms": 8.417899999998554,
+        "p95Ms": 25.95890000000145,
+        "rankingSha256": "d65ec73abf07ad1d85a1aa7d67c4d3d0238b14364b50fa9453f4e2dbebde029a"
+      },
+      "frozen": {
+        "bundlesSha256": {
+          "lane.mjs": "efdbdce1c1bb49b9669c8ec76522d7be83b0c2f0645ce6ae36750e6f26bd65ed",
+          "lexical-worker.mjs": "635439fe45b9950d0f19c6178c53f85dca2b74003c00a666e18164ed267a8333"
+        },
+        "insertMs": 4945.641300000001,
+        "prepareMs": 571.7994999999992,
+        "ndcg10": 0.6928715775785973,
+        "recall10": 0.8061666666666667,
+        "hit1": 0.5866666666666667,
+        "binaryNdcg10": 0.6928715775785973,
+        "meanMs": 11.369131999999917,
+        "p50Ms": 8.474899999999252,
+        "p95Ms": 35.44340000000011,
+        "rankingSha256": "d65ec73abf07ad1d85a1aa7d67c4d3d0238b14364b50fa9453f4e2dbebde029a"
+      },
+      "frozenMinusBefore": {
+        "ndcg10": {
+          "delta": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "increased": 0,
+          "unchanged": 300,
+          "decreased": 0
+        },
+        "recall10": {
+          "delta": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "increased": 0,
+          "unchanged": 300,
+          "decreased": 0
+        },
+        "hit1": {
+          "delta": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "increased": 0,
+          "unchanged": 300,
+          "decreased": 0
+        },
+        "binaryNdcg10": {
+          "delta": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "increased": 0,
+          "unchanged": 300,
+          "decreased": 0
+        },
+        "ms": {
+          "delta": 0.4591566666665676,
+          "ci95": [
+            -0.2826908166667081,
+            1.1870844749999316
+          ],
+          "increased": 152,
+          "unchanged": 0,
+          "decreased": 148
+        }
+      }
+    },
+    "nfcorpus": {
+      "dataset": "BEIR/NFCorpus",
+      "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/nfcorpus.zip",
+      "md5": "a89dba18a62ef92f7d323ec890a0d38d",
+      "measuredSha256": "efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b",
+      "documents": 3633,
+      "chunks": 3633,
+      "queries": 323,
+      "changed": 77,
+      "before": {
+        "bundlesSha256": {
+          "lane.mjs": "38749c69ce27474d27a3819beab604125528c708067c2aa6e576fc6c34ae8a26",
+          "lexical-worker.mjs": "36c32ef26aadeaac4b1204cd7efcda192dde1e089167ace37b74888c88791426"
+        },
+        "insertMs": 4156.242200000001,
+        "prepareMs": 366.5337999999974,
+        "ndcg10": 0.3130384925364365,
+        "recall10": 0.15225649925869697,
+        "hit1": 0.4179566563467492,
+        "binaryNdcg10": 0.3126808986088242,
+        "meanMs": 2.389175232198167,
+        "p50Ms": 1.4138000000020838,
+        "p95Ms": 5.520300000000134,
+        "rankingSha256": "5bb9b3bdadd803f3eaa6be044058337fa026b115142495c1618df11a9a284f3e"
+      },
+      "frozen": {
+        "bundlesSha256": {
+          "lane.mjs": "efdbdce1c1bb49b9669c8ec76522d7be83b0c2f0645ce6ae36750e6f26bd65ed",
+          "lexical-worker.mjs": "635439fe45b9950d0f19c6178c53f85dca2b74003c00a666e18164ed267a8333"
+        },
+        "insertMs": 3071.5951999999997,
+        "prepareMs": 243.52530000000115,
+        "ndcg10": 0.3214357596754199,
+        "recall10": 0.1552453561684763,
+        "hit1": 0.4241486068111455,
+        "binaryNdcg10": 0.32110278030502687,
+        "meanMs": 1.8083123839010466,
+        "p50Ms": 1.1738000000004831,
+        "p95Ms": 3.5024000000012165,
+        "rankingSha256": "fc26e0a7f38e3e463507ef9cb72bc8aed9097e504b13a700627a4f289c52e22d"
+      },
+      "frozenMinusBefore": {
+        "ndcg10": {
+          "delta": 0.008397267138983337,
+          "ci95": [
+            0.002050371928461812,
+            0.01535125113660066
+          ],
+          "increased": 27,
+          "unchanged": 284,
+          "decreased": 12
+        },
+        "recall10": {
+          "delta": 0.0029888569097793255,
+          "ci95": [
+            0.00043192299829687795,
+            0.006162838312037488
+          ],
+          "increased": 19,
+          "unchanged": 297,
+          "decreased": 7
+        },
+        "hit1": {
+          "delta": 0.006191950464396285,
+          "ci95": [
+            -0.009287925696594427,
+            0.02476780185758514
+          ],
+          "increased": 5,
+          "unchanged": 315,
+          "decreased": 3
+        },
+        "binaryNdcg10": {
+          "delta": 0.0084218816962027,
+          "ci95": [
+            0.0020846262515224014,
+            0.015373537351186607
+          ],
+          "increased": 27,
+          "unchanged": 284,
+          "decreased": 12
+        },
+        "ms": {
+          "delta": -0.5808628482971206,
+          "ci95": [
+            -0.7651718808047644,
+            -0.41675135448902473
+          ],
+          "increased": 121,
+          "unchanged": 0,
+          "decreased": 202
+        }
+      }
+    }
+  },
+  "finished": "2026-12-26T13:58:02.845Z"
+}

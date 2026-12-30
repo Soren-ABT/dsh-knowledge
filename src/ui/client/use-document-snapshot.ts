@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { BaseStats, DirectoryScanProgress, DocumentSummary, KnowledgeApi } from './api.js'
+import type { BaseStats, DirectoryPage, DirectoryRequest, DirectoryScanProgress, DocumentSummary, KnowledgeApi } from './api.js'
+import { PAGE_SIZE } from './PageControls.js'
 import { startVisiblePoll } from './visible-poll.js'
 
 export type LiveProgress = Awaited<ReturnType<KnowledgeApi['getIndexingStatus']>>[number]
@@ -42,7 +43,24 @@ export function sameSet(a: Set<string>, b: Set<string>): boolean {
 
 const emptyIndex = indexDocuments([])
 const emptyProgress = new Map<string, LiveProgress>()
-type LoadReason = 'open' | 'action' | 'poll' | 'schedule'
+type LoadReason = 'open' | 'action' | 'poll' | 'schedule' | 'page'
+const rootPage: DirectoryRequest = { page: 0, size: PAGE_SIZE, query: '' }
+
+function indexPage(result: DirectoryPage, previous: ReadonlyMap<string, DocumentSummary>) {
+  // Narrowing a filter often leaves the first page unchanged. Keep memoized
+  // rows stable, while replacing a row on any new or removed field.
+  const index = indexDocuments(result.documents.map(doc => {
+    const prior = previous.get(doc.id)
+    if (!prior || prior.baseId !== doc.baseId) return doc
+    const keys = Object.keys(doc) as (keyof DocumentSummary)[]
+    return keys.length === Object.keys(prior).length && keys.every(key => prior[key] === doc[key]) ? prior : doc
+  }))
+  // Ancillary summaries supply parent/source actions only. Including them
+  // in children would leak unfiltered rows into selection and pagination.
+  for (const doc of result.context) index.byId.set(doc.id, doc)
+  return { ...index, active: new Set(result.active), failed: new Set(result.failed),
+    importing: new Set(result.importing), scans: result.scans, scheduled: result.scheduled }
+}
 
 export function useDocumentSnapshot(
   api: KnowledgeApi,
@@ -57,13 +75,23 @@ export function useDocumentSnapshot(
   const [progress, setProgress] = useState(emptyProgress)
   const [pollKick, setPollKick] = useState(0)
   const pending = useRef<AbortController | null>(null)
+  const requested = useRef(rootPage)
+  const previousRows = useRef(emptyIndex.byId)
+  const [remote, setRemote] = useState<{ count: number; total: number; page: number; query: string } | null>(null)
+  const [changingPage, setChangingPage] = useState(false)
   const observed = useRef({ active: emptyIndex.active, failed: emptyIndex.failed })
+  const validator = useRef<{ baseId: string; etag: string } | null>(null)
 
   useEffect(() => () => { pending.current?.abort() }, [])
 
   const resetSnapshot = useCallback((): void => {
     pending.current?.abort()
     pending.current = null
+    requested.current = rootPage
+    previousRows.current = emptyIndex.byId
+    setRemote(null)
+    setChangingPage(false)
+    validator.current = null
     setDocumentIndex(emptyIndex)
     setStats(null)
     setListError(null)
@@ -82,22 +110,47 @@ export function useDocumentSnapshot(
     const abort = (): void => request.abort()
     parent?.addEventListener('abort', abort, { once: true })
     try {
-      const [docs, nextStats] = await Promise.all([api.listDocuments(id, signal), api.stats(id, signal)])
+      const previous = validator.current?.baseId === id ? validator.current.etag : undefined
+      const view = requested.current
+      const listing = async () => {
+        const slice = await api.documentPage?.(id, view, signal)
+        if (slice || signal.aborted) return { slice, documents: undefined, etag: undefined }
+        const full = api.listDocumentSnapshot
+          ? await api.listDocumentSnapshot(id, signal, previous)
+          : { documents: await api.listDocuments(id, signal), etag: undefined }
+        return { ...full, slice: undefined }
+      }
+      const [{ documents, etag, slice }, nextStats] = await Promise.all([
+        listing(), reason === 'page' ? undefined : api.stats(id, signal),
+      ])
       if (signal.aborted || currentBase.current !== id) return false
-      const index = indexDocuments(docs)
-      observed.current = { active: index.active, failed: index.failed }
-      setDocumentIndex(index)
-      setStats(nextStats)
+      // Commit the validator with the index only after both requests have
+      // succeeded. Failed or superseded loads must not advance it.
+      const index = slice ? indexPage(slice, previousRows.current) : documents === undefined ? undefined : indexDocuments(documents)
+      previousRows.current = slice && index ? index.byId : emptyIndex.byId
+      if (slice) requested.current = { ...view, page: slice.page }
+      setRemote(slice ? { page: slice.page, count: slice.count, total: slice.total, query: view.query } : null)
+      setChangingPage(false)
+      const startPolling = index && index.active.size > 0 && (reason !== 'page' || observed.current.active.size === 0)
+      if (index) {
+        validator.current = etag ? { baseId: id, etag } : null
+        observed.current = { active: index.active, failed: index.failed }
+        setDocumentIndex(index)
+        setProgress(emptyProgress)
+        for (const scan of index.scans) watchScan(scan)
+      }
+      if (nextStats) setStats(nextStats)
       setListError(null)
-      setProgress(emptyProgress)
-      for (const scan of index.scans) watchScan(scan)
-      if (reason !== 'open') await refreshSummaries(signal)
-      if (!signal.aborted && reason !== 'poll' && index.active.size > 0) setPollKick(kick => kick + 1)
+      if (reason !== 'open' && reason !== 'page') await refreshSummaries(signal)
+      if (!signal.aborted && reason !== 'poll' && startPolling) setPollKick(kick => kick + 1)
       return !signal.aborted
     } catch (error) {
       if (signal.aborted) return false
       request.abort()
-      if (reason !== 'open') throw error
+      setChangingPage(false)
+      if (reason !== 'open' && reason !== 'page') throw error
+      setDocumentIndex(emptyIndex)
+      setRemote(current => current && reason === 'page' ? { ...current, page: 0, count: 0 } : null)
       setListError(error instanceof Error ? error.message : String(error))
       return false
     } finally {
@@ -110,6 +163,16 @@ export function useDocumentSnapshot(
     resetSnapshot()
     await load(id, 'open')
   }, [load, resetSnapshot])
+
+  const paged = remote !== null
+  const navigate = useCallback((parent: string | null, query: string, page: number): void => {
+    if (!paged || !baseId || baseId !== currentBase.current) return
+    const view = requested.current
+    if (view.parent === (parent ?? undefined) && view.query === query && view.page === page) return
+    requested.current = { parent: parent ?? undefined, query, page, size: PAGE_SIZE }
+    setChangingPage(true)
+    void load(baseId, 'page')
+  }, [baseId, currentBase, load, paged])
 
   const reloadDocuments = useCallback(async (): Promise<void> => {
     if (baseId !== null) await load(baseId, 'action')
@@ -167,5 +230,6 @@ export function useDocumentSnapshot(
     }, 15_000)
   }, [documentIndex.scheduled, baseId, load])
 
-  return { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick }
+  return { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick,
+    remote, navigate, changingPage }
 }

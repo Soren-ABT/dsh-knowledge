@@ -26,7 +26,7 @@ export function Toasts(props: { toasts: readonly Toast[]; onDismiss?: (id: numbe
   return (
     <div style={style.toastStack}>
       {props.toasts.map(toast => (
-        <div key={toast.id} style={style.toast}>
+        <div key={toast.id} className="kb-toast" style={style.toast}>
           {toast.kind === 'success'
             ? <IconCheck size={14} color={C.success} />
             : toast.kind === 'error'

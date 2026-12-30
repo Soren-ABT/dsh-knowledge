@@ -1,0 +1,29 @@
+{
+  "created": "2026-12-26T13:57:35.474Z",
+  "before": "7c1ea34d6ed9b85c9a56eb22107a5f4dbf6cc7b1842019a240e0d4e21e99f5e4",
+  "frozen": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+  "files": {
+    "hop/PROTOCOL.md": "5756ec866445f084d977bcad4df5ffdd00107606d1c3670a83bece62914c7846",
+    "hop/build.mjs": "030627996dca31de1efa97cb9b4fc02a34c221c1931ae3ed25090be717af6a59",
+    "hop/score.mjs": "d9b5c030d2b8f39e40afcf4117343f247e2bf3b2c2216b33812cf579b01da5ac",
+    "hop/run.mjs": "148b560a6cd9011cf4f6f0adc1d161a127e4d66497d2429dfb92853367b3da42"
+  },
+  "lockSha256": "23477533e648e40ca010a8dadc755b7dfb5d279b8783d262291569ff6fb6b02f",
+  "source": "https://huggingface.co/datasets/hotpotqa/hotpot_qa/resolve/1908d6afbbead072334abe2965f91bd2709910ab/distractor/validation-00000-of-00001.parquet",
+  "sha256": "c20b638ca82b21d04fe12e14ff417ad05153d4d215a65de54497fca4e972f7c6",
+  "r2": {
+    "lock": "2457b9785bb50213545c30340c3d3829e3efc59a89d1426df01e01176aee5f56",
+    "report": "e3f47f913a60a36cdf5bca0aba668f75cc1502a0b55d60d11e9769fcb1380018",
+    "frozen": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+    "reader": "d136327aaf40741cf28fd25f315f7526a887f46b0d54b3b948989aafe92918c6",
+    "metrics": "89ee98e59bcee998bf4b8cbb84321dc1c526b02fd60b08aed824380d487025f0"
+  },
+  "node": "v24.16.0",
+  "sqlite": "3.53.0",
+  "pyarrow": "25.0.1",
+  "esbuild": "0.28.2",
+  "bundles": {
+    "before": "8e55d81f28ee8ee750c34a8c795122ab0c71d643f258c66706d06ce53203b114",
+    "frozen": "97cfc68faae48e4f21958300ea7969900a0bb64381f479da6b93d34c414ece72"
+  }
+}

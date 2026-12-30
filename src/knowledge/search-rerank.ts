@@ -1,8 +1,10 @@
 import { estimateContextTokens, serializeContextWindow } from './context-protocol.js'
+import { localModelCacheDir } from './embed.js'
+import { rankingIdentifiers } from './identifier.js'
 import { localRerankChildIsWarm } from './local-rerank.js'
 import { throwIfAborted } from './net.js'
 import { rerankCandidates, rerankErrorDetail, rerankTechnicalMessage } from './rerank.js'
-import { attachContextWindows, type DocumentCheck, type SearchCandidate } from './search-context.js'
+import { attachContextWindows, type DocumentCheck, type SearchCandidate, type SearchFocus } from './search-context.js'
 import type { Store } from './store.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
 import type { KnowledgeConfig, RerankErrorDetail, RerankStatus, SearchHit } from './types.js'
@@ -14,6 +16,56 @@ const LOCAL_RERANK_LOAD_ALLOWANCE_MS = 120_000
 const RERANK_EVIDENCE_TOKENS = 352
 const RERANK_QUERY_TOKENS = 128
 const RERANK_TITLE_TOKENS = 64
+const BGE_RERANKER = 'local:Xenova/bge-reranker-base'
+
+/** Local BGE pads a batch to its longest pair. Limit both dimensions, while
+ * preserving the complete question budget. Allow wider excerpts and more
+ * alternatives for complex prompts or disagreement between the two lanes.
+ * Similar model numbers and settings need more text around the shared key.
+ * This budget applies only to scoring. Search returns freshly composed
+ * full-size context for the winners. */
+function localBudget(query: string, hits: SearchCandidate[], topK: number) {
+  // A shared first hit says little about coverage of later clauses. Give
+  // each lane additional seats for enumerations and multi-part questions.
+  const compound = /[；;、]|[?？]\s*\S|[，,].+[，,]|以及|同时还|\b(?:both|as well as)\b/iu.test(query)
+  if (compound) return { limit: Math.max(4, topK), depth: Math.min(4, topK), evidence: 48 }
+  const complex = estimateContextTokens(query) > 48
+    || /分别|各自|对比|比较|区别|差异|\b(?:compare|versus|vs)\b/iu.test(query)
+  const lexical = hits[0]?.lexicalScore
+  const dense = hits[0]?.vectorScore
+  const consensus = lexical !== undefined && dense !== undefined
+    && hits.every(hit => (hit.lexicalScore ?? -Infinity) <= lexical && (hit.vectorScore ?? -Infinity) <= dense)
+  const extra = complex ? 2 : consensus ? 0 : 1
+  return {
+    limit: Math.max(4, topK + extra),
+    depth: 1,
+    evidence: complex ? 72 : rankingIdentifiers(query).length ? 64 : 48,
+  }
+}
+
+/** The local cross-encoder pays per pair. Keep the best individual lane
+ * candidates even with extreme fusion weights. Never truncate the fallback
+ * ranking, a grouped request, a multi-query search or a remote request. */
+export function hybridRerankPool<T extends SearchCandidate>(
+  hits: T[], topK: number, limit = Math.max(12, 2 * topK), depth = 1,
+): T[] {
+  if (hits.length <= limit) return hits
+  const keep = new Set(hits.slice(0, topK))
+  for (const key of ['lexicalScore', 'vectorScore'] as const) {
+    if (depth > 1) {
+      const leaders = hits.filter(hit => hit[key] !== undefined).sort((a, b) => b[key]! - a[key]!)
+      for (const hit of leaders.slice(0, depth)) keep.add(hit)
+      continue
+    }
+    const leader = hits.reduce((best, hit) => (hit[key] ?? -Infinity) > (best[key] ?? -Infinity) ? hit : best)
+    if (leader[key] !== undefined) keep.add(leader)
+  }
+  for (const hit of hits) {
+    if (keep.size >= limit) break
+    keep.add(hit)
+  }
+  return hits.filter(hit => keep.has(hit))
+}
 
 export class SearchReranker {
   private readonly rerankLogState = new Map<string, string>()
@@ -29,18 +81,30 @@ export class SearchReranker {
     query: string,
     input: readonly SearchCandidate[],
     topK: number,
-    options: { allowed: () => boolean; matchesDocument?: DocumentCheck; signal?: AbortSignal },
+    options: { allowed: () => boolean; matchesDocument?: DocumentCheck; signal?: AbortSignal; focus?: SearchFocus; hybrid?: boolean },
   ): Promise<{ hits: SearchCandidate[]; reranked: boolean; rerank?: RerankStatus }> {
     const { signal, allowed, matchesDocument } = options
     throwIfAborted(signal)
     const original = [...input]
     const rerankModel = allowed() ? config.rerankModel.trim() : ''
     if (rerankModel === '') return { hits: original, reranked: false }
-    const currentEvidence = () => attachContextWindows(
-      store, original, query, config.siblingChunks, RERANK_EVIDENCE_TOKENS,
-      matchesDocument, rerankTitleReserve,
+    const budget = options.hybrid && rerankModel === BGE_RERANKER ? localBudget(query, original, topK) : undefined
+    const pool = options.hybrid && rerankModel.startsWith('local:')
+      ? hybridRerankPool(original, topK, budget?.limit, budget?.depth) : original
+    const evidenceTokens = budget?.evidence ?? RERANK_EVIDENCE_TOKENS
+    const titleTokens = Math.min(RERANK_TITLE_TOKENS, Math.floor(evidenceTokens / 4))
+    const evidenceText = (hit: SearchHit) => rerankEvidenceText(hit, titleTokens, evidenceTokens)
+    const currentEvidence = (selection = pool) => attachContextWindows(
+      store, selection, options.focus ?? query, config.siblingChunks, evidenceTokens,
+      matchesDocument, title => rerankTitleReserve(title, titleTokens),
     )
-    const contextual = currentEvidence()
+    let contextual = currentEvidence()
+    // A WAL scan can outlive a document. In the exceptional case where
+    // anchors disappeared, distrust the original consensus and use the
+    // wider reserve pool to reselect both leaders from live evidence.
+    if (pool !== original && contextual.length < pool.length) {
+      contextual = hybridRerankPool(currentEvidence(original), topK)
+    }
     const candidateCount = contextual.length
     if (candidateCount <= 1) {
       return {
@@ -59,18 +123,26 @@ export class SearchReranker {
     // reranker unusable until a manual self-test (issue #18). The allowance is
     // granted only when the child has not scored anything yet.
     const rerankTimeoutMs = rerankModel.startsWith('local:')
-      ? config.localRerankTimeoutMs + (localRerankChildIsWarm(rerankModel.slice('local:'.length)) ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
+      ? config.localRerankTimeoutMs + (localRerankChildIsWarm(rerankModel.slice('local:'.length).trim(), localModelCacheDir())
+        ? 0 : LOCAL_RERANK_LOAD_ALLOWANCE_MS)
       : 60_000
     try {
-      const candidates = contextual.map(hit => ({ id: hit.chunkId, text: rerankEvidenceText(hit) }))
+      const candidates = contextual.map(hit => ({ id: hit.chunkId, text: evidenceText(hit) }))
+      // Compare the exact input, including title, heading, source labels and
+      // neighbours. Share a score only within this request. Keep the original
+      // list for retry validation, citation identity and stable tie breaking.
+      const distinct = new Map<string, typeof candidates[number]>()
+      for (const candidate of candidates) {
+        if (!distinct.has(candidate.text)) distinct.set(candidate.text, candidate)
+      }
       const scores = await rerankCandidates(
         config.rerankBaseUrl,
-        config.rerankModel,
+        rerankModel,
         config.rerankApiKey,
         rerankQuery,
-        candidates,
+        [...distinct.values()],
         {
-          topN: topK,
+          topN: Math.min(topK, distinct.size),
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,
           retries: rerankModel.startsWith('local:') ? 0 : 1,
@@ -80,7 +152,7 @@ export class SearchReranker {
             // Validate the title and every excerpt, including neighbours.
             const live = currentEvidence()
             return live.length === candidates.length && live.every((hit, i) =>
-              hit.chunkId === candidates[i].id && rerankEvidenceText(hit) === candidates[i].text)
+              hit.chunkId === candidates[i].id && evidenceText(hit) === candidates[i].text)
           },
           ...(signal !== undefined ? { signal } : {}),
         },
@@ -88,8 +160,10 @@ export class SearchReranker {
       throwIfAborted(signal)
       const order = new Map(contextual.map((hit, index) => [hit.chunkId, index]))
       const rescored = contextual
-        .filter(hit => scores.has(hit.chunkId))
-        .map(hit => ({ ...hit, score: scores.get(hit.chunkId)! }))
+        .flatMap((hit, i) => {
+          const score = scores.get(distinct.get(candidates[i].text)!.id)
+          return score === undefined ? [] : [{ ...hit, score }]
+        })
         .sort((left, right) => right.score - left.score
           || (order.get(left.chunkId) ?? 0) - (order.get(right.chunkId) ?? 0))
       // rerankCandidates rejects an empty response, but retain this defensive
@@ -200,17 +274,17 @@ function fitRerankQuery(query: string): string {
 
 /** Bound untrusted document metadata before it enters the cross-encoder pair.
  * The title remains useful for disambiguation, but can never crowd the
- * query-centred anchor out of the fixed 352-token evidence budget. */
-function fitRerankTitle(title: string): string {
+ * query-centred anchor out of the scoring window. */
+function fitRerankTitle(title: string, titleTokens: number): string {
   const trimmed = title.trim()
-  if (estimateContextTokens(trimmed) <= RERANK_TITLE_TOKENS) return trimmed
+  if (estimateContextTokens(trimmed) <= titleTokens) return trimmed
   let low = 0
   let high = trimmed.length
   let best = ''
   while (low <= high) {
     const length = Math.floor((low + high) / 2)
     const candidate = `${trimmed.slice(0, snapSliceEnd(trimmed, length)).trimEnd()}…`
-    if (estimateContextTokens(candidate) <= RERANK_TITLE_TOKENS) {
+    if (estimateContextTokens(candidate) <= titleTokens) {
       best = candidate
       low = length + 1
     } else {
@@ -220,20 +294,20 @@ function fitRerankTitle(title: string): string {
   return best
 }
 
-function rerankTitleReserve(title: string): number {
-  const fitted = fitRerankTitle(title)
+function rerankTitleReserve(title: string, titleTokens: number): number {
+  const fitted = fitRerankTitle(title, titleTokens)
   return fitted.length === 0 ? 0 : estimateContextTokens(`${fitted}\n`)
 }
 
-function rerankEvidenceText(hit: SearchHit): string {
-  const title = fitRerankTitle(hit.documentTitle)
+function rerankEvidenceText(hit: SearchHit, titleTokens: number, evidenceTokens: number): string {
+  const title = fitRerankTitle(hit.documentTitle, titleTokens)
   const evidence = hit.contextWindow !== undefined ? serializeContextWindow(hit.contextWindow) : hit.text
   const combined = title.length === 0 ? evidence : `${title}\n${evidence}`
   // attachContextWindows reserved the exact fitted-title cost. Keep this
   // defensive assertion local so a future serializer change degrades rerank
   // instead of silently violating the public pair budget.
-  if (estimateContextTokens(combined) > RERANK_EVIDENCE_TOKENS) {
-    throw new Error('rerank evidence exceeded the 352-token budget')
+  if (estimateContextTokens(combined) > evidenceTokens) {
+    throw new Error(`rerank evidence exceeded the ${evidenceTokens}-token budget`)
   }
   return combined
 }

@@ -1,0 +1,273 @@
+{
+  "date": "2026-12-30",
+  "node": "v24.16.0",
+  "os": "win32-x64",
+  "host": "0.2.2-rc.5",
+  "baseline": "0.6.0",
+  "baselineSha256": "e5d93e9ac470ee8435cf4446c8c61e2f225f20b6ce99b975b58070dbeebf7bfa",
+  "candidate": "0.6.1",
+  "benchmark": "scripts/benchmark-evidence-budget.mjs",
+  "topK": 5,
+  "tokenizer": {
+    "implementation": "@huggingface/tokenizers",
+    "modelType": "BPE",
+    "tokenizerClass": "LlamaTokenizerFast",
+    "addSpecialTokens": false,
+    "sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+    "configSha256": "841f8cf146e3f0ad1082594a31f68ecf7608c20467ef355081333d85bbaeb1cb"
+  },
+  "suites": [
+    {
+      "suite": "development",
+      "sha256": "51de1178292135ca87f5e77650b787f04a67aa0a286b6e807bef71299a7354b6",
+      "documents": 35,
+      "answerable": 24,
+      "unanswerable": 6,
+      "baseline": {
+        "manual": {
+          "complete": 24,
+          "estimatedTokens": 28606,
+          "bpeTokens": 32075
+        },
+        "automatic": {
+          "complete": 19,
+          "estimatedTokens": 6937,
+          "bpeTokens": 8630,
+          "negativeInjections": 2
+        }
+      },
+      "candidate": {
+        "manual": {
+          "complete": 24,
+          "estimatedTokens": 8106,
+          "bpeTokens": 10853
+        },
+        "automatic": {
+          "complete": 24,
+          "estimatedTokens": 4751,
+          "bpeTokens": 5807,
+          "negativeInjections": 0
+        }
+      },
+      "candidateWithTokenizer": {
+        "manual": {
+          "complete": 24,
+          "estimatedTokens": 17093,
+          "bpeTokens": 19310
+        },
+        "automatic": {
+          "complete": 24,
+          "estimatedTokens": 4652,
+          "bpeTokens": 5741,
+          "negativeInjections": 0
+        },
+        "manualLimits": {
+          "256": {
+            "complete": 24,
+            "peakBpe": 256,
+            "overLimit": 0
+          },
+          "640": {
+            "complete": 24,
+            "peakBpe": 635,
+            "overLimit": 0
+          },
+          "1280": {
+            "complete": 24,
+            "peakBpe": 1275,
+            "overLimit": 0
+          }
+        }
+      }
+    },
+    {
+      "suite": "challenge",
+      "sha256": "57ac8f8589499c9758aabd5be5df03a25e4b8e6db0aa21fa28db06178c373683",
+      "documents": 34,
+      "answerable": 18,
+      "unanswerable": 8,
+      "baseline": {
+        "manual": {
+          "complete": 18,
+          "estimatedTokens": 23835,
+          "bpeTokens": 28071
+        },
+        "automatic": {
+          "complete": 17,
+          "estimatedTokens": 5436,
+          "bpeTokens": 7610,
+          "negativeInjections": 4
+        }
+      },
+      "candidate": {
+        "manual": {
+          "complete": 18,
+          "estimatedTokens": 6191,
+          "bpeTokens": 9044
+        },
+        "automatic": {
+          "complete": 18,
+          "estimatedTokens": 3637,
+          "bpeTokens": 4923,
+          "negativeInjections": 0
+        }
+      },
+      "candidateWithTokenizer": {
+        "manual": {
+          "complete": 18,
+          "estimatedTokens": 9493,
+          "bpeTokens": 12338
+        },
+        "automatic": {
+          "complete": 18,
+          "estimatedTokens": 3389,
+          "bpeTokens": 4474,
+          "negativeInjections": 0
+        },
+        "manualLimits": {
+          "256": {
+            "complete": 18,
+            "peakBpe": 256,
+            "overLimit": 0
+          },
+          "640": {
+            "complete": 18,
+            "peakBpe": 636,
+            "overLimit": 0
+          },
+          "1280": {
+            "complete": 18,
+            "peakBpe": 1093,
+            "overLimit": 0
+          }
+        }
+      }
+    },
+    {
+      "suite": "workplace",
+      "sha256": "afd69768ec94c8eb98ff023d214d98227b1bbdab079dc0e5f78942fc139d95d2",
+      "documents": 41,
+      "answerable": 16,
+      "unanswerable": 7,
+      "baseline": {
+        "manual": {
+          "complete": 16,
+          "estimatedTokens": 22145,
+          "bpeTokens": 24803
+        },
+        "automatic": {
+          "complete": 16,
+          "estimatedTokens": 5602,
+          "bpeTokens": 7172,
+          "negativeInjections": 5
+        }
+      },
+      "candidate": {
+        "manual": {
+          "complete": 16,
+          "estimatedTokens": 6908,
+          "bpeTokens": 9204
+        },
+        "automatic": {
+          "complete": 16,
+          "estimatedTokens": 4292,
+          "bpeTokens": 5323,
+          "negativeInjections": 0
+        }
+      },
+      "candidateWithTokenizer": {
+        "manual": {
+          "complete": 16,
+          "estimatedTokens": 10322,
+          "bpeTokens": 12325
+        },
+        "automatic": {
+          "complete": 16,
+          "estimatedTokens": 4131,
+          "bpeTokens": 5116,
+          "negativeInjections": 0
+        },
+        "manualLimits": {
+          "256": {
+            "complete": 16,
+            "peakBpe": 255,
+            "overLimit": 0
+          },
+          "640": {
+            "complete": 16,
+            "peakBpe": 635,
+            "overLimit": 0
+          },
+          "1280": {
+            "complete": 16,
+            "peakBpe": 1260,
+            "overLimit": 0
+          }
+        }
+      }
+    },
+    {
+      "suite": "transfer",
+      "sha256": "080437974bec122fabc6d4ddbb6cbbb8f7a83b08f0565341c9f8530c09d082a6",
+      "documents": 30,
+      "answerable": 16,
+      "unanswerable": 8,
+      "baseline": {
+        "manual": {
+          "complete": 15,
+          "estimatedTokens": 17950,
+          "bpeTokens": 21903
+        },
+        "automatic": {
+          "complete": 10,
+          "estimatedTokens": 7907,
+          "bpeTokens": 9431,
+          "negativeInjections": 7
+        }
+      },
+      "candidate": {
+        "manual": {
+          "complete": 16,
+          "estimatedTokens": 12363,
+          "bpeTokens": 14767
+        },
+        "automatic": {
+          "complete": 11,
+          "estimatedTokens": 6274,
+          "bpeTokens": 7228,
+          "negativeInjections": 2
+        }
+      },
+      "candidateWithTokenizer": {
+        "manual": {
+          "complete": 16,
+          "estimatedTokens": 12307,
+          "bpeTokens": 14764
+        },
+        "automatic": {
+          "complete": 5,
+          "estimatedTokens": 5653,
+          "bpeTokens": 6665,
+          "negativeInjections": 3
+        },
+        "manualLimits": {
+          "256": {
+            "complete": 12,
+            "peakBpe": 256,
+            "overLimit": 0
+          },
+          "640": {
+            "complete": 15,
+            "peakBpe": 636,
+            "overLimit": 0
+          },
+          "1280": {
+            "complete": 16,
+            "peakBpe": 1155,
+            "overLimit": 0
+          }
+        }
+      }
+    }
+  ]
+}

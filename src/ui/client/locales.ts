@@ -43,6 +43,7 @@ export type KnowledgeKey =
   | 'processing'
   | 'searchBases'
   | 'searchDirectory' | 'noMatchingDocuments' | 'clearDirectoryFilter' | 'pageNavigation'
+  | 'directorySearchPlaceholder' | 'directoryMatches' | 'baseStatistics' | 'clearBaseFilter'
   | 'pageFirst' | 'pagePrevious' | 'pageNext' | 'pageLast' | 'pageJump' | 'chunkPageChanged' | 'rowActions'
   | 'noDocsHint'
   | 'baseSettings'
@@ -108,6 +109,7 @@ export type KnowledgeKey =
   | 'vectorIndex'
   | 'vectorIndexHint'
   | 'vectorExact'
+  | 'vectorCompact'
   | 'vectorInt8'
   | 'vectorMixed'
   | 'vectorRescored'
@@ -154,6 +156,7 @@ export type KnowledgeKey =
   | 'directoryScanUnconfirmed'
   | 'directoryBind'
   | 'directoryUnboundHint'
+  | 'sourceDetails'
   | 'directorySyncInterval'
   | 'directorySyncManual'
   | 'directorySyncMinutes'
@@ -166,6 +169,7 @@ export type KnowledgeKey =
   | 'statsStoredDocsTitle'
   | 'statsChunks'
   | 'statsChars'
+  | 'estimatedSize' | 'estimatedSizeHint'
   | 'statsTokens'
   | 'statsDims'
   | 'dimensionProbeFailed'
@@ -317,6 +321,8 @@ export type KnowledgeKey =
   | 'recallTopScore'
   | 'recallRelevance'
   | 'recallGroupByDocument' | 'recallGroupByDocumentHint' | 'recallSimilarity'
+  | 'recallSemantic' | 'recallMultiHop' | 'recallLinked' | 'recallAdaptiveFusion' | 'recallGraphFusion'
+  | 'recallRequireEvidence' | 'recallInsufficient' | 'recallEvidenceUnavailable'
   | 'recallNoMatches' | 'recallNoMatchesHint' | 'recallCopyFailed'
   | 'recallUnavailable' | 'recallFallback' | 'recallRerankFailed'
   | 'recallCopy'
@@ -466,7 +472,11 @@ export const zh: Record<KnowledgeKey, string> = {
   queuedFiles: '个文件待上传',
   processing: '处理中…',
   searchBases: '搜索知识库…',
+  clearBaseFilter: '清除知识库筛选',
   searchDirectory: '筛选当前目录的标题、文件名或网址',
+  directorySearchPlaceholder: '搜索当前目录',
+  directoryMatches: '{count} 项',
+  baseStatistics: '知识库统计',
   noMatchingDocuments: '当前目录中没有匹配的资料',
   clearDirectoryFilter: '清除资料筛选',
   pageNavigation: '分页浏览',
@@ -531,7 +541,8 @@ export const zh: Record<KnowledgeKey, string> = {
   searchButton: '检索',
   searchMode: '检索方式',
   vectorIndex: '向量索引',
-  vectorIndexHint: '全局生效。INT8 适合大库，首次向量检索会在后台为所有库建索引，额外占用磁盘。候选用原向量复算，无法排除并列或漏选时回退到精确扫描。指定文档范围或索引未就绪时也使用精确扫描。切回精确扫描会清理压缩索引，保留原向量。',
+  vectorIndexHint: '全局生效。内存缓存适合反复查询大库，首次搜索较慢，最多使用 256 MiB，空闲约一分钟后释放。INT8 在后台建立额外的磁盘索引。两者都用原向量复算，必要时完整扫描。离开 INT8 模式会清理其磁盘索引，保留原向量。',
+  vectorCompact: '精确检索与紧凑内存缓存',
   vectorExact: '精确扫描',
   vectorInt8: 'INT8 筛选与原向量复算',
   vectorMixed: '部分查询使用精确扫描',
@@ -579,7 +590,8 @@ export const zh: Record<KnowledgeKey, string> = {
   directoryScanReconnecting: '正在重新连接以查询扫描进度',
   directoryScanUnconfirmed: '未找到本次扫描的完成记录，请查看来源状态后重试',
   directoryBind: '绑定磁盘目录',
-  directoryUnboundHint: '上传的是文件副本；绑定服务端绝对路径后可同步新增、修改和删除。',
+  sourceDetails: '来源详情',
+  directoryUnboundHint: '当前为上传副本。绑定服务器上的绝对路径后，可同步文件的新增、修改和删除。',
   directorySyncInterval: '自动同步',
   directorySyncManual: '手动',
   directorySyncMinutes: '分钟',
@@ -592,6 +604,8 @@ export const zh: Record<KnowledgeKey, string> = {
   statsStoredDocsTitle: '实际解析并作为原始副本存储在缓存中的文档',
   statsChunks: '分块',
   statsChars: '字符',
+  estimatedSize: '大小',
+  estimatedSizeHint: '按文档字符数估算',
   statsTokens: '≈ Token',
   statsDims: '向量维度',
   dimensionProbeFailed: '嵌入模型探测失败',
@@ -747,6 +761,14 @@ export const zh: Record<KnowledgeKey, string> = {
   recallTopScore: '最高',
   recallRelevance: '相关度',
   recallGroupByDocument: '按文档分组',
+  recallSemantic: '自适应混合排序与语义定位',
+  recallAdaptiveFusion: '自适应融合',
+  recallGraphFusion: '来源图排序',
+  recallRequireEvidence: '证据不足时不展示结果',
+  recallInsufficient: '当前候选证据不足，可取消筛选后查看原始命中。',
+  recallEvidenceUnavailable: '检索失败，暂时无法判断是否有证据。',
+  recallMultiHop: '追踪文中引用',
+  recallLinked: '引用追踪',
   recallGroupByDocumentHint: '每篇文档只返回排名最高的片段',
   recallSimilarity: '相似度',
   recallNoMatches: '没有找到匹配的片段',
@@ -909,7 +931,11 @@ export const en: Record<KnowledgeKey, string> = {
   queuedFiles: 'files queued',
   processing: 'Processing…',
   searchBases: 'Search bases…',
+  clearBaseFilter: 'Clear library filter',
   searchDirectory: 'Filter this folder by title, file name or URL',
+  directorySearchPlaceholder: 'Search this folder',
+  directoryMatches: 'Matches · {count}',
+  baseStatistics: 'Library statistics',
   noMatchingDocuments: 'No matching items in this folder',
   clearDirectoryFilter: 'Clear document filter',
   pageNavigation: 'Page navigation',
@@ -974,7 +1000,8 @@ export const en: Record<KnowledgeKey, string> = {
   searchButton: 'Search',
   searchMode: 'Search mode',
   vectorIndex: 'Vector index',
-  vectorIndexHint: 'Global setting. On the first vector search, INT8 builds an extra on-disk index for all libraries in the background. It rescores candidates with the original vectors. Unresolved ties, uncertain matches, document filters and unfinished indexes trigger exact scans. Switching back clears the derived index and keeps the original vectors.',
+  vectorIndexHint: 'Global. The compact cache speeds up repeated searches after a slower first query. It uses up to 256 MiB and expires after about a minute idle. INT8 builds a separate disk index in the background. Both rescore original vectors and fall back to a full scan when needed. Leaving INT8 clears its derived index.',
+  vectorCompact: 'Exact search with compact memory cache',
   vectorExact: 'Exact scan',
   vectorInt8: 'INT8 shortlist with full precision rescoring',
   vectorMixed: 'Some queries used exact scans',
@@ -1023,6 +1050,7 @@ export const en: Record<KnowledgeKey, string> = {
   directoryScanUnconfirmed: 'No completion record for this scan. Check the source before retrying.',
   directoryBind: 'Bind disk directory',
   directoryUnboundHint: 'Uploads are file copies. Bind an absolute server path to sync additions, edits and deletions.',
+  sourceDetails: 'Source details',
   directorySyncInterval: 'Auto sync',
   directorySyncManual: 'Manual',
   directorySyncMinutes: 'minutes',
@@ -1035,6 +1063,8 @@ export const en: Record<KnowledgeKey, string> = {
   statsStoredDocsTitle: 'Documents actually parsed and stored as raw copies in the cache',
   statsChunks: 'chunks',
   statsChars: 'chars',
+  estimatedSize: 'Size',
+  estimatedSizeHint: 'Estimated from the character count',
   statsTokens: '~tokens',
   statsDims: 'vector dims',
   dimensionProbeFailed: 'Embedding probe failed',
@@ -1190,6 +1220,14 @@ export const en: Record<KnowledgeKey, string> = {
   recallTopScore: 'Top',
   recallRelevance: 'Relevance',
   recallGroupByDocument: 'Group by document',
+  recallSemantic: 'Adaptive hybrid ranking and semantic focus',
+  recallAdaptiveFusion: 'Adaptive fusion',
+  recallGraphFusion: 'Source graph ranking',
+  recallRequireEvidence: 'Withhold weak evidence',
+  recallInsufficient: 'Insufficient support in these results. Disable screening to inspect raw hits.',
+  recallEvidenceUnavailable: 'Retrieval failed. Evidence could not be assessed.',
+  recallMultiHop: 'Follow references',
+  recallLinked: 'Linked source',
   recallGroupByDocumentHint: 'Show only the top passage from each document',
   recallSimilarity: 'Similarity',
   recallNoMatches: 'No matching passages',

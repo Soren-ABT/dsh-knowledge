@@ -17,6 +17,7 @@ export interface LocalEmbedRequest extends LocalEmbedEnvelope {
   readonly hfEndpoint?: string
   readonly texts?: string[]
   readonly pooling?: LocalEmbedPooling
+  readonly warmOnly?: boolean
 }
 
 export interface LocalEmbedSuccess extends LocalEmbedEnvelope {
@@ -26,7 +27,7 @@ export interface LocalEmbedSuccess extends LocalEmbedEnvelope {
 
 export interface LocalEmbedFailure extends LocalEmbedEnvelope {
   readonly ok: false
-  readonly error: { readonly code: 'runtime_error' | 'invalid_response'; readonly message: string; readonly retryable: boolean }
+  readonly error: { readonly code: 'runtime_error' | 'invalid_response' | 'not_loaded'; readonly message: string; readonly retryable: boolean }
 }
 
 export interface LocalEmbedProgress {
@@ -50,6 +51,7 @@ export function isLocalEmbedRequest(value: unknown): value is LocalEmbedRequest 
     && Number.isInteger(request.id)
     && typeof request.modelId === 'string'
     && typeof request.cacheDir === 'string'
+    && (request.warmOnly === undefined || (request.operation === 'embed' && typeof request.warmOnly === 'boolean'))
     && ['download', 'load', 'embed', 'release', 'shutdown'].includes(String(request.operation))
 }
 

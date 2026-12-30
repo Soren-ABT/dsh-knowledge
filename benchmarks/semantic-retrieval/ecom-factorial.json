@@ -1,0 +1,548 @@
+{
+  "dataset": "C-MTEB/EcomRetrieval",
+  "protocol": "Non-blind 2 by 2 replay. before and frozen alone are lexical. Numeric suffixes indicate RRF k on equal-weight ordinary hybrid. Same single-query BGE embeddings, exact before vectorMany, library of 100902 one-chunk documents, hot prepared lexical indexes, Top40 per lane. No sentence focus, MMR, multi-hop or external rerank. 10000 paired percentile bootstrap draws with seed 20261215.",
+  "meta": {
+    "before": "184aa7087992195c0fa233c7627e8b6c8a04eb337477a7c2380da5a42d590b09",
+    "frozen": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+    "checked": 9,
+    "queries": 1000,
+    "model": "Xenova/bge-small-zh-v1.5",
+    "elapsedMs": 83771,
+    "sharedScoreImplementationHash": "1d37cfd9d9a9f343adcaaf131228de71ea92a1d2adf70b3a6a2692d059197f27",
+    "reproducedFrozenMetrics": 1000
+  },
+  "first500": {
+    "n": 500,
+    "before": {
+      "ndcg10": 0.52721,
+      "hit1": 0.414,
+      "recall10": 0.654
+    },
+    "frozen": {
+      "ndcg10": 0.55371,
+      "hit1": 0.432,
+      "recall10": 0.698
+    },
+    "before60": {
+      "ndcg10": 0.58364,
+      "hit1": 0.444,
+      "recall10": 0.74
+    },
+    "before1": {
+      "ndcg10": 0.60295,
+      "hit1": 0.468,
+      "recall10": 0.748
+    },
+    "frozen60": {
+      "ndcg10": 0.59911,
+      "hit1": 0.454,
+      "recall10": 0.758
+    },
+    "frozen1": {
+      "ndcg10": 0.60818,
+      "hit1": 0.466,
+      "recall10": 0.764
+    },
+    "total": {
+      "ndcg10": {
+        "delta": 0.02454,
+        "ci95": [
+          0.00974,
+          0.04007
+        ],
+        "gain": 64,
+        "loss": 51
+      },
+      "hit1": {
+        "delta": 0.022,
+        "ci95": [
+          0.002,
+          0.042
+        ],
+        "gain": 19,
+        "loss": 8
+      },
+      "recall10": {
+        "delta": 0.024,
+        "ci95": [
+          0.002,
+          0.048
+        ],
+        "gain": 23,
+        "loss": 11
+      }
+    },
+    "lexicalChangeAt60": {
+      "ndcg10": {
+        "delta": 0.01547,
+        "ci95": [
+          0.00515,
+          0.02626
+        ],
+        "gain": 42,
+        "loss": 29
+      },
+      "hit1": {
+        "delta": 0.01,
+        "ci95": [
+          -0.006,
+          0.028
+        ],
+        "gain": 12,
+        "loss": 7
+      },
+      "recall10": {
+        "delta": 0.018,
+        "ci95": [
+          0.002,
+          0.034
+        ],
+        "gain": 13,
+        "loss": 4
+      }
+    },
+    "kChangeOnFrozen": {
+      "ndcg10": {
+        "delta": 0.00907,
+        "ci95": [
+          -0.0041,
+          0.02269
+        ],
+        "gain": 46,
+        "loss": 55
+      },
+      "hit1": {
+        "delta": 0.012,
+        "ci95": [
+          -0.006,
+          0.03
+        ],
+        "gain": 13,
+        "loss": 7
+      },
+      "recall10": {
+        "delta": 0.006,
+        "ci95": [
+          -0.014,
+          0.026
+        ],
+        "gain": 14,
+        "loss": 11
+      }
+    },
+    "kChangeOnBefore": {
+      "ndcg10": {
+        "delta": 0.01931,
+        "ci95": [
+          0.00598,
+          0.03363
+        ],
+        "gain": 58,
+        "loss": 45
+      },
+      "hit1": {
+        "delta": 0.024,
+        "ci95": [
+          0.006,
+          0.042
+        ],
+        "gain": 16,
+        "loss": 4
+      },
+      "recall10": {
+        "delta": 0.008,
+        "ci95": [
+          -0.012,
+          0.03
+        ],
+        "gain": 17,
+        "loss": 13
+      }
+    },
+    "lexicalChangeAt1": {
+      "ndcg10": {
+        "delta": 0.00523,
+        "ci95": [
+          -0.00215,
+          0.01316
+        ],
+        "gain": 32,
+        "loss": 26
+      },
+      "hit1": {
+        "delta": -0.002,
+        "ci95": [
+          -0.016,
+          0.01
+        ],
+        "gain": 5,
+        "loss": 6
+      },
+      "recall10": {
+        "delta": 0.016,
+        "ci95": [
+          0.004,
+          0.028
+        ],
+        "gain": 9,
+        "loss": 1
+      }
+    }
+  },
+  "second500": {
+    "n": 500,
+    "before": {
+      "ndcg10": 0.52384,
+      "hit1": 0.408,
+      "recall10": 0.65
+    },
+    "frozen": {
+      "ndcg10": 0.53157,
+      "hit1": 0.414,
+      "recall10": 0.656
+    },
+    "before60": {
+      "ndcg10": 0.56768,
+      "hit1": 0.426,
+      "recall10": 0.72
+    },
+    "before1": {
+      "ndcg10": 0.58777,
+      "hit1": 0.438,
+      "recall10": 0.742
+    },
+    "frozen60": {
+      "ndcg10": 0.57521,
+      "hit1": 0.428,
+      "recall10": 0.724
+    },
+    "frozen1": {
+      "ndcg10": 0.58302,
+      "hit1": 0.424,
+      "recall10": 0.742
+    },
+    "total": {
+      "ndcg10": {
+        "delta": 0.01534,
+        "ci95": [
+          0.00084,
+          0.02984
+        ],
+        "gain": 65,
+        "loss": 51
+      },
+      "hit1": {
+        "delta": -0.002,
+        "ci95": [
+          -0.022,
+          0.018
+        ],
+        "gain": 13,
+        "loss": 14
+      },
+      "recall10": {
+        "delta": 0.022,
+        "ci95": [
+          0.002,
+          0.044
+        ],
+        "gain": 20,
+        "loss": 9
+      }
+    },
+    "lexicalChangeAt60": {
+      "ndcg10": {
+        "delta": 0.00752,
+        "ci95": [
+          -0.00383,
+          0.01934
+        ],
+        "gain": 33,
+        "loss": 30
+      },
+      "hit1": {
+        "delta": 0.002,
+        "ci95": [
+          -0.016,
+          0.02
+        ],
+        "gain": 10,
+        "loss": 9
+      },
+      "recall10": {
+        "delta": 0.004,
+        "ci95": [
+          -0.012,
+          0.02
+        ],
+        "gain": 10,
+        "loss": 8
+      }
+    },
+    "kChangeOnFrozen": {
+      "ndcg10": {
+        "delta": 0.00781,
+        "ci95": [
+          -0.00405,
+          0.01965
+        ],
+        "gain": 50,
+        "loss": 46
+      },
+      "hit1": {
+        "delta": -0.004,
+        "ci95": [
+          -0.02,
+          0.012
+        ],
+        "gain": 7,
+        "loss": 9
+      },
+      "recall10": {
+        "delta": 0.018,
+        "ci95": [
+          0,
+          0.036
+        ],
+        "gain": 15,
+        "loss": 6
+      }
+    },
+    "kChangeOnBefore": {
+      "ndcg10": {
+        "delta": 0.02009,
+        "ci95": [
+          0.00812,
+          0.03256
+        ],
+        "gain": 58,
+        "loss": 39
+      },
+      "hit1": {
+        "delta": 0.012,
+        "ci95": [
+          -0.002,
+          0.026
+        ],
+        "gain": 10,
+        "loss": 4
+      },
+      "recall10": {
+        "delta": 0.022,
+        "ci95": [
+          0.002,
+          0.044
+        ],
+        "gain": 20,
+        "loss": 9
+      }
+    },
+    "lexicalChangeAt1": {
+      "ndcg10": {
+        "delta": -0.00475,
+        "ci95": [
+          -0.01321,
+          0.00322
+        ],
+        "gain": 25,
+        "loss": 29
+      },
+      "hit1": {
+        "delta": -0.014,
+        "ci95": [
+          -0.032,
+          0.004
+        ],
+        "gain": 6,
+        "loss": 13
+      },
+      "recall10": {
+        "delta": 0,
+        "ci95": [
+          -0.008,
+          0.008
+        ],
+        "gain": 2,
+        "loss": 2
+      }
+    }
+  },
+  "all": {
+    "n": 1000,
+    "before": {
+      "ndcg10": 0.52553,
+      "hit1": 0.411,
+      "recall10": 0.652
+    },
+    "frozen": {
+      "ndcg10": 0.54264,
+      "hit1": 0.423,
+      "recall10": 0.677
+    },
+    "before60": {
+      "ndcg10": 0.57566,
+      "hit1": 0.435,
+      "recall10": 0.73
+    },
+    "before1": {
+      "ndcg10": 0.59536,
+      "hit1": 0.453,
+      "recall10": 0.745
+    },
+    "frozen60": {
+      "ndcg10": 0.58716,
+      "hit1": 0.441,
+      "recall10": 0.741
+    },
+    "frozen1": {
+      "ndcg10": 0.5956,
+      "hit1": 0.445,
+      "recall10": 0.753
+    },
+    "total": {
+      "ndcg10": {
+        "delta": 0.01994,
+        "ci95": [
+          0.00939,
+          0.03044
+        ],
+        "gain": 129,
+        "loss": 102
+      },
+      "hit1": {
+        "delta": 0.01,
+        "ci95": [
+          -0.004,
+          0.024
+        ],
+        "gain": 32,
+        "loss": 22
+      },
+      "recall10": {
+        "delta": 0.023,
+        "ci95": [
+          0.008,
+          0.039
+        ],
+        "gain": 43,
+        "loss": 20
+      }
+    },
+    "lexicalChangeAt60": {
+      "ndcg10": {
+        "delta": 0.0115,
+        "ci95": [
+          0.00376,
+          0.0195
+        ],
+        "gain": 75,
+        "loss": 59
+      },
+      "hit1": {
+        "delta": 0.006,
+        "ci95": [
+          -0.006,
+          0.018
+        ],
+        "gain": 22,
+        "loss": 16
+      },
+      "recall10": {
+        "delta": 0.011,
+        "ci95": [
+          0,
+          0.023
+        ],
+        "gain": 23,
+        "loss": 12
+      }
+    },
+    "kChangeOnFrozen": {
+      "ndcg10": {
+        "delta": 0.00844,
+        "ci95": [
+          -0.00025,
+          0.01724
+        ],
+        "gain": 96,
+        "loss": 101
+      },
+      "hit1": {
+        "delta": 0.004,
+        "ci95": [
+          -0.008,
+          0.016
+        ],
+        "gain": 20,
+        "loss": 16
+      },
+      "recall10": {
+        "delta": 0.012,
+        "ci95": [
+          -0.001,
+          0.026
+        ],
+        "gain": 29,
+        "loss": 17
+      }
+    },
+    "kChangeOnBefore": {
+      "ndcg10": {
+        "delta": 0.0197,
+        "ci95": [
+          0.01049,
+          0.02894
+        ],
+        "gain": 116,
+        "loss": 84
+      },
+      "hit1": {
+        "delta": 0.018,
+        "ci95": [
+          0.007,
+          0.03
+        ],
+        "gain": 26,
+        "loss": 8
+      },
+      "recall10": {
+        "delta": 0.015,
+        "ci95": [
+          0,
+          0.031
+        ],
+        "gain": 37,
+        "loss": 22
+      }
+    },
+    "lexicalChangeAt1": {
+      "ndcg10": {
+        "delta": 0.00024,
+        "ci95": [
+          -0.00523,
+          0.00609
+        ],
+        "gain": 57,
+        "loss": 55
+      },
+      "hit1": {
+        "delta": -0.008,
+        "ci95": [
+          -0.019,
+          0.003
+        ],
+        "gain": 11,
+        "loss": 19
+      },
+      "recall10": {
+        "delta": 0.008,
+        "ci95": [
+          0.001,
+          0.016
+        ],
+        "gain": 11,
+        "loss": 3
+      }
+    }
+  }
+}

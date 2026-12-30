@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "model": "IEITYuan/Yuan-embedding-2.0-zh",
+  "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+  "dtype": "<f4",
+  "dims": 1792,
+  "maxNormError": 0.001,
+  "queries": 1000,
+  "documents": {"EcomRetrieval": 100902, "MedicalRetrieval": 100999},
+  "inputOrder": "Corpus in Parquet order, queries in qrels first-occurrence order. Check both text_sha256 as UTF-8 records with a final LF on every record.",
+  "lexical": "R3 frozen ChunkDatabase.lexical, one chunk per document, base, both optional indexes prepared, no returned embeddings",
+  "dense": "Full CPU NumPy float32 dot product over all documents. No vector truncation, reranking or approximate index. Ties broken by original corpus position.",
+  "queryBatch": 32,
+  "blasThreads": 3,
+  "limit": 40,
+  "systems": ["lexical", "vector", "fixed1", "withQuery1", "withQuery2"],
+  "fusion": {
+    "fixed1": "fuseHybrid(vector, lexical, 1)",
+    "withQuery1": "fuseHybrid(vector, lexical, 1, originalQuery)",
+    "withQuery2": "fuseHybrid(vector, lexical, 2, originalQuery)",
+    "post": "Stable descending fused score then R3 preferHybridLiteral using the original query on all three.",
+    "selection": "All weights and variants fixed in advance. Report all results. No label-dependent choice or threshold."
+  },
+  "metrics": ["ndcg10", "hit1", "recall10", "recall40"],
+  "pairs": [["fixed1","vector"],["withQuery1","vector"],["withQuery2","vector"],["withQuery1","fixed1"],["withQuery2","fixed1"],["withQuery2","withQuery1"]],
+  "seed": 20261226,
+  "draws": 10000,
+  "subsets": "Both full 1,000-query dev datasets. Also fixed Ecom first 500 and last 500. Reuse of public benchmarks is not blind evaluation.",
+  "source": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8"
+}

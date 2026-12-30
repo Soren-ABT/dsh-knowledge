@@ -1,0 +1,423 @@
+{
+  "meta": {
+    "name": "MedicalRetrieval",
+    "source": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+    "binaries": {
+      "lane": "368acc010bf01094e7021df7cb50ed5e718b5b7bca283702e258e4d13fe8e7d0",
+      "worker": "9e14e283714dda9d61ba000ac44813b589957bb7728626236fcaef16cb698cd8",
+      "fusion": "621eafa057ee9b18df6b8688ac4036c31cd07d9ad2bad1089e1c32ba9518f405"
+    },
+    "originLock": "cb61fabc5d30ea6242344227f21e4e5d91f857812019ea74753de0e25536048f",
+    "pluginLock": "5e47b7267182fdff128df6de389ff7d06bc9b560762ad43b1ca4e7dcf658e6ae",
+    "cards": {
+      "corpus": {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+        "encoder": "64cbebd41374445e1f55c6a593e3245c084ebb8b4f9b16b65253734cda0ed0f3",
+        "script": "a34ab4a0edd817fbd6a4b7fd236b7b9e33ee1ba08603e9312f72b7cbedcec334",
+        "sha256": "26a94c8250c246e19768f281c1c282d87a864cfbdd83d693e467ee8fe5088d1f",
+        "seconds": 335.75,
+        "tokens": 12337514,
+        "documents": 100999,
+        "dims": 1792,
+        "dtype": "<f4",
+        "text_sha256": "2178249c6cb031c38bb987415f13a6347eec5d722924f84c9db49e68fa3a6b91",
+        "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "peak": 876731392,
+        "pytorch": "2.11.0+cu128",
+        "metadataHash": "5861cec7ae1574123a493410ad1da23c0e972bb44d3306de1e0ef7a232482714"
+      },
+      "queries": {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+        "encoder": "64cbebd41374445e1f55c6a593e3245c084ebb8b4f9b16b65253734cda0ed0f3",
+        "script": "a34ab4a0edd817fbd6a4b7fd236b7b9e33ee1ba08603e9312f72b7cbedcec334",
+        "sha256": "b1b13b0e3bc06e59ac6e75cb26711705782e98d674d01fa99dadda869306d135",
+        "seconds": 0.5939999999827705,
+        "tokens": 19756,
+        "documents": 1000,
+        "dims": 1792,
+        "dtype": "<f4",
+        "text_sha256": "3ca04a6dfb49d940ba8671e609345b9f0a24658382e474874bd8dc8eb39b33dd",
+        "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "peak": 818664960,
+        "pytorch": "2.11.0+cu128",
+        "metadataHash": "5b4f2de90a47bca3b4239e34a8c82fbf0afa019a04a693f68290d9b40d7cd2bd"
+      }
+    },
+    "datasetHashes": [
+      [
+        "MedicalRetrieval-corpus-00000-of-00001-ee9a640f70deeff5",
+        "12396859662981d743670222d6805c5cadfd0e54d13dcb60afe3fe99e6fa836d"
+      ],
+      [
+        "MedicalRetrieval-queries-00000-of-00001-eeb3bbcd890c48b3",
+        "902c339479228740210e96db9c119ebc82cb19b18942e5352e8c9a58431ee8a0"
+      ],
+      [
+        "MedicalRetrieval-qrels-dev-00000-of-00001-e80499fb7880bec9",
+        "e240f2ce1be409b5e0ab5efae8af9a8387d0fdca7abe37a3bb499b081be8c544"
+      ]
+    ],
+    "dimensions": 1792,
+    "documents": 100999,
+    "queries": 1000,
+    "reference": {
+      "numpy": "2.2.6",
+      "python": "3.10.20",
+      "maxNormErrorCorpus": 1.1262172383563751e-7,
+      "maxNormErrorQueries": 1.0286680796056658e-7,
+      "scanSeconds": 4.357151400006842,
+      "minimumTop40": 0.5515173673629761,
+      "maximumTop1": 0.9658095240592957,
+      "comparisons": 100999000,
+      "dimensions": 1792,
+      "threads": 3
+    },
+    "checksums": {
+      "lexical": "3d99162a4809de017cedb5c8c15bd2676d53d63a2bda2e1462d9da20da0cecc1",
+      "vector": "5f99b5f619f7d73e2a60057e6cbe4294493f697c1e367f6d2eb398aee4dac433",
+      "reference": "cbd538ff27fbc709da71073efdcdc179bf905f50aced888abb29b40d55f7448a"
+    },
+    "compare": {
+      "commonHits": 40000,
+      "absoluteErrorSum": 0.0041450209162947615,
+      "maxAbsoluteError": 5.313542849050279e-7,
+      "singleScans": 9,
+      "top1": {
+        "identicalOrder": 1000,
+        "sameSet": 1000,
+        "changedMembers": 0,
+        "changedPositions": 0
+      },
+      "top10": {
+        "identicalOrder": 1000,
+        "sameSet": 1000,
+        "changedMembers": 0,
+        "changedPositions": 0
+      },
+      "top40": {
+        "identicalOrder": 998,
+        "sameSet": 1000,
+        "changedMembers": 0,
+        "changedPositions": 4
+      },
+      "storedEmbeddingSha256": "26a94c8250c246e19768f281c1c282d87a864cfbdd83d693e467ee8fe5088d1f",
+      "queryEmbeddingSha256": "b1b13b0e3bc06e59ac6e75cb26711705782e98d674d01fa99dadda869306d135",
+      "meanAbsoluteError": 1.0362552290736904e-7,
+      "referenceRankingHashEqual": true,
+      "lexicalRankingHashEqual": true
+    },
+    "timingsByStep": {
+      "batchScanMs": 238986.80410000007,
+      "readyMs": 120435.1284
+    },
+    "elapsedMs": 400773,
+    "node": "v24.16.0",
+    "sqlite": "3.53.0",
+    "peakRssMiB": 223.0625
+  },
+  "all": {
+    "n": 1000,
+    "aggregates": {
+      "lexical": {
+        "ndcg10": 0.36839,
+        "hit1": 0.31,
+        "recall10": 0.433,
+        "recall40": 0.484
+      },
+      "vector": {
+        "ndcg10": 0.76588,
+        "hit1": 0.647,
+        "recall10": 0.887,
+        "recall40": 0.957
+      },
+      "fixed1": {
+        "ndcg10": 0.71828,
+        "hit1": 0.604,
+        "recall10": 0.847,
+        "recall40": 0.929
+      },
+      "withQuery1": {
+        "ndcg10": 0.67507,
+        "hit1": 0.525,
+        "recall10": 0.833,
+        "recall40": 0.921
+      },
+      "withQuery2": {
+        "ndcg10": 0.75429,
+        "hit1": 0.645,
+        "recall10": 0.863,
+        "recall40": 0.944
+      }
+    },
+    "paired": {
+      "fixed1-vector": {
+        "ndcg10": {
+          "delta": -0.04761,
+          "ci95": [
+            -0.05591,
+            -0.03932
+          ],
+          "gain": 22,
+          "loss": 267
+        },
+        "hit1": {
+          "delta": -0.043,
+          "ci95": [
+            -0.061,
+            -0.025
+          ],
+          "gain": 20,
+          "loss": 63
+        },
+        "recall10": {
+          "delta": -0.04,
+          "ci95": [
+            -0.053,
+            -0.028
+          ],
+          "gain": 1,
+          "loss": 41
+        },
+        "recall40": {
+          "delta": -0.028,
+          "ci95": [
+            -0.039,
+            -0.018
+          ],
+          "gain": 1,
+          "loss": 29
+        }
+      },
+      "withQuery1-vector": {
+        "ndcg10": {
+          "delta": -0.09081,
+          "ci95": [
+            -0.1016,
+            -0.07995
+          ],
+          "gain": 23,
+          "loss": 350
+        },
+        "hit1": {
+          "delta": -0.122,
+          "ci95": [
+            -0.146,
+            -0.098
+          ],
+          "gain": 21,
+          "loss": 143
+        },
+        "recall10": {
+          "delta": -0.054,
+          "ci95": [
+            -0.069,
+            -0.04
+          ],
+          "gain": 1,
+          "loss": 55
+        },
+        "recall40": {
+          "delta": -0.036,
+          "ci95": [
+            -0.048,
+            -0.025
+          ],
+          "gain": 1,
+          "loss": 37
+        }
+      },
+      "withQuery2-vector": {
+        "ndcg10": {
+          "delta": -0.01159,
+          "ci95": [
+            -0.01626,
+            -0.00717
+          ],
+          "gain": 17,
+          "loss": 119
+        },
+        "hit1": {
+          "delta": -0.002,
+          "ci95": [
+            -0.01,
+            0.006
+          ],
+          "gain": 8,
+          "loss": 10
+        },
+        "recall10": {
+          "delta": -0.024,
+          "ci95": [
+            -0.034,
+            -0.015
+          ],
+          "gain": 1,
+          "loss": 25
+        },
+        "recall40": {
+          "delta": -0.013,
+          "ci95": [
+            -0.021,
+            -0.006
+          ],
+          "gain": 1,
+          "loss": 14
+        }
+      },
+      "withQuery1-fixed1": {
+        "ndcg10": {
+          "delta": -0.04321,
+          "ci95": [
+            -0.05105,
+            -0.03561
+          ],
+          "gain": 21,
+          "loss": 218
+        },
+        "hit1": {
+          "delta": -0.079,
+          "ci95": [
+            -0.098,
+            -0.06
+          ],
+          "gain": 10,
+          "loss": 89
+        },
+        "recall10": {
+          "delta": -0.014,
+          "ci95": [
+            -0.022,
+            -0.007
+          ],
+          "gain": 1,
+          "loss": 15
+        },
+        "recall40": {
+          "delta": -0.008,
+          "ci95": [
+            -0.014,
+            -0.003
+          ],
+          "gain": 0,
+          "loss": 8
+        }
+      },
+      "withQuery2-fixed1": {
+        "ndcg10": {
+          "delta": 0.03601,
+          "ci95": [
+            0.02946,
+            0.04289
+          ],
+          "gain": 225,
+          "loss": 13
+        },
+        "hit1": {
+          "delta": 0.041,
+          "ci95": [
+            0.026,
+            0.057
+          ],
+          "gain": 53,
+          "loss": 12
+        },
+        "recall10": {
+          "delta": 0.016,
+          "ci95": [
+            0.009,
+            0.024
+          ],
+          "gain": 16,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.015,
+          "ci95": [
+            0.008,
+            0.023
+          ],
+          "gain": 15,
+          "loss": 0
+        }
+      },
+      "withQuery2-withQuery1": {
+        "ndcg10": {
+          "delta": 0.07922,
+          "ci95": [
+            0.06946,
+            0.08903
+          ],
+          "gain": 313,
+          "loss": 15
+        },
+        "hit1": {
+          "delta": 0.12,
+          "ci95": [
+            0.097,
+            0.143
+          ],
+          "gain": 133,
+          "loss": 13
+        },
+        "recall10": {
+          "delta": 0.03,
+          "ci95": [
+            0.02,
+            0.041
+          ],
+          "gain": 30,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.023,
+          "ci95": [
+            0.014,
+            0.033
+          ],
+          "gain": 23,
+          "loss": 0
+        }
+      }
+    },
+    "lexicalMs": {
+      "mean": 27.63995,
+      "p50": 19.1213,
+      "p95": 76.0769,
+      "p99": 122.9882
+    },
+    "pluginMinusFloat32Rounded": {
+      "lexical": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "vector": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "fixed1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery2": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      }
+    }
+  }
+}

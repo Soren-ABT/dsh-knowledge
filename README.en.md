@@ -15,7 +15,7 @@
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.0.md)
+[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.1.md)
 
 Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. For semantic retrieval, choose an on-device model, Ollama or an OpenAI-compatible endpoint per library.
 
@@ -31,7 +31,27 @@ Connect local folders, web pages and notes to [DeepSeek Harness](https://github.
 - **Find the passage.** Combine keyword, identifier and vector search across Chinese and English text. Use local OCR for scans or [MinerU](./docs/mineru-self-hosted.md) for complex tables and equations.
 - **Choose the scope.** Select libraries for the conversation. Fifteen tools let agents search, read on, check sources and manage documents.
 
+## v0.6.1 highlights
+
+- **Set a search budget.** Use `maxTokens` with `knowledge_search` to prioritize relevant passages and citations. Request `fullContext: true` or follow a citation for more context.
+- **Follow references.** Try adaptive hybrid ranking, local reference tracking or weak-evidence screening in the recall panel. Large libraries can use the compact vector cache.
+- **Browse large directories.** Filter by title, file name or URL, expand source details and resize the panels.
+
+[Evidence verification](./docs/architecture.md#opt-in-evidence-verification) is off by default. Enabling it sends the current question and candidate passages from approved libraries to a configured provider and may incur charges. Optional [Rust vector acceleration](./docs/architecture.md#adaptive-ranking-and-native-vectors) requires a local build.
+
 ## Benchmarks
+
+| Four synthetic regression suites | 0.6.0 | 0.6.1 |
+| --- | ---: | ---: |
+| Complete manual evidence | 73/74 | **74/74** |
+| Visible search text recounted by the same BPE tokenizer | 106,852 tokens | **43,868 tokens** |
+| Complete automatic evidence | 62/74 | **69/74** |
+| Automatic injections on missing answers | 18/29 | **2/29** |
+
+Token totals cover visible search text for the 74 answerable questions. The suites also include 29 unanswerable questions. Default budgets use estimates. A matching local tokenizer enforces tighter limits and can reduce coverage. The test did not measure final answer accuracy or API costs. [Methods, trade-offs and reproduction](./benchmarks/v0.6.1.md)
+
+<details>
+<summary>Historical comparison of 0.6.0 and Beta.2 on speed, memory and Chinese retrieval</summary>
 
 | Same machine | 0.6.0-beta.2 | 0.6.0 stable | vs Beta.2 |
 | --- | ---: | ---: | ---: |
@@ -49,6 +69,8 @@ Windows x64 · Ryzen 9 8945HX · Node.js 24.16. The folder test used 100K chunks
 
 Across 22,812 T2Retrieval development queries, lexical P50 rose from 13.01 to 16.07 ms. The median first exact vector query rose from 1.81 to 2.09 seconds. Vector timings above are warm and exclude inference. [First query, P95, trade-offs and reproduction](./benchmarks/v0.6.0.md)
 
+</details>
+
 ## Install and try it
 
 Use Node.js 24.9.0 or later with DSH `0.2.2-rc.5`. Start the target profile once, then quit DSH. Merge these entries into its `pnpm-workspace.yaml`. The `web` profile defaults to `~/.dsh/profiles/web/pnpm-workspace.yaml`. If you set `DSH_HOME`, use that path in place of `~/.dsh`.
@@ -62,13 +84,19 @@ allowBuilds:
   tesseract.js: false
 ```
 
-Download the [0.6.0 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.0/dsh-knowledge-0.6.0.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.0/dsh-knowledge-0.6.0.tgz.sha256). Run this command from the download directory, replacing `web` with your profile.
+Install the pinned version from npm. Replace `web` with your profile.
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.0.tgz
+dsh plugin --profile web add dsh-knowledge@0.6.1
 ```
 
-Restart the DSH web service and refresh the page. Once published on npm, the same version can be installed with `dsh plugin --profile web add dsh-knowledge@0.6.0`.
+Alternatively, download the [0.6.1 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.1/dsh-knowledge-0.6.1.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.1/dsh-knowledge-0.6.1.tgz.sha256). Verify the checksum and run the command in the download directory.
+
+```sh
+dsh plugin --profile web add ./dsh-knowledge-0.6.1.tgz
+```
+
+Restart the DSH web service and refresh the page after installation.
 
 1. Open **Knowledge** at the bottom of the sidebar. Create a base and import a document you know. Supported formats include PDF, Word, PowerPoint, Excel, EPUB, Markdown, HTML, CSV, JSON, and plain text.
 2. Enter a phrase from the document in **Recall Test**. Inspect the matching passage and its neighbors. Keyword search works immediately.
@@ -100,7 +128,11 @@ Include complete model numbers, API paths or configuration keys when looking the
 <details>
 <summary>Large libraries, model settings and invocation scope</summary>
 
-For large libraries with vector search enabled, choose **Global defaults → Retrieval and context → Vector index → INT8 shortlist with full precision rescoring**. Exact scanning remains the default. The first eligible search starts a background build for all libraries. Allow about D + 7 additional bytes per D-dimensional vector plus SQLite overhead. Document filters, unfinished builds and uncertain rankings trigger exact scans. Highly repetitive collections may be slower. Switching back clears the derived index and keeps the original vectors. SQLite may reuse freed pages without shrinking the file.
+Once a file-backed database reaches 4,096 chunks, the plugin starts a read-only worker on demand for lexical search. Two-character Chinese searches such as “报销” use the Chinese index to find candidates and check the original text. The first search can take longer while the worker starts or the reader scans the library. Index building runs in the background.
+
+For repeated queries, choose **Global defaults → Retrieval and context → Vector index → Exact search with compact memory cache**. The first query builds the cache. Matrices use up to 256 MiB and expire after about a minute idle. The cache rescores candidates using original vectors and can fall back to a full scan. No Rust installation is required.
+
+For large libraries with vector search enabled, choose **Global defaults → Retrieval and context → Vector index → INT8 shortlist with full precision rescoring**. Exact scanning remains the default. The first eligible search starts a background build for all libraries. Allow about D + 7 additional bytes per D-dimensional vector plus SQLite overhead. Small exclusion lists can reuse the index and rescan affected pages at full precision. Explicit inclusion lists, large exclusions, unfinished builds and uncertain rankings trigger exact scans. Highly repetitive collections may be slower. Switching back clears the derived index and keeps the original vectors. SQLite may reuse freed pages without shrinking the file.
 
 Select **Force an exact scan for this search** in the search panel or pass `exactVector: true` to `knowledge_search` or `POST /knowledge/search` for a one-off comparison. [Vector benchmarks](./benchmarks/README.md#performance-and-resource-checks)
 
@@ -133,6 +165,44 @@ The optional `groupByDocument` parameter for `knowledge_search` and `POST /knowl
 
 Omitting the base arguments searches the enabled scope. Passing `baseIds: []` returns no hits. DSH asks for confirmation before permanent deletion.
 
+### Control the evidence shown to the model
+
+For a specific fact, start with a small display budget. The native `knowledge_search` tool can combine alternative phrasings before selecting passages.
+
+```json
+{"query":"Who pays for shipping during a warranty repair?","extraQueries":["return freight charges"],"maxTokens":640}
+```
+
+Search accepts an integer `maxTokens` from 128 to 8192, including citations and reading instructions. The default ceiling is 8192. For local counting, set the host environment variable `DSH_KNOWLEDGE_TOKENIZER_DIR` to the absolute path of a trusted directory with the model's `tokenizer.json` and `tokenizer_config.json`. Restart the host. Search, anchored context, evidence blocks and automatic background messages then check the entire visible string. Chat framing, tool schemas and structured data are separate. Unset uses estimates. An invalid configuration raises an error.
+
+Choose **Follow references** in the recall panel to search linked material. The adaptive ranking control sets `adaptive: true`. To request a transformed query embedding explicitly, use `semantic: true` with the search tool or HTTP API.
+
+```json
+{"query":"Which shipping policy does the repair guide reference and who pays the carrier?","mode":"hybrid","semantic":true,"multiHop":true,"groupByDocument":true,"topK":5}
+```
+
+`semantic` preserves the lexical query, adapts embedding inputs to the configured model and selects sentences when a local encoder is warm. It requires working embeddings. `multiHop` follows up to two links in the same library via local lexical searches. It expands a nonzero neighbour radius to at least three within the internal window budget. Each second-pass hit records the parent chunk and score type in `hop`.
+
+`adaptive: true` overrides `semantic`. It keeps the original query vector and can reorder hybrid candidates locally. Leave both flags off to preserve ordinary hybrid order. Long excerpts can use at most one additional warm local batch for focus.
+
+Adaptive fusion uses up to 40 results from each lane in one query. The general route requires at least 40 dense and 10 lexical matches with compatible embeddings. The 1,792-dimensional `IEITYuan/Yuan-embedding-2.0-zh` route can also use a shorter lexical list. For protected Chinese literals it checks each recognized identifier or phrase against its earliest previously displayed occurrence within the first 50 results. Non-neutral weights, MMR and configured rerankers retain their usual behavior. `scoreKind: "adaptive_fusion"` describes relative order. Original similarities and lexical scores remain available.
+
+Grouped English lexical questions within one library can use local joint ranking when `adaptive` and `multiHop` are enabled and the reranker is off. `pairRanked` identifies the document-pair route. `graphRanked` with `scoreKind: "graph_fusion"` identifies additional title and body evidence. The graph route requires 8 to 16,384 single-chunk documents totaling at most 14 million characters, a page size from 2 to 16 and no explicit filter or deadline. The optional contextual model has separate runtime files and can fall back to the built-in ranker. See [eligibility, model hashes and status flags](./benchmarks/recall-lab/local-retrieval.md).
+
+```json
+{"query":"Which lake feeds the river that runs through the capital?","mode":"lexical","adaptive":true,"multiHop":true,"groupByDocument":true,"topK":5}
+```
+
+Hybrid requests can also follow local lexical links.
+
+```json
+{"query":"Which shipping policy does the repair guide reference and who pays the carrier?","mode":"hybrid","adaptive":true,"multiHop":true,"groupByDocument":true,"topK":5,"maxTokens":256}
+```
+
+Set `requireEvidence: true` to screen weak evidence. This can miss indirect answers. The result reports `evidenceStatus` as `candidate`, `insufficient` or `unavailable`. Empty results cannot establish that the library lacks the answer. These switches are off by default. See [evaluation and local model setup](https://github.com/Soren-ABT/dsh-knowledge/blob/v0.6.1/benchmarks/adaptive-retrieval/findings.md).
+
+`maxTokens` and `fullContext` apply to native tool text. Pass `fullContext: true` to show ranked windows as space permits, or use `knowledge_get_document` with the source’s `documentId` and `anchorChunkId`. Follow `offset` to page through long library or document lists. [Budget results](./benchmarks/evidence-budget/findings.md) · [Sealed and public evaluations](./benchmarks/semantic-retrieval/findings.md)
+
 <details>
 <summary>Browse all 15 model tools by task</summary>
 
@@ -148,7 +218,7 @@ Omitting the base arguments searches the enabled scope. Passing `baseIds: []` re
 
 ## Running and maintaining the plugin
 
-- Large folders display 100 entries per page. Bulk selection only affects the current page and clears on navigation or filtering. Preview tabs load on demand and polling pauses when the window is hidden.
+- Large folders display 100 entries per page. Bulk selection only affects the current page and clears on navigation or filtering. Preview tabs load on demand and polling pauses when the window is hidden. For idle, persistent libraries, the panel can reuse an unchanged document list without downloading it again.
 - Larger SQLite collections can build Chinese and English auxiliary indexes on demand. Searches remain available while a background build runs. Rankings can change once the index is ready. Allow extra disk space and a one-time document position index update when opening older stores. See [architecture and lifetimes](./docs/architecture.md).
 - In a source checkout run `node scripts/doctor.mjs` first. The [contributing guide](./CONTRIBUTING.md) covers isolated checks when a desktop installation already occupies the sibling DSH path.
 - Packed-install CI boots the plugin on Windows and Ubuntu with DSH `0.2.2-rc.5`. On Intel Macs, use keyword search or a remote model.

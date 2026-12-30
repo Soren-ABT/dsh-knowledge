@@ -1,15 +1,14 @@
 #!/usr/bin/env node
 // Local, fixed-corpus evaluation. No downloads and no host credentials.
 // node scripts/benchmark-beir.mjs /path/to/scifact.zip [train|test]
-import { runRanking } from './benchmark-ranking.mjs'
+import { buildLane, runRanking } from './benchmark-ranking.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
-import { build } from 'esbuild'
 import JSZip from 'jszip'
 
 const [path, split = 'train'] = process.argv.slice(2)
@@ -38,7 +37,7 @@ const dir = await mkdtemp(join(tmpdir(), 'knowledge-beir-'))
 let chunks, reference
 try {
   const outfile = join(dir, 'lane.mjs')
-  await build({ entryPoints: [resolve('src/knowledge/chunkdb.ts')], outfile, platform: 'node', format: 'esm', bundle: true })
+  await buildLane(outfile)
   const { ChunkDatabase } = await import(pathToFileURL(outfile).href)
   chunks = new ChunkDatabase(join(dir, 'chunks.sqlite'))
   reference = new DatabaseSync(join(dir, 'control.sqlite'))
@@ -69,7 +68,7 @@ try {
   const lexical = await runRanking(queries, relevant, async query => (await chunks.lexical(query, ['base'], 40)).hits.map(row => row.docId), process.argv.includes('--per-query'))
   console.log(JSON.stringify({ dataset: 'BEIR/SciFact', sha256: sha, split, queries: relevant.size, documents: documents.length, control, lexical, warmupMs, originalBytes, addedBytes }))
 } finally {
-  chunks?.close()
+  await chunks?.close()
   reference?.close()
   await rm(dir, { recursive: true, force: true, maxRetries: 5 })
 }

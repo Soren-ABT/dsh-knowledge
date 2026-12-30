@@ -1,6 +1,17 @@
 # Changelog
 
-## Unreleased
+## 0.6.1 — 2026-12-30 — Search evidence, token budgets and large libraries
+
+See the [bilingual release notes](./docs/releases/v0.6.1.md) and [four-suite comparison with 0.6.0](./benchmarks/v0.6.1.md).
+
+- Add `maxTokens` and `fullContext` for visible search results, preserve source bindings when clipping passages and support a local tokenizer for stricter budgets. Keep structured hits and citation anchors available for follow-up reads.
+- Check numbers, units, conditions and literal identifiers in automatic evidence. Follow explicit links within the selected library and optionally screen weak results. External evidence verification requires explicit host configuration and an allow-list of libraries.
+- Run large file-backed lexical searches in a read-only worker. Add an optional compact in-memory vector cache with original-score checks and exact fallback. Keep exact scanning as the default. Ship source for the optional local Rust acceleration path.
+- Page large document lists, filter by title, file name and URL, expand source details and resize the navigation and side panels. Expose adaptive search, reference following and evidence screening in the recall panel.
+- Exercise the graph process in the packaged worker checks and prevent local native binaries, model weights and databases from entering the release archive. Update the Word parser dependency and its lockfile.
+
+- Add opt-in local semantic focus, joint ranking for grouped English multi-hop questions, per-source evidence screening and an optional extractive reader.
+- Improve short English searches, mixed Han and Latin queries, and the way cited passages share measured display budgets. Add local encoder checks, frozen evaluation protocols and aggregate reports.
 
 ## 0.6.0 — Local retrieval and large libraries
 

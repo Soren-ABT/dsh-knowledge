@@ -1,0 +1,455 @@
+{
+  "summary": {
+    "dataset": "C-MTEB/EcomRetrieval",
+    "protocol": "Non-blind post-freeze public check. Qrels order. One chunk per document, exact Float32 exhaustive vector scan, hot lexical indexes, top 40 per lane, top 10 fused. Raw query vs semanticQuery, semanticWeight, fuseHybrid and preferHybridLiteral from frozen. Plain weight 1. No MMR, external rerank, multi-hop or sentence focus. CPU q8 BGE CLS normalized, one query at a time. Candidate scoring batches of 24 over the same collection. 10000 paired percentile bootstrap draws per metric, seed 20261215. Time is throughput only.",
+    "meta": {
+      "source": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+      "model": "Xenova/bge-small-zh-v1.5",
+      "documents": 100902,
+      "queries": 1000,
+      "top": 10,
+      "limit": 40,
+      "laneHash": "308734b92e3169066ce36348022b840c5ad9ee046ecfcf8d695c66fc159dc623",
+      "workerHash": "a1801bf072111d14887df7d2d435e6956fe024c87768bcfba5efc1f6d9441415",
+      "rankingHash": "fa48f7b57b62346c805349301b5b61f39888e7a79795a17d5b9e6c0d6fb24ec5",
+      "vectorBatch": 24,
+      "replayChecked": 18,
+      "weights": [
+        [
+          1.65,
+          921
+        ],
+        [
+          1,
+          60
+        ],
+        [
+          0.55,
+          19
+        ]
+      ],
+      "elapsedMs": 155891
+    },
+    "audit": {
+      "digest": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+      "model": "Xenova/bge-small-zh-v1.5",
+      "hashes": {
+        "config.json": "d4193ead3a810fd694fa8a31d7fc72fbaebc0668b603e398734bf2f6538ff42f",
+        "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+        "tokenizer_config.json": "e6f3b96db926a37d4039995fbf5ad17de158dfb8f6343d607e4dbaad18d75f5a",
+        "onnx/model_quantized.onnx": "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+      },
+      "databaseHash": "cec597d72b6caade47a93c5a7916d41f6a1cfba0df676fa21100e9550eec72b9",
+      "queryHash": "ce53c18fd7298a2b5071a7c5f73038229e8371756fb3954fdd5211344d09e460",
+      "docs": 100902,
+      "dim": 512,
+      "norm": [
+        0.9999992272937573,
+        1.000000785701398
+      ],
+      "databaseMatchesHistoricalRankFile": true,
+      "cacheQueries": 800,
+      "docReplayBatch24": {
+        "n": 768,
+        "minimumCosine": 1,
+        "meanCosine": 1,
+        "maxAbs": 0,
+        "exact": 768
+      },
+      "queryReplayBatch24": {
+        "n": 1000,
+        "minimumCosine": 1,
+        "meanCosine": 1,
+        "maxAbs": 0,
+        "exact": 1000
+      },
+      "freshSingleVsCachedBatch24": {
+        "n": 1000,
+        "minimumCosine": 0.9865848846830512,
+        "meanCosine": 0.9927204923107251,
+        "maxAbs": 0.03368714451789856,
+        "exact": 0
+      },
+      "transformed": 976,
+      "queryVectorsHash": "0a205ff2151c7275a597b3d9f4149b51805089d913c994f2e6b391c988fa8016"
+    },
+    "first500": {
+      "n": 500,
+      "lexical": {
+        "ndcg10": 0.55371,
+        "hit1": 0.432,
+        "recall10": 0.698
+      },
+      "hybrid": {
+        "ndcg10": 0.60818,
+        "hit1": 0.466,
+        "recall10": 0.764
+      },
+      "semantic": {
+        "ndcg10": 0.59775,
+        "hit1": 0.444,
+        "recall10": 0.764
+      },
+      "hybridMinusLexical": {
+        "ndcg10": {
+          "delta": 0.05446,
+          "ci95": [
+            0.03481,
+            0.07495
+          ],
+          "gain": 107,
+          "loss": 64
+        },
+        "hit1": {
+          "delta": 0.034,
+          "ci95": [
+            0.004,
+            0.064
+          ],
+          "gain": 39,
+          "loss": 22
+        },
+        "recall10": {
+          "delta": 0.066,
+          "ci95": [
+            0.038,
+            0.096
+          ],
+          "gain": 44,
+          "loss": 11
+        }
+      },
+      "semanticMinusHybrid": {
+        "ndcg10": {
+          "delta": -0.01043,
+          "ci95": [
+            -0.02262,
+            0.00138
+          ],
+          "gain": 48,
+          "loss": 71
+        },
+        "hit1": {
+          "delta": -0.022,
+          "ci95": [
+            -0.046,
+            0.002
+          ],
+          "gain": 13,
+          "loss": 24
+        },
+        "recall10": {
+          "delta": 0,
+          "ci95": [
+            -0.016,
+            0.016
+          ],
+          "gain": 9,
+          "loss": 9
+        }
+      },
+      "semanticMinusLexical": {
+        "ndcg10": {
+          "delta": 0.04404,
+          "ci95": [
+            0.02174,
+            0.06714
+          ],
+          "gain": 108,
+          "loss": 80
+        },
+        "hit1": {
+          "delta": 0.012,
+          "ci95": [
+            -0.022,
+            0.046
+          ],
+          "gain": 41,
+          "loss": 35
+        },
+        "recall10": {
+          "delta": 0.066,
+          "ci95": [
+            0.036,
+            0.096
+          ],
+          "gain": 47,
+          "loss": 14
+        }
+      }
+    },
+    "second500": {
+      "n": 500,
+      "lexical": {
+        "ndcg10": 0.53157,
+        "hit1": 0.414,
+        "recall10": 0.656
+      },
+      "hybrid": {
+        "ndcg10": 0.58302,
+        "hit1": 0.424,
+        "recall10": 0.742
+      },
+      "semantic": {
+        "ndcg10": 0.57363,
+        "hit1": 0.406,
+        "recall10": 0.738
+      },
+      "hybridMinusLexical": {
+        "ndcg10": {
+          "delta": 0.05145,
+          "ci95": [
+            0.03098,
+            0.07264
+          ],
+          "gain": 110,
+          "loss": 67
+        },
+        "hit1": {
+          "delta": 0.01,
+          "ci95": [
+            -0.022,
+            0.042
+          ],
+          "gain": 35,
+          "loss": 30
+        },
+        "recall10": {
+          "delta": 0.086,
+          "ci95": [
+            0.06,
+            0.114
+          ],
+          "gain": 48,
+          "loss": 5
+        }
+      },
+      "semanticMinusHybrid": {
+        "ndcg10": {
+          "delta": -0.00939,
+          "ci95": [
+            -0.02054,
+            0.00186
+          ],
+          "gain": 51,
+          "loss": 71
+        },
+        "hit1": {
+          "delta": -0.018,
+          "ci95": [
+            -0.042,
+            0.004
+          ],
+          "gain": 13,
+          "loss": 22
+        },
+        "recall10": {
+          "delta": -0.004,
+          "ci95": [
+            -0.02,
+            0.012
+          ],
+          "gain": 8,
+          "loss": 10
+        }
+      },
+      "semanticMinusLexical": {
+        "ndcg10": {
+          "delta": 0.04206,
+          "ci95": [
+            0.019,
+            0.06521
+          ],
+          "gain": 111,
+          "loss": 82
+        },
+        "hit1": {
+          "delta": -0.008,
+          "ci95": [
+            -0.044,
+            0.028
+          ],
+          "gain": 42,
+          "loss": 46
+        },
+        "recall10": {
+          "delta": 0.082,
+          "ci95": [
+            0.052,
+            0.112
+          ],
+          "gain": 51,
+          "loss": 10
+        }
+      }
+    },
+    "all": {
+      "n": 1000,
+      "lexical": {
+        "ndcg10": 0.54264,
+        "hit1": 0.423,
+        "recall10": 0.677
+      },
+      "hybrid": {
+        "ndcg10": 0.5956,
+        "hit1": 0.445,
+        "recall10": 0.753
+      },
+      "semantic": {
+        "ndcg10": 0.58569,
+        "hit1": 0.425,
+        "recall10": 0.751
+      },
+      "hybridMinusLexical": {
+        "ndcg10": {
+          "delta": 0.05296,
+          "ci95": [
+            0.03863,
+            0.0678
+          ],
+          "gain": 217,
+          "loss": 131
+        },
+        "hit1": {
+          "delta": 0.022,
+          "ci95": [
+            0,
+            0.044
+          ],
+          "gain": 74,
+          "loss": 52
+        },
+        "recall10": {
+          "delta": 0.076,
+          "ci95": [
+            0.057,
+            0.097
+          ],
+          "gain": 92,
+          "loss": 16
+        }
+      },
+      "semanticMinusHybrid": {
+        "ndcg10": {
+          "delta": -0.00991,
+          "ci95": [
+            -0.0181,
+            -0.00176
+          ],
+          "gain": 99,
+          "loss": 142
+        },
+        "hit1": {
+          "delta": -0.02,
+          "ci95": [
+            -0.036,
+            -0.004
+          ],
+          "gain": 26,
+          "loss": 46
+        },
+        "recall10": {
+          "delta": -0.002,
+          "ci95": [
+            -0.014,
+            0.01
+          ],
+          "gain": 17,
+          "loss": 19
+        }
+      },
+      "semanticMinusLexical": {
+        "ndcg10": {
+          "delta": 0.04305,
+          "ci95": [
+            0.02699,
+            0.05959
+          ],
+          "gain": 219,
+          "loss": 162
+        },
+        "hit1": {
+          "delta": 0.002,
+          "ci95": [
+            -0.023,
+            0.027
+          ],
+          "gain": 83,
+          "loss": 81
+        },
+        "recall10": {
+          "delta": 0.074,
+          "ci95": [
+            0.053,
+            0.096
+          ],
+          "gain": 98,
+          "loss": 24
+        }
+      }
+    }
+  },
+  "audit": {
+    "digest": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+    "model": "Xenova/bge-small-zh-v1.5",
+    "hashes": {
+      "config.json": "d4193ead3a810fd694fa8a31d7fc72fbaebc0668b603e398734bf2f6538ff42f",
+      "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+      "tokenizer_config.json": "e6f3b96db926a37d4039995fbf5ad17de158dfb8f6343d607e4dbaad18d75f5a",
+      "onnx/model_quantized.onnx": "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+    },
+    "databaseHash": "cec597d72b6caade47a93c5a7916d41f6a1cfba0df676fa21100e9550eec72b9",
+    "queryHash": "ce53c18fd7298a2b5071a7c5f73038229e8371756fb3954fdd5211344d09e460",
+    "docs": 100902,
+    "dim": 512,
+    "norm": [
+      0.9999992272937573,
+      1.000000785701398
+    ],
+    "databaseMatchesHistoricalRankFile": true,
+    "cacheQueries": 800,
+    "docReplayBatch24": {
+      "n": 768,
+      "minimumCosine": 1,
+      "meanCosine": 1,
+      "maxAbs": 0,
+      "exact": 768
+    },
+    "queryReplayBatch24": {
+      "n": 1000,
+      "minimumCosine": 1,
+      "meanCosine": 1,
+      "maxAbs": 0,
+      "exact": 1000
+    },
+    "freshSingleVsCachedBatch24": {
+      "n": 1000,
+      "minimumCosine": 0.9865848846830512,
+      "meanCosine": 0.9927204923107251,
+      "maxAbs": 0.03368714451789856,
+      "exact": 0
+    },
+    "transformed": 976,
+    "queryVectorsHash": "0a205ff2151c7275a597b3d9f4149b51805089d913c994f2e6b391c988fa8016"
+  },
+  "query-replay": {
+    "plain": 1000,
+    "enhanced": 1000,
+    "n": 1000,
+    "maxAbs": 0,
+    "minCosine": 1,
+    "session": {
+      "enableCpuMemArena": false
+    }
+  },
+  "corpus-replay": {
+    "model": "Xenova/bge-small-zh-v1.5",
+    "batch": 24,
+    "checked": 100902,
+    "exact": 100902,
+    "ms": 217636,
+    "databaseHash": "cec597d72b6caade47a93c5a7916d41f6a1cfba0df676fa21100e9550eec72b9",
+    "storedVectorsHash": "00d2810a8c698ef7895c168d71cfdad423fdb6ebcb0d6fda29745b271d9403cf",
+    "replayedVectorsHash": "00d2810a8c698ef7895c168d71cfdad423fdb6ebcb0d6fda29745b271d9403cf"
+  }
+}

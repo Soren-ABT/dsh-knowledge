@@ -267,11 +267,12 @@ export class MemoryStore implements Store {
     return 0
   }
 
-  docChunkStatus(baseId: string): { withChunks: Set<string>; missingEmbedding: Set<string> } {
+  docChunkStatus(baseId: string, documentIds?: readonly string[]): { withChunks: Set<string>; missingEmbedding: Set<string> } {
+    const scope = documentIds && new Set(documentIds)
     const withChunks = new Set<string>()
     const missingEmbedding = new Set<string>()
     for (const chunk of this.chunks.values()) {
-      if (chunk.baseId !== baseId) continue
+      if (chunk.baseId !== baseId || (scope && !scope.has(chunk.docId))) continue
       withChunks.add(chunk.docId)
       if (chunk.embedding === undefined) missingEmbedding.add(chunk.docId)
     }

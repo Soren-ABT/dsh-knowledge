@@ -83,6 +83,11 @@ runtime peers, starts the knowledge route on loopback and verifies the tools.
 For the packaged CLI path, run `npm run smoke:packed` with the pinned DSH CLI
 on PATH or set `DSH_CMD` to its JavaScript entry point.
 
+After a build, `node scripts/smoke-worker-protocol.mjs` exercises the bundled
+processes, including the graph worker's response to a missing pack. To also
+test CPU inference with an existing [contextual model pack](./benchmarks/recall-lab/local-retrieval.md),
+pass `--graph-dir /absolute/path/to/graph-pack`. This check does not download weights.
+
 `npm run release:check` is the maintainer's final, non-publishing release gate.
 It expects a clean Git working tree and never creates a tag, pushes, or
 publishes to npm.

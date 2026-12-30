@@ -8,8 +8,9 @@
 
 ```sh
 node build.mjs
-node scripts/benchmark-zh-evidence.mjs pilot --check
+node scripts/benchmark-zh-evidence.mjs pilot --auto --check
 node scripts/benchmark-zh-evidence.mjs evaluation --per-query
+node scripts/benchmark-zh-evidence.mjs evaluation --auto --per-query
 ```
 
 默认仅用词法检索。若已有本地模型，可另测向量和混合检索。
@@ -43,8 +44,9 @@ node scripts/benchmark-zh-evidence.mjs pilot --per-query --local-models /data/lo
 - `completeAtK` 统计所有指定原文都已可见的题数。多文档题只找回一半证据时，该题不给分。
 - `documentMrrAt5` 和 `evidenceMrrAt5` 分别计算首次命中目标文档、首次看见目标原文的倒数排名均值，缺失计零。
 - `noAnswer.injected` 记录无答案时仍自动附加背景的题号。相近主题的背景可能有帮助，不能据此断言模型给出了错误答案。
+- `--auto` 为每道有答案的题目新建独立会话，在自动注入的最终正文中逐项核对文档 ID 和指定原文。`automatic.complete` 统计证据齐全的题数，`automatic.visibleRecall` 是按题平均的可见原文召回率。只测词法模式。
 
-`pilot --check` 校验语料、干扰项和问题的 SHA-256 摘要，并在词法指标低于下限时返回失败。两种规模使用相同的回归门槛。
+`pilot --check` 校验语料、干扰项和问题的 SHA-256 摘要，并在词法指标低于下限时返回失败。加上 `--auto` 后，自动注入的正文还须覆盖全部 20 道有答案题目的指定原文。两种规模使用相同的回归门槛。
 
 | 场景 | 首位命中率 | 可见证据 MRR@5 | 证据齐全@3 | 证据齐全@5 |
 | --- | ---: | ---: | ---: | ---: |

@@ -1,0 +1,78 @@
+{
+  "r3": {
+    "2": {
+      "raw": {
+        "n": 12,
+        "min": 14,
+        "median": 25,
+        "max": 31,
+        "within128": 12,
+        "within256": 12
+      },
+      "cited": {
+        "n": 2568,
+        "min": 74,
+        "median": 91,
+        "max": 105,
+        "within128": 2568,
+        "within256": 2568
+      }
+    },
+    "3": {
+      "raw": {
+        "n": 4,
+        "min": 32,
+        "median": 41,
+        "max": 45,
+        "within128": 4,
+        "within256": 4
+      },
+      "cited": {
+        "n": 856,
+        "min": 124,
+        "median": 138,
+        "max": 152,
+        "within128": 59,
+        "within256": 856
+      }
+    }
+  },
+  "r4": {
+    "2": {
+      "raw": {
+        "n": 8,
+        "min": 37,
+        "median": 53,
+        "max": 62,
+        "within128": 8,
+        "within256": 8
+      },
+      "cited": {
+        "n": 2072,
+        "min": 96,
+        "median": 117,
+        "max": 137,
+        "within128": 1891,
+        "within256": 2072
+      }
+    },
+    "3": {
+      "raw": {
+        "n": 8,
+        "min": 54,
+        "median": 64,
+        "max": 91,
+        "within128": 8,
+        "within256": 8
+      },
+      "cited": {
+        "n": 2072,
+        "min": 142,
+        "median": 161,
+        "max": 199,
+        "within128": 0,
+        "within256": 2072
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "created": "2026-12-26T14:31:30.759Z",
+  "before": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+  "frozen": "f3aaa3376558b33341dadb7779f7784eede48b68c1110b21d920d2431bff2cbd",
+  "files": {
+    "hop/PROTOCOL.md": "269cad7f7064d45b3b15b9f73b02d3220be43b0bab910cf663614d2cd74a2e25",
+    "hop/build.mjs": "4820a49b62c4faa752204c3ffb37d55214f8dde634397ba720aadcfd60034d29",
+    "hop/score.mjs": "d9b5c030d2b8f39e40afcf4117343f247e2bf3b2c2216b33812cf579b01da5ac",
+    "hop/run.mjs": "fef19210257b9f6ca7cdad3cfcb1dc2ffee8f5cafecba76e3fd46a167d2237ee"
+  },
+  "lockSha256": "935758c7fd37c9c2a49777e9e0560c392faec577b147398a046fbaa05f8941e1",
+  "source": "https://huggingface.co/datasets/hotpotqa/hotpot_qa/resolve/1908d6afbbead072334abe2965f91bd2709910ab/distractor/validation-00000-of-00001.parquet",
+  "sha256": "c20b638ca82b21d04fe12e14ff417ad05153d4d215a65de54497fca4e972f7c6",
+  "r2": {
+    "lock": "2457b9785bb50213545c30340c3d3829e3efc59a89d1426df01e01176aee5f56",
+    "report": "e3f47f913a60a36cdf5bca0aba668f75cc1502a0b55d60d11e9769fcb1380018",
+    "frozen": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+    "reader": "d136327aaf40741cf28fd25f315f7526a887f46b0d54b3b948989aafe92918c6",
+    "metrics": "89ee98e59bcee998bf4b8cbb84321dc1c526b02fd60b08aed824380d487025f0"
+  },
+  "r3": {
+    "lock": "8d9c8f39945aa93d5ed6891c4ec85cf3fa1d71e49ab36429d36c505ead3ba025",
+    "report": "0a8155ddbd3852dac00ec60da2923c25526b4fefe5a903322e365016f841e02b",
+    "recovery": "371dfb01a6762fbb298ded6fb931403b66b59ea051e6b15514300aa960df2310",
+    "frozen": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+    "loaded": "cdcbf3f5d24b446e05bc8c61d3f4df5a705d8c939df134a929af1739b9e50269"
+  },
+  "node": "v24.16.0",
+  "sqlite": "3.53.0",
+  "pyarrow": "25.0.1",
+  "esbuild": "0.28.2",
+  "bundles": {
+    "before": "cdcbf3f5d24b446e05bc8c61d3f4df5a705d8c939df134a929af1739b9e50269",
+    "frozen": "ce6576e90538ee9c11ff2d0223e4dc997d484a95b660550ef843c9c4e79e26be"
+  }
+}

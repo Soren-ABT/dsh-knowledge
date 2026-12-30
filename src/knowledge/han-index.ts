@@ -1,6 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite'
 import { LazyIndex } from './lazy-index.js'
-import { rankHanPassages } from './han-relevance.js'
+import { rankHanPassages, type IndexedPassage } from './han-relevance.js'
 import { extractStrictIdentifiers } from './identifier.js'
 import { isShortCode, MAX_MATCH_TERMS, rankedQueryWords, sampleTerms } from './lexical-query.js'
 
@@ -34,6 +34,22 @@ export function hanQuery(query: string) {
   if (!terms.some(term => han.test(term))) return
   return { terms, chars: sampleTerms([...new Set(chars)], MAX_MATCH_TERMS) }
 }
+
+/** One Latin name beside a short Han phrase. Keep codes, paths and
+ * multi-word English queries on their existing literal and prose routes. */
+export function mixedHanQuery(query: string) {
+  if (query.length > 64 || !/^[a-zA-Z\p{Script=Han}\s]+$/u.test(query)) return
+  const words = query.match(/[a-z]+/gi)
+  if (words?.length !== 1 || words[0].length < 3) return
+  const chars = [...new Set(query.match(/\p{Script=Han}/gu))]
+  if (chars.length < 2 || chars.length > 16) return
+  const word = words[0].toLowerCase()
+  const terms = [...new Set(rankedQueryWords(tokens(query)))]
+  if (!terms.includes(word) || !terms.some(term => han.test(term))) return
+  return { query, terms, chars, word }
+}
+
+type MixedQuery = NonNullable<ReturnType<typeof mixedHanQuery>>
 
 /** Dirty rowids are durable so the trigger works with other plugin versions
  * and other SQLite connections without requiring a JS tokenizer there.
@@ -87,14 +103,57 @@ export class HanIndex extends LazyIndex {
     }
   }
 
+  /** Complement trigram matches with Han pairs. Keep names from fully
+   * Latin documents, which have no row in chunk_han. Stop immediately on
+   * long passages or headings so ordinary manuals retain title scoring. */
+  mixed(match: string, mixed: MixedQuery, scope: string, params: Array<string | number>, limit: number, timed: boolean,
+    hits: ReadonlyArray<{ id: string; text: string; score: number }>) {
+    const result = this.db.prepare(`
+      SELECT c.chunk_id AS id, c.search_text AS body, c.context AS heading, rank AS bm
+      FROM chunk_han CROSS JOIN chunk c ON c.fts_rowid = chunk_han.rowid
+      WHERE chunk_han MATCH ? AND ${scope}
+      ORDER BY ${timed ? 'rank + 0, c.fts_rowid' : 'rank'} LIMIT 192
+    `).iterate(match, ...params) as unknown as Iterable<Omit<IndexedPassage, 'seq'> & { id: string }>
+    // Undo the trigram lane's x/(x+1) normalization for its prior.
+    // The Han prior replaces it on overlaps, never counting a hit twice.
+    const merged = new Map(hits.map(h => [h.id, { body: h.text, bm: -h.score / (1 - h.score) }]))
+    let matched = false
+    for (const row of result) {
+      if (row.heading || row.body.length > 256) return
+      merged.set(row.id, row)
+      matched = true
+    }
+    if (!matched) return
+    const ids = [...merged.keys()]
+    const rows = [...merged.values()].map(({ body, bm }, seq) => ({ seq, body, bm, heading: null }))
+    return rankHanPassages(rows, mixed.chars, limit, mixed.query, true, mixed.word)
+      .map(({ seq, score }) => ({ id: ids[seq], score }))
+  }
+
   /** Score only a bounded candidate set for character coverage. This avoids
    * reading the posting lists for extremely frequent individual characters. */
   rank(match: string, chars: string[], scope: string, params: Array<string | number>, limit: number, timed: boolean, query: string) {
-    const rows = this.db.prepare(`
+    const minimum = Math.max(limit, 80)
+    let compact = chars.length <= 16
+    const pool = compact ? Math.max(minimum, 320) : minimum
+    const result = this.db.prepare(`
       SELECT c.fts_rowid AS seq, c.search_text AS body, c.context AS heading, rank AS bm
-      FROM chunk_han JOIN chunk c ON c.fts_rowid = chunk_han.rowid
-      WHERE chunk_han MATCH ? AND ${scope} ORDER BY ${timed ? 'rank + 0' : 'rank'} LIMIT ?
-    `).all(match, ...params, Math.max(limit, 80)) as unknown as Parameters<typeof rankHanPassages>[0]
-    return rankHanPassages(rows, chars, limit, query)
+      FROM chunk_han CROSS JOIN chunk c ON c.fts_rowid = chunk_han.rowid
+      WHERE chunk_han MATCH ? AND ${scope} ORDER BY ${timed ? 'rank + 0, c.fts_rowid' : 'rank'} LIMIT ?
+    `).iterate(match, ...params, pool) as unknown as Iterable<IndexedPassage>
+    // Dense groups of short passages often share just one bigram. Look
+    // farther down that same scoped cursor for corroborating characters.
+    // Keep the usual depth for long texts, headings or a steep BM25 drop.
+    const rows: IndexedPassage[] = []
+    for (const row of result) {
+      if (row.heading || row.body.length > 256) {
+        if (rows.length >= minimum) break
+        compact = false
+      }
+      rows.push(row)
+      // FTS5 ranks are negative. Stop below one third of the best match.
+      if (rows.length === minimum && (!compact || 3 * row.bm > rows[0].bm)) break
+    }
+    return rankHanPassages(rows, chars, limit, query, compact)
   }
 }

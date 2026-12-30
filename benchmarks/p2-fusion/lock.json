@@ -1,0 +1,29 @@
+{
+  "referenceRetrieval": "f982aabb32382184201bb37939674971d29840efe8a5fd5849d7021bb54ab0fc",
+  "sources": {
+    "src/knowledge/retrieval.ts": "ee892e8905fec1e2405e752f9e77cc14684a2e9baab70821ea017daa13c3e8f6",
+    "src/knowledge/identifier.ts": "a7a04e7cdafc3421b023c8a123eec6d89e1d80e767f404a59100e7d47d45f482",
+    "src/knowledge/semantic-query.ts": "8ef54a616a3f8813326f1b56f498fc15161766be3cbed0404b8859d8dbfcbdb8",
+    "src/knowledge/search.ts": "11d09d249b478084bc673e43a02a3d7a431a71fa5901083a89078eda08c0b1a7",
+    "tests/calibrated-fusion.spec.ts": "b4e93f59768c13011968a3d5627a48841086056e15b1889bf07d70a18c6b5511",
+    "benchmarks/p2-fusion/protocol.md": "946d2e3289c3c2c823b67741b6d93bf2df5b1b3cfd9eb0d81a929660814b557b",
+    "benchmarks/p2-fusion/collect.mjs": "759e03ae58cb5a40b4f3d02a228fa4523f9028d0c3b0618e0eb19938661de41b",
+    "benchmarks/p2-fusion/data.mjs": "008e3370c1113957fd51fa3cba989904b5e8d46a073fa117ae199f13892c59d6",
+    "benchmarks/p2-fusion/metrics.mjs": "205049737b83afde0883929eda6cc09f90bade2daa71449f520052631f189de4",
+    "benchmarks/p2-fusion/evaluate.mjs": "70ee5096285aadd3b0c1df980f628e05e86243e25a0c59e780b265608402c351"
+  },
+  "pools": {
+    "ecom": [
+      "6233141b3e6280ac7b63f9353633090fe4d5de8ad0bbac09b148beb2f8c844de",
+      "10a7cc96be371d4561a02a2fc0d137ea19feb2509126ece9240ff72250505e37"
+    ],
+    "scifact": [
+      "e7afee97bd1f4617ffe3bd2e47029432c13f3e0a94b535e4a11d51e890cc5f82",
+      "2222a824721e974195825be3a811811890b3fb23dbfb57f88dda5eb7c7d3cca4"
+    ],
+    "nfcorpus": [
+      "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "978696d7f389c793bb5e9aaf2caff6bb9c0529f631ec4554e0370f5a4080aec0"
+    ]
+  }
+}

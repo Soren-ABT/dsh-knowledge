@@ -1,0 +1,16 @@
+{
+  "encoder": "e2ccff0b28fe58423e30a4d5e77dabbe1dd46ba53ee6a9cb7549d803fc4f0d9e",
+  "model": "IEITYuan/Yuan-embedding-2.0-zh",
+  "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+  "same_batch_order": true,
+  "EcomRetrieval": {
+    "sha256": "00108196b4c818615bc4cd60515b6d08c339a9ff593451e425e6f37332366e4e",
+    "tokens": 8284,
+    "n": 1000
+  },
+  "MedicalRetrieval": {
+    "sha256": "b1b13b0e3bc06e59ac6e75cb26711705782e98d674d01fa99dadda869306d135",
+    "tokens": 19756,
+    "n": 1000
+  }
+}

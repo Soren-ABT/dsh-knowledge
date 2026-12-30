@@ -1,5 +1,21 @@
 # Retrieval benchmark
 
+The [v0.6.1 release comparison](./v0.6.1.md) measures visible evidence, token counts and unwanted automatic context against the v0.6.0 release package. The [archived adaptive retrieval experiments](https://github.com/Soren-ABT/dsh-knowledge/tree/v0.6.1/benchmarks/adaptive-retrieval) are available in the source repository.
+
+The [semantic retrieval report](./semantic-retrieval/findings.md) separates
+sealed synthetic questions, public retrieval datasets and native tool budgets.
+It includes the [frozen protocol](./semantic-retrieval/protocol.md), corpus
+digests, local model settings and complete attributed evidence counts.
+The disclosed questions are now for regression use only.
+
+For actual local ONNX inference, automatic evidence scoring and comparisons with Haystack, Qdrant and FAISS, follow the [semantic benchmark](./semantic/README.md).
+
+For model-visible evidence, run `npm run benchmark:budget` after building the plugin.
+The [budget benchmark](./evidence-budget/README.md) checks source attribution, automatic injection,
+strict coverage and display budgets. [Results and design references](./evidence-budget/findings.md)
+include optional local BPE counts. For ranking cost, run
+`node --expose-gc scripts/benchmark-rank-efficiency.mjs --compare ../previous`.
+
 This directory contains a deterministic, copyright-safe retrieval benchmark
 for dsh-knowledge. It uses 24 synthetic documents and 41 questions split
 between Chinese and English. The corpus deliberately includes similar topics,
@@ -99,6 +115,9 @@ Run these commands from an installed source checkout after `node build.mjs`. The
 
 | Command | Checks |
 | --- | --- |
+| `node scripts/benchmark-lexical-scale.mjs --rows 100000 --rounds 25 --compare ../previous-checkout` | Alternate versions on the same indexed SQLite corpus. Check complete ordered result digests for Han pairs, document filters, common terms and single characters. Report cold worker startup separately from warm timings and the P95 of each query's maximum host heartbeat gap. |
+| `node scripts/benchmark-panel-refresh.mjs 10000` | Read a real loopback HTTP inventory, validate 25 unchanged reads and require full responses after metadata and SQL edits. For an older checkout copy the script there and add `--observe`. |
+| `node scripts/benchmark-vector-scope.mjs /path/to/fixture --compare ../previous-checkout` | Use a closed fixture from the scale script with `--check --keep`. Verify complete ID, score and scoped count digests for small and large exclusions and mixed dimensions. |
 | `node --expose-gc scripts/benchmark-service.mjs --check` | 10,000 synthetic documents in 25 libraries, real plugin and SQLite, simulated DomainKV snapshots. Once warm, listing, statistics, duplicate rejection and insertions must avoid global document enumeration. |
 | `node --expose-gc scripts/benchmark-service.mjs --populated --check` | Put 100,000 chunks in one 10,000-document library. Check directory, statistics and document writes after warm-up. |
 | `node scripts/benchmark-context.mjs --compare ../previous-checkout` | Compare the compiled token estimator, context windows and repeated text handling. Check SHA-256 output equality. Omit the flag for only the current build. |

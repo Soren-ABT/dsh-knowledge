@@ -14,6 +14,7 @@ import { registerLibraryTools } from './library-tools.js'
 import { registerDocumentTools } from './document-tools.js'
 
 export { knowledgeDestructiveApprovalReason } from './tool-access.js'
+export type { AnswerCheck, AnswerDecision, AnswerPrompt, GroundedAnswer } from './answer-check.js'
 export { autoRetrieveBackground, buildAutoRetrieveMessage, foldBackground, userTextOf, type AutoRetrieveBackground } from './auto-retrieve.js'
 export {
   clipAroundQuery, renderKnowledgeDocumentPage, renderKnowledgeEvidence,

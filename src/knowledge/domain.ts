@@ -133,7 +133,7 @@ const documentSchema = z.object({
 
 /** Runtime overrides merged over the plugin Config defaults (user-editable). */
 export const configOverridesSchema = z.object({
-  vectorIndex: z.enum(['exact', 'int8']).optional(),
+  vectorIndex: z.enum(['exact', 'int8', 'compact']).optional(),
   embeddingProvider: z.enum(['openai', 'ollama', 'local', 'none']).optional(),
   embeddingBaseUrl: z.string().optional(),
   embeddingModel: z.string().optional(),

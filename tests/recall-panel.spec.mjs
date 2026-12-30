@@ -267,17 +267,17 @@ describe('retrieval settings', () => {
     return {updateBase, setConfig}
   }
 
-  it('saves the vector index only in global settings', async () => {
+  it.each(['int8', 'compact'])('saves the %s vector index only in global settings', async vectorIndex => {
     const {updateBase, setConfig} = await mountSettings({})
     const selector = () => settings().querySelector('select[aria-label="vectorIndex"]')
     expect(selector()).toBeNull()
     button('scopeGlobal', settings()).click()
     await until(() => expect(selector()?.value).toBe('exact'))
-    selector().value = 'int8'
+    selector().value = vectorIndex
     selector().dispatchEvent(new win.Event('change', {bubbles: true}))
     await until(() => expect(button('save', settings()).disabled).toBe(false))
     button('save', settings()).click()
-    await until(() => expect(setConfig).toHaveBeenCalledExactlyOnceWith({vectorIndex: 'int8'}))
+    await until(() => expect(setConfig).toHaveBeenCalledExactlyOnceWith({vectorIndex}))
     expect(updateBase).not.toHaveBeenCalled()
   })
 
@@ -319,6 +319,176 @@ describe('retrieval settings', () => {
 })
 
 describe('knowledge panel lifecycle', () => {
+  it('windows a large navigator and preserves the original scroll and collapsed groups across search', async () => {
+    const libraries = Array.from({length: 2000}, (_, i) => ({
+      ...bases[0], id: String(i), name: 'Shelf ' + i, group: i < 1500 ? 'First' : 'Last',
+    }))
+    await mount({listGroups: async () => ['First', 'Last'], listBases: async () => libraries})
+    const list = doc.querySelector('.kb-library-scroll')
+    const cards = () => list.querySelectorAll('.kb-card')
+    await until(() => expect(cards().length).toBeGreaterThan(0))
+    expect(cards().length).toBeLessThan(100)
+    const input = doc.querySelector('.kb-base-search input')
+    const group = () => list.querySelector('.kb-group-toggle')
+    group().click()
+    await until(() => expect(group().getAttribute('aria-expanded')).toBe('false'))
+    expect(cards()[0].textContent).toContain('Shelf 1500')
+    list.scrollTop = 7600
+    list.dispatchEvent(new win.Event('scroll'))
+    await until(() => expect(Number(cards()[0].getAttribute('aria-posinset'))).toBeGreaterThan(100))
+    type(input, 'shelf 1499')
+    await until(() => expect(cards()).toHaveLength(1))
+    expect(cards()[0].textContent).toContain('Shelf 1499')
+    expect(list.scrollTop).toBe(0)
+    doc.querySelector('[aria-label=clearBaseFilter]').click()
+    await until(() => expect(list.scrollTop).toBe(7600))
+    expect(doc.activeElement).toBe(input)
+    const key = name => doc.activeElement.dispatchEvent(new win.KeyboardEvent('keydown', {key: name, bubbles: true, cancelable: true}))
+    key('ArrowDown')
+    await until(() => expect(doc.activeElement.getAttribute('aria-expanded')).toBe('false'))
+    key('End')
+    await until(() => expect(doc.activeElement.title).toBe('Shelf 1999'))
+    expect(cards().length).toBeLessThan(100)
+    key('ArrowUp')
+    expect(doc.activeElement.title).toBe('Shelf 1998')
+    key('Home')
+    await until(() => expect(doc.activeElement).toBe(group()))
+    key('ArrowUp')
+    expect(doc.activeElement).toBe(input)
+    type(input, 'Shelf 1499')
+    await until(() => expect(cards()).toHaveLength(1))
+    cards()[0].click()
+    await until(() => expect(list.querySelector('[aria-current=true]')?.title).toBe('Shelf 1499'))
+    key('Escape')
+    await until(() => {
+      expect(input.value).toBe('')
+      expect(list.querySelector('[aria-current=true]')?.title).toBe('Shelf 1499')
+      expect(list.scrollTop).toBeGreaterThan(50000)
+    })
+  })
+
+  it('keeps the two primary counts in the header and resets extra statistics on library changes', async () => {
+    await mount({stats: async () => ({...totals, embeddingDimensions: 768})})
+    await select()
+    const toggle = () => doc.querySelector('.kb-metrics-toggle')
+    const details = () => doc.querySelector('.kb-metrics-detail')
+    expect(toggle().textContent).toContain('statsSourceDocs')
+    expect(toggle().textContent).toContain('statsChunks')
+    expect(details()).toBeNull()
+    toggle().click()
+    await until(() => expect(toggle().getAttribute('aria-expanded')).toBe('true'))
+    for (const label of ['statsStoredDocs', 'statsChars', 'statsTokens', 'statsDims', '768', 'updatedAtText']) {
+      expect(details().textContent).toContain(label)
+    }
+    await select(1)
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(details()).toBeNull()
+  })
+
+  it('offers one add-source action in an empty library and supports keyboard navigation in the menu', async () => {
+    await mount({listDocuments: async () => [], stats: async () => ({...totals, documentCount: 0})})
+    doc.querySelector('.kb-card').click()
+    await until(() => expect(doc.querySelector('.kb-add-source')?.disabled).toBe(false))
+    expect(doc.querySelectorAll('.kb-add-source')).toHaveLength(1)
+    expect(doc.querySelector('.kb-doc-tools')).toBeNull()
+    const add = doc.querySelector('.kb-add-source')
+    add.click()
+    await until(() => expect(doc.activeElement.textContent).toBe('tabFile'))
+    expect(add.getAttribute('aria-expanded')).toBe('true')
+    const press = key => doc.activeElement.dispatchEvent(new win.KeyboardEvent('keydown', {key, bubbles: true, cancelable: true}))
+    press('ArrowUp')
+    expect(doc.activeElement.textContent).toBe('tabText')
+    press('ArrowDown')
+    expect(doc.activeElement.textContent).toBe('tabFile')
+    press('Escape')
+    await until(() => expect(add.getAttribute('aria-expanded')).toBe('false'))
+    expect(doc.activeElement).toBe(add)
+  })
+
+  it('keeps the source summary compact, exposes details on demand and resets them per library', async () => {
+    const sourceInfo = [
+      {sourceId: 'url', kind: 'url', text: 'https://example.invalid/guide'},
+      {sourceId: 'folder', kind: 'directory', text: 'Archive'},
+      {sourceId: 'note', kind: 'text', text: 'node'},
+    ]
+    await mount({listBases: async () => bases.map(base => ({...base, sourceInfo}))})
+    await select()
+    const toggle = () => doc.querySelector('.kb-source-toggle')
+    const summary = () => doc.querySelector('.kb-sources')
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(summary().textContent).toBe('ArchivedirectoryBind')
+    toggle().click()
+    await until(() => expect(toggle().getAttribute('aria-expanded')).toBe('true'))
+    expect(summary().textContent).toContain('directoryUnboundHint')
+    expect(summary().textContent).toContain(sourceInfo[0].text)
+    expect(summary().textContent).toContain('tabText')
+    expect(summary().textContent).not.toContain('node')
+    await select(1)
+    expect(toggle().getAttribute('aria-expanded')).toBe('false')
+    expect(summary().textContent).not.toContain(sourceInfo[0].text)
+  })
+
+  it('keeps scan errors and rescan accessible with a collapsed long source path', async () => {
+    const sourceInfo = [{sourceId: 'folder', kind: 'directory', text: '/collection/reference', sourcePath: '/collection/reference',
+      syncIntervalMinutes: 15, lastDirectorySync: {failed: 1, finishedAt: 1, error: 'sync failed'}}]
+    await mount({listBases: async () => [{...bases[0], sourceInfo}]})
+    await select()
+    const summary = doc.querySelector('.kb-sources')
+    expect(summary.querySelector('button').textContent).toBe('reference')
+    expect(summary.querySelector('[role=status]').textContent).toContain('sync failed')
+    expect(button('directoryRescan', summary)).toBeDefined()
+    expect(summary.querySelector('select')).toBeNull()
+    summary.querySelector('button').click()
+    await until(() => expect(summary.querySelector('select')?.value).toBe('15'))
+    expect(summary.textContent).toContain('/collection/reference')
+    expect(button('sourcePathEdit', summary)).toBeDefined()
+  })
+
+  it('coalesces resize previews, rolls back cancellation and commits the release coordinate', async () => {
+    await mount()
+    const pane = doc.querySelector('.kb-base-list')
+    const grip = doc.querySelector('.kb-sash')
+    const pointer = (type, clientX, pointerId = 1) => grip.dispatchEvent(Object.assign(
+      new win.MouseEvent(type, {bubbles: true, clientX}), {pointerId, isPrimary: true}))
+    grip.setPointerCapture = vi.fn()
+    grip.hasPointerCapture = () => true
+    grip.releasePointerCapture = vi.fn()
+    const frames = new Map()
+    let id = 0
+    win.requestAnimationFrame = fn => { frames.set(++id, fn); return id }
+    win.cancelAnimationFrame = key => frames.delete(key)
+    const paint = () => { for (const fn of frames.values()) fn(); frames.clear() }
+    pointer('pointerdown', 100)
+    pointer('pointermove', 110)
+    pointer('pointermove', 132)
+    pointer('pointermove', 170, 2)
+    expect(grip.setPointerCapture).toHaveBeenCalledWith(1)
+    expect(frames.size).toBe(1)
+    expect(pane.style.width).toBe('272px')
+    paint()
+    expect(pane.style.width).toBe('304px')
+    expect(grip.getAttribute('aria-valuenow')).toBe('304')
+    pointer('pointermove', 140)
+    pointer('pointercancel', 140)
+    expect(frames.size).toBe(0)
+    expect(pane.style.width).toBe('272px')
+    pointer('pointerdown', 100)
+    pointer('pointermove', 125)
+    pointer('pointerup', 300)
+    pointer('lostpointercapture', 300)
+    expect(frames.size).toBe(0)
+    expect(pane.style.width).toBe('360px')
+    await new Promise(resolve => setTimeout(resolve, 0))
+    grip.dispatchEvent(new win.KeyboardEvent('keydown', {key: 'ArrowLeft', bubbles: true}))
+    await until(() => expect(pane.style.width).toBe('350px'))
+    pointer('pointerdown', 100)
+    pointer('pointermove', 80)
+    win.dispatchEvent(new win.Event('blur'))
+    expect(grip.releasePointerCapture).toHaveBeenCalledWith(1)
+    expect(frames.size).toBe(0)
+    expect(pane.style.width).toBe('330px')
+  })
+
   it('offers a first-use action when there are no bases', async () => {
     await mount({listBases: async () => []})
     const start = button('newBase', doc.querySelector('main'))
@@ -392,11 +562,90 @@ describe('knowledge panel lifecycle', () => {
 })
 
 describe('document navigation and request lifetimes', () => {
+  it('restores the reading position and opener, then resets the pane for a different base', async () => {
+    await mount({getDocument: async () => ({rawText: 'preview'})})
+    await select()
+    const main = doc.querySelector('main')
+    const opener = () => main.querySelector('.kb-doc-open')
+    main.scrollTop = 1792
+    opener().focus()
+    opener().click()
+    await until(() => expect(doc.activeElement.classList.contains('kb-detail-back')).toBe(true))
+    expect(main.scrollTop).toBe(0)
+    doc.activeElement.click()
+    await until(() => expect(doc.activeElement).toBe(opener()))
+    expect(main.scrollTop).toBe(1792)
+    await select(1)
+    expect(main.scrollTop).toBe(0)
+  })
+
   const labelled = label => doc.querySelector('main [aria-label="' + label + '"]')
   const hide = hidden => {
     Object.defineProperty(doc, 'hidden', {configurable: true, value: hidden})
     doc.dispatchEvent(new win.Event('visibilitychange'))
   }
+
+  it('reverses a mode change from its current position and respects wrap and live motion settings', async () => {
+    await mount({getDocument: async () => ({rawText: 'text'}), listChunks: async () => []})
+    await select()
+    const motion = Object.assign(new win.EventTarget(), {matches: true})
+    win.matchMedia = () => motion
+    labelled('Manual A').parentElement.click()
+    await until(() => expect(doc.querySelectorAll('.kb-mode-fill')).toHaveLength(2))
+    const [left, right] = doc.querySelectorAll('.kb-mode-fill')
+    const cancel = vi.fn()
+    left.animate = right.animate = vi.fn(() => ({cancel}))
+    left.getBoundingClientRect = () => ({top: 1, left: 20, width: 48})
+    right.getBoundingClientRect = () => ({top: 1, left: 70, width: 96})
+    right.parentElement.click()
+    await until(() => expect(right.animate).toHaveBeenCalledOnce())
+    expect(right.animate.mock.calls[0][0][0].transform).toBe('translateX(-50px) scaleX(0.5)')
+    right.getBoundingClientRect = () => ({top: 1, left: 40, width: 60})
+    left.parentElement.click()
+    await until(() => expect(cancel).toHaveBeenCalledOnce())
+    expect(left.animate.mock.calls[1][0][0].transform).toBe('translateX(20px) scaleX(1.25)')
+    motion.matches = false
+    motion.dispatchEvent(new win.Event('change'))
+    expect(cancel).toHaveBeenCalledTimes(2)
+    right.parentElement.click()
+    await until(() => expect(right.parentElement.getAttribute('aria-pressed')).toBe('true'))
+    motion.matches = true
+    motion.dispatchEvent(new win.Event('change'))
+    right.getBoundingClientRect = () => ({top: 28, left: 20, width: 96})
+    left.parentElement.click()
+    await until(() => expect(left.parentElement.getAttribute('aria-pressed')).toBe('true'))
+    expect(left.animate).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves individual chunk controls and skips sibling text work when one chunk changes', async () => {
+    const read = vi.fn(() => '知识库'.repeat(600))
+    const listChunks = vi.fn(async () => [
+      {id: 'left', index: 0, text: 'alpha'},
+      {id: 'right', index: 1, get text() { return read() }},
+    ])
+    await mount({getDocument: async () => ({rawText: 'preview'}), listChunks,
+      listDocuments: async () => [{...entry('A'), chunkCount: 2}]})
+    await select()
+    labelled('Manual A').parentElement.click()
+    await until(() => expect(button('chunks (')).toBeTruthy())
+    button('chunks (').click()
+    const controls = () => doc.querySelectorAll('main button[aria-controls^="kb-chunk-body-"]')
+    await until(() => expect(controls()).toHaveLength(2))
+    const [one, two] = controls()
+    expect(doc.getElementById(two.getAttribute('aria-controls')).textContent).toHaveLength(1800)
+    expect(two.closest('.kb-chunk').textContent).toContain('1200 tokens')
+    read.mockClear()
+    one.click()
+    await until(() => expect(one.getAttribute('aria-expanded')).toBe('true'))
+    expect(two.getAttribute('aria-expanded')).toBe('false')
+    expect(read).not.toHaveBeenCalled()
+    button('chunksExpandAll').click()
+    await until(() => expect(two.getAttribute('aria-expanded')).toBe('true'))
+    one.click()
+    await until(() => expect(one.getAttribute('aria-expanded')).toBe('false'))
+    expect(two.getAttribute('aria-expanded')).toBe('true')
+    expect(listChunks).toHaveBeenCalledOnce()
+  })
 
   it('aborts a replaced snapshot and ignores late data even on a host that cannot cancel', async () => {
     const slow = Promise.withResolvers()
@@ -554,6 +803,138 @@ describe('document navigation and request lifetimes', () => {
 })
 
 describe('scoped document actions', () => {
+  it('keeps document columns consistent and distinguishes ready, partial, failed and pending text states', async () => {
+    const rows = [
+      {sourceType: 'directory', childCount: 8}, {},
+      {status: 'completed', processing: {completeness: 'partial', warnings: [{message: 'missing page'}]}},
+      {status: 'failed', errorCode: 'parse_failed', embeddingError: 'bad format'},
+      {chunkCount: 0}, {status: 'processing', indexingPhase: 'embedding', indexingProgress: 31},
+    ].map((row, i) => ({...entry('A'), id: 'row-' + i, title: 'Manual A ' + i, ...row}))
+    await mount({listDocuments: async () => rows})
+    await select()
+    const header = doc.querySelector('.kb-doc-head')
+    const items = Array.from(doc.querySelectorAll('.kb-row.kb-doc'))
+    expect(items).toHaveLength(rows.length)
+    for (const item of items) expect(item.children.length).toBe(header.children.length)
+    const states = items.map(row => row.querySelector('.kb-doc-status'))
+    expect(states.map(node => node.dataset.state)).toEqual(['ready', 'lexical', 'partial', 'failed', 'pending', 'working'])
+    expect(states[2].title).toBe('missing page')
+    expect(states[3].getAttribute('aria-label')).toContain('bad format')
+    expect(states[3].getAttribute('aria-label')).toBe(states[3].title)
+    expect(states[5].textContent).toContain('31%')
+    expect(items[0].querySelector('.kb-doc-size').textContent).toBe('')
+    expect(items[0].querySelector('.kb-folder-count').textContent).toContain('8')
+    expect(items[1].querySelector('.kb-doc-chunks').textContent).toBe('1')
+    expect(items[1].querySelector('.kb-doc-size').textContent).toBe('120 B')
+  })
+
+  it('uses host pages and ignores superseded filters even when transport cancellation is late', async () => {
+    const full = vi.fn()
+    const requests = []
+    const stats = vi.fn(async () => totals)
+    const slice = (id, title, page = 0, count = 100001) => ({
+      documents: [{...entry(id), title}], context: [{...entry(id), id: 'folder', title: 'Hidden source', sourceType: 'directory'}],
+      total: 100001, count, page, active: [], failed: [], importing: [], scans: [], scheduled: false,
+    })
+    const documentPage = vi.fn(async (id, view, signal) => {
+      if (view.query) return new Promise(resolve => requests.push({id, view, signal, resolve}))
+      return slice(id, 'Manual ' + id + ' page ' + view.page, view.page)
+    })
+    await mount({documentPage, stats, listDocuments: full})
+    await select()
+    const main = doc.querySelector('main')
+    const input = main.querySelector('[aria-label=searchDirectory]')
+    const title = () => main.querySelector('.kb-doc-open')?.title
+    const range = () => main.querySelector('nav [aria-live]')?.textContent
+    expect(range()).toBe('1–100 / 100001')
+    main.querySelector('[aria-label=pageLast]').click()
+    await until(() => expect(title()).toBe('Manual A page 1000'))
+    expect(range()).toBe('100001–100001 / 100001')
+    expect(main.querySelectorAll('.kb-doc-open')).toHaveLength(1)
+    type(input, 'deferred')
+    await until(() => expect(requests).toHaveLength(1))
+    expect(main.querySelector('.kb-doc-list').inert).toBe(true)
+    type(input, 'wanted')
+    await until(() => expect(requests).toHaveLength(2))
+    expect(requests[0].signal.aborted).toBe(true)
+    expect(requests[1].view).toMatchObject({query: 'wanted', page: 0, size: 100})
+    requests[1].resolve(slice('A', 'latest', 0, 1))
+    await until(() => expect(title()).toBe('latest'))
+    requests[0].resolve(slice('A', 'stale'))
+    await new Promise(resolve => win.setTimeout(resolve, 20))
+    expect(title()).toBe('latest')
+    expect(main.querySelector('.kb-doc-list').inert).toBe(false)
+    expect(stats).toHaveBeenCalledTimes(1)
+    type(input, 'later')
+    await until(() => expect(requests).toHaveLength(3))
+    await select(1)
+    expect(requests[2].signal.aborted).toBe(true)
+    requests[2].resolve(slice('A', 'from other base'))
+    await new Promise(resolve => win.setTimeout(resolve, 20))
+    expect(title()).toBe('Manual B page 0')
+    expect(main.querySelector('[aria-label=searchDirectory]').value).toBe('')
+    expect(full).not.toHaveBeenCalled()
+  })
+
+  it('keeps the toolbar usable when filtering crosses a page boundary and Escape clears a query', async () => {
+    const items = Array.from({length: 103}, (_, i) => ({...entry('A'), id: String(i), title: 'Manual A ' + i}))
+    await mount({listDocuments: async () => items})
+    await select()
+    const tools = doc.querySelector('.kb-doc-tools')
+    const input = tools.querySelector('input[type=search]')
+    expect(tools.querySelector('.kb-add-source')).toBeTruthy()
+    expect(tools.querySelector('nav [aria-live]').textContent).toBe('1–100 / 103')
+    input.focus()
+    type(input, 'Manual A 102')
+    await until(() => expect(tools.querySelector('nav')).toBeNull())
+    expect(doc.querySelectorAll('.kb-doc-open')).toHaveLength(1)
+    expect(tools.querySelector('.kb-match-count')).toBeTruthy()
+    input.dispatchEvent(new win.KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true, isComposing: true}))
+    expect(input.value).toBe('Manual A 102')
+    input.dispatchEvent(new win.KeyboardEvent('keydown', {key: 'Escape', bubbles: true, cancelable: true}))
+    await until(() => expect(tools.querySelector('nav')).toBeTruthy())
+    expect(input.value).toBe('')
+    expect(doc.activeElement).toBe(input)
+    type(input, 'no match')
+    await until(() => expect(doc.querySelector('main').textContent).toContain('noMatchingDocuments'))
+    tools.querySelector('[aria-label=clearDirectoryFilter]').click()
+    await until(() => expect(tools.querySelector('.kb-match-count')).toBeNull())
+    expect(doc.activeElement).toBe(input)
+    expect(tools.querySelectorAll('.kb-add-source')).toHaveLength(1)
+  })
+
+  it('keeps complete folder matches, contiguous pages and current input through rapid replacements', async () => {
+    const items = Array.from({length: 6001}, (_, i) => ({
+      ...entry('A'), id: 'large-' + i, title: 'Manual A ' + i,
+      fileName: i % 3 === 0 ? '图鉴.PDF' : undefined, url: i % 3 === 1 ? 'https://example.invalid/图鉴' : undefined,
+    }))
+    await mount({listDocuments: async () => items})
+    await select()
+    const main = doc.querySelector('main')
+    const input = main.querySelector('[aria-label=searchDirectory]')
+    const titles = () => Array.from(main.querySelectorAll('.kb-doc-open'), b => b.title)
+    const range = () => main.querySelector('nav [aria-live]')?.textContent
+    const card = main.querySelector('.kb-doc-tools').parentElement
+    main.scrollTop = 1700
+    main.getBoundingClientRect = () => ({top: 80})
+    card.getBoundingClientRect = () => ({top: 80 + 200 - main.scrollTop})
+    type(input, '  图鉴 ')
+    await until(() => expect(range()).toBe('1–100 / 4001'))
+    expect(main.scrollTop).toBe(200)
+    main.querySelector('[aria-label=pageLast]').click()
+    await until(() => expect(titles()).toEqual(['Manual A 6000']))
+    type(input, 'unmatched')
+    type(input, 'manual a 12')
+    type(input, '图鉴.pdf')
+    await until(() => expect(range()).toBe('1–100 / 2001'))
+    await until(() => expect(titles()).toEqual(items.filter(d => d.fileName).slice(0, 100).map(d => d.title)))
+    type(input, '0图鉴')
+    await until(() => expect(main.textContent).toContain('noMatchingDocuments'))
+    type(input, 'EXAMPLE.invalid')
+    await until(() => expect(range()).toBe('1–100 / 2000'))
+    await until(() => expect(titles()).toEqual(items.filter(d => d.url).slice(0, 100).map(d => d.title)))
+  })
+
   const folder = {...entry('A'), id: 'folder', sourceType: 'directory'}
   const child = {...entry('A'), id: 'inside', title: 'Inside', parentDirectoryId: folder.id}
   const sibling = {...entry('A'), id: 'sibling', title: 'Outside'}
