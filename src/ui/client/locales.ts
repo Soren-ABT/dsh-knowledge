@@ -405,6 +405,14 @@ export type KnowledgeKey =
   | 'syncNoChanges'
   | 'statusPollFailed'
   | 'rerankLastValidated'
+  | 'researchInput' | 'researchOutput' | 'researchPlan' | 'researchSearch' | 'researchRead' | 'researchVerify' | 'researchReview' | 'researchRetry'
+  | 'researchWait' | 'researchMode' | 'researchRunning' | 'researchComplete' | 'researchIncomplete' | 'researchStopped' | 'researchPlanning' | 'researchConfirmation' | 'researchNoCredit' | 'researchCredit' | 'researchConfirm' | 'researchAnswerError'
+  | 'researchPlacement' | 'researchPlacementHint' | 'researchIndexer' | 'researchHarness' | 'researchDisconnect' | 'researchDisconnectHint'
+  | 'collapseWorking' | 'collapseWorkingHint' | 'showWorkingDetails' | 'hideWorkingDetails'
+  | 'usageUser' | 'usageEmpty' | 'usageLoading' | 'usageLoadFailed'
+  | 'workHistory' | 'workStarted' | 'workSteps' | 'workCredits' | 'workTotal' | 'workOlder' | 'workNewer'
+  | 'workComplete' | 'workPartial' | 'workCancelled' | 'workUnavailable'
+  | 'workMinutes' | 'workCredit' | 'workToken' | 'workQueue' | 'workBusy' | 'workCalls' | 'workInput' | 'workOutput' | 'workOutcomes' | 'workRate' | 'workHint'
   | 'error'
 
 /** Bound translate over the knowledge dictionary. */
@@ -866,6 +874,24 @@ export const zh: Record<KnowledgeKey, string> = {
   captionBaseUrlOllamaPlaceholder: 'Ollama 地址（默认 http://127.0.0.1:11434）',
   captionBaseUrlPlaceholder: 'API 地址（留空用嵌入模型地址）',
   citationSource: '（知识库 {id}）',
+  researchInput: '请求', researchOutput: '结果', researchPlan: '研究计划', researchSearch: '检索', researchRead: '阅读', researchVerify: '核对引文', researchReview: '汇总', researchRetry: '重试',
+  researchCredit: '将使用一次额度。', researchConfirm: '确认', researchAnswerError: '无法提交，请重试。',
+  researchWait: '可能需要一些时间…', researchMode: '深度研究', researchRunning: '正在研究，可能需要一些时间…', researchComplete: '研究完成', researchIncomplete: '研究未完成', researchStopped: '研究已停止', researchPlanning: '正在规划搜索…', researchConfirmation: '等待确认…', researchNoCredit: '未确认，未使用额度。',
+  researchPlacement: '深度研究',
+  researchPlacementHint: '索引服务器可在离线后继续运行。Harness 使用当前聊天模型并在最后一位查看者离开后暂停研究。',
+  researchIndexer: '索引服务器', researchHarness: 'Harness',
+  researchDisconnect: '离线暂停时间（秒）',
+  researchDisconnectHint: '允许最后一位查看者在 0–300 秒内重新连接。在五分钟期限内重新打开对话可恢复。',
+  collapseWorking: '折叠工作详情',
+  collapseWorkingHint: '将上下文注入、思考与工具调用折叠为一行不可展开的 Working 行',
+  showWorkingDetails: '显示工作详情',
+  hideWorkingDetails: '隐藏工作详情',
+  usageUser: '用户', usageEmpty: '暂无用量记录。', usageLoading: '正在加载用量…', usageLoadFailed: '用量数据加载失败。',
+  workHistory: '查看研究记录', workStarted: '开始时间', workSteps: '已预留步骤', workCredits: '点数', workTotal: '已计量词元',
+  workOlder: '较早记录', workNewer: '较新记录', workComplete: '完成', workPartial: '部分完成', workCancelled: '已取消', workUnavailable: '不可用',
+  workMinutes: '总分钟数', workCredit: '分钟/点数', workToken: '分钟/词元', workQueue: '排队分钟', workBusy: '估计推理分钟',
+  workCalls: '已计量/调用', workInput: '输入词元', workOutput: '输出词元', workOutcomes: '完成/部分/取消/失败', workRate: '输出词元/秒',
+  workHint: '索引服务器自确认到结束的时间包含部分和取消的研究。每点时间只计算已完成的计时研究。词元比率只使用计量完整的研究。推理时间扣除已知等待时间，并非硬件利用率。',
   error: '出错了',
 }
 
@@ -1325,5 +1351,23 @@ export const en: Record<KnowledgeKey, string> = {
   captionBaseUrlOllamaPlaceholder: 'Ollama URL (default http://127.0.0.1:11434)',
   captionBaseUrlPlaceholder: 'API URL (leave empty to use the embedding model URL)',
   citationSource: ' (KB {id})',
+  researchInput: 'IN', researchOutput: 'OUT', researchPlan: 'Research plan', researchSearch: 'Search', researchRead: 'Read passage', researchVerify: 'Verify quote', researchReview: 'Review findings', researchRetry: 'Retry',
+  researchCredit: 'This will use one credit.', researchConfirm: 'Confirm', researchAnswerError: 'Could not send your choice. Please try again.',
+  researchWait: 'This might take a while.', researchMode: 'Deep research', researchRunning: 'Researching… This might take a while.', researchComplete: 'Research complete', researchIncomplete: 'Research incomplete', researchStopped: 'Research stopped', researchPlanning: 'Planning the search…', researchConfirmation: 'Waiting for confirmation…', researchNoCredit: 'Not confirmed. No credit used.',
+  researchPlacement: 'Deep research',
+  researchPlacementHint: 'The indexing server can keep working after you leave. Harness uses the current chat model and pauses research when the last viewer leaves.',
+  researchIndexer: 'Indexing server', researchHarness: 'Harness',
+  researchDisconnect: 'Pause after (seconds)',
+  researchDisconnectHint: 'Allow 0–300 seconds for the last viewer to reconnect. Reopen the chat to resume within the five-minute deadline.',
+  collapseWorking: 'Collapse working details',
+  collapseWorkingHint: 'Collapse context injections, thinking and tool calls into one non-expandable Working row when enabled.',
+  showWorkingDetails: 'Show working details',
+  hideWorkingDetails: 'Hide working details',
+  usageUser: 'User', usageEmpty: 'No usage recorded yet.', usageLoading: 'Loading usage…', usageLoadFailed: 'Failed to load usage data.',
+  workHistory: 'View research runs', workStarted: 'Started', workSteps: 'Steps reserved', workCredits: 'Credits', workTotal: 'Measured tokens',
+  workOlder: 'Older', workNewer: 'Newer', workComplete: 'Complete', workPartial: 'Partial', workCancelled: 'Cancelled', workUnavailable: 'Unavailable',
+  workMinutes: 'Minutes', workCredit: 'Min / credit', workToken: 'Min / token', workQueue: 'Queue min', workBusy: 'Est. inference min',
+  workCalls: 'Metered / calls', workInput: 'Input tokens', workOutput: 'Output tokens', workOutcomes: 'Complete / partial / cancelled / failed', workRate: 'Out tok/s',
+  workHint: 'Indexer wall time from confirmation to completion includes partial and cancelled runs. Minutes per credit covers completed timed runs only. Token ratios use fully metered runs only. Inference time excludes known waits and is not hardware utilization.',
   error: 'Error',
 }

@@ -390,6 +390,12 @@ export interface KnowledgeConfig {
   readonly autoRetrieveCitation?: boolean
   /** Include the available-base list in the system prompt (default true). */
   readonly injectUsagePrompt?: boolean
+  /** Where deep research planner steps execute (`indexer` or `harness`). */
+  readonly researchPlacement?: 'indexer' | 'harness'
+  /** Grace period (0–300 seconds) before pausing Harness research when the last viewer leaves. */
+  readonly researchDisconnectSeconds?: number
+  /** Collapse per-turn working rows into one non-expandable `Working` row (default false). */
+  readonly collapseWorking?: boolean
   /** Auto-retrieve seat cap per base (0–5, 0 = excluded; see BaseConfig). */
   readonly autoRetrieveWeight: number
   /** Local-model worker idle timeout in ms (0 = never release; see Config). */

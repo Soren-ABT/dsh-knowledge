@@ -28,6 +28,14 @@ import type {
 export interface SearchExecutionOptions {
   /** Only model-facing searches inherit the live invocation switch and selection. */
   readonly invocation?: boolean
+  /** Prefer a bounded evidence set for model-facing lookups. */
+  readonly focus?: boolean
+  /** Report only work counts, never document metadata. */
+  readonly onVectorScan?: (scanned: number) => void
+  /** Agent-local omissions apply before reranking, context expansion and top-K. */
+  readonly omitted?: ReadonlySet<string>
+  /** Revalidate the exact publication authorized before asynchronous work. */
+  readonly accepts?: (documentId: string) => boolean
   readonly warmLocalModel?: string
   readonly rerank?: 'configured' | 'skip'
   /** A consumer rendering whole windows can skip all auxiliary focus work. */
@@ -85,6 +93,7 @@ interface SearchPlan {
   requestedMode: SearchMode
   documentFilter?: RetrievalDocumentFilter
   matchesDocument?: DocumentCheck
+  omitted?: ReadonlySet<string>
   embedding?: KnowledgeConfig
   vectorFilter?: RetrievalDocumentFilter
   vectorUnavailable: boolean
@@ -212,6 +221,12 @@ export class KnowledgeSearch {
     if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
     const variants = normalizeQueryVariants(query, request.queries)
     const plan = this.plan(request)
+    if (execution.omitted?.size) plan.omitted = execution.omitted
+    if (execution.accepts) {
+      const prior = plan.matchesDocument
+      const accepts = execution.accepts
+      plan.matchesDocument = doc => accepts(doc.id) && (prior?.(doc) ?? true)
+    }
     if (request.semantic === true || request.adaptive === true) plan.primaryQuery = query
     const { scope, config, requestedMode, embedding } = plan
     if (!scope.length || plan.documentFilter?.docIds?.length === 0) {
@@ -626,6 +641,7 @@ export class KnowledgeSearch {
       }
     }
     const candidates = [...byId.values()]
+      .filter(hit => !plan.omitted?.has(hit.chunkId))
       .map(hit => ({ ...hit, score: (fused.get(hit.chunkId) ?? 0) / maxFused }))
       .sort((a, b) => b.score - a.score)
       .slice(0, Math.min(50, candidateLimit(topK, group)))
@@ -703,9 +719,10 @@ export class KnowledgeSearch {
     topK: number, threshold: number, cosine: boolean, stage: EvidenceStage, signal?: AbortSignal, group?: boolean,
     hybrid = false,
   ): Promise<Pick<SearchResult, 'hits' | 'rerank' | 'reranked'>> {
-    const { config, matchesDocument } = plan
+    const { config, matchesDocument, omitted } = plan
+    const eligible = omitted?.size ? candidates.filter(hit => !omitted.has(hit.chunkId)) : candidates
     this.checkInvocation(plan)
-    const applied = await this.reranker.apply(store, config, query, candidates, group ? candidates.length : topK, {
+    const applied = await this.reranker.apply(store, config, query, eligible, group ? eligible.length : topK, {
       allowed: () => stage?.allowRerank === true && this.invocationCurrent(plan) && this.canRerank(config, plan.scope),
       matchesDocument, signal, focus: stage?.focus, hybrid: hybrid && !group,
     })

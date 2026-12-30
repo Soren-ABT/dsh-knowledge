@@ -17,6 +17,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { isMetadataWriteFailure, MetadataWriter } from './metadata-write.js'
+import type { ResearchJournal } from './research-journal.js'
 import { ChunkDatabase, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath } from './chunkdb.js'
 import type { RetrievalLane, StagedDocumentGeneration } from './chunkdb.js'
 import type {
@@ -192,6 +193,10 @@ export interface Store {
   listEmbeddingVectorsByHashes(hashes: readonly string[], embeddingModel: string): Map<string, number[]>
   /** Actual chunk count per document, for reconciling stale document metadata. */
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number>
+  /** Durable deep research journal and work accounting (absent on in-memory stores). */
+  readonly researchJournal?: ResearchJournal
+  recordResearch(runId: string, userId: string | null, at: number): void
+  researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }>
   /** Per-doc chunk presence + embedding coverage in one pass (document lists). */
   docChunkStatus(baseId: string, documentIds?: readonly string[]): DocumentCoverage
   /** Optional fast path for idle listings with a reliable snapshot revision. */
@@ -616,6 +621,16 @@ class DomainStore implements Store {
 
   chunkCountsByDoc(baseIds: readonly string[]): Map<string, number> {
     return this.chunkDb.chunkCountsByDoc(baseIds)
+  }
+
+  get researchJournal(): ResearchJournal { return this.chunkDb }
+
+  recordResearch(runId: string, userId: string | null, at: number): void {
+    this.chunkDb.recordResearch(runId, userId, at)
+  }
+
+  researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }> {
+    return this.chunkDb.researchUsage()
   }
 
   async recoverInterruptedImports(

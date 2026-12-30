@@ -40,7 +40,7 @@ try {
     dsh: { profile: { bundles: [pkg.name] } },
   }))
   const externalRequire = createRequire(join(target, 'package.json'))
-  for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-storage-domain', 'zod']) {
+  for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-storage-domain', 'zod']) {
     assert.throws(() => externalRequire.resolve(name), { code: 'MODULE_NOT_FOUND' })
   }
   const profile = loadProfileDirectory('dsh', dir, installAnchor)
@@ -76,9 +76,11 @@ try {
     await new Promise(resolve => server.close(resolve))
   }
   assert.ok(ctx.tools.get('knowledge_search'))
+  assert.ok(ctx.tools.get('knowledge_research'))
+  assert.ok(ctx.tools.get('knowledge_omit_results'))
   const names = ctx.tools.getAll().map(tool => tool.name).filter(name => name.startsWith('knowledge_'))
-  assert.equal(names.length, 15)
-  console.log('Linked bundle resolved via DSH app-boot, /knowledge and 15 tools registered')
+  assert.equal(names.length, 17)
+  console.log('Linked bundle resolved via DSH app-boot, /knowledge and 17 tools registered')
 } finally {
   try { for (const fiber of fibers.reverse()) await fiber.dispose() }
   finally { await rm(home, { recursive: true, force: true, maxRetries: 5 }) }

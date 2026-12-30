@@ -23,8 +23,18 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
-export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+export { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+import { ChatPresence } from './chat-presence.js'
+import type { ResearchJournal } from './research-journal.js'
+import { untilAbort } from './shared-work.js'
+export { ChatPresence } from './chat-presence.js'
+export { deepResearchQueries, followUpQueries, mergeDeepHits } from './deep-research.js'
+export { shouldPreemptForProvider } from './interactive-provider.js'
+export { ResearchJournalStore } from './research-journal-store.js'
+export type { InferenceUsage, ResearchCall, ResearchJournal, ResearchJournalEntry, ResearchOutcome } from './research-journal.js'
+export type { ResearchPage, ResearchRun, ResearchTotals } from './research-work.js'
+export { Capacity, SharedResources, untilAbort } from './shared-work.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { processingBudget } from './processor-transport.js'
 import { DocumentQueries, reconstructFromChunks, safeIndexingErrorMessage } from './document-queries.js'
@@ -250,6 +260,8 @@ export class KnowledgeService extends Service {
   private readonly progressLinger = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; expireAt: number }>()
   private readonly indexingFailures = new Map<string, IndexingFailure>()
   private readonly shutdown = new AbortController()
+  readonly chatPresence = new ChatPresence()
+  private readonly omittedChunks = new Map<string, Set<string>>()
   private verifier?: ReturnType<typeof createEvidenceVerifier>
   private reviewScope = new AbortController()
   private readonly ingest = new IngestQueue(error => this.reportBackgroundError('ingest task', error))
@@ -633,6 +645,7 @@ export class KnowledgeService extends Service {
 
   private cancelProcessors(): void {
     this.shutdown.abort()
+    this.chatPresence.dispose()
     this.verifier?.dispose()
     this.directorySyncScheduler.dispose()
     for (const job of this.jobs.values()) if (!job.done) job.cancelled = true
@@ -3697,6 +3710,106 @@ export class KnowledgeService extends Service {
   }
 
   // ── retrieval ─────────────────────────────────────────────────────────────
+
+  get serviceSignal(): AbortSignal { return this.shutdown.signal }
+
+  get researchJournal(): ResearchJournal | undefined { return this.requireStore().researchJournal }
+
+  /** Record chunks the model marked irrelevant; future searches skip them. */
+  omitChunks(agentId: string | undefined, chunkIds: readonly string[]): number {
+    if (!agentId) throw new InvalidRequestError('Omitting results requires an active conversation')
+    const set = this.omittedChunks.get(agentId) ?? new Set<string>()
+    if (chunkIds.length > 4096) throw new InvalidRequestError('At most 4096 omissions per conversation.')
+    const store = this.requireStore()
+    const additions = new Set<string>()
+    for (const id of chunkIds) {
+      if (typeof id !== 'string' || !id || id.length > 256 || set.has(id) || additions.has(id)) continue
+      const chunk = store.getChunk(id, false)
+      if (chunk && store.getDocument(chunk.docId) !== undefined) additions.add(id)
+    }
+    if (set.size + additions.size > 4096) throw new InvalidRequestError('At most 4096 omissions per conversation.')
+    for (const id of additions) set.add(id)
+    if (additions.size) this.omittedChunks.set(agentId, set)
+    return additions.size
+  }
+
+  /** Chunk ids already dropped for this agent. */
+  omittedFor(agentId: string | undefined): ReadonlySet<string> {
+    return (agentId && this.omittedChunks.get(agentId)) || new Set<string>()
+  }
+
+  /** Release agent-local omission state when an agent is disposed. */
+  clearOmitted(agentId: string | undefined): void {
+    if (agentId) this.omittedChunks.delete(agentId)
+  }
+
+  /** Lightweight metadata for one document without loading rawText or chunks. */
+  getDocumentHeader(documentId: string): Pick<KnowledgeDocument, 'id' | 'baseId' | 'title' | 'fileName' | 'mimeType' | 'sourceType' | 'chunkCount' | 'contentHash' | 'processing' | 'createdAt' | 'updatedAt'> {
+    const doc = this.requireStore().getDocument(documentId)
+    if (!doc) throw new NotFoundError(`document not found: ${documentId}`)
+    return {
+      id: doc.id,
+      baseId: doc.baseId,
+      title: doc.title,
+      ...(doc.fileName !== undefined ? { fileName: doc.fileName } : {}),
+      ...(doc.mimeType !== undefined ? { mimeType: doc.mimeType } : {}),
+      sourceType: doc.sourceType,
+      chunkCount: doc.chunkCount,
+      ...(doc.contentHash !== undefined ? { contentHash: doc.contentHash } : {}),
+      ...(doc.processing !== undefined ? { processing: doc.processing } : {}),
+      createdAt: doc.createdAt,
+      ...(doc.updatedAt !== undefined ? { updatedAt: doc.updatedAt } : {}),
+    }
+  }
+
+  /** Chunk numbers identify passages even when an earlier index row is missing. */
+  chunkAtIndex(documentId: string, index: number): KnowledgeChunk | undefined {
+    return this.requireStore().listChunksByIndexRange(documentId, index, index, false)[0]
+  }
+
+  /** A protected asynchronous read is authorized for this publication only. */
+  documentReadGuard(id: string): () => boolean {
+    const store = this.requireStore()
+    const row = store.getDocument(id)
+    if (!row) return () => false
+    const stamp = this.publicationKey(row)
+    return () => {
+      const current = store.getDocument(id)
+      return current !== undefined && store.getBase(current.baseId) !== undefined
+        && this.publicationKey(current) === stamp
+    }
+  }
+
+  private publicationKey(doc: Pick<KnowledgeDocument, 'id' | 'baseId' | 'chunkCount' | 'contentHash' | 'processing' | 'createdAt' | 'updatedAt'>): string {
+    return JSON.stringify([doc.id, doc.baseId, doc.chunkCount, doc.contentHash ?? null, doc.processing?.revision ?? null, doc.createdAt, doc.updatedAt ?? null])
+  }
+
+  researchEvidenceStamp(documentId: string): string | undefined {
+    const doc = this.requireStore().getDocument(documentId)
+    if (!doc) return undefined
+    return createHash('sha256').update(this.publicationKey(doc)).digest('hex')
+  }
+
+  recordCompletedResearch(runId: string, userId: string | null): void {
+    this.requireStore().recordResearch(runId, userId, Date.now())
+  }
+
+  async tryRecordResearch(runId: string, userId: string | null, signal: AbortSignal): Promise<boolean> {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      if (attempt > 0) await untilAbort(sleep(250 * attempt), signal)
+      signal.throwIfAborted()
+      try {
+        this.recordCompletedResearch(runId, userId)
+        return true
+      } catch { /* Retry the same run without collecting more evidence. */ }
+    }
+    this.ctx.logger.warn('knowledge: research completed but usage could not be confirmed after three attempts')
+    return false
+  }
+
+  researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }> {
+    return this.requireStore().researchUsage()
+  }
 
   async search(request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
     const signal = execution.signal ? AbortSignal.any([this.shutdown.signal, execution.signal]) : this.shutdown.signal

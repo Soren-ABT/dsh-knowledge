@@ -2,9 +2,9 @@
 /** Source-only runtime graph. No output files or third-party modules loaded
  * from the inspected code. Every file is a root, including isolated workers. */
 import assert from 'node:assert/strict'
-import { readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { isBuiltin } from 'node:module'
-import { join, relative, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const { default: ts } = await import('typescript').catch(error => {
@@ -55,6 +55,11 @@ function sourceGraph() {
     const path = join(source, name)
     const edges = runtimeImports(path, readFileSync(path, 'utf8')).map(specifier => {
       if (!specifier.startsWith('.')) return selfImports.get(specifier) ?? specifier
+      if (specifier.endsWith('?raw')) {
+        const asset = resolve(dirname(path), specifier.slice(0, -4))
+        if (!existsSync(asset)) throw new Error('Unresolved asset ' + projectPath(path) + ' -> ' + specifier)
+        return projectPath(asset)
+      }
       const { resolvedModule } = ts.resolveModuleName(specifier, path, compilerOptions, ts.sys)
       if (!resolvedModule) throw new Error('Unresolved import ' + projectPath(path) + ' -> ' + specifier)
       return projectPath(resolvedModule.resolvedFileName)

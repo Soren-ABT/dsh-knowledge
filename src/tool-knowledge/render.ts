@@ -168,8 +168,11 @@ function renderSearch(
     }
   }
   const header = (count: number) => `${warning}${count}/${value.hits.length} hits shown (${value.scoreKind ?? value.mode})\n`
-  const continuation = exact && limit < 384
-    ? '\n[More: knowledge_get_document]' : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)]'
+  const researchOnly = process.env.DSH_KNOWLEDGE_RESEARCH_ONLY === '1'
+  const continuation = researchOnly
+    ? (value.hits[0] ? `\n[Need more context? Call knowledge_read_document with documentId=${JSON.stringify(safeLabelValue(value.hits[0].docId))}]` : '')
+    : exact && limit < 384
+      ? '\n[More: knowledge_get_document]' : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)]'
   const lines: string[] = []
   let remaining = limit - displayTokens(header(value.hits.length) + continuation)
   const shown = new Map<string, VisibleEvidence>()
@@ -540,12 +543,37 @@ function fitSourceLabel(label: string, maxTokens: number): string {
   return result
 }
 
+/** One definition of search health, shared by the renderer and Deep Research.
+ * `skipped` is not a failure: the reranker was deliberately not invoked by a
+ * readiness, queue or circuit gate. Only failed or partially covered lanes and
+ * a genuinely degraded reranker can make a result incomplete. */
+export function searchDiagnostics(value: SearchResult) {
+  const retrieval = value.retrieval
+  const lanes = ['lexical', 'vector'] as const
+  const failedLanes = retrieval ? lanes.filter(lane => {
+    const status = retrieval[lane]
+    return !status.succeeded && (status.attempted || !!status.errorCode)
+  }) : []
+  const partialLanes = retrieval ? lanes.filter(lane => retrieval[lane].succeeded && !!retrieval[lane].errorCode) : []
+  const unavailable = !!retrieval && !retrieval.lexical.succeeded && !retrieval.vector.succeeded && !value.hits.length
+  return {
+    unavailable, failedLanes, partialLanes,
+    rerankDegraded: value.rerank?.status === 'degraded',
+    rerankSkipped: value.rerank?.status === 'skipped',
+    errorOf: (lane: 'lexical' | 'vector') => retrieval?.[lane].errorCode,
+  }
+}
+
 /** Query-centred, deterministic token clipping shared by native search and
  * auto-preview. When no query component is present, clipping starts at the
  * beginning. The returned text never exceeds `maxTokens` under the project's
  * deterministic estimator. */
 export function clipAroundQuery(text: string, query: string, maxTokens: number): string {
   return clippedRange(text, query, maxTokens).text
+}
+
+export function clipRange(text: string, query: string, maxTokens: number): Crop {
+  return clippedRange(text, query, maxTokens)
 }
 
 interface Crop { text: string; start: number; end: number }
@@ -571,7 +599,7 @@ function clippedRange(text: string, query: string, maxTokens: number, focusText?
   return best
 }
 
-function cropAroundRange(text: string, focus: { start: number; end: number } | undefined, length: number): Crop {
+export function cropAroundRange(text: string, focus: { start: number; end: number } | undefined, length: number): Crop {
   if (length <= 0) return { text: '', start: 0, end: 0 }
   if (length >= text.length) return { text, start: 0, end: text.length }
   let start = 0

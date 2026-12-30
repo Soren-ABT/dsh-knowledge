@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import { readFile } from 'node:fs/promises'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import {
@@ -432,6 +434,18 @@ describe('context protocol boundary', () => {
       entryPoints: ['src/tool-knowledge/index.ts'],
       platform: 'node', format: 'esm', packages: 'external',
       bundle: true, write: false, metafile: true,
+      plugins: [{
+        name: 'raw-text-assets',
+        setup(pluginBuild) {
+          pluginBuild.onResolve({ filter: /\?raw$/ }, args => ({
+            path: resolve(args.resolveDir || dirname(args.importer), args.path.slice(0, -4)),
+          }))
+          pluginBuild.onLoad({ filter: /\.(?:md|py)$/ }, async args => ({
+            contents: await readFile(args.path, 'utf8'),
+            loader: 'text',
+          }))
+        },
+      }],
     })
     const inputs = Object.keys(metafile.inputs)
     expect(inputs).toContain('src/knowledge/context-protocol.ts')

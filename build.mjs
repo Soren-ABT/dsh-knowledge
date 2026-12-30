@@ -16,6 +16,7 @@ import { build } from 'esbuild'
 import { mkdirSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
+import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, brotliDecompressSync, constants as zlib } from 'node:zlib'
 
@@ -43,6 +44,21 @@ const graphWeights = {
     })
   },
 }
+// Inline static `?raw` text assets (SKILL.md, math-runner.py) identically to Vite/Vitest.
+// Keep the default `file` namespace so esbuild emits portable relative sourcemap paths.
+const rawTextAssets = {
+  name: 'raw-text-assets',
+  setup(build) {
+    build.onResolve({ filter: /\?raw$/ }, args => ({
+      path: resolve(args.resolveDir || dirname(args.importer), args.path.slice(0, -4)),
+    }))
+    build.onLoad({ filter: /\.(?:md|py)$/ }, async args => ({
+      contents: await readFile(args.path, 'utf8'),
+      loader: 'text',
+    }))
+  },
+}
+
 // Keep production stack mappings without duplicating the entire source tree
 // in each entry. A development build retains embedded sources for debugging.
 const development = process.env.NODE_ENV === 'development'
@@ -137,7 +153,7 @@ for (const [entry, outfile] of hostEntries) {
     bundle: true,
     format: 'esm',
     platform: 'node',
-    plugins: development ? [] : [graphWeights],
+    plugins: development ? [rawTextAssets] : [rawTextAssets, graphWeights],
     target: ['node20'],
     minifySyntax: !development,
     sourcesContent: development,

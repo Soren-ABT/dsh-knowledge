@@ -61,6 +61,9 @@ describe('resolveConfig', () => {
       structuredChunking: true,
       injectUsagePrompt: true,
       autoRetrieveCitation: true,
+      researchPlacement: 'indexer',
+      researchDisconnectSeconds: 15,
+      collapseWorking: false,
     })
   })
   it('opts into a global vector index only on an explicit, valid setting', () => {

@@ -42,6 +42,9 @@ function clientEntry(globals: Record<string, unknown> = {}) {
     './locales.js': { en: {}, zh: {} },
     './panel-store.js': { createKnowledgePanelStore: () => ({}) },
     './directory-actions.js': { createDirectoryActions },
+    './ResearchConfirmation.js': { ResearchConfirmation: () => null, selectCredit: () => null },
+    './ResearchRow.js': { ResearchRow: () => null },
+    './working-collapse.js': { installWorkingCollapse: () => {} },
   }, globals)
 }
 
@@ -341,14 +344,7 @@ describe('directory action injection (#42)', () => {
       locale: { register: () => () => {}, bind: () => translate },
     }
     const get = vi.fn((name: string) => services[name])
-    const entry = load('index.tsx', {
-      './api.js': { KnowledgeApi: class {} },
-      './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
-      './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
-      './locales.js': { en: {}, zh: {} },
-      './panel-store.js': { createKnowledgePanelStore: () => ({}) },
-      './directory-actions.js': { createDirectoryActions },
-    }, { __DSH_DIRECTORY_PICKER__: nativePicker })
+    const entry = clientEntry({ __DSH_DIRECTORY_PICKER__: nativePicker })
     ;(entry.apply as (ctx: unknown) => void)({ get, effect: (effect: () => unknown) => effect() })
 
     // Optional host services may appear after registration, before the user
@@ -412,7 +408,8 @@ describe('Cordis directory service integration (#47)', () => {
     fixture.ctx.provide('uiWorkspace', uiWorkspace)
     await expect(directoryActions.pickDirectory?.()).resolves.toBe('C:\\ui')
     expect(uiWorkspace.pickDirectory).toHaveBeenCalledOnce()
-    expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge', 'local-models'])
+    expect(fixture.registrations.map(item => item.options.id ?? item.options.key ?? item.options.name))
+      .toEqual(['knowledge', 'conversation.composer', 'knowledge_research', 'knowledge', 'local-models'])
   })
 
   it('keeps the native picker usable on a host without desktopFiles or workspace picker', async () => {
@@ -471,6 +468,6 @@ describe('Cordis directory service integration (#47)', () => {
     await retainedOpen('C:\\replacement-cache')
     expect(replacement.requests).toEqual([{ path: 'C:\\replacement-cache' }])
     expect(first.requests).toHaveLength(1)
-    expect(fixture.registrations).toHaveLength(3)
+    expect(fixture.registrations).toHaveLength(5)
   })
 })
