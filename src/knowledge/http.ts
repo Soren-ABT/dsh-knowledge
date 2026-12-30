@@ -988,7 +988,7 @@ async function route(
         return service.getDeleteImpact(documentId)
       }
       if (segments[2] === 'refresh' && method === 'POST') {
-        const refreshed = await service.refreshUrlDocument(documentId)
+        const refreshed = await service.refreshUrlDocument(documentId, authMode !== 'none' ? (user ?? null) : undefined)
         return redactDocumentResponse(refreshed as unknown as Record<string, unknown>, user, authMode)
       }
       if (segments[2] === 'raw' && method === 'GET') {

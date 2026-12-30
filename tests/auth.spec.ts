@@ -333,6 +333,16 @@ class SamDB:
                 'tokenGroups': [group_sid],
             })]
         if base == 'DC=corp,DC=example' and expression and 'objectClass=group' in expression:
+            if self.mode == 'windows_multi_bytes':
+                return [
+                    _Entry('CN=KB-Readers,CN=Users,DC=corp,DC=example', {
+                        'objectSid': [group_sid],
+                        'sAMAccountName': [b'KB-Readers'],
+                    }),
+                    _Entry('CN=SID-Only,CN=Users,DC=corp,DC=example', {
+                        'objectSid': [group_sid],
+                    }),
+                ]
             return [_Entry('CN=KB-Readers,CN=Users,DC=corp,DC=example', {
                 'objectSid': [group_sid],
                 'sAMAccountName': 'KB-Readers',
@@ -344,7 +354,7 @@ class SamDB:
     const payload = JSON.stringify({
       action: 'groups',
       dc: 'dc01.corp.example',
-      groups: ['KB-Readers', 'KB-Admins'],
+      groups: ['KB-Readers', 'KB-Admins', 'S-1-5-21-100-200-300-2001'],
       principal: 'alice@CORP.EXAMPLE',
     })
 
@@ -358,7 +368,7 @@ class SamDB:
       expect(parsed).toEqual({
         userSid: 'S-1-5-21-100-200-300-1001',
         groupSids: ['S-1-5-21-100-200-300-2001'],
-        groups: ['KB-Readers'],
+        groups: ['KB-Readers', 'S-1-5-21-100-200-300-2001'],
       })
     }
   })

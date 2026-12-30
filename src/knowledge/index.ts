@@ -805,16 +805,21 @@ export class KnowledgeService extends Service {
     return total
   }
 
-  assertStorageQuota(actor: SessionUser | null | undefined, additionalBytes: number): void {
-    if (this.authMode === 'none' || !actor) return
-    if (actor.permissions.includes('settings')) return
-    const limit = this.requireStore().managedUser?.(actor.id)?.storageLimitBytes
+  private assertStorageQuotaForUserId(userId: string, additionalBytes: number): void {
+    if (this.authMode === 'none') return
+    const limit = this.requireStore().managedUser?.(userId)?.storageLimitBytes
     if (limit === undefined) return
     const delta = Number.isFinite(additionalBytes) && additionalBytes > 0 ? additionalBytes : 0
-    const current = this.userStorageUsageBytes(actor.id)
+    const current = this.userStorageUsageBytes(userId)
     if (current + delta > limit) {
       throw new AuthError(413, 'storage_quota_exceeded', `Storage quota exceeded (${current + delta} > ${limit} bytes)`)
     }
+  }
+
+  assertStorageQuota(actor: SessionUser | null | undefined, additionalBytes: number): void {
+    if (this.authMode === 'none' || !actor) return
+    if (actor.permissions.includes('settings')) return
+    this.assertStorageQuotaForUserId(actor.id, additionalBytes)
   }
 
   listAuthEvents(limit = 100) {
@@ -3323,7 +3328,10 @@ export class KnowledgeService extends Service {
   }
 
   /** Publish changed URL content through the same generation journal as file rebuilds. */
-  async refreshUrlDocument(id: string): Promise<{ changed: boolean; title: string; chunkCount: number }> {
+  async refreshUrlDocument(
+    id: string,
+    actor?: SessionUser | null,
+  ): Promise<{ changed: boolean; title: string; chunkCount: number }> {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
@@ -3342,12 +3350,34 @@ export class KnowledgeService extends Service {
         if (this.getConfigFor(current.baseId).urlRefreshHours > 0) await store.putDocument({ ...current, urlCheckedAt })
         return { document: current, changed: false }
       }
-      const rawFilePath = await store.raw?.write(current.baseId, crypto.randomUUID(), '.md', encodeUtf8(extracted.text))
-      const refreshed = await this.commitRebuiltDocument(current, {
-        text: extracted.text, title, urlCheckedAt, rawFilePath,
-        candidateRawFilePath: rawFilePath, previousRawFilePath: current.rawFilePath,
-      }, signal)
-      return { document: refreshed, changed: true }
+      const encoded = encodeUtf8(extracted.text)
+      const baseOwnerId = store.getBase(current.baseId)?.config?.ownerId
+      const quotaUserId = this.authMode === 'none'
+        ? undefined
+        : actor !== undefined
+          ? (actor !== null && !actor.permissions.includes('settings') ? actor.id : undefined)
+          : (current.importedBy ?? baseOwnerId)
+      const commitRefresh = async (): Promise<UrlTaskResult> => {
+        if (quotaUserId !== undefined) {
+          const chunkSize = this.getConfigFor(current.baseId).chunkSize
+          const incomingBytes = estimateFileStorageBytes(encoded.byteLength, chunkSize)
+          const ownedByQuotaUser = baseOwnerId === quotaUserId || current.importedBy === quotaUserId
+          const existingBytes = ownedByQuotaUser
+            ? Math.max(storedDocumentBytes(current.fileSize, current.charCount, current.chunkCount), current.quotaReservedBytes ?? 0)
+            : 0
+          const delta = Math.max(0, incomingBytes - existingBytes)
+          this.assertStorageQuotaForUserId(quotaUserId, delta)
+        }
+        const rawFilePath = await store.raw?.write(current.baseId, crypto.randomUUID(), '.md', encoded)
+        const refreshed = await this.commitRebuiltDocument(current, {
+          text: extracted.text, title, urlCheckedAt, rawFilePath,
+          candidateRawFilePath: rawFilePath, previousRawFilePath: current.rawFilePath,
+        }, signal)
+        return { document: refreshed, changed: true }
+      }
+      return quotaUserId !== undefined
+        ? this.userQuotaLocks.run(quotaUserId, commitRefresh)
+        : commitRefresh()
     })
     return { changed: result.changed, title: result.document.title, chunkCount: result.document.chunkCount }
   }

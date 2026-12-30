@@ -1557,6 +1557,45 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect((await call('PUT', '/admin/users/public', { cookie: bobCookie, body: { disabled: true } })).status).toBe(409)
     expect((await call('PUT', '/admin/users/bob', { cookie: bobCookie, body: { disabled: true } })).status).toBe(409)
 
+    // Audit #12A-1: POST /documents/:id/refresh and background attributed URL refresh enforce storageLimitBytes (413)
+    // before writing raw bytes or committing, while admins ('settings') remain exempt.
+    const urlDocId = crypto.randomUUID()
+    await store.putDocument({
+      id: urlDocId,
+      baseId: boundShared.id,
+      title: 'External Page',
+      sourceType: 'url',
+      url: 'https://refresh-quota.example/doc',
+      importedBy: 'syncer',
+      rawText: 'short initial text',
+      charCount: 18,
+      chunkCount: 1,
+      createdAt: Date.now(),
+    })
+    const origFetch = globalThis.fetch
+    const bigBody = '<h1>External Page</h1><p>' + 'expanded payload '.repeat(800) + '</p>'
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL, init?: RequestInit) => {
+      if (String(input).startsWith('https://refresh-quota.example/')) {
+        return new Response(bigBody, { status: 200, headers: { 'content-type': 'text/html' } })
+      }
+      return origFetch(input, init)
+    }))
+    const usageBeforeRefresh = (service as unknown as { userStorageUsageBytes: (id: string) => number }).userStorageUsageBytes('syncer')
+    // Set limit slightly above current usage (enough for current doc, too tight for the expanded refresh delta).
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: usageBeforeRefresh + 100 } })).status).toBe(200)
+    const blockedRefresh = await call('POST', `/documents/${urlDocId}/refresh`, { cookie: syncCookie, body: {} })
+    expect(blockedRefresh.status).toBe(413)
+    expect(blockedRefresh.data?.error?.code).toBe('storage_quota_exceeded')
+    expect(store.getDocument(urlDocId)?.rawText).toBe('short initial text')
+    // Background/attributed refresh (no explicit actor) also enforces the attributed owner's quota.
+    await expect(service.refreshUrlDocument(urlDocId)).rejects.toMatchObject({ status: 413, code: 'storage_quota_exceeded' })
+    // Admin ('settings') refresh succeeds despite syncer's quota.
+    const adminRefresh = await call<{ changed: boolean }>('POST', `/documents/${urlDocId}/refresh`, { cookie: bobCookie, body: {} })
+    expect(adminRefresh.status).toBe(200)
+    expect(adminRefresh.data?.value?.changed).toBe(true)
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: null } })).status).toBe(200)
+    vi.unstubAllGlobals()
+
     const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
     expect(syncReindexJob.status).toBe(200)
     expect(syncReindexJob.data?.value?.current).toBe('')
