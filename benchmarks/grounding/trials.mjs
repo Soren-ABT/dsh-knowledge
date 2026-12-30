@@ -69,8 +69,8 @@ async function checkSource({ service, home }, api, finding) {
   if (!target || target.documentId !== finding.documentId || target.chunkId !== finding.chunkId || !target.excerpt) return base
   const { chunkId, excerpt, pageIndex: page } = target
   const doc = service.getDocumentHeader(finding.documentId)
-  const chunk = service.listChunks(doc.id, 1, 0, chunkId, false)[0]
-  if (!chunk || target.processingRevision !== chunk.processingRevision) return base
+  const chunk = service.getChunk(chunkId, false)
+  if (!chunk || chunk.docId !== doc.id || target.processingRevision !== chunk.processingRevision) return base
   const path = relative(home, doc.sourcePath).split(sep).join('/')
   const file = path.startsWith('drive/') ? path : doc.title
   const text = await service.getCitationText(doc.id, { chunkId, excerpt, page })
