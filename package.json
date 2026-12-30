@@ -69,6 +69,7 @@
     "docs/architecture.md",
     "benchmarks",
     "!benchmarks/adaptive-retrieval/**",
+    "!benchmarks/grounding/**",
     "native/vector.rs",
     "native/compact-vector.wat",
     "scripts",
