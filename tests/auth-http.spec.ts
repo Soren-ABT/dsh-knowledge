@@ -8,10 +8,11 @@ import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { createServer, request as httpRequest } from 'node:http'
+import { connect as tcpConnect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
-import { knowledgeRoute, loginPeerAddress, requestIsSecure } from '../src/knowledge/http.js'
+import { knowledgeRoute, loginPeerAddress, maskConfigForHttp, requestIsSecure } from '../src/knowledge/http.js'
 import { KnowledgeApi } from '../src/ui/client/api.js'
 import type { IncomingMessage } from 'node:http'
 import { Config } from '../src/knowledge/config.js'
@@ -1791,5 +1792,195 @@ describe('Audit #16A: DNS rebinding Host/proxy guards and Sec-Fetch-Site/Origin 
     expect(seen[0]?.headers['x-dsh-knowledge-management']).toBeUndefined()
     expect(seen[1]?.method).toBe('POST')
     expect(seen[1]?.headers['x-dsh-knowledge-management']).toBe('1')
+  })
+
+  it('Audit #17A: fails closed on HTTP/1.0 missing Host and TCP-RST lost remoteAddress while capturing peerAddress synchronously', async () => {
+    const { baseUrl, service } = await startFixture({ authMode: 'none' })
+    const port = Number(new URL(baseUrl).port)
+
+    // Raw HTTP/1.0 request without a Host header must be rejected with 403.
+    const rawResponse = await new Promise<string>((resolve, reject) => {
+      const socket = tcpConnect(port, '127.0.0.1', () => {
+        socket.write('GET /knowledge/bases HTTP/1.0\r\n\r\n')
+      })
+      let data = ''
+      socket.on('data', chunk => { data += chunk.toString('utf8') })
+      socket.on('end', () => resolve(data))
+      socket.on('error', reject)
+    })
+    expect(rawResponse).toMatch(/^HTTP\/1\.1 403 /)
+
+    // Real socket object whose remoteAddress is already undefined (TCP RST before handler) fails closed with 403.
+    const route = knowledgeRoute(service)
+    if (route.kind !== 'prefix') throw new Error('Expected prefix route')
+    const invokeWithSocket = async (
+      socketObj: { remoteAddress?: string } | undefined,
+      headers: Record<string, string> = {},
+      onBeforeReady?: () => void,
+    ) => {
+      let releaseReady!: () => void
+      const origWhenReady = service.whenReady.bind(service)
+      if (onBeforeReady) {
+        vi.spyOn(service, 'whenReady').mockImplementationOnce(async () => {
+          onBeforeReady()
+          await new Promise<void>(resolve => { releaseReady = resolve })
+          return origWhenReady()
+        })
+      }
+      let status = 0
+      const done = new Promise<void>(resolve => {
+        const res = {
+          destroyed: false,
+          writableEnded: false,
+          headersSent: false,
+          setHeader: () => {},
+          writeHead: (code: number) => { status = code; res.headersSent = true; return res },
+          end: () => { res.writableEnded = true; resolve(); return res },
+          once: () => res,
+          destroy: () => { res.destroyed = true; resolve() },
+        }
+        void route.handler({
+          method: 'GET',
+          url: '/knowledge/auth/status',
+          headers,
+          socket: socketObj,
+        } as unknown as IncomingMessage, res as unknown as import('node:http').ServerResponse)
+      })
+      if (onBeforeReady) releaseReady()
+      await done
+      return status
+    }
+
+    expect(await invokeWithSocket({ remoteAddress: undefined }, { host: '127.0.0.1:8780' })).toBe(403)
+    expect(await invokeWithSocket({ remoteAddress: '127.0.0.1' }, {})).toBe(403)
+
+    // Synchronous peerAddress capture: remoteAddress flipped from non-loopback to loopback during whenReady() is still rejected (403).
+    const flippingRemote = { remoteAddress: '198.51.100.7' as string | undefined }
+    expect(await invokeWithSocket(flippingRemote, { host: '127.0.0.1:8780' }, () => {
+      flippingRemote.remoteAddress = '127.0.0.1'
+    })).toBe(403)
+
+    // Synchronous peerAddress capture: loopback peer whose socket clears during whenReady() still passes.
+    const clearingLoopback = { remoteAddress: '127.0.0.1' as string | undefined }
+    expect(await invokeWithSocket(clearingLoopback, { host: '127.0.0.1:8780' }, () => {
+      clearingLoopback.remoteAddress = undefined
+    })).toBe(200)
+  })
+
+  it('Audit #17A: redacts base secrets, host paths, delegated SharePoint metadata, and URL credentials for non-admins and masks verifier/webhook secrets on GET /config', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-redact-17a-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        reader: { password: 'reader-password', groups: ['KB-Readers'], paths: ['**'] },
+        admin: { password: 'admin-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins'],
+      sync: ['KB-Admins'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+      evidenceVerifierApiKey: 'sk-verifier-secret',
+    })
+    await service.setConfig({ notificationWebhookUrl: 'https://hooks.corp.example/secret-token' } as unknown as Partial<Config>)
+    const base = await service.createBase({
+      name: 'Sensitive Config Base',
+      config: {
+        shared: true,
+        embeddingBaseUrl: 'https://user:embed-pass@embed.corp.example/v1?api_key=leak#frag',
+        rerankBaseUrl: 'https://user:rerank-pass@rerank.corp.example/v1?token=leak',
+        mineruApiHost: 'https://user:mineru-pass@mineru.corp.example/api?k=1',
+        mineruLocalUrl: 'http://admin:local-pass@127.0.0.1:8000/parse?secret=1',
+        imageCaptionBaseUrl: 'https://user:cap-pass@caption.corp.example/v1?key=1',
+        smb: { server: 'files.corp', share: 'Docs', prefix: 'Team', localRoot: '/srv/private/host-mount', verifyFiles: 'open' },
+        sharepoint: {
+          target: 'https://tenant.sharepoint.com/sites/eng',
+          driveId: 'drive-1',
+          deltaToken: 'tok-secret',
+          deltaLink: 'https://graph.microsoft.com/delta?token=1',
+          continuation: { pageUrl: 'https://graph.microsoft.com/next' },
+          reconciliation: { startedAt: 1, seen: [] },
+        },
+        notificationWebhookUrl: 'https://hooks.corp.example/base-webhook-secret',
+        ovModelDir: '/opt/openvino/private-models',
+        ovPython: '/opt/openvino/venv/bin/python',
+      } as unknown as Record<string, unknown>,
+    })
+    // Simulate persisted delegated OneDrive binding + uncompacted base-config secrets/paths in the store.
+    const internalStore = (service as unknown as {
+      store: { getBase: (id: string) => Record<string, unknown> | undefined; putBase: (b: Record<string, unknown>) => Promise<void> }
+    }).store
+    const storedBase = internalStore.getBase(base.id)!
+    const storedConfig = { ...(storedBase.config as Record<string, unknown>) }
+    storedConfig.notificationWebhookUrl = 'https://hooks.corp.example/base-webhook-secret'
+    storedConfig.ovModelDir = '/opt/openvino/private-models'
+    storedConfig.ovPython = '/opt/openvino/venv/bin/python'
+    storedConfig.sharepoint = {
+      ...(storedConfig.sharepoint as Record<string, unknown>),
+      delegated: { userId: 'mock:reader', homeAccountId: 'acct-1' },
+    }
+    await internalStore.putBase({ ...storedBase, config: storedConfig })
+    vi.spyOn((service as unknown as { oneDrive: { allowsBase: () => boolean } }).oneDrive, 'allowsBase').mockReturnValue(true)
+
+    const readerLogin = await call('POST', '/auth/login', { body: { username: 'reader', password: 'reader-password' } })
+    const readerCookie = extractCookie(readerLogin.headers)
+    const adminLogin = await call('POST', '/auth/login', { body: { username: 'admin', password: 'admin-password' } })
+    const adminCookie = extractCookie(adminLogin.headers)
+
+    // Non-admin GET /knowledge/bases must strip secrets, host paths, delegated metadata, and URL credentials/queries.
+    const readerBases = await call<Array<{ id: string; config?: Record<string, unknown> }>>('GET', '/bases', { cookie: readerCookie })
+    expect(readerBases.status).toBe(200)
+    const readerBase = readerBases.data?.value?.find(b => b.id === base.id)
+    expect(readerBase?.config?.notificationWebhookUrl).toBeUndefined()
+    expect(readerBase?.config?.ovModelDir).toBeUndefined()
+    expect(readerBase?.config?.ovPython).toBeUndefined()
+    expect((readerBase?.config?.smb as Record<string, unknown> | undefined)?.localRoot).toBeUndefined()
+    expect((readerBase?.config?.smb as Record<string, unknown> | undefined)?.server).toBe('files.corp')
+    const sp = readerBase?.config?.sharepoint as Record<string, unknown> | undefined
+    expect(sp?.delegated).toBeUndefined()
+    expect(sp?.deltaToken).toBeUndefined()
+    expect(sp?.deltaLink).toBeUndefined()
+    expect(sp?.continuation).toBeUndefined()
+    expect(sp?.reconciliation).toBeUndefined()
+    expect(readerBase?.config?.embeddingBaseUrl).toBe('https://embed.corp.example/v1')
+    expect(readerBase?.config?.rerankBaseUrl).toBe('https://rerank.corp.example/v1')
+    expect(readerBase?.config?.mineruApiHost).toBe('https://mineru.corp.example/api')
+    expect(readerBase?.config?.mineruLocalUrl).toBe('http://127.0.0.1:8000/parse')
+    expect(readerBase?.config?.imageCaptionBaseUrl).toBe('https://caption.corp.example/v1')
+    expect(readerBases.text).not.toContain('embed-pass')
+    expect(readerBases.text).not.toContain('base-webhook-secret')
+    expect(readerBases.text).not.toContain('/srv/private/host-mount')
+    expect(readerBases.text).not.toContain('/opt/openvino/private-models')
+
+    // Admin GET /knowledge/bases remains unredacted.
+    const adminBases = await call<Array<{ id: string; config?: Record<string, unknown> }>>('GET', '/bases', { cookie: adminCookie })
+    expect(adminBases.status).toBe(200)
+    const adminBase = adminBases.data?.value?.find(b => b.id === base.id)
+    expect((adminBase?.config?.smb as Record<string, unknown> | undefined)?.localRoot).toBe('/srv/private/host-mount')
+
+    // Admin GET /knowledge/config never leaks verifier or webhook secrets, and maskConfigForHttp masks both with boolean flags.
+    const cfg = await call<Record<string, unknown>>('GET', '/config', { cookie: adminCookie })
+    expect(cfg.status).toBe(200)
+    expect(cfg.text).not.toContain('sk-verifier-secret')
+    expect(cfg.text).not.toContain('hooks.corp.example/secret-token')
+    const masked = maskConfigForHttp({
+      ...service.getConfig(),
+      evidenceVerifierApiKey: 'sk-verifier-secret',
+      notificationWebhookUrl: 'https://hooks.corp.example/secret-token',
+    } as unknown as import('../src/knowledge/types.js').KnowledgeConfig, 'local')
+    expect(masked.evidenceVerifierApiKey).toBe('')
+    expect(masked.hasEvidenceVerifierApiKey).toBe(true)
+    expect(masked.notificationWebhookUrl).toBe('')
+    expect(masked.hasNotificationWebhookUrl).toBe(true)
   })
 })

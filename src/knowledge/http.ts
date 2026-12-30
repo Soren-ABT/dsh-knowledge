@@ -71,6 +71,8 @@ const ALL_SECRET_CONFIG_KEYS = [
   ['mineruApiKey', 'hasMineruApiKey'],
   ['mineruLocalApiKey', 'hasMineruLocalApiKey'],
   ['imageCaptionApiKey', 'hasImageCaptionApiKey'],
+  ['evidenceVerifierApiKey', 'hasEvidenceVerifierApiKey'],
+  ['notificationWebhookUrl', 'hasNotificationWebhookUrl'],
 ] as const
 
 const BASE_SECRET_KEYS = [
@@ -79,6 +81,18 @@ const BASE_SECRET_KEYS = [
   'mineruApiKey',
   'mineruLocalApiKey',
   'imageCaptionApiKey',
+  'evidenceVerifierApiKey',
+  'notificationWebhookUrl',
+  'ovModelDir',
+  'ovPython',
+] as const
+
+const BASE_DISPLAY_URL_KEYS = [
+  'embeddingBaseUrl',
+  'rerankBaseUrl',
+  'mineruApiHost',
+  'mineruLocalUrl',
+  'imageCaptionBaseUrl',
 ] as const
 
 export function knowledgeRoute(service: KnowledgeService): WebRoute {
@@ -90,6 +104,9 @@ export function knowledgeRoute(service: KnowledgeService): WebRoute {
 }
 
 async function handleRequest(service: KnowledgeService, req: IncomingMessage, res: ServerResponse): Promise<void> {
+  // Capture the peer IP synchronously before the first await so a fast TCP RST
+  // cannot clear req.socket.remoteAddress before security guards inspect it.
+  const peerAddress = req.socket?.remoteAddress
   let search: AbortController | undefined
   let requestAbort: AbortController | undefined
   const abortSearch = (): void => { search?.abort(); requestAbort?.abort() }
@@ -112,11 +129,12 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const mode = authModeOf(service)
 
     // DNS-rebinding & CSRF boundary (before /knowledge/auth and route dispatch):
-    // - In authMode='none', require loopback peer (when a socket is present),
-    //   loopback/configured Host, and no proxy forwarding headers.
+    // - In authMode='none', require loopback peer, loopback/configured Host, and
+    //   no proxy forwarding headers on real sockets (failing closed on TCP RST
+    //   or HTTP/1.0 missing Host while preserving synthetic req.socket === undefined mocks).
     // - On all requests in authMode='none' and all non-GET/HEAD requests in every
     //   mode, reject cross-site Sec-Fetch-Site and null/mismatched Origin headers.
-    if (mode === 'none') requireTrustedKnowledgeRequest(req)
+    if (mode === 'none') requireTrustedKnowledgeRequest(req, peerAddress)
     if (mode === 'none' || (method !== 'GET' && method !== 'HEAD')) {
       requireSameOriginBrowserRequest(req)
     }
@@ -142,7 +160,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
         throw new InvalidRequestError('Invalid authentication path')
       }
       const authBody = method === 'GET' ? undefined : await readJson(req, AUTH_BODY_BYTES)
-      await handleAuth(service, req, res, method, segments, authBody ?? {})
+      await handleAuth(service, req, res, method, segments, authBody ?? {}, peerAddress)
       return
     }
 
@@ -1096,8 +1114,22 @@ function sanitizeConfigWrite(body: Record<string, unknown>): Record<string, unkn
   return next
 }
 
+function displayUrl(value: string): string {
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return ''
+    url.username = ''
+    url.password = ''
+    url.search = ''
+    url.hash = ''
+    return url.toString()
+  } catch {
+    return ''
+  }
+}
+
 function redactSharePointSource(source: SharePointSource): SharePointSource {
-  const { deltaToken: _dt, deltaLink: _dl, continuation: _c, reconciliation: _r, ...safeSp } = source
+  const { deltaToken: _dt, deltaLink: _dl, continuation: _c, reconciliation: _r, delegated: _dg, ...safeSp } = source
   return safeSp
 }
 
@@ -1199,6 +1231,9 @@ function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined)
     if (base.config) {
       const cfg: Record<string, unknown> = { ...base.config }
       for (const secret of BASE_SECRET_KEYS) delete cfg[secret]
+      for (const key of BASE_DISPLAY_URL_KEYS) {
+        if (typeof cfg[key] === 'string') cfg[key] = displayUrl(cfg[key])
+      }
       if (base.config.sharepoint) {
         cfg.sharepoint = redactSharePointSource(base.config.sharepoint)
       }
@@ -1373,14 +1408,18 @@ function hasForwardingHeaders(req: IncomingMessage): boolean {
   )
 }
 
-function requireTrustedKnowledgeRequest(req: IncomingMessage): void {
+function requireTrustedKnowledgeRequest(req: IncomingMessage, peerAddress: string | undefined): void {
   if (hasForwardingHeaders(req)) {
     throw new AuthError(403, 'forbidden', 'Proxied knowledge requests require local or AD authentication')
   }
-  if (req.socket?.remoteAddress !== undefined && !isLoopbackAddress(req.socket.remoteAddress)) {
-    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests must come from this machine')
-  }
-  if (req.headers.host !== undefined && !isTrustedKnowledgeHost(req.headers.host)) {
+  if (req.socket !== undefined) {
+    if (!isLoopbackAddress(peerAddress)) {
+      throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests must come from this machine')
+    }
+    if (!isTrustedKnowledgeHost(req.headers.host)) {
+      throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests require a loopback or configured trusted Host header')
+    }
+  } else if (req.headers.host !== undefined && !isTrustedKnowledgeHost(req.headers.host)) {
     throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests require a loopback or configured trusted Host header')
   }
 }
@@ -1472,6 +1511,7 @@ async function handleAuth(
   method: string,
   segments: string[],
   body: Record<string, unknown>,
+  peerAddress?: string,
 ): Promise<void> {
   const action = segments[1]
   const mode = authModeOf(service)
@@ -1531,7 +1571,7 @@ async function handleAuth(
     if (typeof password !== 'string' || password.length === 0) throw new InvalidRequestError('password is required')
     const bootstrap = service.authStatus(req).bootstrap
     if (bootstrap) {
-      if (!isLoopbackAddress(req.socket?.remoteAddress)) {
+      if (!isLoopbackAddress(peerAddress ?? req.socket?.remoteAddress)) {
         throw new AuthError(403, 'forbidden', 'first-run admin setup is only allowed from this machine')
       }
       if (hasForwardingHeaders(req)) {
