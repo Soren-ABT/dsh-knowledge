@@ -77,7 +77,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const body = method === 'GET' ? undefined : await readJson(req)
     // A completed POST body closes the request stream even on success.
     // Watch the response instead. Never cancel a write on client disconnect.
-    if (method === 'POST' && segments[0] === 'search') {
+    if (method === 'POST' && (segments[0] === 'search' || segments[0] === 'chat-view')) {
       if (res.destroyed) return
       search = new AbortController()
       res.once('close', abortSearch)

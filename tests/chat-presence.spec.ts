@@ -1,10 +1,16 @@
+import { EventEmitter } from 'node:events'
+import type { IncomingMessage, ServerResponse } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
+import { Readable } from 'node:stream'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ChatPresence } from '../src/knowledge/chat-presence.js'
 import { ChunkDatabase } from '../src/knowledge/chunkdb.js'
+import { knowledgeRoute } from '../src/knowledge/http.js'
+import type { KnowledgeService } from '../src/knowledge/index.js'
+import { untilAbort } from '../src/knowledge/shared-work.js'
 
 const session = 'session-123'
 const page = 'browser-page'
@@ -352,4 +358,89 @@ it('keeps zero-step cancellations in totals and pairs output tokens with positiv
     expect(db.researchTotals()[0]).toMatchObject({ completed: 2, cancelled: 1, reservedSteps: 2,
       tokensPerSecond: 10, totalTokens: 30 })
   } finally { db.close() }
+})
+
+describe('HTTP chat-view disconnect and untilAbort safety', () => {
+  it('aborts observe immediately when the HTTP response closes on POST /knowledge/chat-view', async () => {
+    vi.useFakeTimers()
+    const registry = new ChatPresence()
+    const stop = vi.fn()
+    let observedSignal: AbortSignal | undefined
+    let watchPromise: Promise<void> | undefined
+    let resolveWatchStarted!: () => void
+    const watchStarted = new Promise<void>(resolve => { resolveWatchStarted = resolve })
+    const observeSpy = vi.spyOn(registry, 'observe').mockImplementation((body, userId, connection) => {
+      const result = ChatPresence.prototype.observe.call(registry, body, userId, connection)
+      if (body.action === 'watch') {
+        observedSignal = connection
+        watchPromise = result
+        resolveWatchStarted()
+      }
+      return result
+    })
+    const route = knowledgeRoute({
+      whenReady: async () => {},
+      chatPresence: registry,
+    } as unknown as KnowledgeService)
+
+    const req = Object.assign(
+      Readable.from([Buffer.from(JSON.stringify({ action: 'watch', session, page, sequence: 1 }))]),
+      { method: 'POST', url: '/knowledge/chat-view', headers: { 'content-type': 'application/json' } },
+    ) as unknown as IncomingMessage
+    const res = Object.assign(new EventEmitter(), {
+      destroyed: false,
+      writableEnded: false,
+      headersSent: false,
+      writeHead: vi.fn(),
+      end: vi.fn(),
+    }) as unknown as ServerResponse
+
+    route.handler(req, res)
+    await watchStarted
+    expect(watchPromise).toBeDefined()
+    expect(observedSignal?.aborted).toBe(false)
+
+    // Bind a turn to this watched page so disconnect triggers cancellation after grace.
+    registry.observe(submit, null, new AbortController().signal)
+    registry.begin(session, 'message', rpcId, stop)
+
+    let settled = false
+    void watchPromise!.then(() => { settled = true })
+    await Promise.resolve()
+    expect(settled).toBe(false)
+
+    // Simulate the HTTP client disconnecting before the long-poll returns.
+    ;(res as unknown as { destroyed: boolean }).destroyed = true
+    res.emit('close')
+    expect(observedSignal?.aborted).toBe(true)
+    await watchPromise
+    expect(settled).toBe(true)
+
+    // Disconnect reconciliation should cancel the turn after the 3s local grace period.
+    vi.advanceTimersByTime(2999)
+    expect(stop).not.toHaveBeenCalled()
+    vi.advanceTimersByTime(1)
+    expect(stop).toHaveBeenCalledOnce()
+
+    observeSpy.mockRestore()
+    registry.dispose()
+  })
+
+  it('prevents UnhandledPromiseRejection in untilAbort when signal is already aborted', async () => {
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
+    process.on('unhandledRejection', onUnhandled)
+    try {
+      const controller = new AbortController()
+      controller.abort(new Error('already cancelled'))
+      let rejectDeferred!: (error: Error) => void
+      const deferred = new Promise<string>((_resolve, reject) => { rejectDeferred = reject })
+      await expect(untilAbort(deferred, controller.signal)).rejects.toThrow('already cancelled')
+      rejectDeferred(new Error('late background failure'))
+      await new Promise(resolve => setImmediate(resolve))
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+    }
+  })
 })
