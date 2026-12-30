@@ -1,4 +1,4 @@
-import { MAX_OCR_PAGES, MAX_TOTAL_RASTER_BYTES, ocrError } from './ocr-protocol.js'
+import { MAX_OCR_PAGES, MAX_TOTAL_RASTER_BYTES, ocrError, type RecognizedPdfPage } from './ocr-protocol.js'
 import { embeddedImages, prepareForOcr, rgbaToPng } from './ocr-embedded.js'
 
 /** Conservative RGBA budget checked before allocating a mupdf pixmap. */
@@ -127,20 +127,20 @@ export async function renderPdfPages(bytes: Uint8Array, maxPages: number): Promi
 
 /** Called inside the serialized child. Release each page and pixmap before
  * entering inference, and never retain all PNGs or send them over IPC. */
-export async function recognizePdfPages(
+export async function recognizePdfNumberedPages(
   bytes: Uint8Array,
   recognize: (png: Buffer) => Promise<string>,
   deadline: number,
   progress: (page: number) => void,
-): Promise<string[]> {
+): Promise<RecognizedPdfPage[]> {
   const pages = await openPages(bytes, MAX_OCR_PAGES)
-  const results: string[] = []
+  const results = new Map<number, string>()
   let completed = 0
   const read = async (page: number, png: Buffer): Promise<void> => {
     if (Date.now() >= deadline) throw ocrError('ocr_incomplete', 'OCR time budget reached; split the PDF or use MinerU')
     try {
       const text = await recognize(png)
-      if (text) results[page - 1] = results[page - 1] ? results[page - 1] + '\n' + text : text
+      if (text) results.set(page, results.has(page) ? results.get(page)! + '\n' + text : text)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       throw ocrError((error as { code?: string }).code ?? 'ocr_failed', `OCR failed for page ${page}: ${message}`)
@@ -155,5 +155,16 @@ export async function recognizePdfPages(
       await read(image.page, rgbaToPng(width, height, data))
     }
   }
-  return results.filter(Boolean)
+  return [...results.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([page, text]) => ({ page, text }))
+}
+
+export async function recognizePdfPages(
+  bytes: Uint8Array,
+  recognize: (png: Buffer) => Promise<string>,
+  deadline: number,
+  progress: (page: number) => void,
+): Promise<string[]> {
+  return (await recognizePdfNumberedPages(bytes, recognize, deadline, progress)).map(entry => entry.text)
 }

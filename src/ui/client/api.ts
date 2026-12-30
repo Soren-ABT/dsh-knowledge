@@ -8,7 +8,9 @@
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
+import type { OcrInstallState, OcrInstallStatus } from '../../knowledge/ocr3-installer.js'
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
+export type { OcrInstallState, OcrInstallStatus }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
 
@@ -58,6 +60,15 @@ export interface BaseConfig {
   injectUsagePrompt?: boolean
   autoRetrieveWeight?: number
   resumeInterruptedOnStartup?: boolean
+  localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  localEmbeddingLanes?: string
+  localEmbeddingCpuInstances?: number
+  localEmbeddingCpuThreads?: number
+  localEmbeddingCpuReserve?: number
+  localEmbeddingMainGpu?: boolean
+  localEmbeddingMainGpuMinFreeMiB?: number
+  ovModelDir?: string
+  ovPython?: string
 }
 
 /** One origin line for a base: where its content came from (shown under the
@@ -289,6 +300,19 @@ export interface KnowledgeConfig {
   /** Local-model worker idle timeout in ms (0 = never release; keeps the
    *  model hot and avoids an onnxruntime binding reload on respawn). */
   localWorkerIdleTimeoutMs: number
+  ocrInstallDir: string
+  ocrCpuFallback: boolean
+  ocrCpuLanguage: string
+  ocrMinFreeGpuMiB: number
+  localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  localEmbeddingLanes?: string
+  localEmbeddingCpuInstances?: number
+  localEmbeddingCpuThreads?: number
+  localEmbeddingCpuReserve?: number
+  localEmbeddingMainGpu?: boolean
+  localEmbeddingMainGpuMinFreeMiB?: number
+  ovModelDir?: string
+  ovPython?: string
 }
 
 export interface SearchHit {
@@ -545,6 +569,22 @@ export class KnowledgeApi {
 
   removeOcr(): Promise<{ deleted: boolean }> {
     return this.call('DELETE', '/local-ocr/remove')
+  }
+
+  getOcrInstallStatus(signal?: AbortSignal): Promise<OcrInstallStatus> {
+    return this.call('GET', '/ocr/install-status', undefined, undefined, signal)
+  }
+
+  installOcr(): Promise<OcrInstallStatus> {
+    return this.call('POST', '/ocr/install', {})
+  }
+
+  cancelOcrInstall(): Promise<OcrInstallStatus> {
+    return this.call('POST', '/ocr/install/cancel', {})
+  }
+
+  removeOcrInstall(target: { root: string; revision: string }): Promise<{ removed: boolean; root: string }> {
+    return this.call('DELETE', '/ocr/remove', target)
   }
 
   migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {

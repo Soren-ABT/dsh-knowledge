@@ -13,7 +13,7 @@
  * packages) stay external; everything else is inlined.
  */
 import { build } from 'esbuild'
-import { mkdirSync } from 'node:fs'
+import { copyFileSync, mkdirSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -188,6 +188,17 @@ await build({
 })
 
 await scrubMachinePaths('lib/client.js')
+
+// Copy non-TypeScript runtime assets (OvisOCR3 pins + Python embedding workers)
+// so packed installs resolve them next to the compiled lib/ bundles.
+mkdirSync('lib/runtime/embed', { recursive: true })
+for (const worker of ['ov_embed.py', 'ov_adapter.py', 'cuda_embed.py', 'cuda_qwen.py']) {
+  copyFileSync(`src/runtime/embed/${worker}`, `lib/runtime/embed/${worker}`)
+}
+mkdirSync('lib/runtime/ocr3', { recursive: true })
+for (const asset of ['release.json', 'bootstrap.json', 'requirements.txt']) {
+  copyFileSync(`src/runtime/ocr3/${asset}`, `lib/runtime/ocr3/${asset}`)
+}
 
 // Type declarations for the `exports.types` entries. esbuild strips types, so
 // `tsc` emits them separately from the same sources into `lib/types`.

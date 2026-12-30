@@ -26,6 +26,7 @@ import {
 import { loadLocalReranker, rerankInLocalProcess } from './local-rerank.js'
 import { ensureWellFormed } from './text-safety.js'
 import { isEmbeddingOutOfMemory } from './embedding-batch.js'
+import type { EmbeddingRuntime } from './embedding-runtime.js'
 import type { EmbeddingProvider } from './types.js'
 
 // Route every global fetch (including transformers.js model downloads) through
@@ -90,12 +91,18 @@ export async function embedTexts(
   texts: readonly string[],
   signal?: AbortSignal,
   retryAllowed?: () => boolean,
+  runtime?: EmbeddingRuntime,
+  priority: 'query' | 'bulk' = 'bulk',
 ): Promise<number[][]> {
   throwIfAborted(signal)
   if (texts.length === 0) return []
   if (provider === 'none') throw new Error('embedding provider is "none" — configure an endpoint or a local model, or keep lexical search')
   const safeTexts = texts.map(ensureWellFormed)
   if (provider === 'local') {
+    if (runtime) {
+      if (!runtime.unchanged()) throw new Error('Embedding files changed. Reopen the local runtime and rebuild the affected base.')
+      return await withAbortSignal(runtime.embed(safeTexts, priority, signal), signal)
+    }
     // The owning search can stop waiting immediately while the isolated child
     // finishes its current job; only a hard fault terminates that child.
     return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts, signal), signal)

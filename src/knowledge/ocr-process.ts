@@ -9,7 +9,7 @@
  */
 
 import { join } from 'node:path'
-import { recognizePdfPages } from './ocr-renderer.js'
+import { recognizePdfNumberedPages } from './ocr-renderer.js'
 import { MAX_OCR_INPUT_BYTES, OCR_PROTOCOL_VERSION, ocrError, type OcrProcessRequest, type OcrProcessResponse } from './ocr-protocol.js'
 import type { PaddleOcrService as PaddleOcrServiceType } from 'ppu-paddle-ocr'
 import type { createWorker as TesseractCreateWorker } from 'tesseract.js'
@@ -111,9 +111,14 @@ process.on('message', (message: OcrProcessRequest): void => {
         throw ocrError('ocr_incomplete', 'Invalid or oversized OCR input')
       }
       if (operation === 'recognize_pdf') {
-        const pages = await recognizePdfPages(data, png => recognize(png, modelDir), message.deadline,
+        const recognized = await recognizePdfNumberedPages(data, png => recognize(png, modelDir), message.deadline,
           completed => respond({ ...base, ok: true, completed }))
-        respond({ ...base, ok: true, pages })
+        respond({
+          ...base,
+          ok: true,
+          pages: recognized.map(entry => entry.text),
+          pageNumbers: recognized.map(entry => entry.page),
+        })
       } else {
         const text = await recognize(Buffer.from(data.buffer, data.byteOffset, data.byteLength), modelDir)
         respond({ ...base, ok: true, text })

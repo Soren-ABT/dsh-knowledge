@@ -18,6 +18,10 @@ import { readResponseBytes } from './response-body.js'
 import { localModelCacheDir } from './embed.js'
 import { OcrProcessClient } from './ocr-process-client.js'
 import { MAX_OCR_TOTAL_MS, ocrError } from './ocr-protocol.js'
+import { countPdfPages, cpuOcrPages, ocrSettings, probeCpuOcrTools, type OcrPage } from './ocr-fallback.js'
+import { isOvisAvailable, ovisOcrPdfPages } from './ovis.js'
+import { createPageToken, pageMarker, releasePageToken } from './page-markers.js'
+import { lineBreaks } from './line-breaks.mjs'
 
 export { extractPdfImages, normalizeRgba, rgbaToPng, prepareForOcr } from './ocr-embedded.js'
 export { MAX_PAGE_RASTER_BYTES, ocrRenderScale, renderPdfPages } from './ocr-renderer.js'
@@ -112,15 +116,27 @@ let stopping: Promise<void> | undefined
 let removing: Promise<void> | undefined
 
 export function getOcrModelStatus(): OcrModelStatus {
+  if (ocrStatus.status !== 'idle') return ocrStatus
+  if (isOvisAvailable()) return { status: 'ready', progress: 100, message: 'OvisOCR3 detected' }
+  if (ocrSettings().ocrCpuFallback) {
+    const tools = probeCpuOcrTools()
+    if (tools.available) return { status: 'ready', progress: 100, message: 'CPU OCR ready (pdftoppm + tesseract)' }
+    const missing = [!tools.pdftoppm && 'pdftoppm', !tools.tesseract && 'tesseract'].filter(Boolean).join(' and ')
+    return { status: 'error', progress: 0, message: `CPU OCR enabled, but ${missing} not found in system locations or configured paths` }
+  }
   return ocrStatus
 }
 
+function isPaddleOcrReady(): boolean {
+  return PPOCR_FILES.every(file => existsSync(ppocrPath(file.fileName)))
+}
+
 /**
- * Whether the PaddleOCR engine is fully on disk (det + rec weights + parsed
- * dictionary) — the parse fallback gate.
+ * Whether any local OCR engine is ready (opt-in managed OvisOCR3, opt-in CPU
+ * OCR fallback, or upstream PaddleOCR weights on disk).
  */
 export function isOcrReady(): boolean {
-  return PPOCR_FILES.every(file => existsSync(ppocrPath(file.fileName)))
+  return isOvisAvailable() || ocrSettings().ocrCpuFallback || isPaddleOcrReady()
 }
 
 function setOcrStatus(status: OcrModelStatus): void {
@@ -256,13 +272,145 @@ export function disposeOcrWorker(): Promise<void> {
  * THROWS on a missing page, an engine failure, or a work-budget limit. Partial
  * text is never returned as a successful import (issues #17 and #37).
  */
-export async function ocrPdfText(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+/** Match each native line at most once. A scanned body can separate a
+ * selectable header and footer even when OCR already captured both. */
+function mergeScanText(recognized: string, native: string): string {
+  const key = (text: string) => text.trim().replace(/\s+/gu, ' ')
+  if ((' ' + key(recognized) + ' ').includes(' ' + key(native) + ' ')) return recognized
+  const lines = recognized.split(lineBreaks)
+  const positions = new Map<string, number[]>()
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const value = key(lines[i]!).replace(/^#{1,6} /, '')
+    const offsets = positions.get(value) ?? []
+    offsets.push(i)
+    positions.set(value, offsets)
+  }
+  const merged: string[] = []
+  let cursor = 0
+  let pending: string[] = []
+  for (const line of native.split(lineBreaks)) {
+    const value = key(line)
+    if (!value) continue
+    const match = positions.get(value)?.pop()
+    if (match === undefined) { pending.push(line); continue }
+    if (match < cursor) continue
+    const insert = cursor === 0 ? 0 : match
+    while (cursor < insert) merged.push(lines[cursor++]!)
+    for (const missing of pending) merged.push(missing)
+    pending = []
+    while (cursor <= match) merged.push(lines[cursor++]!)
+  }
+  return merged.concat(lines.slice(cursor), pending).join('\n')
+}
+
+function avgLineLen(text: string): number {
+  const lines = text.split(lineBreaks).map(line => line.trim()).filter(Boolean)
+  if (!lines.length) return 0
+  return lines.reduce((sum, line) => sum + line.length, 0) / lines.length
+}
+
+function shouldReplaceNativeRepair(original: string, recognized: string): boolean {
+  const before = original.trim()
+  const after = recognized.trim()
+  if (!after) return false
+  if (!before) return true
+  if (before.includes('\uFFFD')) return true
+  if (before.includes('\n') && avgLineLen(before) < 5) {
+    const compactBefore = before.replace(/\s+/g, '').length
+    const compactAfter = after.replace(/\s+/g, '').length
+    return avgLineLen(after) > avgLineLen(before) && compactAfter >= compactBefore * 0.6
+  }
+  return /\s/.test(after) && after.length > before.length
+}
+
+async function runOvisOrCpuOcr(
+  bytes: Uint8Array,
+  signal: AbortSignal | undefined,
+  native: readonly { text: string; scan: boolean }[] | undefined,
+  scannedSubset: Uint8Array | undefined,
+  options: { repair?: boolean; pageCount?: number; words?: Map<number, OcrPage>; includePageMarkers?: boolean },
+): Promise<string> {
+  const indices = native?.flatMap((page, i) => page.scan ? [i] : []) ?? []
+  const required = new Set(indices.map((page, i) => (scannedSubset ? i : page) + 1))
+  const force = !!scannedSubset || !native?.length || indices.length === native.length
+  const skipPages = !scannedSubset && options.repair && native?.length
+    ? new Set(native.flatMap((page, i) => !page.scan && !page.text.trim() ? [i + 1] : []))
+    : undefined
+  const input = scannedSubset ?? bytes
+  const recognized = new Map<number, OcrPage>()
+  let pages = await ovisOcrPdfPages(input, signal, required, force).catch(async error => {
+    signal?.throwIfAborted()
+    if (!ocrSettings().ocrCpuFallback || !['ocr_unavailable', 'ocr_gpu_busy'].includes((error as { code?: string })?.code ?? '')) throw error
+    const count = scannedSubset ? indices.length : native?.length ?? options.pageCount
+    const cpu = force && !skipPages?.size
+      ? await cpuOcrPages(input, count, signal)
+      : await cpuOcrPages(input, count, signal, { required, force, skipPages })
+    for (const { page, boxes } of cpu) {
+      const index = scannedSubset ? indices[page - 1] : page - 1
+      if (boxes && index !== undefined) recognized.set(index, boxes)
+    }
+    return cpu
+  })
+  if (scannedSubset && native) {
+    if (pages.length !== indices.length) throw ocrError('ocr_incomplete', 'OCR response does not cover every scanned page')
+    let scan = 0
+    pages = native.map((original, i) => ({ page: i + 1, text: original.scan ? pages[scan++]!.text : original.text }))
+  }
+  signal?.throwIfAborted()
+  const expected = options.pageCount ?? native?.length ?? await countPdfPages(bytes, signal)
+  if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {
+    throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
+  }
+  let token: string | undefined
+  let output: string[]
+  try {
+    output = pages.map(({ page, text, verifiedOcr }, i) => {
+      const original = native?.[i]
+      if (original?.scan && !text.trim()) throw ocrError('ocr_incomplete', 'Missing scan text')
+      if (original?.text) {
+        if (!original.scan) {
+          if (!options.repair || !verifiedOcr || !shouldReplaceNativeRepair(original.text, text)) text = original.text
+        } else text = mergeScanText(text, original.text)
+      }
+      if (!text.trim()) return ''
+      if (!options.includePageMarkers) return text
+      token ??= createPageToken()
+      return `${pageMarker(page, token)}\n${text}`
+    })
+  } catch (error) {
+    if (token !== undefined) releasePageToken(token)
+    throw error
+  }
+  for (const [index, boxes] of recognized) options.words?.set(index, boxes)
+  return output.filter(Boolean).join('\n\n')
+}
+
+export async function ocrPdfText(
+  bytes: Uint8Array,
+  signal?: AbortSignal,
+  native?: readonly { text: string; scan: boolean }[],
+  scannedSubset?: Uint8Array,
+  options: { repair?: boolean; pageCount?: number; words?: Map<number, OcrPage>; includePageMarkers?: boolean } = {},
+): Promise<string> {
   signal?.throwIfAborted()
   if (stopping || removing) throw ocrError('ocr_failed', 'OCR is shutting down')
-  if (!isOcrReady()) return ''
+  if (native !== undefined || scannedSubset !== undefined || isOvisAvailable() || ocrSettings().ocrCpuFallback) {
+    return runOvisOrCpuOcr(bytes, signal, native, scannedSubset, options)
+  }
+  if (!isPaddleOcrReady()) return ''
   try {
-    const pages = await ocrProcess.recognizePdf(bytes, ocrCacheDir(), Date.now() + MAX_OCR_TOTAL_MS, signal)
-    return pages.map(postprocessOcrText).join('\n\n')
+    const pages = await ocrProcess.recognizePdfPages(bytes, ocrCacheDir(), Date.now() + MAX_OCR_TOTAL_MS, signal)
+    let token: string | undefined
+    return pages
+      .map(({ page, text: raw }) => {
+        const text = postprocessOcrText(raw)
+        if (!text.trim()) return ''
+        if (!options.includePageMarkers) return text
+        token ??= createPageToken()
+        return `${pageMarker(page, token)}\n${text}`
+      })
+      .filter(Boolean)
+      .join('\n\n')
   } catch (error) {
     signal?.throwIfAborted()
     const message = error instanceof Error ? error.message : String(error)

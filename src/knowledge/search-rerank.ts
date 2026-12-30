@@ -70,7 +70,10 @@ export function hybridRerankPool<T extends SearchCandidate>(
 export class SearchReranker {
   private readonly rerankLogState = new Map<string, string>()
 
-  constructor(private readonly warn: (message: string) => void) {}
+  constructor(
+    private readonly warn: (message: string) => void,
+    private readonly localInference?: (active: boolean) => void,
+  ) {}
 
   /** One canonical rerank stage for both single-query retrieval and RRF-fused
    * multi-query retrieval. It owns contextual input, deadline/retry policy,
@@ -135,6 +138,8 @@ export class SearchReranker {
       for (const candidate of candidates) {
         if (!distinct.has(candidate.text)) distinct.set(candidate.text, candidate)
       }
+      const local = rerankModel.startsWith('local:')
+      if (local) this.localInference?.(true)
       const scores = await rerankCandidates(
         config.rerankBaseUrl,
         rerankModel,
@@ -145,7 +150,7 @@ export class SearchReranker {
           topN: Math.min(topK, distinct.size),
           timeoutMs: rerankTimeoutMs,
           deadlineAt: rerankStartedAt + rerankTimeoutMs,
-          retries: rerankModel.startsWith('local:') ? 0 : 1,
+          retries: local ? 0 : 1,
           retryAllowed: () => {
             if (!allowed()) return false
             // The HTTP retry would repeat the exact previous request body.
@@ -156,7 +161,7 @@ export class SearchReranker {
           },
           ...(signal !== undefined ? { signal } : {}),
         },
-      )
+      ).finally(() => { if (local) this.localInference?.(false) })
       throwIfAborted(signal)
       const order = new Map(contextual.map((hit, index) => [hit.chunkId, index]))
       const rescored = contextual

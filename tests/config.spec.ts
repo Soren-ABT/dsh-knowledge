@@ -61,6 +61,16 @@ describe('resolveConfig', () => {
       structuredChunking: true,
       injectUsagePrompt: true,
       autoRetrieveCitation: true,
+      ocrInstallDir: '',
+      ocrCpuFallback: false,
+      ocrCpuLanguage: 'eng',
+      ocrMinFreeGpuMiB: 4096,
+      localEmbeddingDevice: 'cpu',
+      localEmbeddingLanes: '',
+      localEmbeddingCpuReserve: 4,
+      localEmbeddingMainGpuMinFreeMiB: 2048,
+      ovModelDir: '',
+      ovPython: '',
     })
   })
   it('opts into a global vector index only on an explicit, valid setting', () => {

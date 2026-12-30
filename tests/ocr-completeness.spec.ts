@@ -33,12 +33,18 @@ vi.mock('../src/knowledge/ocr-process-client.js', () => ({
       const { recognizePdfPages } = await import('../src/knowledge/ocr-renderer.js')
       return recognizePdfPages(bytes, mock.recognize, deadline, () => {})
     }
+    async recognizePdfPages(bytes: Uint8Array, _dir: string, deadline: number) {
+      const { recognizePdfNumberedPages } = await import('../src/knowledge/ocr-renderer.js')
+      return recognizePdfNumberedPages(bytes, mock.recognize, deadline, () => {})
+    }
     async dispose() {}
   },
 }))
 
 import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
+import { withNativeOwner } from '../src/knowledge/native-scope.js'
 import { MAX_PAGE_RASTER_BYTES, ocrPdfText, ocrRenderScale, renderPdfPages } from '../src/knowledge/ocr.js'
+import { splitMarkedPages } from '../src/knowledge/page-markers.js'
 const dirs: string[] = []
 beforeEach(() => {
   vi.clearAllMocks()
@@ -46,6 +52,7 @@ beforeEach(() => {
   mock.recognize.mockReset().mockResolvedValue('recognized page')
 })
 afterEach(async () => {
+  vi.unstubAllEnvs()
   setLocalModelCacheDir(undefined)
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
@@ -123,5 +130,51 @@ describe('complete and bounded OCR rasters (#37)', () => {
     expect(mock.recognize).toHaveBeenCalledTimes(2)
     expect(mock.pixmapDestroyed).toHaveBeenCalledTimes(2)
     expect(mock.documentDestroyed).toHaveBeenCalledOnce()
+  })
+
+  it('honors includePageMarkers on the PaddleOCR fallback path and preserves true page numbers across blank pages', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-markers-')); dirs.push(dir)
+    await mkdir(join(dir, 'ocr'))
+    for (const name of ['ppocrv5_det.onnx', 'ppocrv5_rec.onnx', 'ppocrv5_dict.txt']) await writeFile(join(dir, 'ocr', name), 'test')
+    vi.stubEnv('DSH_HOME', dir)
+    setLocalModelCacheDir(dir)
+    await withNativeOwner(new Map(), async () => {
+      mock.pages = 2
+      mock.recognize.mockResolvedValueOnce('中 文 第一页').mockResolvedValueOnce('Second page')
+      const plain = await ocrPdfText(new Uint8Array([1]))
+      expect(plain).toBe('中文第一页\n\nSecond page')
+      expect(plain).not.toContain('<!-- dsh-page:')
+      expect(splitMarkedPages(plain)).toBeUndefined()
+
+      mock.recognize.mockResolvedValueOnce('中 文 第一页').mockResolvedValueOnce('Second page')
+      const marked = await ocrPdfText(new Uint8Array([1]), undefined, undefined, undefined, { includePageMarkers: true })
+      expect(marked).toContain('<!-- dsh-page:')
+      expect(splitMarkedPages(marked)).toEqual([
+        { pageIndex: 0, text: '中文第一页' },
+        { pageIndex: 1, text: 'Second page' },
+      ])
+
+      // Blank middle page: page 3 must receive marker 3 (pageIndex 2), not shifted down to 2.
+      mock.pages = 3
+      mock.recognize.mockResolvedValueOnce('page 1 text').mockResolvedValueOnce('').mockResolvedValueOnce('page 3 text')
+      const withBlankMiddle = await ocrPdfText(new Uint8Array([1]), undefined, undefined, undefined, { includePageMarkers: true })
+      expect(withBlankMiddle).toMatch(/<!-- dsh-page:[a-f0-9-]{36}:1 -->\npage 1 text/)
+      expect(withBlankMiddle).not.toMatch(/<!-- dsh-page:[a-f0-9-]{36}:2 -->/)
+      expect(withBlankMiddle).toMatch(/<!-- dsh-page:[a-f0-9-]{36}:3 -->\npage 3 text/)
+      expect(splitMarkedPages(withBlankMiddle)).toEqual([
+        { pageIndex: 0, text: 'page 1 text' },
+        { pageIndex: 2, text: 'page 3 text' },
+      ])
+
+      // Blank leading page: page 2 must receive marker 2 (pageIndex 1), not shifted down to 1.
+      mock.pages = 2
+      mock.recognize.mockResolvedValueOnce('').mockResolvedValueOnce('page 2 text')
+      const withBlankFirst = await ocrPdfText(new Uint8Array([1]), undefined, undefined, undefined, { includePageMarkers: true })
+      expect(withBlankFirst).not.toMatch(/<!-- dsh-page:[a-f0-9-]{36}:1 -->/)
+      expect(withBlankFirst).toMatch(/<!-- dsh-page:[a-f0-9-]{36}:2 -->\npage 2 text/)
+      expect(splitMarkedPages(withBlankFirst)).toEqual([
+        { pageIndex: 1, text: 'page 2 text' },
+      ])
+    })
   })
 })

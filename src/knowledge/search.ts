@@ -4,7 +4,8 @@ import { NEIGHBOR_DEPTH } from './neighborhood.js'
 import type { LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
 import { DEFAULT_LOCAL_MODEL, embedTexts, embedWarmLocal, isLocalModelDownloaded } from './embed.js'
 import { embeddingBatchSize, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
-import { embeddingKey } from './embedding-key.js'
+import { embeddingKey as defaultEmbeddingKey } from './embedding-key.js'
+import { embeddingKey as runtimeEmbeddingKey, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
 import { expandMultiHop } from './multi-hop.js'
 import { LINK_POOL, pairQuestion, pairSelection } from './link-ranking.js'
 import { rankingIdentifiers } from './identifier.js'
@@ -91,8 +92,9 @@ interface SearchPlan {
 }
 
 function sameEmbeddingSource(a: KnowledgeConfig, b: KnowledgeConfig): boolean {
-  return a.embeddingProvider === b.embeddingProvider && a.embeddingModel === b.embeddingModel
-    && a.embeddingBaseUrl === b.embeddingBaseUrl && a.embeddingApiKey === b.embeddingApiKey
+  if (a.embeddingProvider !== b.embeddingProvider || a.embeddingModel !== b.embeddingModel
+    || a.embeddingBaseUrl !== b.embeddingBaseUrl || a.embeddingApiKey !== b.embeddingApiKey) return false
+  return a.embeddingProvider !== 'local' || runtimeSettings(a) === runtimeSettings(b)
 }
 
 function compatibleVector(chunk: KnowledgeChunk, plan: SearchPlan): number[] | undefined {
@@ -107,8 +109,15 @@ export class KnowledgeSearch {
     private readonly getStore: () => Store,
     private readonly getConfigFor: (baseId?: string) => KnowledgeConfig,
     private readonly warn: (message: string) => void,
+    private readonly runtimeFor?: (config: KnowledgeConfig) => EmbeddingRuntime | undefined,
+    private readonly localInference?: (active: boolean) => void,
   ) {
-    this.reranker = new SearchReranker(warn)
+    this.reranker = new SearchReranker(warn, localInference)
+  }
+
+  private resolvedEmbeddingKey(config: KnowledgeConfig): string | undefined {
+    const runtime = this.runtimeFor?.(config)
+    return runtime ? runtimeEmbeddingKey(config, runtime) : defaultEmbeddingKey(config)
   }
 
   /** Resolve the live scope before any query text can leave this process.
@@ -150,8 +159,16 @@ export class KnowledgeSearch {
       return plan
     }
     plan.embedding = sources[0]
+    let key: string | undefined
+    try {
+      key = this.resolvedEmbeddingKey(plan.embedding)
+    } catch {
+      plan.vectorUnavailable = true
+      plan.embedding = undefined
+      return plan
+    }
     plan.vectorFilter = {
-      ...documentFilter, embeddingModel: embeddingKey(plan.embedding),
+      ...documentFilter, embeddingModel: key,
       ...(config.vectorIndex === 'int8' || config.vectorIndex === 'compact'
         ? { vectorMode: request.exactVector ? 'exact' : config.vectorIndex } : {}),
     }
@@ -189,7 +206,13 @@ export class KnowledgeSearch {
       plan.vectorFilter = { ...plan.vectorFilter, vectorMode: 'exact' }
     }
     const source = plan.embedding
-    return source !== undefined && plan.scope.every(id =>
+    if (source === undefined) return false
+    try {
+      if (this.resolvedEmbeddingKey(source) !== plan.vectorFilter?.embeddingModel) return false
+    } catch {
+      return false
+    }
+    return plan.scope.every(id =>
       this.getStore().getBase(id) !== undefined && sameEmbeddingSource(source, this.getConfigFor(id)))
   }
 
@@ -301,9 +324,17 @@ export class KnowledgeSearch {
       const vectors: number[][] = plan.primaryVector ? [plan.primaryVector] : []
       const inputs = spans.map(s => s.text)
       if (extra) inputs.unshift(rewrite)
+      const runtime = this.runtimeFor?.(embedding)
       for (let i = 0; vectors.length && i < inputs.length && this.embeddingCurrent(plan); i += batch) {
         const texts = inputs.slice(i, i + batch)
-        const part = await embedWarmLocal(model, texts, execution.signal)
+        const part = runtime
+          ? await (async () => {
+              this.localInference?.(true)
+              try { return await runtime.embed(texts, 'query', execution.signal) }
+              catch { return undefined }
+              finally { this.localInference?.(false) }
+            })()
+          : await embedWarmLocal(model, texts, execution.signal)
         throwIfAborted(execution.signal)
         this.checkInvocation(plan)
         if (!part || part.length !== texts.length) break
@@ -783,10 +814,15 @@ export class KnowledgeSearch {
         continue
       }
       try {
+        const runtime = this.runtimeFor?.(config)
+        const local = config.embeddingProvider === 'local'
+        if (local) this.localInference?.(true)
         const vectors = await embedTexts(config.embeddingProvider, config.embeddingBaseUrl,
           config.embeddingModel, config.embeddingApiKey, batch, signal,
-          () => this.invocationCurrent(plan) && this.embeddingCurrent(plan))
+          () => this.invocationCurrent(plan) && this.embeddingCurrent(plan),
+          runtime, 'query').finally(() => { if (local) this.localInference?.(false) })
         if (vectors.length !== batch.length) throw new Error('invalid vector count')
+        if (runtime && vectors.some(vector => !hasValidEmbeddingNorm(vector))) throw new Error('Query embedding has an invalid norm')
         for (const embedding of vectors) out.push({ embedding })
       } catch (error) {
         throwIfAborted(signal)
@@ -814,12 +850,17 @@ export class KnowledgeSearch {
         this.checkInvocation(plan)
         return vectors?.[0]
       }
+      const runtime = this.runtimeFor?.(config)
+      const local = config.embeddingProvider === 'local'
+      if (local) this.localInference?.(true)
       const [vector] = await embedTexts(
         config.embeddingProvider, config.embeddingBaseUrl, config.embeddingModel, config.embeddingApiKey, [query], signal,
         () => this.invocationCurrent(plan) && this.embeddingCurrent(plan),
-      )
+        runtime, 'query',
+      ).finally(() => { if (local) this.localInference?.(false) })
       throwIfAborted(signal)
       this.checkInvocation(plan)
+      if (runtime && (vector === undefined || !hasValidEmbeddingNorm(vector))) throw new Error('Query embedding has an invalid norm')
       return vector
     } catch (error) {
       throwIfAborted(signal)
@@ -830,6 +871,12 @@ export class KnowledgeSearch {
 
   private async handleEmbeddingError(config: KnowledgeConfig, error: unknown): Promise<undefined> {
     if (config.embeddingProvider === 'local') {
+      if (this.runtimeFor?.(config)) {
+        this.warn(retrievalErrorCode(error) === 'main_gpu_parked'
+          ? 'Query embedding is paused. Wait for the main GPU to resume or enable another embedding lane.'
+          : `Local query embedding failed (${safeErrorMessage(error)}). Check the selected runtime and worker status.`)
+        return undefined
+      }
       const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
       const onDisk = await isLocalModelDownloaded(model).catch(() => false)
       throw new Error(localEmbeddingErrorText(onDisk, safeErrorMessage(error)))

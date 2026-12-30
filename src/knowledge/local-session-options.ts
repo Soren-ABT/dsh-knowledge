@@ -1,3 +1,5 @@
+import { onnxThreadOptions } from './local-model-runtime.js'
+
 /**
  * ONNX Runtime session options shared by the isolated embedding worker and the
  * rerank process.
@@ -10,3 +12,8 @@
  * growth; it only changes the allocator strategy, not numerics (issue #95).
  */
 export const LOCAL_SESSION_OPTIONS = { enableCpuMemArena: false } as const
+
+export function localSessionOptions(cpuThreads?: number) {
+  const threads = onnxThreadOptions(process.env.DSH_KNOWLEDGE_ONNX_THREADS, cpuThreads)
+  return { ...LOCAL_SESSION_OPTIONS, ...threads.session_options }
+}

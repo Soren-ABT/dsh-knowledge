@@ -49,6 +49,13 @@ const REQUIRED_FILES = [
   'lib/knowledge/pdf-parse-worker.mjs',
   'lib/tool-knowledge/index.js',
   'lib/client.js',
+  'lib/runtime/embed/cuda_embed.py',
+  'lib/runtime/embed/cuda_qwen.py',
+  'lib/runtime/embed/ov_adapter.py',
+  'lib/runtime/embed/ov_embed.py',
+  'lib/runtime/ocr3/bootstrap.json',
+  'lib/runtime/ocr3/release.json',
+  'lib/runtime/ocr3/requirements.txt',
   'benchmarks/robustness.json',
 ]
 // `docs/issues/` and `docs/images/` are working notes and retired local assets:

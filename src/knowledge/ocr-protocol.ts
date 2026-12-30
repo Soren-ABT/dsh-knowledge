@@ -11,11 +11,16 @@ export type OcrProcessRequest =
   | { protocolVersion: 1; id: number; operation: 'status' }
   | { protocolVersion: 1; id: number; operation: 'shutdown' }
 
+export interface RecognizedPdfPage {
+  page: number
+  text: string
+}
+
 export type OcrProcessResponse = {
   protocolVersion: 1
   id: number
   operation: OcrProcessRequest['operation']
-} & ({ ok: true; text?: string; pages?: string[]; completed?: number } | { ok: false; error: string; code?: string })
+} & ({ ok: true; text?: string; pages?: string[]; pageNumbers?: number[]; completed?: number } | { ok: false; error: string; code?: string })
 
 export function ocrError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code })

@@ -70,8 +70,29 @@ export type KnowledgeKey =
   | 'pdfPreviewFailed'
   | 'ocrTitle'
   | 'ocrDesc'
+  | 'ocr3Title'
+  | 'ocr3Desc'
   | 'ocrDownload'
   | 'ocrRemove'
+  | 'ocrInstall'
+  | 'ocrRemovePipeline'
+  | 'ocrRemovePartial'
+  | 'ocrConfirmRemove'
+  | 'ocrStateIdle'
+  | 'ocrStateDownloading'
+  | 'ocrStateVerifying'
+  | 'ocrStateInstalling'
+  | 'ocrStateFinalizing'
+  | 'ocrStateReady'
+  | 'ocrStateDetected'
+  | 'ocrStateError'
+  | 'ocrLegacyDetectedHint'
+  | 'ocrCpuFallback'
+  | 'ocrReserve'
+  | 'ocrInstallDir'
+  | 'ocrInstallUnsupported'
+  | 'ocrInstallDirHint'
+  | 'pipelineUnavailable'
   | 'processorBuiltinDesc'
   | 'processorMineruDesc'
   | 'perBaseHint'
@@ -508,8 +529,29 @@ export const zh: Record<KnowledgeKey, string> = {
   pdfPreviewFailed: 'PDF 预览加载失败',
   ocrTitle: '本地 OCR（扫描件识别）',
   ocrDesc: '下载 PaddleOCR 模型（约 25MB，完整中文识别）后，扫描版 PDF（无文本层）自动识别出文字并进索引',
+  ocr3Title: 'OvisOCR3 扫描件识别',
+  ocr3Desc: '已调优的 OvisOCR3 GPU 管线与可选 CPU OCR 回退（pdftoppm + tesseract）可识别扫描版 PDF。可由本插件下载固定版本并校验哈希；已存在的 legacy 安装会被自动识别，且不会被改写。',
   ocrDownload: '下载 OCR 模型',
   ocrRemove: '删除 OCR 模型',
+  ocrInstall: '安装 OCR 管线',
+  ocrRemovePartial: '清理未完成的 OCR 安装',
+  ocrRemovePipeline: '移除 OCR 管线',
+  ocrConfirmRemove: '再次点击确认移除',
+  ocrStateIdle: '未安装',
+  ocrStateDownloading: '下载中',
+  ocrStateVerifying: '校验中',
+  ocrStateInstalling: '安装中',
+  ocrStateFinalizing: '正在完成安装',
+  ocrStateReady: '就绪',
+  ocrStateDetected: '已检测到',
+  ocrStateError: '安装失败',
+  ocrLegacyDetectedHint: '已检测到既有安装（legacy）。托管安装不会覆盖或移除它，因此这里不提供安装按钮。',
+  ocrCpuFallback: 'GPU 不可用时使用 CPU OCR（需要 pdftoppm 和 tesseract）',
+  ocrReserve: '最低可用显存 (MiB)',
+  ocrInstallDir: '安装目录',
+  ocrInstallUnsupported: '托管安装需要 Linux x86-64。',
+  ocrInstallDirHint: '留空使用 <DSH_HOME>/storages/knowledge-ocr3/ocr3。安装会下载约 1.7GB 的固定版本模型并创建独立 Python 环境；不会改动 legacy 安装。',
+  pipelineUnavailable: '不可用',
   processorBuiltinDesc: '内置处理器：本地解析全部支持格式；扫描件 PDF 在下载 OCR 模型后自动识别（设置 → 本地模型）',
   processorMineruDesc: 'PDF 会上传到配置的 MinerU 云服务，失败可回退本地解析并记录警告。在 mineru.net 获取 API Key。',
   perBaseHint: '留空则使用全局设置',
@@ -967,8 +1009,29 @@ export const en: Record<KnowledgeKey, string> = {
   pdfPreviewFailed: 'Failed to load PDF preview',
   ocrTitle: 'Local OCR (scanned documents)',
   ocrDesc: 'Download the PaddleOCR models (~25MB, full Chinese recognition); scanned PDFs (no text layer) are then OCRed automatically and indexed',
+  ocr3Title: 'OvisOCR3 OCR',
+  ocr3Desc: 'The tuned OvisOCR3 GPU pipeline and optional CPU OCR fallback (pdftoppm + tesseract) recognize scanned PDFs. This plugin installs a pinned, hash-verified release; any existing legacy install is detected and never modified.',
   ocrDownload: 'Download OCR models',
   ocrRemove: 'Remove OCR models',
+  ocrInstall: 'Install OCR pipeline',
+  ocrRemovePartial: 'Remove incomplete OCR installation',
+  ocrRemovePipeline: 'Remove OCR pipeline',
+  ocrConfirmRemove: 'Click again to confirm removal',
+  ocrStateIdle: 'Not installed',
+  ocrStateDownloading: 'Downloading',
+  ocrStateVerifying: 'Verifying',
+  ocrStateInstalling: 'Installing',
+  ocrStateFinalizing: 'Finalizing installation',
+  ocrStateReady: 'Ready',
+  ocrStateDetected: 'Detected',
+  ocrStateError: 'Install failed',
+  ocrLegacyDetectedHint: 'An existing legacy install is detected. The managed installer never overwrites or removes it, so no install button is shown.',
+  ocrCpuFallback: 'Use CPU OCR when the GPU is unavailable (requires pdftoppm and tesseract)',
+  ocrReserve: 'Minimum free GPU memory (MiB)',
+  ocrInstallDir: 'Install directory',
+  ocrInstallUnsupported: 'Managed installation requires Linux x86-64.',
+  ocrInstallDirHint: 'Leave empty for <DSH_HOME>/storages/knowledge-ocr3/ocr3. Installation downloads about 1.7 GB of pinned model data and creates a private Python environment; the legacy install is never touched.',
+  pipelineUnavailable: 'unavailable',
   processorBuiltinDesc: 'Built-in processor: parses every supported format locally; scanned PDFs are OCRed automatically once the OCR models are downloaded (Settings → Local Models)',
   processorMineruDesc: 'PDFs are uploaded to the configured MinerU cloud service. Failures may fall back to local parsing with a recorded warning. Get an API key at mineru.net.',
   perBaseHint: 'Leave empty to use global settings',

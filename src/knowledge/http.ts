@@ -17,6 +17,7 @@ import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 import { requireLocalManagement } from './mineru-management-security.js'
+import { OcrInstallError } from './ocr3-release.js'
 import type {
   AddFileDocumentRequest,
   AddFilesItem,
@@ -116,6 +117,10 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // corrupt it. A closed socket tells the caller to discard the fragment.
     if (res.headersSent) { res.destroy(); return }
     if (error instanceof DeploymentError) {
+      writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
+      return
+    }
+    if (error instanceof OcrInstallError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
     }
@@ -303,6 +308,39 @@ async function route(
     }
     if (segments[1] === 'migrate' && method === 'POST') {
       return service.migrateLocalModels(typeof body.to === 'string' ? body.to : '')
+    }
+    return undefined
+  }
+
+  // /embeddings/status, /embeddings/main-gpu, /embeddings/interactive —
+  // multi-lane local embedding pool status and GPU/interactive coordination.
+  if (segments[0] === 'embeddings' && segments.length === 2) {
+    if (segments[1] === 'status' && method === 'GET') {
+      return service.embeddingStatus()
+    }
+    if (segments[1] === 'main-gpu' && method === 'POST') {
+      if (typeof body.allowed !== 'boolean') throw new InvalidRequestError('allowed must be a boolean')
+      return service.setEmbeddingMainGpuAllowed(body.allowed)
+    }
+    if (segments[1] === 'interactive' && method === 'POST') {
+      if (typeof body.active !== 'boolean') throw new InvalidRequestError('active must be a boolean')
+      return body.active ? service.beginInteractiveEmbedding() : service.endInteractiveEmbedding()
+    }
+    return undefined
+  }
+
+  // /ocr/install-status, /ocr/install, /ocr/install/cancel, /ocr/remove —
+  // managed OvisOCR3 installation (strictly opt-in alongside /local-ocr).
+  if (segments[0] === 'ocr') {
+    if (segments.length === 2 && segments[1] === 'install-status' && method === 'GET') return service.getOcrInstallStatus()
+    if (segments.length === 2 && segments[1] === 'install' && method === 'POST') return service.startOcrInstall()
+    if (segments.length === 3 && segments[1] === 'install' && segments[2] === 'cancel' && method === 'POST') return service.cancelOcrInstall()
+    if (segments.length === 2 && segments[1] === 'remove' && method === 'DELETE') {
+      const { root, revision } = body
+      if (typeof root !== 'string' || !root || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) {
+        throw new InvalidRequestError('Provide the root and revision from the reviewed OCR installation status')
+      }
+      return service.removeOcrInstall({ root, revision })
     }
     return undefined
   }

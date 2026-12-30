@@ -23,7 +23,7 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, EmbeddingDimensionError, NotFoundError } from './service-errors.js'
 export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { processingBudget } from './processor-transport.js'
@@ -34,7 +34,11 @@ import { Config, resolveConfig, resolveConfigFor } from './config.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { DirectorySyncScheduler } from './directory-sync-scheduler.js'
 import type { ConfigOverrides } from './domain.js'
-import { embeddingKey } from './embedding-key.js'
+import { embeddingKey as defaultEmbeddingKey } from './embedding-key.js'
+import { EmbeddingChangedError, embeddingKey as runtimeEmbeddingKey, fingerprintRuntime, hasValidEmbeddingNorm, runtimeSettings, type EmbeddingRuntime } from './embedding-runtime.js'
+import { runEmbeddingWindow } from './embedding-window.js'
+import { IgpuEmbedder, defaultIgpuWorkerPath, resolveIgpuModelDir, resolveIgpuPython } from './igpu-embed.js'
+import { CPU_LANE_COUNT_MAX, cudaRuntime, MultiLaneEmbedder, shouldPreemptForProvider, type MultiLaneLaneStatus } from './multilane-embed.js'
 import {
   DEFAULT_LOCAL_MODEL,
   disposeLocalModelWorker,
@@ -54,6 +58,13 @@ import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
 import { disposeGraphProcess } from './graph-inference.js'
 import { downloadOcrModels, disposeOcrWorker, getOcrModelStatus, removeOcrModels, setOcrWorkerIdleTimeoutMs, type OcrModelStatus } from './ocr.js'
+import { nativeOwner, scopeNativeMethods, withNativeOwner, type NativeOwner } from './native-scope.js'
+import { setOnnxCpuReserve } from './onnx-budget.js'
+import { Ocr3Installer, type OcrInstallStatus, type OcrRemovalTarget } from './ocr3-installer.js'
+import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
+import { ocrCpuLanguage, ocrSettings } from './ocr-fallback.js'
+import { resolveModelCacheDir } from './model-cache.js'
+import { beginOvisChange, disposeOvis, ocrIdleMs, releaseIdleOvisForEmbedding, resetOvisInstallCache, setOcrActivityListener, type OcrAllocation } from './ovis.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
 import { SUPPORTED_DOCUMENT_EXTENSIONS, extensionOf, mimeTypeForFileName, disposePdfParseWorker } from './parse.js'
@@ -269,20 +280,43 @@ export class KnowledgeService extends Service {
     id => this.reindexDocument(id),
     (id, error) => this.ctx.logger.warn(`knowledge: scheduled directory sync ${id} failed: ${error instanceof Error ? error.message : String(error)}`),
   )
+  /** Route local embeddings through OpenVINO/CUDA (or the multi-lane pool) when configured. */
+  private localEmbedder: IgpuEmbedder | MultiLaneEmbedder | undefined
+  private binding?: EmbeddingRuntime
+  private mainGpuAllowed = true
+  private hardwareOcrActive = false
+  private hardwareOcrAllocation: OcrAllocation = 'cold'
+  private activeLocalSearches = 0
+  private readonly activeInteractiveAgents = new Set<string>()
+  private activeToolWrites = 0
+  private readonly providerTurns = new Map<string, { pending: number }>()
   private readonly documents = new DocumentQueries(() => this.requireStore())
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
     baseId => this.getConfigFor(baseId),
     message => this.warn(message),
+    config => this.acceleratorFor(config),
+    active => this.setEmbeddingSearchActive(active),
   )
   private artifacts = new ArtifactRepository()
   private readonly processingQueue = new ProcessingQueue()
   private readonly processingProgress = new Map<string, ProcessingProgress>()
   private readonly processingControllers = new Map<string, AbortController>()
+  readonly [nativeOwner]: NativeOwner = new Map()
+  /** Managed OvisOCR3 installer (strictly opt-in, single-flight background task). */
+  private readonly ocr3Installer: Ocr3Installer
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
     this.baseConfig = config
+    withNativeOwner(this[nativeOwner], () => setConfiguredOcr3Root(config.ocrInstallDir))
+    this.ocr3Installer = new Ocr3Installer({
+      root: () => this.ocrInstallRoot(),
+      beginChange: () => withNativeOwner(this[nativeOwner], beginOvisChange),
+      onInstalled: () => {
+        withNativeOwner(this[nativeOwner], resetOvisInstallCache)
+      },
+    })
     if (config.evidenceVerifierBaseIds?.trim()) {
       this.registerEvidenceVerifier({
         baseIds: config.evidenceVerifierBaseIds.split(','),
@@ -327,17 +361,42 @@ export class KnowledgeService extends Service {
       } while (this.background.busy || this.ingest.busy)
       // A processor may have reached a worker between its first disposal and
       // the cancellation checkpoint. Close any such late worker as well.
-      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeGraphProcess(), disposePdfParseWorker(), disposeOcrWorker()])
+      await Promise.allSettled([
+        this.disposeLocalEmbeddingWorkers(),
+        disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeGraphProcess(), disposePdfParseWorker(),
+        disposeOcrWorker(), withNativeOwner(this[nativeOwner], disposeOvis), this.ocr3Installer.dispose(),
+      ])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
     // ~600MB model can never outlive the plugin (Cherry: lifecycle-managed worker).
+    this.ctx.effect(() => () => this.disposeLocalEmbeddingWorkers(), 'knowledge: dispose local embedding workers')
     this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
     this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
     this.ctx.effect(() => () => disposeGraphProcess(), 'knowledge: dispose local graph process')
     this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeOvis), 'knowledge: dispose OvisOCR3 worker')
+    this.ctx.effect(() => () => this.ocr3Installer.dispose(), 'knowledge: dispose OvisOCR3 installer')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
+    const stopOcrListener = setOcrActivityListener((active, allocation) => {
+      this.hardwareOcrActive = active
+      this.hardwareOcrAllocation = allocation
+      return this.setEmbeddingOcrActive(active, allocation)
+    })
+    this.ctx.effect(() => stopOcrListener, 'knowledge: detach OCR activity listener')
+    const events = this.ctx as unknown as { on?: (name: string, listener: (...args: never[]) => unknown) => unknown }
+    if (typeof events.on === 'function') {
+      events.on('agent/request', (async (payload: { agent?: { id?: string } }, next: () => Promise<{ provider?: string } | undefined>) => {
+        return this.selectInteractiveProvider(payload.agent?.id ?? 'service', next)
+      }) as never)
+      events.on('agent/status', ((payload: { agent?: { id?: string }; status?: string }) => {
+        if (payload.status === 'idle') this.endInteractiveEmbedding(payload.agent?.id ?? 'service')
+      }) as never)
+      events.on('agent/disposed', (({ agent }: { agent?: { id?: string } }) => {
+        if (agent?.id) this.endInteractiveEmbedding(agent.id)
+      }) as never)
+    }
     if (store === undefined) { this.resolveStore(); return }
     this.artifacts = new ArtifactRepository(store.raw !== undefined
       ? join(dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
@@ -371,6 +430,16 @@ export class KnowledgeService extends Service {
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+    setConfiguredOcr3Root(resolved.ocrInstallDir)
+    ocrSettings().ocrCpuFallback = resolved.ocrCpuFallback
+    ocrSettings().ocrCpuLanguage = resolved.ocrCpuLanguage
+    ocrSettings().ocrMinFreeGpuMiB = resolved.ocrMinFreeGpuMiB
+    setOnnxCpuReserve(resolved.localEmbeddingCpuReserve)
+    try {
+      await this.configureLocalEmbedding()
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: accelerator inventory unavailable, local CPU fallback enabled: ${error instanceof Error ? error.message : String(error)}`)
+    }
     for (const source of store.listDocuments()) {
       if (source.sourceType === 'directory' && source.sourcePath !== undefined && source.parentDirectoryId === undefined
           && store.getBase(source.baseId) !== undefined) {
@@ -603,6 +672,241 @@ export class KnowledgeService extends Service {
     await this.storeReady
   }
 
+  // ── local embedding accelerator (opt-in OpenVINO / CUDA multi-lane pool) ──
+
+  private acceleratorFor(config: KnowledgeConfig): EmbeddingRuntime | undefined {
+    if (config.embeddingProvider !== 'local' || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL) return undefined
+    return this.binding?.settings === runtimeSettings(config) ? this.binding : undefined
+  }
+
+  private resolvedEmbeddingKey(config: KnowledgeConfig): string | undefined {
+    const runtime = this.acceleratorFor(config)
+    return runtime ? runtimeEmbeddingKey(config, runtime) : defaultEmbeddingKey(config)
+  }
+
+  embeddingStatus(): {
+    configured: string
+    layout: string
+    backend: string
+    modelDir?: string
+    device?: string
+    lastDevice?: string
+    lanes?: readonly MultiLaneLaneStatus[]
+    mainGpuAllowed?: boolean
+    interactivePaused?: boolean
+    searchActive?: boolean
+    ocrActive?: boolean
+    texts?: number
+    throughput?: number
+  } {
+    const config = this.getConfig()
+    const configured = config.localEmbeddingDevice ?? 'cpu'
+    const layout = (config.localEmbeddingLanes ?? '').trim() || (configured === 'auto' ? 'auto' : '')
+    const backend = config.embeddingProvider !== 'local' ? config.embeddingProvider
+      : this.localEmbedder instanceof MultiLaneEmbedder ? 'pool' : this.localEmbedder ? 'openvino' : 'onnx'
+    return { ...this.localEmbedder?.status(), configured, layout, backend }
+  }
+
+  /**
+   * Park or resume the discrete-GPU (GPU.1) embedding lane. OCR and
+   * interactive models can call this around their own GPU work. Parking
+   * interrupts a running batch and requeues its texts for available lanes.
+   * Returns `supported: false` when the pool is disabled or a single explicit
+   * device mode is active.
+   */
+  setEmbeddingMainGpuAllowed(allowed: boolean): { allowed: boolean; supported: boolean } {
+    if (!(this.localEmbedder instanceof MultiLaneEmbedder) || !this.localEmbedder.hasMainGpu) {
+      return { allowed: false, supported: false }
+    }
+    this.mainGpuAllowed = allowed
+    this.localEmbedder.setMainGpuAllowed(allowed)
+    return { allowed, supported: true }
+  }
+
+  /** A cold OCR engine has priority when allocating its weights and cache. */
+  setEmbeddingOcrActive(active: boolean, allocation: OcrAllocation = 'cold') {
+    if (this.localEmbedder instanceof MultiLaneEmbedder) return this.localEmbedder.setOcrActive(active, allocation)
+  }
+
+  private setEmbeddingSearchActive(active: boolean): void {
+    const wasActive = this.activeLocalSearches > 0
+    this.activeLocalSearches = Math.max(0, this.activeLocalSearches + (active ? 1 : -1))
+    if (wasActive !== (this.activeLocalSearches > 0) && this.localEmbedder instanceof MultiLaneEmbedder) {
+      this.localEmbedder.setSearchActive(active)
+    }
+  }
+
+  async withToolWrite<T>(work: () => Promise<T>): Promise<T> {
+    this.activeToolWrites++
+    try {
+      if (this.localEmbedder instanceof MultiLaneEmbedder) this.localEmbedder.setToolWriteActive(true)
+      return await work()
+    } finally {
+      if (--this.activeToolWrites === 0 && this.localEmbedder instanceof MultiLaneEmbedder) {
+        this.localEmbedder.setToolWriteActive(false)
+      }
+    }
+  }
+
+  private async selectInteractiveProvider<T extends { provider?: string } | undefined>(id: string, next: () => Promise<T>): Promise<T> {
+    const turn = this.providerTurns.get(id) ?? { pending: 0 }
+    this.providerTurns.set(id, turn)
+    turn.pending++
+    try {
+      const selected = await next()
+      if (this.providerTurns.get(id) === turn && !this.shutdown.signal.aborted && shouldPreemptForProvider(selected?.provider)) {
+        this.beginInteractiveEmbedding(id)
+      }
+      return selected
+    } finally {
+      if (--turn.pending === 0 && this.providerTurns.get(id) === turn) this.providerTurns.delete(id)
+    }
+  }
+
+  beginInteractiveEmbedding(agentId = 'service'): { paused: boolean } {
+    if (!this.activeInteractiveAgents.size && this.localEmbedder instanceof MultiLaneEmbedder) {
+      this.localEmbedder.preemptForInteractive()
+    }
+    this.activeInteractiveAgents.add(agentId)
+    return { paused: this.localEmbedder instanceof MultiLaneEmbedder }
+  }
+
+  endInteractiveEmbedding(agentId = 'service'): { resumed: boolean } {
+    this.providerTurns.delete(agentId)
+    if (!this.activeInteractiveAgents.delete(agentId)) return { resumed: false }
+    if (this.activeInteractiveAgents.size > 0 || !(this.localEmbedder instanceof MultiLaneEmbedder)) {
+      return { resumed: false }
+    }
+    this.localEmbedder.resumeAfterInteractive()
+    return { resumed: true }
+  }
+
+  /** Release the current accelerator pool (if any); safe to call repeatedly. */
+  private async disposeLocalEmbeddingWorkers(): Promise<boolean> {
+    const embedder = this.localEmbedder
+    if (embedder === undefined) return false
+    try {
+      await embedder.dispose()
+      if (this.localEmbedder === embedder) {
+        this.localEmbedder = undefined
+        this.binding = undefined
+      }
+    } catch (error) {
+      this.ctx.logger.warn(`knowledge: could not dispose the local embedding pool: ${error instanceof Error ? error.message : String(error)}`)
+      throw error
+    }
+    return true
+  }
+
+  private async configureLocalEmbedding(): Promise<void> {
+    const prepared = await this.prepareAcceleration(this.getConfig())
+    await this.bindAcceleration(prepared)
+  }
+
+  /** No workers are started during validation. Keep the live pool intact if
+   * any model artifact is unreadable or changes during the inventory. */
+  private async prepareAcceleration(config: KnowledgeConfig) {
+    if (config.embeddingProvider !== 'local'
+      || (config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL) !== DEFAULT_LOCAL_MODEL
+      || config.localEmbeddingDevice === 'cpu'
+      || config.localEmbeddingDevice === undefined) {
+      return undefined
+    }
+    if (config.localEmbeddingDevice === 'auto') validateLaneSelection(config)
+    const modelDir = resolveIgpuModelDir(config.ovModelDir ?? '')
+    if (modelDir === undefined) {
+      this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no model was found (set ovModelDir or place one under <DSH_HOME>/storages/knowledge-igpu/model); using CPU')
+      return undefined
+    }
+    if (config.ovPython && config.ovPython !== this.baseConfig.ovPython) {
+      throw new Error('Configure ovPython in the host profile')
+    }
+    const python = resolveIgpuPython(config.ovPython ?? '')
+    if (python === '') {
+      this.ctx.logger.warn('knowledge: local OpenVINO embeddings requested but no trusted Python interpreter was found (set ovPython or run scripts/setup-local-embeddings.sh); using CPU')
+      return undefined
+    }
+    const workerPath = defaultIgpuWorkerPath()
+    const lanes = (config.localEmbeddingLanes ?? '').trim() || 'auto'
+    const multi = config.localEmbeddingDevice === 'auto'
+    const mainGpu = config.localEmbeddingMainGpu === true
+    const cuda = multi && mainGpu ? cudaRuntime(workerPath) : undefined
+    const embedder = multi
+      ? new MultiLaneEmbedder({
+          python,
+          modelDir,
+          workerPath,
+          lanes,
+          cpuInstances: config.localEmbeddingCpuInstances,
+          cpuThreads: config.localEmbeddingCpuThreads ?? 4,
+          cpuReserve: config.localEmbeddingCpuReserve ?? 4,
+          mainGpu,
+          cuda,
+          mainGpuMinFreeMiB: config.localEmbeddingMainGpuMinFreeMiB ?? 2048,
+          releaseIdleOcr: ocrIdleMs() === 0 ? undefined
+            : needed => withNativeOwner(this[nativeOwner], () => releaseIdleOvisForEmbedding(needed)),
+          device: 'auto',
+          logger: this.ctx.logger,
+        })
+      : new IgpuEmbedder({
+          python,
+          modelDir,
+          workerPath,
+          device: config.localEmbeddingDevice,
+        })
+    // The pool resolves the layout once. Only a configured main lane can
+    // load CUDA weights or an alternative INT8 IR, including after standby.
+    const roots = new Set([modelDir])
+    const main = embedder instanceof MultiLaneEmbedder && embedder.hasMainGpu
+    if (main) {
+      roots.add(modelDir + '-int8').add(join(dirname(modelDir), 'model-int8'))
+      if (cuda) roots.add(cuda.modelDir)
+    }
+    const identity = await fingerprintRuntime(config, [...roots], false, this.shutdown.signal, main ? cuda?.modelDir : undefined)
+    if (!identity) throw new Error('Missing local accelerator model')
+    this.shutdown.signal.throwIfAborted()
+    return { embedder, identity, multi, lanes, device: config.localEmbeddingDevice }
+  }
+
+  private async bindAcceleration(
+    prepared: Awaited<ReturnType<KnowledgeService['prepareAcceleration']>>,
+    commit?: () => Promise<void>,
+  ): Promise<void> {
+    const previous = this.localEmbedder
+    const previousBinding = this.binding
+    try {
+      if (previous && previous !== prepared?.embedder) await this.disposeLocalEmbeddingWorkers()
+      await commit?.()
+    } catch (error) {
+      if (commit && previous && previousBinding) {
+        const restore = await this.prepareAcceleration(this.getConfig())
+        if (restore?.identity.identity === previousBinding.identity) await this.bindAcceleration(restore)
+      }
+      throw error
+    }
+    if (!prepared) {
+      this.binding = undefined
+      return
+    }
+    const { embedder, identity, multi, lanes, device } = prepared
+    this.localEmbedder = embedder
+    if (embedder instanceof MultiLaneEmbedder) {
+      embedder.setMainGpuAllowed(this.mainGpuAllowed)
+      if (previous !== embedder && this.activeLocalSearches > 0) embedder.setSearchActive(true)
+      embedder.setOcrActive(this.hardwareOcrActive, this.hardwareOcrAllocation)
+      if (this.activeToolWrites > 0) embedder.setToolWriteActive(true)
+      if (this.activeInteractiveAgents.size > 0) embedder.preemptForInteractive()
+    }
+    this.binding = {
+      ...identity,
+      embed: (texts, priority, signal) => embedder instanceof MultiLaneEmbedder
+        ? embedder.embed(texts, priority, signal) : embedder.embed(texts, signal),
+    }
+    this.ctx.logger.info(multi
+      ? `knowledge: local embeddings accelerated by the multi-lane OpenVINO pool (${lanes})`
+      : `knowledge: local embeddings accelerated on OpenVINO (${device})`)
+  }
+
   // ── configuration ─────────────────────────────────────────────────────────
 
   getConfig(): KnowledgeConfig {
@@ -828,33 +1132,66 @@ export class KnowledgeService extends Service {
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
     const store = this.requireStore()
     const current = store.getConfigOverrides()
-    const previousIndex = resolveConfig(this.baseConfig, current).vectorIndex
+    const previous = resolveConfig(this.baseConfig, current)
+    const previousIndex = previous.vectorIndex
+    if (overrides.ocrInstallDir !== undefined) {
+      if (this.ocr3Installer.running) {
+        throw new OcrInstallError('ocr_busy', 'Wait for or cancel the active OCR installation before changing its directory.', 409)
+      }
+      resolveOcr3Root(overrides.ocrInstallDir)
+    }
+    if (overrides.ocrCpuLanguage !== undefined && overrides.ocrCpuLanguage.trim() !== '') {
+      ocrCpuLanguage(overrides.ocrCpuLanguage)
+    }
     const next = { ...current, ...overrides }
+    const proposed = resolveConfig(this.baseConfig, next)
+    if (proposed.ovPython && proposed.ovPython !== this.baseConfig.ovPython) {
+      throw new Error('Configure ovPython in the host profile')
+    }
+    checkLaneConfig(proposed, overrides)
     const backfill: string[] = []
     for (const base of store.listBases()) {
       const before = resolveConfigFor(this.baseConfig, current, base.config)
       const after = resolveConfigFor(this.baseConfig, next, base.config)
+      checkLaneConfig(after, overrides)
       if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
     }
-    this.invalidateReviews()
-    await store.setConfigOverrides(overrides)
-    this.invalidateReviews()
-    const resolved = this.getConfig()
-    if (overrides.vectorIndex !== undefined && overrides.vectorIndex === resolved.vectorIndex
-      && resolved.vectorIndex !== previousIndex && (resolved.vectorIndex !== 'int8' || previousIndex === 'compact')) {
-      // Only derived pages are removed. Leave VACUUM to ordinary maintenance.
-      try { store.retrievalLane?.dropVectorIndex?.() }
-      catch (error) { this.reportBackgroundError('remove optional vector index', error) }
+    const changingAcceleration = runtimeSettings(previous) !== runtimeSettings(proposed)
+    if (changingAcceleration && (previous.embeddingProvider === 'local' || proposed.embeddingProvider === 'local') && this.indexing.size > 0) {
+      throw new ConflictError('Wait until active indexing finishes before changing embedding workers')
     }
-    // Reapply the mirror switch, model cache dir, and worker idle timeout
-    // live, so the panel can change them without a restart.
-    setHfEndpoint(resolved.hfEndpoint)
-    setLocalModelCacheDir(resolved.localModelCacheDir)
-    setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    for (const baseId of backfill) this.background.run('in-place embedding backfill', this.reindexBase(baseId))
-    return resolved
+    const prepared = changingAcceleration ? await this.prepareAcceleration(proposed) : undefined
+    const releaseOcr = previous.ocrInstallDir !== proposed.ocrInstallDir ? await beginOvisChange() : undefined
+    try {
+      this.invalidateReviews()
+      const commit = () => store.setConfigOverrides(overrides)
+      if (changingAcceleration) await this.bindAcceleration(prepared, commit)
+      else await commit()
+      this.invalidateReviews()
+      const resolved = this.getConfig()
+      if (overrides.vectorIndex !== undefined && overrides.vectorIndex === resolved.vectorIndex
+        && resolved.vectorIndex !== previousIndex && (resolved.vectorIndex !== 'int8' || previousIndex === 'compact')) {
+        // Only derived pages are removed. Leave VACUUM to ordinary maintenance.
+        try { store.retrievalLane?.dropVectorIndex?.() }
+        catch (error) { this.reportBackgroundError('remove optional vector index', error) }
+      }
+      // Reapply the mirror switch, model cache dir, worker idle timeout, and
+      // opt-in OCR/ONNX settings live, so the panel can change them without a restart.
+      setHfEndpoint(resolved.hfEndpoint)
+      setLocalModelCacheDir(resolved.localModelCacheDir)
+      setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+      setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+      setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+      setConfiguredOcr3Root(resolved.ocrInstallDir)
+      ocrSettings().ocrCpuFallback = resolved.ocrCpuFallback
+      ocrSettings().ocrCpuLanguage = resolved.ocrCpuLanguage
+      ocrSettings().ocrMinFreeGpuMiB = resolved.ocrMinFreeGpuMiB
+      setOnnxCpuReserve(resolved.localEmbeddingCpuReserve)
+      for (const baseId of backfill) this.background.run('in-place embedding backfill', this.reindexBase(baseId))
+      return resolved
+    } finally {
+      releaseOcr?.()
+    }
   }
 
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
@@ -948,6 +1285,13 @@ export class KnowledgeService extends Service {
     if (name.length === 0) throw new Error('base name is required')
     const now = Date.now()
     const store = this.requireStore()
+    if (request.config !== undefined) {
+      const effective = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), request.config)
+      if (effective.ovPython && effective.ovPython !== this.baseConfig.ovPython) {
+        throw new Error('Configure ovPython in the host profile')
+      }
+      checkLaneConfig(effective, request.config)
+    }
     const group = request.group?.trim()
     if (group !== undefined && group.length > 0 && !store.getGroups().includes(group)) {
       await store.setGroups([...store.getGroups(), group])
@@ -1153,6 +1497,10 @@ export class KnowledgeService extends Service {
     if (request.config !== undefined) {
       const oldConfig = this.getConfigFor(id)
       const newConfig = resolveConfigFor(this.baseConfig, store.getConfigOverrides(), next.config)
+      if (newConfig.ovPython && newConfig.ovPython !== this.baseConfig.ovPython) {
+        throw new Error('Configure ovPython in the host profile')
+      }
+      checkLaneConfig(newConfig, request.config)
       backfill = this.checkEmbeddingModelChange(existing, oldConfig, newConfig)
     }
     // Only an explicit assignment can add a group. Validate settings first
@@ -3436,12 +3784,23 @@ export class KnowledgeService extends Service {
       const descriptor = LOCAL_MODELS.find(entry => entry.kind === 'embedding' && entry.id === model)
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions
     }
+    const probeConfig: KnowledgeConfig = {
+      ...config,
+      embeddingProvider: provider,
+      embeddingBaseUrl: options.baseUrl ?? config.embeddingBaseUrl,
+      embeddingModel: model,
+      embeddingApiKey: options.apiKey ?? config.embeddingApiKey,
+    }
     const [vector] = await embedTexts(
       provider,
-      options.baseUrl ?? config.embeddingBaseUrl,
+      probeConfig.embeddingBaseUrl,
       model,
-      options.apiKey ?? config.embeddingApiKey,
+      probeConfig.embeddingApiKey,
       ['test'],
+      undefined,
+      undefined,
+      this.acceleratorFor(probeConfig),
+      'query',
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
     return vector.length
@@ -3490,6 +3849,29 @@ export class KnowledgeService extends Service {
     return removeOcrModels().then(() => ({ deleted: true }))
   }
 
+  // ── managed OvisOCR3 installer (strictly opt-in) ──────────────────────────
+
+  private ocrInstallRoot(): string {
+    const configured = this.store === undefined ? this.baseConfig.ocrInstallDir : this.getConfig().ocrInstallDir
+    return resolveOcr3Root(configured)
+  }
+
+  getOcrInstallStatus(): OcrInstallStatus {
+    return this.ocr3Installer.status()
+  }
+
+  startOcrInstall(): OcrInstallStatus {
+    return this.ocr3Installer.install()
+  }
+
+  cancelOcrInstall(): OcrInstallStatus {
+    return this.ocr3Installer.cancel()
+  }
+
+  removeOcrInstall(expected: OcrRemovalTarget): Promise<{ removed: boolean; root: string }> {
+    return this.ocr3Installer.remove(expected)
+  }
+
   // ── Ollama model management (pull + installed list for the settings page) ──
 
   listOllamaModels(baseUrl: string): Promise<Array<{ name: string; size?: number }>> {
@@ -3520,7 +3902,8 @@ export class KnowledgeService extends Service {
   /** Resolve and create the directory only when the settings page opens it. */
   async prepareLocalModelCacheDirectory(path?: string): Promise<{ path: string }> {
     const requested = path?.trim()
-    const target = requested ? resolve(expandHomePath(requested)) : localModelCacheDir()
+    const configured = this.store === undefined ? this.baseConfig.localModelCacheDir : this.getConfig().localModelCacheDir
+    const target = requested ? resolve(expandHomePath(requested)) : resolveModelCacheDir(configured)
     await mkdir(target, { recursive: true })
     return { path: target }
   }
@@ -3678,7 +4061,10 @@ export class KnowledgeService extends Service {
     if (chunkStats.embeddingModelCounts.length) {
       const configured = new Map<string, string | undefined>()
       for (const entry of chunkStats.embeddingModelCounts) {
-        if (!configured.has(entry.baseId)) configured.set(entry.baseId, embeddingKey(this.getConfigFor(entry.baseId)))
+        if (!configured.has(entry.baseId)) {
+          try { configured.set(entry.baseId, this.resolvedEmbeddingKey(this.getConfigFor(entry.baseId))) }
+          catch { configured.set(entry.baseId, undefined) }
+        }
         const key = configured.get(entry.baseId)
         if (key !== undefined && entry.model !== key) staleChunkCount += entry.count
       }
@@ -3973,7 +4359,10 @@ export class KnowledgeService extends Service {
     if (config.embeddingProvider === 'none' || chunks.length === 0) {
       await guardedOnBatch?.([], true)
     } else {
-      const key = embeddingKey(config)
+      const key = this.resolvedEmbeddingKey(config)
+      const assertEncoder = (): void => {
+        if (key !== this.resolvedEmbeddingKey(config)) throw new EmbeddingChangedError()
+      }
       const taskController = this.indexing.get(docId)?.controller
       this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: 0, controller: taskController })
       try {
@@ -4015,34 +4404,41 @@ export class KnowledgeService extends Service {
         // crash mid-embedding then leaves each completed batch in the store
         // (onBatch → putChunkBatch), so startup recovery resumes from the
         // persisted state — hash reuse re-embeds only the missing batches.
-        // Bound the isolated local process's forward-pass memory as well as
-        // honoring smaller user-configured batches.
-        let batchSize = embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
-        for (let i = 0; i < need.length;) {
-          const batch = need.slice(i, i + batchSize)
-          const batchTexts = needTexts.slice(i, i + batchSize)
+        // When the OpenVINO/CUDA accelerator is active, sort pending chunks by
+        // estimated token length to cut padding waste and keep a bounded window
+        // of concurrent dispatches feeding the multi-lane pool.
+        const accelerated = this.acceleratorFor(config) !== undefined
+        const order = need.map((_, position) => position)
+        if (accelerated) {
+          const lengths = needTexts.map(text => estimateTokens(text))
+          order.sort((left, right) => lengths[left]! - lengths[right]!)
+        }
+        const embeddingIndexes = order.map(position => need[position]!)
+        const embeddingTexts = order.map(position => needTexts[position]!)
+        const batchSize = this.embeddingDispatchSize(config)
+        const pooled = accelerated && this.localEmbedder instanceof MultiLaneEmbedder
+        const window = pooled ? Math.max(1, Math.min(4, Math.floor(128 / batchSize))) : 1
+        let completed = 0
+        await runEmbeddingWindow(need.length, batchSize, window, async (start, end) => {
+          const batch = embeddingIndexes.slice(start, end)
+          const batchTexts = embeddingTexts.slice(start, end)
           // Cherry's job retry policy (3 attempts, exponential backoff): a
           // transient provider/network failure retries the batch before the
           // import degrades to lexical-only.
-          let vectors: number[][]
-          try {
-            vectors = await this.embedWithRetry(config, batchTexts, signal)
-          } catch (error) {
-            batchSize = this.reduceEmbeddingBatchSize(error, batch.length, signal)
-            continue
-          }
+          const vectors = await this.embedWithRetry(config, batchTexts, signal, assertEncoder)
           // Same-width guarantee across the whole batch (a provider mixing
           // widths would poison every vector comparison in the store).
           if (vectors.length !== batch.length) throw new Error('embedding provider returned an incomplete batch')
           const widths = new Set(vectors.map(vector => vector.length))
           if (widths.size > 1) {
-            throw new Error(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
+            throw new EmbeddingDimensionError(`embedding returned mixed vector dimensions: ${[...widths].join(', ')}`)
           }
           const width = vectors[0]?.length ?? 0
-          if (width === 0) throw new Error('embedding returned empty vectors')
+          if (width === 0 || (accelerated && vectors.some(vector => !hasValidEmbeddingNorm(vector)))) {
+            throw new Error('embedding returned empty vectors')
+          }
           if (storedDimension !== undefined && storedDimension !== width) {
-            embeddingErrorCode = 'dimension_mismatch'
-            throw new Error(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
+            throw new EmbeddingDimensionError(`embedding vector dimension ${width} does not match the ${storedDimension} already stored for model "${key}" — switch back or reindex the base`)
           }
           storedDimension = width
           const done: KnowledgeChunk[] = []
@@ -4052,14 +4448,17 @@ export class KnowledgeService extends Service {
             done.push(chunks[index])
           }
           if (guardedOnBatch !== undefined) await guardedOnBatch(done)
-          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: Math.round((chunks.length - need.length + i + batch.length) / chunks.length * 100), controller: taskController })
-          i += batch.length
-        }
+          completed += batch.length
+          this.indexing.set(docId, { baseId, title, phase: 'embedding', total: chunks.length, progress: Math.round((chunks.length - need.length + completed) / chunks.length * 100), controller: taskController })
+        }, (error, count) => {
+          if (isMetadataWriteFailure(error)) throw error
+          return this.reduceEmbeddingBatchSize(error, count, signal)
+        })
       } catch (error) {
         signal?.throwIfAborted()
         if (isMetadataWriteFailure(error)) throw error
         embeddingError = error instanceof Error ? error.message : String(error)
-        embeddingErrorCode ??= 'embedding_provider'
+        embeddingErrorCode = error instanceof EmbeddingDimensionError ? error.code : (embeddingErrorCode ?? 'embedding_provider')
         // Record it where /indexing-status can see it, with the REAL phase and
         // code. Only the parse path used to write this map (and it hardcoded
         // phase 'parsing'), so an embedding failure was visible as
@@ -4102,9 +4501,16 @@ export class KnowledgeService extends Service {
     return reduced
   }
 
+  private embeddingDispatchSize(config: KnowledgeConfig): number {
+    return this.acceleratorFor(config) !== undefined && this.localEmbedder instanceof MultiLaneEmbedder
+      ? Math.min(128, config.embeddingBatchSize)
+      : embeddingBatchSize(config.embeddingProvider, config.embeddingBatchSize)
+  }
+
   /** Embed one batch through the configured provider (empty input → empty output). */
   private async embedTextsOnce(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
     if (texts.length === 0) return []
+    const runtime = this.acceleratorFor(config)
     const embed = (batch: readonly string[]): Promise<number[][]> => embedTexts(
       config.embeddingProvider,
       config.embeddingBaseUrl,
@@ -4112,8 +4518,13 @@ export class KnowledgeService extends Service {
       config.embeddingApiKey,
       batch,
       signal,
+      undefined,
+      runtime,
+      'bulk',
     )
-    if (config.embeddingProvider !== 'local') return embed(texts)
+    if (config.embeddingProvider !== 'local' || (runtime !== undefined && this.localEmbedder instanceof MultiLaneEmbedder)) {
+      return embed(texts)
+    }
     const model = config.embeddingModel.trim() || DEFAULT_LOCAL_MODEL
     const size = Math.min(embeddingBatchSize('local', config.embeddingBatchSize), this.localEmbeddingBatchLimits.get(model) ?? 8)
     return embedWithMemoryFallback(texts, size, embed, reduced => {
@@ -4129,18 +4540,21 @@ export class KnowledgeService extends Service {
    * degrading a whole import to lexical-only. An external abort (delete)
    * interrupts the request chain immediately.
    */
-  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
+  private async embedWithRetry(config: KnowledgeConfig, texts: readonly string[], signal?: AbortSignal, assertEncoder?: () => void): Promise<number[][]> {
     let attempt = 1
     for (;;) {
       if (signal?.aborted === true) throw new Error('embedding aborted (document was deleted)')
+      assertEncoder?.()
       try {
-        return await this.embedTextsOnce(config, texts, signal)
+        const vectors = await this.embedTextsOnce(config, texts, signal)
+        assertEncoder?.()
+        return vectors
       } catch (error) {
         signal?.throwIfAborted()
         // A provider input-count cap is handled by the caller, which retries
         // the same slice with a smaller batch; OOM is handled inside the local
         // batch fallback. Retrying either unchanged would only repeat it.
-        if (isEmbeddingOutOfMemory(error) || isEmbeddingBatchLimitError(error)) throw error
+        if (error instanceof EmbeddingChangedError || error instanceof EmbeddingDimensionError || isEmbeddingOutOfMemory(error) || isEmbeddingBatchLimitError(error)) throw error
         if (attempt >= EMBED_MAX_ATTEMPTS) throw error
         const delay = Math.min(EMBED_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1), EMBED_RETRY_MAX_DELAY_MS)
         attempt += 1
@@ -4176,6 +4590,32 @@ export class KnowledgeService extends Service {
 }
 
 // ── helpers ─────────────────────────────────────────────────────────────────
+
+function checkLaneConfig(config: KnowledgeConfig, patch?: ConfigOverrides | BaseConfig): void {
+  if (!patch || !('localEmbeddingLanes' in patch || 'localEmbeddingMainGpu' in patch || 'localEmbeddingDevice' in patch)) return
+  validateLaneSelection(config)
+}
+
+function validateLaneSelection(config: KnowledgeConfig): void {
+  const layout = (config.localEmbeddingLanes ?? '').trim().toLowerCase()
+  if (!layout || layout === 'auto') return
+  let enabled = false
+  for (const raw of layout.split(',')) {
+    const lane = raw.trim()
+    if (['main', 'gpu1', 'gpu.1'].includes(lane)) {
+      enabled ||= config.localEmbeddingMainGpu === true
+      continue
+    }
+    const cpu = /^cpu(?::([1-9][0-9]*))?$/.exec(lane)
+    if (lane !== 'igpu' && lane !== 'npu' && (!cpu || Number(cpu[1] ?? 1) > CPU_LANE_COUNT_MAX)) {
+      throw new ConflictError(`Invalid localEmbeddingLanes. Choose auto or a list of igpu, npu, main, cpu or cpu:1 through cpu:${CPU_LANE_COUNT_MAX}.`)
+    }
+    enabled = true
+  }
+  if (!enabled && config.localEmbeddingDevice === 'auto') {
+    throw new ConflictError('The selected embedding layout requires the main GPU to be enabled')
+  }
+}
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex')
@@ -4266,5 +4706,7 @@ async function scanDirectory(root: string): Promise<string[]> {
   await walk(root, 0)
   return found
 }
+
+scopeNativeMethods(KnowledgeService.prototype)
 
 export default KnowledgeService

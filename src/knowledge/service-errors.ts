@@ -1,7 +1,16 @@
+export class EmbeddingDimensionError extends Error {
+  readonly code = 'dimension_mismatch'
+}
+
 /** Raised by same-name conflict detection (`conflict: 'detect'`); the HTTP
  *  layer maps it to 409 Conflict so callers can re-submit with a strategy. */
 export class ConflictError extends Error {
-  readonly code = 'conflict'
+  constructor(
+    message?: string,
+    readonly code: 'conflict' | 'embedding_rebuild' | 'embedding_busy' | 'embedding_source_missing' | 'cache_busy' | 'cache_overlap' = 'conflict',
+  ) {
+    super(message)
+  }
 }
 
 /** Raised when a caller names a base that does not exist; the HTTP layer maps
