@@ -668,7 +668,7 @@ class DomainStore implements Store {
       // reconciliation pass that runs after this one would otherwise make the
       // chunk count agree and hide the interrupted document forever.
       if (doc.incomplete === true) {
-        if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
+        if (doc.rawText !== undefined || doc.rawFilePath !== undefined || doc.externalOriginal === true) resume.push(id)
         continue
       }
       const coverage = partial?.get(id)
@@ -681,7 +681,7 @@ class DomainStore implements Store {
       // was never persisted (crash before the raw write or before rawText
       // landed) is unrecoverable; one that already holds rawText or a raw
       // source file was interrupted mid-import — resume it.
-      if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
+      if (doc.rawText !== undefined || doc.rawFilePath !== undefined || doc.externalOriginal === true) {
         if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
         continue
       }

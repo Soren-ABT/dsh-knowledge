@@ -369,6 +369,21 @@ describe('SharePoint end-to-end sync & external originals', () => {
       embeddingError: 'transient parser failure',
     })
 
+    // Audit #9A-1: restoring a non-empty SharePoint base while reconciliation is active is rejected with ConflictError.
+    await expect(service.restoreBase(base.id, 'Should Fail Reconciling')).rejects.toThrow(/reconciliation is still in progress/i)
+
+    // Clear reconciliation while keeping continuation so restoreBase can succeed and strip transient cursors.
+    await store.putBase({
+      ...store.getBase(base.id)!,
+      config: {
+        ...store.getBase(base.id)!.config,
+        sharepoint: {
+          ...store.getBase(base.id)!.config!.sharepoint!,
+          reconciliation: undefined,
+        },
+      },
+    })
+
     const restoredBase = await service.restoreBase(base.id, 'HR SharePoint Restored', { searchMode: 'lexical' })
     expect(restoredBase.config?.sharepoint?.driveId).toBe('drive-hr')
     expect(restoredBase.config?.sharepoint?.reconciliation).toBeUndefined()
@@ -402,5 +417,90 @@ describe('SharePoint end-to-end sync & external originals', () => {
     expect(reindexed.errorCode).toBeUndefined()
     expect(reindexed.rawText).toContain('Travel is reimbursed in 14 days.')
     expect(reindexed.chunkCount).toBeGreaterThan(0)
+
+    // Audit #9A-1: multi-pass reconciliation purges stale docs once deltaCommitted becomes true; if deleteDocument fails,
+    // stale doc is withheld and reconciliation epoch is preserved instead of cleared.
+    const staleId = crypto.randomUUID()
+    await store.putDocument({
+      id: staleId,
+      baseId: base.id,
+      title: 'deleted-remotely.md',
+      sourceType: 'file',
+      fileName: 'deleted-remotely.md',
+      externalOriginal: true,
+      sharePointDriveId: 'drive-hr',
+      sharePointItemId: 'item-stale',
+      sharePointReconciliation: 'old-epoch',
+      charCount: 10,
+      chunkCount: 0,
+      createdAt: Date.now(),
+    })
+    await store.putBase({
+      ...store.getBase(base.id)!,
+      config: {
+        ...store.getBase(base.id)!.config,
+        sharepoint: {
+          ...store.getBase(base.id)!.config!.sharepoint!,
+          deltaToken: undefined,
+          deltaLink: undefined,
+          reconciliation: 'epoch-multipass',
+          continuation: undefined,
+        },
+      },
+    })
+    const deleteSpy = vi.spyOn(service, 'deleteDocument').mockRejectedValue(new Error('disk locked'))
+    await expect(service.syncSharePointBase(base.id)).rejects.toThrow('disk locked')
+    expect(store.getDocument(staleId)?.sharePointWithheld).toBe(true)
+    expect(store.getBase(base.id)?.config?.sharepoint?.reconciliation).toBe('epoch-multipass')
+    deleteSpy.mockRestore()
+
+    // Second pass succeeds, purges staleId, and clears reconciliation.
+    const reconciled = await service.syncSharePointBase(base.id)
+    expect(reconciled.deltaCommitted).toBe(true)
+    expect(store.getDocument(staleId)).toBeUndefined()
+    expect(store.getBase(base.id)?.config?.sharepoint?.reconciliation).toBeUndefined()
+
+    // Audit #9A-2: recoverInterruptedImports preserves incomplete externalOriginal docs without rawText/rawFilePath,
+    // and checkEmbeddingModelChange allows enabling embeddings when docs have externalOriginal: true or sourcePath.
+    const incExtId = crypto.randomUUID()
+    await store.putDocument({
+      id: incExtId,
+      baseId: restoredBase.id,
+      title: 'interrupted-ext.md',
+      sourceType: 'file',
+      fileName: 'interrupted-ext.md',
+      externalOriginal: true,
+      sharePointDriveId: 'drive-hr',
+      sharePointItemId: 'item1',
+      charCount: 0,
+      chunkCount: 0,
+      createdAt: Date.now() - 10_000,
+      incomplete: true,
+    })
+    const rec = await store.recoverInterruptedImports(Date.now())
+    expect(rec.resume).toContain(incExtId)
+    expect(store.getDocument(incExtId)).toBeDefined()
+    await store.deleteDocument(incExtId)
+    const extOnlyId = crypto.randomUUID()
+    await store.putDocument({
+      id: extOnlyId,
+      baseId: restoredBase.id,
+      title: 'ext-only.md',
+      sourceType: 'file',
+      fileName: 'ext-only.md',
+      externalOriginal: true,
+      charCount: 10,
+      chunkCount: 0,
+      createdAt: Date.now(),
+    })
+    const checkFn = (service as unknown as {
+      checkEmbeddingModelChange: (b: import('../src/knowledge/types.js').KnowledgeBase, before: import('../src/knowledge/types.js').KnowledgeConfig, after: import('../src/knowledge/types.js').KnowledgeConfig) => boolean
+    }).checkEmbeddingModelChange.bind(service)
+    const cfg = service.getConfig()
+    expect(checkFn(
+      store.getBase(restoredBase.id)!,
+      { ...cfg, embeddingProvider: 'none', embeddingModel: '' },
+      { ...cfg, embeddingProvider: 'openai', embeddingModel: 'text-embedding-3-small' },
+    )).toBe(true)
   })
 })

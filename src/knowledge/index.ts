@@ -967,9 +967,9 @@ export class KnowledgeService extends Service {
       const headers = documentHeaders(store, summary.id)
       const allowed = await this.access.allowedRows(user, headers, signal)
       const sanitizeSources = (items: readonly BaseSourceInfo[] | undefined): BaseSourceInfo[] | undefined => {
-        if (!items) return undefined
+        if (!items || items.length === 0) return undefined
         return items.map(item => {
-          const fullDir = isAdmin && store.catalog.tree(summary.id, [item.sourceId]).every(node => allowed.has(node.id))
+          const fullDir = isAdmin && (item.kind === 'sharepoint' || store.catalog.tree(summary.id, [item.sourceId]).every(node => allowed.has(node.id)))
           return redactSourceInfoItem(item, !isAdmin, !fullDir)
         })
       }
@@ -1319,12 +1319,30 @@ export class KnowledgeService extends Service {
         },
       })
 
+      let activeEpoch = source.reconciliation
+      let syncSource = source
+      if (
+        activeEpoch === undefined
+        && !source.deltaToken
+        && !source.deltaLink
+        && store.listDocuments(baseId).some(doc => doc.sharePointDriveId === driveId)
+      ) {
+        activeEpoch = crypto.randomUUID()
+        syncSource = {
+          ...source,
+          reconciliation: activeEpoch,
+          continuation: undefined,
+        }
+        await this.updateSharePointSource(baseId, driveId, () => syncSource)
+      }
+
       let outcome
       try {
-        outcome = await runSync(source)
+        outcome = await runSync(syncSource)
       } catch (error) {
         if (error instanceof GraphDeltaExpired) {
           const epoch = crypto.randomUUID()
+          activeEpoch = epoch
           const resetSource: SharePointSource = {
             ...source,
             reconciliation: epoch,
@@ -1334,13 +1352,6 @@ export class KnowledgeService extends Service {
           }
           await this.updateSharePointSource(baseId, driveId, () => resetSource)
           outcome = await runSync(resetSource)
-          if (outcome.deltaCommitted) {
-            for (const doc of store.listDocuments(baseId)) {
-              if (doc.sharePointDriveId === driveId && doc.sharePointReconciliation !== epoch) {
-                await this.deleteDocument(doc.id).catch(() => {})
-              }
-            }
-          }
         } else {
           const failedRun: SharePointSyncRun = {
             startedAt: Date.now(),
@@ -1356,6 +1367,46 @@ export class KnowledgeService extends Service {
           await this.updateSharePointSource(baseId, driveId, current => ({ ...current, lastSync: failedRun })).catch(() => {})
           throw error
         }
+      }
+
+      let purgeFailure: unknown
+      if (activeEpoch !== undefined && outcome.deltaCommitted) {
+        for (const doc of store.listDocuments(baseId)) {
+          if (doc.sharePointDriveId === driveId && doc.sharePointReconciliation !== activeEpoch) {
+            try {
+              await this.deleteDocument(doc.id)
+            } catch (error) {
+              purgeFailure ??= error
+              if (doc.sharePointItemId !== undefined) {
+                await this.restrictGraphItem(baseId, driveId, doc.sharePointItemId).catch(() => {})
+              }
+              const remaining = store.getDocument(doc.id)
+              if (remaining && !remaining.sharePointWithheld) {
+                await store.putDocument({ ...remaining, sharePointWithheld: true, updatedAt: Date.now() }).catch(() => {})
+              }
+            }
+          }
+        }
+      }
+
+      if (purgeFailure !== undefined) {
+        const failedRun: SharePointSyncRun = {
+          startedAt: outcome.startedAt,
+          finishedAt: Date.now(),
+          status: 'failed',
+          created: outcome.created,
+          updated: outcome.updated,
+          unchanged: outcome.unchanged,
+          deleted: outcome.deleted,
+          failed: outcome.failed + 1,
+          error: purgeFailure instanceof Error ? purgeFailure.message : String(purgeFailure),
+        }
+        await this.updateSharePointSource(baseId, driveId, current => ({
+          ...current,
+          reconciliation: activeEpoch,
+          lastSync: failedRun,
+        })).catch(() => {})
+        throw purgeFailure
       }
 
       const lastSync: SharePointSyncRun = {
@@ -1798,7 +1849,13 @@ export class KnowledgeService extends Service {
     if (this.indexing.size > 0) {
       throw new Error('有文档正在处理中——请等待导入/重建完成后再启用嵌入模型（Cherry Studio 语义）')
     }
-    if (documents.some(doc => doc.sourceType !== 'directory' && doc.rawText === undefined && doc.rawFilePath === undefined)) {
+    if (documents.some(doc =>
+      doc.sourceType !== 'directory'
+      && doc.rawText === undefined
+      && doc.rawFilePath === undefined
+      && doc.externalOriginal !== true
+      && doc.sourcePath === undefined
+    )) {
       throw new Error(`知识库「${base.name}」存在无源文本的文档，无法回填向量——请删除后重新添加（Cherry Studio 语义）`)
     }
     return true
@@ -1956,6 +2013,10 @@ export class KnowledgeService extends Service {
         await this.assertFullBaseAccess(actor, sourceBaseId, signal)
       }
       const snapshot = restoreOrder(store.listDocuments(sourceBaseId))
+      if (current.config?.sharepoint?.reconciliation !== undefined
+        && snapshot.some(doc => graphPublicationPending(current, doc))) {
+        throw new ConflictError('SharePoint reconciliation is still in progress; retry after synchronization completes')
+      }
       if (snapshot.some(doc => this.indexing.has(doc.id) || this.processingControllers.has(doc.id))) {
         throw new ConflictError('source is still being indexed; retry after processing completes')
       }

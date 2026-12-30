@@ -245,11 +245,11 @@ export class MemoryStore implements Store {
       if (doc.sourceType === 'directory') continue
       if (doc.errorCode === 'parse_failed' || (doc.embeddingError !== undefined && !doc.incomplete)) continue
       if (doc.incomplete === true) {
-        if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
+        if (doc.rawText !== undefined || doc.rawFilePath !== undefined || doc.externalOriginal === true) resume.push(id)
         continue
       }
       if (withChunks.has(id) || hasCompletedEmptyIndex(doc)) continue
-      if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
+      if (doc.rawText !== undefined || doc.rawFilePath !== undefined || doc.externalOriginal === true) {
         if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
         continue
       }

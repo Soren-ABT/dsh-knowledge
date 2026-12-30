@@ -1391,6 +1391,18 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(syncEngSources?.[0]?.lastDirectorySync?.error).toBeUndefined()
     expect(syncEngSources?.[0]?.sourcePath).toBeUndefined()
     expect(syncEngSources?.[0]?.bound).toBe(true)
+    // Audit #9A-3: listBasesFor preserves { kind: 'sharepoint' } in sourceInfo even when ACL filtering narrows visible docs.
+    const spoHiddenDoc = await service.addTextDocument({ baseId: spo.id, title: 'hidden-sp.md', content: 'hidden sharepoint doc' })
+    await store.putDocument({
+      ...store.getDocument(spoHiddenDoc.id)!,
+      sharePointDriveId: 'drive-sp',
+      sharePointItemId: 'item-hidden',
+      acl: [{ kind: 'user', principal: 'bob', permission: 'read' }],
+    })
+    const syncBasesAfterSp = await call<Array<{ id: string; sourceInfo?: Array<{ kind: string; sourceId: string; text: string }> }>>('GET', '/bases', { cookie: syncCookie })
+    const syncSpoSources = syncBasesAfterSp.data?.value?.find(b => b.id === spo.id)?.sourceInfo
+    expect(syncSpoSources?.[0]?.kind).toBe('sharepoint')
+    expect(syncSpoSources?.[0]?.sourceId).toBe('drive-sp')
 
     const syncDocsList = await call<Array<{ id: string; directoryScan?: { lastPath?: string }; lastDirectorySync?: { error?: string }; sourcePath?: string; bound?: boolean }>>('GET', `/bases/${eng.id}/documents`, { cookie: syncCookie })
     expect(syncDocsList.status).toBe(200)
