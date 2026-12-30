@@ -1176,12 +1176,12 @@ function KnowledgeWorkspace(props: {
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
     const isBound = Boolean(doc.bound ?? doc.sourcePath !== undefined)
     let effectiveMode = mode
-    if (doc.sourceType === 'directory' && isBound && effectiveMode === undefined) {
-      if (canConfigure) {
+    if (isBound && effectiveMode === undefined) {
+      if (doc.sourceType === 'directory' && canConfigure) {
         await run(() => requestDirectoryRescan(doc))
         return
       }
-      effectiveMode = 'reparse'
+      if (!canConfigure) effectiveMode = 'reparse'
     }
     // Optimistic: mark the folder and its WHOLE subtree (all nesting levels)
     // as processing immediately — a fast reindex would otherwise finish
@@ -1488,7 +1488,7 @@ function KnowledgeWorkspace(props: {
       return [
         { key: 'open', label: t('openFolder'), icon: <IconFolderOpen size={14} />, onSelect: () => drillIntoDirectory(doc.id) },
         ...(canSync ? [
-          { key: 'reindex', label: t(isBound ? 'directoryRescan' : 'reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
+          { key: 'reindex', label: t(isBound && canConfigure ? 'directoryRescan' : 'reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
         ] : []),
         ...(canConfigure && doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(isBound ? 'sourcePathEdit' : 'directoryBind'),
           onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath, ...(isBound ? { bound: true } : {}) }) }] : []),
