@@ -20,7 +20,7 @@ import { OcrProcessClient } from './ocr-process-client.js'
 import { MAX_OCR_TOTAL_MS, ocrError } from './ocr-protocol.js'
 import { countPdfPages, cpuOcrPages, ocrSettings, probeCpuOcrTools, type OcrPage } from './ocr-fallback.js'
 import { isOvisAvailable, ovisOcrPdfPages } from './ovis.js'
-import { createPageToken, pageMarker } from './page-markers.js'
+import { createPageToken, pageMarker, releasePageToken } from './page-markers.js'
 import { lineBreaks } from './line-breaks.mjs'
 
 export { extractPdfImages, normalizeRgba, rgbaToPng, prepareForOcr } from './ocr-embedded.js'
@@ -361,18 +361,26 @@ async function runOvisOrCpuOcr(
   if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {
     throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
   }
-  const token = options.includePageMarkers ? createPageToken() : undefined
-  const output = pages.map(({ page, text, verifiedOcr }, i) => {
-    const original = native?.[i]
-    if (original?.scan && !text.trim()) throw ocrError('ocr_incomplete', 'Missing scan text')
-    if (original?.text) {
-      if (!original.scan) {
-        if (!options.repair || !verifiedOcr || !shouldReplaceNativeRepair(original.text, text)) text = original.text
-      } else text = mergeScanText(text, original.text)
-    }
-    if (!text.trim()) return ''
-    return token !== undefined ? `${pageMarker(page, token)}\n${text}` : text
-  })
+  let token: string | undefined
+  let output: string[]
+  try {
+    output = pages.map(({ page, text, verifiedOcr }, i) => {
+      const original = native?.[i]
+      if (original?.scan && !text.trim()) throw ocrError('ocr_incomplete', 'Missing scan text')
+      if (original?.text) {
+        if (!original.scan) {
+          if (!options.repair || !verifiedOcr || !shouldReplaceNativeRepair(original.text, text)) text = original.text
+        } else text = mergeScanText(text, original.text)
+      }
+      if (!text.trim()) return ''
+      if (!options.includePageMarkers) return text
+      token ??= createPageToken()
+      return `${pageMarker(page, token)}\n${text}`
+    })
+  } catch (error) {
+    if (token !== undefined) releasePageToken(token)
+    throw error
+  }
   for (const [index, boxes] of recognized) options.words?.set(index, boxes)
   return output.filter(Boolean).join('\n\n')
 }
