@@ -1029,7 +1029,7 @@ export class KnowledgeService extends Service {
       this.jobs.set(record.jobId, job)
       await this.runDirectoryImport(record.jobId, files)
     } else if (record.kind === 'tree') {
-      await this.importDirectoryTree(record.baseId, record.path, record.parentDirectoryId)
+      await this.importDirectoryTreeManaged(record.baseId, record.path, record.parentDirectoryId, record.jobId)
     } else if (record.kind === 'reindex') {
       const roots = record.plan?.roots ?? []
       const job: BackgroundJob = {
@@ -1049,7 +1049,7 @@ export class KnowledgeService extends Service {
       this.jobs.set(record.jobId, job)
       await this.runReindexJob(record.jobId, record.baseId, {
         damagedOnly: record.plan?.mode === 'damaged',
-        explicitTargets: roots.length > 0 ? roots : undefined,
+        explicitTargets: record.plan?.roots,
       })
     }
   }
@@ -1528,6 +1528,9 @@ export class KnowledgeService extends Service {
         this.indexing.delete(docId)
       }
     }
+    for (const job of this.jobs.values()) {
+      if (job.baseId === id && !job.done) job.cancelled = true
+    }
     // Only reclaim bytes after the authoritative delete succeeds. A failed
     // metadata write must leave a live library searchable and rebuildable.
     this.invalidateReviews()
@@ -1540,6 +1543,7 @@ export class KnowledgeService extends Service {
       () => store.deleteChunksByBase(id),
       () => store.raw?.deleteBase(id),
       () => this.artifacts.deleteBase(id),
+      () => this.forgetBaseResumeRecords(id),
       () => this.reconcileAfterDelete(),
     ]) {
       try { await cleanup() }
@@ -1553,6 +1557,16 @@ export class KnowledgeService extends Service {
     }
     // Keep a selected id as a stale marker. If it was the last selected base,
     // enabledScope() must resolve to [] (fail closed), never broaden to all.
+  }
+
+  private async forgetBaseResumeRecords(baseId: string): Promise<void> {
+    if (this.store?.materialDirectory === undefined) return
+    if (!await this.resumeStore.hasPendingWork()) return
+    for (const record of await this.resumeStore.list()) {
+      if (record.baseId === baseId && this.resumeStore.matchesIdentity(record)) {
+        await this.resumeStore.forget(record.jobId)
+      }
+    }
   }
 
   async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
@@ -2112,14 +2126,51 @@ export class KnowledgeService extends Service {
     parentDirectoryId?: string,
   ): Promise<DirectoryImportResult> {
     this.assertProcessingAdmitted()
+    return this.importDirectoryTreeManaged(baseId, path, parentDirectoryId)
+  }
+
+  private importDirectoryTreeManaged(
+    baseId: string,
+    path: string,
+    parentDirectoryId?: string,
+    existingResumeJobId?: string,
+  ): Promise<DirectoryImportResult> {
     return this.processingGate.withDirectory(baseId, () =>
-      this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId)),
+      this.withDirectorySyncLock(baseId, () => this.importDirectoryTreeUnlocked(baseId, path, parentDirectoryId, existingResumeJobId)),
     )
   }
 
-  private async importDirectoryTreeUnlocked(baseId: string, path: string, parentDirectoryId?: string): Promise<DirectoryImportResult> {
+  private async importDirectoryTreeUnlocked(
+    baseId: string,
+    path: string,
+    parentDirectoryId?: string,
+    existingResumeJobId?: string,
+  ): Promise<DirectoryImportResult> {
     const prepared = await this.prepareDirectoryImport(baseId, path, parentDirectoryId)
-    const sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode)
+    const store = this.requireStore()
+    const resumeJobId = existingResumeJobId === undefined
+      && store.materialDirectory !== undefined
+      && isAbsolute(prepared.sourcePath)
+      ? crypto.randomUUID()
+      : undefined
+    if (resumeJobId !== undefined) {
+      await this.resumeStore.remember({
+        jobId: resumeJobId,
+        kind: 'tree',
+        baseId,
+        path: prepared.sourcePath,
+        sourceId: prepared.root.id,
+        ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
+      })
+    }
+    let sync: DirectorySyncResult
+    try {
+      sync = await this.syncDirectorySource(prepared.root, prepared.sourcePath, prepared.mode)
+    } finally {
+      if (resumeJobId !== undefined && !this.shutdown.signal.aborted) {
+        await this.resumeStore.forget(resumeJobId).catch(() => {})
+      }
+    }
     const errors = sync.items
       .filter(item => item.action === 'failed' && item.error !== undefined)
       .map(item => ({ file: item.relativePath, error: item.error!.message }))
@@ -3593,6 +3644,16 @@ export class KnowledgeService extends Service {
       : this.outermostSelectedIds(documents.map(document => document.id))
     const jobId = crypto.randomUUID()
     const now = Date.now()
+    if (store.materialDirectory !== undefined) {
+      await this.resumeStore.remember({
+        jobId,
+        kind: 'reindex',
+        plan: { mode: damagedOnly ? 'damaged' : 'full', roots: targets },
+        baseId,
+        path: resolve(store.materialDirectory),
+        startedAt: now,
+      })
+    }
     this.pruneJobs()
     this.jobs.set(jobId, {
       jobId,
@@ -3610,7 +3671,7 @@ export class KnowledgeService extends Service {
     })
     this.background.run('reindex job', this.runReindexJob(jobId, baseId, {
       damagedOnly,
-      explicitTargets: damagedOnly ? targets : undefined,
+      explicitTargets: targets,
     }))
     return { jobId, total: targets.length, documentTotal: documents.length }
   }
@@ -3625,6 +3686,9 @@ export class KnowledgeService extends Service {
     if (job !== undefined && !job.done) {
       job.cancelled = true
       this.processingGate.wake()
+      if (this.store?.materialDirectory !== undefined) {
+        void this.resumeStore.forget(jobId).catch(() => {})
+      }
     }
   }
 
@@ -3677,6 +3741,9 @@ export class KnowledgeService extends Service {
             if (job.cancelled || this.shutdown.signal.aborted || this.deletingBases.has(baseId)) break
             job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
           }
+        }
+        if (this.store?.materialDirectory !== undefined && !this.shutdown.signal.aborted) {
+          await this.resumeStore.forget(jobId).catch(() => {})
         }
       } finally {
         job.done = true

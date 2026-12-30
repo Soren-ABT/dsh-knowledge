@@ -12,12 +12,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { DirectoryImportResumeStore, processStartIdentity, type ResumeRecord, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
 import { Config, KnowledgeService } from '../src/knowledge/index.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
 
 const homes: string[] = []
 const disposers: Array<() => Promise<void> | void> = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   while (disposers.length > 0) await disposers.pop()!()
+  vi.unstubAllEnvs()
   while (homes.length > 0) await rm(homes.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
@@ -341,15 +344,23 @@ describe('runResumedRecord reindex plan preservation', () => {
 
     reindexSpy.mockClear()
 
-    // 2. Empty roots + mode: 'damaged' discovers remaining nested damaged leaves
-    // directly instead of folding them into the manual parent folder (which skips).
-    const discoverRecord = makeReindexRecord(base.id, { mode: 'damaged', roots: [] })
-    await internal.runResumedRecord(discoverRecord)
+    // 2. Explicit empty roots (mode: 'damaged' and mode: 'full') must reindex
+    // 0 documents rather than falling back to a full-base scan.
+    const emptyDamagedRecord = makeReindexRecord(base.id, { mode: 'damaged', roots: [] })
+    await internal.runResumedRecord(emptyDamagedRecord)
 
-    expect(reindexSpy.mock.calls.map(call => call[0])).toEqual([damagedUnplanned.id])
-    expect(service.listDocuments(base.id).find(d => d.id === damagedUnplanned.id)?.chunkCount).toBeGreaterThan(0)
-    expect(service.reindexJobStatus(discoverRecord.jobId)).toMatchObject({
-      done: true, total: 1, imported: 1, skipped: 0,
+    expect(reindexSpy).not.toHaveBeenCalled()
+    expect(service.listDocuments(base.id).find(d => d.id === damagedUnplanned.id)?.chunkCount).toBe(0)
+    expect(service.reindexJobStatus(emptyDamagedRecord.jobId)).toMatchObject({
+      done: true, total: 0, imported: 0, skipped: 0,
+    })
+
+    const emptyFullRecord = makeReindexRecord(base.id, { mode: 'full', roots: [] })
+    await internal.runResumedRecord(emptyFullRecord)
+
+    expect(reindexSpy).not.toHaveBeenCalled()
+    expect(service.reindexJobStatus(emptyFullRecord.jobId)).toMatchObject({
+      done: true, total: 0, imported: 0, skipped: 0,
     })
   })
 
@@ -373,5 +384,151 @@ describe('runResumedRecord reindex plan preservation', () => {
     expect(service.reindexJobStatus(record.jobId)).toMatchObject({
       done: true, total: 1, imported: 1, skipped: 0,
     })
+  })
+})
+
+describe('tree and reindex resume checkpoint lifecycle', () => {
+  async function mountPersistentService(): Promise<{ service: KnowledgeService; home: string; resumeStore: DirectoryImportResumeStore }> {
+    const home = await mkdtemp(join(tmpdir(), 'dsh-resume-service-'))
+    homes.push(home)
+    vi.stubEnv('DSH_HOME', home)
+    const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+    let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+    const ctx = new Context()
+    ctx.provide('webServer', { register: () => () => {} })
+    ctx.provide('storageDomain', {
+      open: async () => ({
+        name: 'knowledge',
+        global: { get: () => globalValue, set: async (value: unknown) => { globalValue = value } },
+        table: (name: keyof typeof tables) => tables[name],
+        close: async () => {},
+      }),
+    })
+    const chunkStorePath = join(home, 'storages', 'chunks.sqlite')
+    const fiber = await ctx.plugin(KnowledgeService, Config({
+      embeddingProvider: 'none',
+      chunkStorePath,
+      resumeInterruptedOnStartup: false,
+    } as Config))
+    disposers.push(() => fiber.dispose())
+    const service = ctx.get('knowledge') as unknown as KnowledgeService
+    await service.whenReady()
+    const resumeStore = (service as unknown as { resumeStore: DirectoryImportResumeStore }).resumeStore
+    return { service, home, resumeStore }
+  }
+
+  it('persists a tree checkpoint with sourceId and parentDirectoryId during importDirectoryTree and forgets it on completion', async () => {
+    const { service, home, resumeStore } = await mountPersistentService()
+    const base = await service.createBase({ name: 'Tree Checkpoint Base' })
+    const parent = await service.createDirectory(base.id, 'Parent Folder')
+    const srcDir = join(home, 'tree-src')
+    await mkdir(srcDir, { recursive: true })
+    await writeFile(join(srcDir, 'alpha.txt'), 'Tree checkpoint file body')
+
+    const internal = service as unknown as {
+      syncDirectorySource(root: { id: string }, sourcePath: string, mode: 'created' | 'synced'): Promise<unknown>
+    }
+    const origSync = internal.syncDirectorySource.bind(service)
+    let observed: ResumeRecord[] = []
+    internal.syncDirectorySource = async (root, dirPath, mode) => {
+      observed = await resumeStore.list()
+      return origSync(root, dirPath, mode)
+    }
+
+    const result = await service.importDirectoryTree(base.id, srcDir, parent.id)
+    expect(observed).toHaveLength(1)
+    expect(observed[0]).toMatchObject({
+      kind: 'tree',
+      baseId: base.id,
+      sourceId: result.sourceId,
+      parentDirectoryId: parent.id,
+    })
+    expect(await resumeStore.list()).toEqual([])
+  })
+
+  it('persists reindex plan checkpoints and forgets them on completion, cancellation, and base deletion', async () => {
+    const { service, home, resumeStore } = await mountPersistentService()
+    const base = await service.createBase({ name: 'Reindex Checkpoint Base' })
+    const otherBase = await service.createBase({ name: 'Other Base' })
+    const folder = await service.createDirectory(base.id, 'Manual Folder')
+    const doc = await service.addTextDocument({
+      baseId: base.id, title: 'Damaged Leaf', content: 'Body for damaged leaf', parentDirectoryId: folder.id,
+    })
+
+    const internal = service as unknown as {
+      requireStore(): {
+        getDocument(id: string): Record<string, unknown> | undefined
+        putDocument(doc: Record<string, unknown>): Promise<void>
+        deleteChunks(docId: string, baseId: string): Promise<void>
+      }
+      reindexTarget(id: string, options: Record<string, unknown>): Promise<unknown>
+    }
+    const store = internal.requireStore()
+    await store.deleteChunks(doc.id, base.id)
+    await store.putDocument({ ...store.getDocument(doc.id)!, chunkCount: 0, errorCode: 'embedding_provider', embeddingError: 'failed' })
+
+    // 1. Normal completion: checkpoint written with damaged plan, then forgotten on finish.
+    const origReindex = internal.reindexTarget.bind(service)
+    let release!: () => void
+    let entered!: () => void
+    const onEnter = new Promise<void>(r => { entered = r })
+    const gate = new Promise<void>(r => { release = r })
+    internal.reindexTarget = async (id, options) => {
+      entered()
+      await gate
+      return origReindex(id, options)
+    }
+
+    const started = await service.startReindexBase(base.id, { damagedOnly: true })
+    await onEnter
+    const duringDamaged = await resumeStore.list()
+    expect(duringDamaged).toHaveLength(1)
+    expect(duringDamaged[0]).toMatchObject({
+      jobId: started.jobId,
+      kind: 'reindex',
+      baseId: base.id,
+      plan: { mode: 'damaged', roots: [doc.id] },
+    })
+    release()
+    await service.waitForIdle()
+    expect(await resumeStore.list()).toEqual([])
+
+    // 2. Cancellation: cancelReindexJob forgets the checkpoint promptly.
+    let releaseCancel!: () => void
+    let enteredCancel!: () => void
+    const onEnterCancel = new Promise<void>(r => { enteredCancel = r })
+    const cancelGate = new Promise<void>(r => { releaseCancel = r })
+    internal.reindexTarget = async (id, options) => {
+      enteredCancel()
+      await cancelGate
+      return origReindex(id, options)
+    }
+    const topDoc = await service.addTextDocument({ baseId: base.id, title: 'Top Doc', content: 'Top-level body' })
+    const cancelled = await service.startReindexBase(base.id)
+    await onEnterCancel
+    const duringFull = await resumeStore.list()
+    expect(duringFull).toHaveLength(1)
+    expect(duringFull[0]).toMatchObject({
+      jobId: cancelled.jobId,
+      kind: 'reindex',
+      baseId: base.id,
+      plan: { mode: 'full', roots: expect.arrayContaining([folder.id, topDoc.id]) },
+    })
+    service.cancelReindexJob(cancelled.jobId)
+    releaseCancel()
+    await service.waitForIdle()
+    expect(await resumeStore.list()).toEqual([])
+
+    // 3. Base deletion: deleteBaseUnlocked removes records for the deleted base only.
+    const baseTreeId = randomUUID()
+    const baseReindexId = randomUUID()
+    const otherReindexId = randomUUID()
+    await resumeStore.remember({ jobId: baseTreeId, kind: 'tree', baseId: base.id, path: join(home, 'tree-a') })
+    await resumeStore.remember({ jobId: baseReindexId, kind: 'reindex', plan: { mode: 'full', roots: [topDoc.id] }, baseId: base.id, path: join(home, 'storages') })
+    await resumeStore.remember({ jobId: otherReindexId, kind: 'reindex', plan: { mode: 'full', roots: [] }, baseId: otherBase.id, path: join(home, 'storages') })
+
+    await service.deleteBase(base.id)
+    const remaining = await resumeStore.list()
+    expect(remaining.map(r => r.jobId)).toEqual([otherReindexId])
   })
 })
