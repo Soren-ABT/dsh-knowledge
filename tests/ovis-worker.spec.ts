@@ -463,7 +463,8 @@ describe('shared OvisOCR3 worker lifecycle', () => {
     ] }))
     await fakeOvisInstall()
     const merged = await ocrPdfText(Buffer.from('mixed'), undefined, [{ text: 'Policy 8\r\nPage 1', scan: true }])
-    expect(merged.slice(merged.indexOf('\n') + 1)).toBe(expected)
+    expect(merged).not.toContain('<!-- dsh-page:')
+    expect(merged).toBe(expected)
   })
 
   it.skipIf(process.platform === 'win32')('uses only verified OCR results to repair fragmented native pages', async () => {

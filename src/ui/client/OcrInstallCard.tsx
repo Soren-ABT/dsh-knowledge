@@ -242,7 +242,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
         </div>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-            <span style={{ fontSize: 13, fontWeight: 600 }}>{t('ocrTitle')}</span>
+            <span style={{ fontSize: 13, fontWeight: 600 }}>{t('ocr3Title')}</span>
             {status !== null && (
               <span style={{ ...badge, color: tone, borderColor: tone }}>
                 {legacy ? t('ocrStateDetected') : t(STATUS_LABEL[status.state])}
@@ -254,7 +254,7 @@ export function OcrInstallCard(props: OcrInstallCardProps): JSX.Element {
               </span>
             )}
           </div>
-          <p style={{ marginTop: 2, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('ocrDesc')}</p>
+          <p style={{ marginTop: 2, fontSize: 12, color: C.muted, lineHeight: 1.5 }}>{t('ocr3Desc')}</p>
         </div>
       </div>
 

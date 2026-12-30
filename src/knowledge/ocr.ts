@@ -122,7 +122,7 @@ export function getOcrModelStatus(): OcrModelStatus {
     const tools = probeCpuOcrTools()
     if (tools.available) return { status: 'ready', progress: 100, message: 'CPU OCR ready (pdftoppm + tesseract)' }
     const missing = [!tools.pdftoppm && 'pdftoppm', !tools.tesseract && 'tesseract'].filter(Boolean).join(' and ')
-    return { status: 'error', progress: 0, message: `CPU OCR enabled, but ${missing} not found on PATH` }
+    return { status: 'error', progress: 0, message: `CPU OCR enabled, but ${missing} not found in system locations or configured paths` }
   }
   return ocrStatus
 }
@@ -328,7 +328,7 @@ async function runOvisOrCpuOcr(
   signal: AbortSignal | undefined,
   native: readonly { text: string; scan: boolean }[] | undefined,
   scannedSubset: Uint8Array | undefined,
-  options: { repair?: boolean; pageCount?: number; words?: Map<number, OcrPage> },
+  options: { repair?: boolean; pageCount?: number; words?: Map<number, OcrPage>; includePageMarkers?: boolean },
 ): Promise<string> {
   const indices = native?.flatMap((page, i) => page.scan ? [i] : []) ?? []
   const required = new Set(indices.map((page, i) => (scannedSubset ? i : page) + 1))
@@ -361,7 +361,7 @@ async function runOvisOrCpuOcr(
   if (!expected || pages.length !== expected || pages.some(({ page }, i) => page !== i + 1)) {
     throw ocrError('ocr_incomplete', 'OCR response does not cover the source PDF')
   }
-  const token = createPageToken()
+  const token = options.includePageMarkers ? createPageToken() : undefined
   const output = pages.map(({ page, text, verifiedOcr }, i) => {
     const original = native?.[i]
     if (original?.scan && !text.trim()) throw ocrError('ocr_incomplete', 'Missing scan text')
@@ -370,7 +370,8 @@ async function runOvisOrCpuOcr(
         if (!options.repair || !verifiedOcr || !shouldReplaceNativeRepair(original.text, text)) text = original.text
       } else text = mergeScanText(text, original.text)
     }
-    return text.trim() ? `${pageMarker(page, token)}\n${text}` : ''
+    if (!text.trim()) return ''
+    return token !== undefined ? `${pageMarker(page, token)}\n${text}` : text
   })
   for (const [index, boxes] of recognized) options.words?.set(index, boxes)
   return output.filter(Boolean).join('\n\n')
@@ -381,7 +382,7 @@ export async function ocrPdfText(
   signal?: AbortSignal,
   native?: readonly { text: string; scan: boolean }[],
   scannedSubset?: Uint8Array,
-  options: { repair?: boolean; pageCount?: number; words?: Map<number, OcrPage> } = {},
+  options: { repair?: boolean; pageCount?: number; words?: Map<number, OcrPage>; includePageMarkers?: boolean } = {},
 ): Promise<string> {
   signal?.throwIfAborted()
   if (stopping || removing) throw ocrError('ocr_failed', 'OCR is shutting down')

@@ -109,6 +109,15 @@ function apiFixture(initial: Record<string, unknown>, overrides: Record<string, 
 }
 
 describe('managed OCR settings card', () => {
+  it('renders dedicated OvisOCR3 copy keys instead of PaddleOCR copy keys', () => {
+    const panel = renderer(apiFixture(status()))
+    const rendered = text(panel.render())
+    expect(rendered).toContain('ocr3Title')
+    expect(rendered).toContain('ocr3Desc')
+    expect(rendered).not.toContain('ocrTitle')
+    expect(rendered).not.toContain('ocrDesc')
+  })
+
   it('keeps a directory edit if initial config arrives late', async () => {
     let complete!: (value: unknown) => void
     const panel = renderer(apiFixture(status(), { getConfig: () => new Promise(resolve => { complete = resolve }) }))

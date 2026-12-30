@@ -21,21 +21,24 @@ export interface MarkedPage {
   readonly text: string
 }
 
-const TOKEN_TTL_MS = 10 * 60_000
-const liveTokens = new Map<string, number>()
-let nextPrune = 0
+export const MAX_LIVE_TOKENS = 4096
+const liveTokens = new Set<string>()
 
-function pruneTokens(now: number): void {
-  for (const [token, expiresAt] of liveTokens) if (expiresAt <= now) liveTokens.delete(token)
-}
-
-/** Register a marker token for one OCR result. */
+/** Register a marker token for one OCR result (bounded LRU; never time-expires mid-job). */
 export function createPageToken(): string {
   const token = randomUUID()
-  const now = Date.now()
-  if (now >= nextPrune) { pruneTokens(now); nextPrune = now + 60_000 }
-  liveTokens.set(token, now + TOKEN_TTL_MS)
+  liveTokens.add(token)
+  while (liveTokens.size > MAX_LIVE_TOKENS) {
+    const oldest = liveTokens.values().next().value
+    if (oldest === undefined) break
+    liveTokens.delete(oldest)
+  }
   return token
+}
+
+/** Release a marker token once its caller has consumed or discarded the OCR output. */
+export function releasePageToken(token: string): void {
+  liveTokens.delete(token)
 }
 
 /** Test/cleanup hook: forget every live token. */
@@ -53,15 +56,20 @@ export function pageMarker(page: number, token: string): string {
 // A fixed pattern keeps scanning linear even during a large batch.
 const MARKER = /<!--\s*dsh-page:([a-f0-9-]{36}):(\d+)\s*-->/g
 
-export function stripPageMarkers(text: string): string {
-  return text.replace(MARKER, (match, token) => liveTokens.has(token) ? '' : match)
+function acceptsToken(token: string, expectedToken?: string): boolean {
+  if (expectedToken !== undefined) return token === expectedToken && liveTokens.has(token)
+  return liveTokens.has(token)
+}
+
+export function stripPageMarkers(text: string, expectedToken?: string): string {
+  return text.replace(MARKER, (match, token) => acceptsToken(token, expectedToken) ? '' : match)
 }
 
 /**
  * Split marked text into non-empty pages. Returns undefined when the text has
  * no live marker at all, which lets plain text keep its old single-block path.
  */
-export function splitMarkedPages(text: string): MarkedPage[] | undefined {
+export function splitMarkedPages(text: string, expectedToken?: string): MarkedPage[] | undefined {
   if (!liveTokens.size || !text.includes(`dsh-page:`)) return undefined
   const pages: MarkedPage[] = []
   let found = false
@@ -73,7 +81,7 @@ export function splitMarkedPages(text: string): MarkedPage[] | undefined {
     pages.push({ ...(pageIndex !== undefined ? { pageIndex } : {}), text: value })
   }
   for (const match of text.matchAll(MARKER)) {
-    if (!liveTokens.has(match[1]!)) continue
+    if (!acceptsToken(match[1]!, expectedToken)) continue
     found = true
     push(text.slice(cursor, match.index))
     const page = Number(match[2])

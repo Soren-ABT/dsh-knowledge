@@ -190,7 +190,10 @@ export const configOverridesSchema = z.object({
   localWorkerIdleTimeoutMs: z.number().int().gte(0).optional(),
   ocrInstallDir: z.string().optional(),
   ocrCpuFallback: z.boolean().optional(),
-  ocrCpuLanguage: z.string().optional(),
+  ocrCpuLanguage: z.string().refine(
+    value => value.trim() === '' || /^[A-Za-z][A-Za-z0-9_]*(?:\+[A-Za-z][A-Za-z0-9_]*)*$/.test(value.trim()),
+    { message: 'Invalid CPU OCR language specification' },
+  ).optional(),
   ocrMinFreeGpuMiB: z.number().int().min(0).max(1048576).optional(),
   localEmbeddingDevice: z.enum(['auto', 'npu', 'igpu', 'cpu']).optional(),
   localEmbeddingLanes: z.string().optional(),

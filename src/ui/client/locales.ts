@@ -70,6 +70,8 @@ export type KnowledgeKey =
   | 'pdfPreviewFailed'
   | 'ocrTitle'
   | 'ocrDesc'
+  | 'ocr3Title'
+  | 'ocr3Desc'
   | 'ocrDownload'
   | 'ocrRemove'
   | 'ocrInstall'
@@ -527,6 +529,8 @@ export const zh: Record<KnowledgeKey, string> = {
   pdfPreviewFailed: 'PDF 预览加载失败',
   ocrTitle: '本地 OCR（扫描件识别）',
   ocrDesc: '下载 PaddleOCR 模型（约 25MB，完整中文识别）后，扫描版 PDF（无文本层）自动识别出文字并进索引',
+  ocr3Title: 'OvisOCR3 扫描件识别',
+  ocr3Desc: '已调优的 OvisOCR3 GPU 管线与可选 CPU OCR 回退（pdftoppm + tesseract）可识别扫描版 PDF。可由本插件下载固定版本并校验哈希；已存在的 legacy 安装会被自动识别，且不会被改写。',
   ocrDownload: '下载 OCR 模型',
   ocrRemove: '删除 OCR 模型',
   ocrInstall: '安装 OCR 管线',
@@ -1005,6 +1009,8 @@ export const en: Record<KnowledgeKey, string> = {
   pdfPreviewFailed: 'Failed to load PDF preview',
   ocrTitle: 'Local OCR (scanned documents)',
   ocrDesc: 'Download the PaddleOCR models (~25MB, full Chinese recognition); scanned PDFs (no text layer) are then OCRed automatically and indexed',
+  ocr3Title: 'OvisOCR3 OCR',
+  ocr3Desc: 'The tuned OvisOCR3 GPU pipeline and optional CPU OCR fallback (pdftoppm + tesseract) recognize scanned PDFs. This plugin installs a pinned, hash-verified release; any existing legacy install is detected and never modified.',
   ocrDownload: 'Download OCR models',
   ocrRemove: 'Remove OCR models',
   ocrInstall: 'Install OCR pipeline',

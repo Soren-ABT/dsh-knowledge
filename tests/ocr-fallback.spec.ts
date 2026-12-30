@@ -2,12 +2,13 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
+import { configOverridesSchema } from '../src/knowledge/domain.js'
 import { withNativeOwner } from '../src/knowledge/native-scope.js'
 import { ocrError } from '../src/knowledge/ocr-protocol.js'
 import { ocrPdfText } from '../src/knowledge/ocr.js'
 import { cpuOcrPages, ocrCpuLanguage, ocrSettings, recognizeLayout } from '../src/knowledge/ocr-fallback.js'
 import { ovisOcrPdfPages } from '../src/knowledge/ovis.js'
-import { splitMarkedPages } from '../src/knowledge/page-markers.js'
+import { clearPageTokens, createPageToken, MAX_LIVE_TOKENS, pageMarker, releasePageToken, splitMarkedPages, stripPageMarkers } from '../src/knowledge/page-markers.js'
 
 vi.mock('../src/knowledge/ovis.js', () => ({ isOvisAvailable: vi.fn(() => false), ovisOcrPdfPages: vi.fn() }))
 vi.mock('../src/knowledge/ocr-fallback.js', async importOriginal => ({
@@ -24,7 +25,7 @@ it.each(['ocr_gpu_busy', 'ocr_unavailable'])('uses CPU only when enabled on %s a
     vi.mocked(ovisOcrPdfPages).mockRejectedValue(ocrError(code, 'no GPU'))
     const subset = new Uint8Array([3])
     const words = new Map()
-    const scan = () => ocrPdfText(new Uint8Array(), undefined, [{ text: 'cover', scan: false }, { text: '', scan: true }], subset, { words })
+    const scan = () => ocrPdfText(new Uint8Array(), undefined, [{ text: 'cover', scan: false }, { text: '', scan: true }], subset, { words, includePageMarkers: true })
     await expect(scan()).rejects.toMatchObject({ code })
     ocrSettings().ocrCpuFallback = true
     const boxes = { width: 600, height: 800, words: [] }
@@ -164,7 +165,7 @@ it('preserves unfragmented native text and omits blank separators during optiona
       undefined,
       [{ text: 'ALFA', scan: false }, { text: '', scan: false }, { text: 'BETA', scan: false }],
       undefined,
-      { repair: true },
+      { repair: true, includePageMarkers: true },
     )
     expect(splitMarkedPages(text)).toMatchObject([
       { pageIndex: 0, text: 'ALFA' },
@@ -190,7 +191,55 @@ it('resolves configurable CPU OCR languages with validation and default eng', ()
     expect(ocrCpuLanguage('jpn')).toBe('jpn')
     expect(() => ocrCpuLanguage('--bad-flag')).toThrow(/Invalid CPU OCR language/)
     expect(() => ocrCpuLanguage('eng; rm -rf /')).toThrow(/Invalid CPU OCR language/)
+    expect(configOverridesSchema.parse({ ocrCpuLanguage: 'chi_sim+eng' })).toEqual({ ocrCpuLanguage: 'chi_sim+eng' })
+    expect(configOverridesSchema.parse({ ocrCpuLanguage: '' })).toEqual({ ocrCpuLanguage: '' })
+    expect(() => configOverridesSchema.parse({ ocrCpuLanguage: '--bad-flag' })).toThrow()
+    expect(() => configOverridesSchema.parse({ ocrCpuLanguage: 'eng; rm -rf /' })).toThrow()
   })
+})
+
+it('returns clean plain text without leaked page-marker HTML comments by default', async () => {
+  await withNativeOwner(new Map(), async () => {
+    vi.mocked(ovisOcrPdfPages).mockRejectedValueOnce(ocrError('ocr_unavailable', 'no GPU'))
+    ocrSettings().ocrCpuFallback = true
+    vi.mocked(cpuOcrPages).mockResolvedValueOnce([
+      { page: 1, text: 'Page one text', verifiedOcr: true },
+      { page: 2, text: 'Page two text', verifiedOcr: true },
+    ])
+    const output = await ocrPdfText(new Uint8Array([1, 2]), undefined, undefined, undefined, { pageCount: 2 })
+    expect(output).toBe('Page one text\n\nPage two text')
+    expect(output).not.toContain('<!-- dsh-page:')
+    expect(splitMarkedPages(output)).toBeUndefined()
+  })
+})
+
+it('retains page tokens via bounded LRU without wall-clock expiry and honors release/expectedToken', () => {
+  clearPageTokens()
+  vi.useFakeTimers()
+  try {
+    const tokenA = createPageToken()
+    const tokenB = createPageToken()
+    // Advance 30 minutes (longer than a 15-minute OvisOCR3 job): live tokens must NOT expire by clock.
+    vi.advanceTimersByTime(30 * 60_000)
+    const markedA = `${pageMarker(1, tokenA)}\nalpha`
+    const markedB = `${pageMarker(2, tokenB)}\nbeta`
+    expect(splitMarkedPages(markedA)).toEqual([{ pageIndex: 0, text: 'alpha' }])
+    expect(splitMarkedPages(markedA, tokenA)).toEqual([{ pageIndex: 0, text: 'alpha' }])
+    expect(splitMarkedPages(markedA, tokenB)).toBeUndefined()
+    expect(stripPageMarkers(markedA, tokenB)).toBe(markedA)
+    expect(stripPageMarkers(markedA, tokenA).trim()).toBe('alpha')
+
+    releasePageToken(tokenA)
+    expect(splitMarkedPages(markedA)).toBeUndefined()
+    expect(splitMarkedPages(markedB)).toEqual([{ pageIndex: 1, text: 'beta' }])
+
+    // Bounded LRU: inserting MAX_LIVE_TOKENS additional tokens evicts tokenB without unbounded growth.
+    for (let i = 0; i < MAX_LIVE_TOKENS; i += 1) createPageToken()
+    expect(splitMarkedPages(markedB)).toBeUndefined()
+  } finally {
+    vi.useRealTimers()
+    clearPageTokens()
+  }
 })
 
 it.skipIf(process.platform === 'win32')('passes configured CPU OCR language to tesseract instead of hardcoding eng', async () => {

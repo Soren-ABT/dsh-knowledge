@@ -58,7 +58,7 @@ import { nativeOwner, scopeNativeMethods, withNativeOwner, type NativeOwner } fr
 import { setOnnxCpuReserve } from './onnx-budget.js'
 import { Ocr3Installer, type OcrInstallStatus, type OcrRemovalTarget } from './ocr3-installer.js'
 import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
-import { ocrSettings } from './ocr-fallback.js'
+import { ocrCpuLanguage, ocrSettings } from './ocr-fallback.js'
 import { resolveModelCacheDir } from './model-cache.js'
 import { beginOvisChange, disposeOvis, resetOvisInstallCache } from './ovis.js'
 import { fetchUrlDocument } from './url-document.js'
@@ -863,6 +863,9 @@ export class KnowledgeService extends Service {
         throw new OcrInstallError('ocr_busy', 'Wait for or cancel the active OCR installation before changing its directory.', 409)
       }
       resolveOcr3Root(overrides.ocrInstallDir)
+    }
+    if (overrides.ocrCpuLanguage !== undefined && overrides.ocrCpuLanguage.trim() !== '') {
+      ocrCpuLanguage(overrides.ocrCpuLanguage)
     }
     const next = { ...current, ...overrides }
     const proposed = resolveConfig(this.baseConfig, next)

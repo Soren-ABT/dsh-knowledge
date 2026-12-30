@@ -268,7 +268,7 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     localModelCacheDir: overrides.localModelCacheDir ?? config.localModelCacheDir,
     ocrInstallDir: overrides.ocrInstallDir ?? config.ocrInstallDir ?? '',
     ocrCpuFallback: overrides.ocrCpuFallback ?? config.ocrCpuFallback ?? false,
-    ocrCpuLanguage: overrides.ocrCpuLanguage ?? config.ocrCpuLanguage ?? 'eng',
+    ocrCpuLanguage: (overrides.ocrCpuLanguage ?? config.ocrCpuLanguage ?? '').trim() || 'eng',
     ocrMinFreeGpuMiB: clampInt(overrides.ocrMinFreeGpuMiB ?? config.ocrMinFreeGpuMiB ?? 4096, 0, 1048576, 4096),
     localEmbeddingDevice: overrides.localEmbeddingDevice ?? config.localEmbeddingDevice ?? 'cpu',
     localEmbeddingLanes: overrides.localEmbeddingLanes ?? config.localEmbeddingLanes ?? '',
