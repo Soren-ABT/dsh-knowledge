@@ -465,7 +465,12 @@ async function route(
           size: strictIntQuery(query, 'size', 1, 100) ?? 100,
         })
       }
-      if (segments[2] === 'reindex' && method === 'POST') return service.startReindexBase(baseId)
+      if (segments[2] === 'reindex' && method === 'POST') {
+        if (body.damagedOnly !== undefined && typeof body.damagedOnly !== 'boolean') {
+          throw new InvalidRequestError('damagedOnly must be a boolean')
+        }
+        return service.startReindexBase(baseId, { damagedOnly: body.damagedOnly === true })
+      }
       if (segments[2] === 'files-batch' && method === 'POST') {
         const bodyRequest = body as Partial<AddFilesRequest>
         // A malformed body is a client mistake, not a missing endpoint: returning

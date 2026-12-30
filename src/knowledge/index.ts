@@ -3559,12 +3559,21 @@ export class KnowledgeService extends Service {
    *  size of the base in documents, because a client that compares the job's
    *  total with its document count would otherwise read one directory holding 200
    *  files as a single unit of work. */
-  async startReindexBase(baseId: string): Promise<{ jobId: string; total: number; documentTotal: number }> {
+  async startReindexBase(baseId: string, options: { damagedOnly?: boolean } = {}): Promise<{ jobId: string; total: number; documentTotal: number }> {
     this.assertProcessingAdmitted()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
+    const damagedOnly = options.damagedOnly === true
     const documents = store.listDocuments(baseId)
-    const roots = this.outermostSelectedIds(documents.map(document => document.id))
+    const targets = damagedOnly
+      ? documents
+        .filter(doc =>
+          doc.sourceType !== 'directory'
+          && doc.chunkCount === 0
+          && !hasCompletedEmptyIndex(doc)
+          && (doc.rawFilePath !== undefined || doc.rawText !== undefined || doc.sourcePath !== undefined))
+        .map(doc => doc.id)
+      : this.outermostSelectedIds(documents.map(document => document.id))
     const jobId = crypto.randomUUID()
     const now = Date.now()
     this.pruneJobs()
@@ -3575,15 +3584,15 @@ export class KnowledgeService extends Service {
       cancelled: false,
       imported: 0,
       skipped: 0,
-      total: roots.length,
+      total: targets.length,
       current: '',
       errors: [],
       done: false,
       startedAt: now,
       attemptStartedAt: now,
     })
-    this.background.run('reindex job', this.runReindexJob(jobId, baseId))
-    return { jobId, total: roots.length, documentTotal: documents.length }
+    this.background.run('reindex job', this.runReindexJob(jobId, baseId, damagedOnly ? targets : undefined))
+    return { jobId, total: targets.length, documentTotal: documents.length }
   }
 
   /** Progress snapshot of an active (or just-finished) reindex job. */
@@ -3599,11 +3608,11 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async runReindexJob(jobId: string, baseId: string): Promise<void> {
+  private async runReindexJob(jobId: string, baseId: string, explicitTargets?: readonly string[]): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     const store = this.requireStore()
-    const roots = this.outermostSelectedIds(store.listDocuments(baseId).map(document => document.id))
+    const roots = explicitTargets ?? this.outermostSelectedIds(store.listDocuments(baseId).map(document => document.id))
     await this.processingGate.withJob(job, async () => {
       try {
         for (const id of roots) {
