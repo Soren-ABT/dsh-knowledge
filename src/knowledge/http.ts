@@ -605,13 +605,31 @@ async function route(
       return undefined
     }
     if (segments.length === 2) {
-      if (method === 'PATCH') return service.renameBase(baseId, body as unknown as UpdateBaseRequest)
-      if (method === 'DELETE') return service.deleteBase(baseId).then(() => ({ deleted: true }))
+      if (method === 'PATCH' || method === 'DELETE') {
+        if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal, true)) {
+          throw new NotFoundError(`knowledge base not found: ${baseId}`)
+        }
+      }
+      if (method === 'PATCH') {
+        const cfg = body.config
+        if (authMode !== 'none' && typeof cfg === 'object' && cfg !== null && 'ownerId' in cfg) {
+          throw new InvalidRequestError('base ownerId cannot be changed')
+        }
+        return service.renameBase(
+          baseId,
+          body as unknown as UpdateBaseRequest,
+          authMode !== 'none' ? (user ?? null) : null,
+          searchSignal,
+        )
+      }
+      if (method === 'DELETE') {
+        return service.deleteBase(baseId, authMode !== 'none' ? (user ?? null) : null, searchSignal).then(() => ({ deleted: true }))
+      }
       return undefined
     }
     if (segments.length === 3) {
       const isRestore = segments[2] === 'restore' && method === 'POST'
-      if (authMode !== 'none' && !isRestore && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal)) {
+      if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal, isRestore)) {
         throw new NotFoundError(`knowledge base not found: ${baseId}`)
       }
       if (segments[2] === 'stats' && method === 'GET') return service.stats(baseId)
@@ -650,10 +668,19 @@ async function route(
         })
       }
       if (segments[2] === 'restore' && method === 'POST') {
+        if (authMode !== 'none' && typeof body.config === 'object' && body.config !== null && 'ownerId' in body.config) {
+          throw new InvalidRequestError('base ownerId cannot be changed')
+        }
         const config = typeof body.config === 'object' && body.config !== null
           ? body.config as BaseConfig
           : undefined
-        return service.restoreBase(baseId, typeof body.name === 'string' ? body.name : '', config)
+        return service.restoreBase(
+          baseId,
+          typeof body.name === 'string' ? body.name : '',
+          config,
+          authMode !== 'none' ? (user ?? null) : null,
+          searchSignal,
+        )
       }
       if (segments[2] === 'import-directory' && method === 'POST') {
         return service.importDirectory({ baseId, path: typeof body.path === 'string' ? body.path : '' })
@@ -930,9 +957,10 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   if (root === 'admin') return 'policy'
   if (root === 'config' || root === 'processors' || root === 'sharepoint') return 'settings'
   if (root === 'import-directory' || root === 'reindex' || root === 'indexing-status') return 'sync'
+  if (root === 'local-model-status') return method === 'GET' ? 'read' : 'models'
   if (root === 'local-models' || root === 'local-ocr' || root === 'local-ollama'
-    || root === 'local-model-status' || root === 'probe-embedding-dimensions') {
-    return method === 'GET' ? 'read' : 'models'
+    || root === 'model-suggestions' || root === 'probe-embedding-dimensions') {
+    return 'models'
   }
   if (root === 'onedrive') return 'read'
   if (root === 'search') return 'read'

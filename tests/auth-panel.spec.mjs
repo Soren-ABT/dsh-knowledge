@@ -1,0 +1,201 @@
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
+
+const host = createRequire(new URL('../../dsh/package.json', import.meta.url))
+const { JSDOM } = host('jsdom')
+let bundleCode
+let page
+
+beforeAll(async () => {
+  const result = await build({
+    stdin: {
+      loader: 'tsx',
+      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      contents: `
+        import { createRoot } from 'react-dom/client'
+        import { flushSync } from 'react-dom'
+        import { KnowledgePanel } from './src/ui/client/KnowledgeSection'
+        import { createKnowledgePanelStore } from './src/ui/client/panel-store'
+        import { sessionChanged } from './src/ui/client/session-events'
+        window.mountPanel = (api) => {
+          const store = createKnowledgePanelStore()
+          store.toggle()
+          const root = createRoot(document.getElementById('root'))
+          flushSync(() => root.render(<KnowledgePanel store={store} api={api} t={key => key} />))
+          window.unmount = () => root.unmount()
+          window.triggerSessionClear = () => sessionChanged('clear')
+        }
+      `,
+    },
+    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/ui-react/node_modules/', import.meta.url))],
+    bundle: true,
+    write: false,
+    jsx: 'automatic',
+    platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  })
+  bundleCode = result.outputFiles[0].text
+})
+
+afterEach(() => {
+  page?.window.unmount?.()
+  page?.window.close()
+  page = undefined
+})
+
+function boot(api) {
+  page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+    runScripts: 'outside-only',
+    url: 'http://localhost/',
+    pretendToBeVisual: true,
+  })
+  page.window.eval(bundleCode)
+  page.window.mountPanel(api)
+  return page.window.document
+}
+
+function setInputValue(win, input, value) {
+  const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, 'value').set
+  setter.call(input, value)
+  input.dispatchEvent(new win.Event('input', { bubbles: true }))
+}
+
+describe('KnowledgePanel auth gate and read-only UX', () => {
+  it('renders SignInScreen when unauthenticated and avoids authenticated workspace calls', async () => {
+    const listBases = vi.fn(async () => [])
+    const getConfig = vi.fn(async () => ({}))
+    const login = vi.fn(async () => ({
+      mode: 'ad',
+      signedIn: true,
+      canConfigure: false,
+      bootstrap: false,
+      user: { id: 'alice', name: 'alice', kind: 'ad', groups: ['KB-Readers'], permissions: ['read'] },
+    }))
+    const api = {
+      authStatus: vi.fn(async () => ({ mode: 'ad', signedIn: false, canConfigure: false, bootstrap: false })),
+      login,
+      logout: vi.fn(async () => ({ signedOut: true })),
+      listBases,
+      getConfig,
+      listGroups: vi.fn(async () => []),
+      getKnowledgeToggle: vi.fn(async () => ({ enabled: true, enabledBaseIds: null })),
+    }
+    const doc = boot(api)
+
+    await vi.waitFor(() => expect(doc.querySelector('[role="dialog"][aria-label="signIn"]')).toBeTruthy())
+    expect(doc.querySelector('input[autocomplete="username"]')).toBeTruthy()
+    expect(doc.querySelector('input[type="password"]')).toBeTruthy()
+    expect(listBases).not.toHaveBeenCalled()
+    expect(getConfig).not.toHaveBeenCalled()
+
+    setInputValue(page.window, doc.querySelector('input[autocomplete="username"]'), 'alice')
+    setInputValue(page.window, doc.querySelector('input[type="password"]'), 'secret-pass')
+    doc.querySelector('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }))
+
+    await vi.waitFor(() => expect(login).toHaveBeenCalledWith({ username: 'alice', password: 'secret-pass' }))
+    await vi.waitFor(() => expect(listBases).toHaveBeenCalledOnce())
+    expect(getConfig).not.toHaveBeenCalled()
+  })
+
+  it('validates bootstrap confirmPassword before calling setAdminPassword', async () => {
+    const setAdminPassword = vi.fn(async () => ({
+      mode: 'local',
+      signedIn: true,
+      canConfigure: true,
+      bootstrap: false,
+      user: { id: 'local-admin', name: 'Admin', kind: 'local', groups: [], permissions: ['read', 'settings', 'sync', 'models', 'policy'] },
+    }))
+    const api = {
+      authStatus: vi.fn(async () => ({ mode: 'local', signedIn: false, canConfigure: false, bootstrap: true })),
+      setAdminPassword,
+      logout: vi.fn(async () => ({ signedOut: true })),
+      listBases: vi.fn(async () => []),
+      getConfig: vi.fn(async () => ({ embeddingProvider: 'none' })),
+      listGroups: vi.fn(async () => []),
+      getKnowledgeToggle: vi.fn(async () => ({ enabled: true, enabledBaseIds: null })),
+    }
+    const doc = boot(api)
+
+    await vi.waitFor(() => expect(doc.querySelector('input[autocomplete="one-time-code"]')).toBeTruthy())
+    const passwords = doc.querySelectorAll('input[autocomplete="new-password"]')
+    expect(passwords).toHaveLength(2)
+    setInputValue(page.window, passwords[0], 'correct horse battery staple')
+    setInputValue(page.window, passwords[1], 'wrong confirm password')
+    setInputValue(page.window, doc.querySelector('input[autocomplete="one-time-code"]'), 'setup-tok-1')
+    doc.querySelector('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }))
+
+    await vi.waitFor(() => expect(doc.querySelector('[role="alert"]')?.textContent).toBe('passwordMismatch'))
+    expect(setAdminPassword).not.toHaveBeenCalled()
+
+    setInputValue(page.window, passwords[1], 'correct horse battery staple')
+    doc.querySelector('form').dispatchEvent(new page.window.Event('submit', { bubbles: true, cancelable: true }))
+    await vi.waitFor(() => expect(setAdminPassword).toHaveBeenCalledWith('correct horse battery staple', 'setup-tok-1'))
+  })
+
+  it('loads bases for read-only users without calling getConfig, hides settings/sync buttons, and re-gates on session clear', async () => {
+    let signedIn = true
+    const getConfig = vi.fn(async () => { throw new Error('403 forbidden') })
+    const totals = { documentCount: 0, storedDocCount: 0, charCount: 0, tokenCount: 0, chunkCount: 0 }
+    const api = {
+      authStatus: vi.fn(async () => signedIn
+        ? {
+            mode: 'ad',
+            signedIn: true,
+            canConfigure: false,
+            bootstrap: false,
+            user: { id: 'alice', name: 'alice', kind: 'ad', groups: ['KB-Readers'], permissions: ['read'] },
+          }
+        : { mode: 'ad', signedIn: false, canConfigure: false, bootstrap: false }),
+      logout: vi.fn(async () => ({ signedOut: true })),
+      listBases: vi.fn(async () => [{ id: 'b1', name: 'Engineering', updatedAt: 1, ...totals }]),
+      getConfig,
+      listGroups: vi.fn(async () => []),
+      getKnowledgeToggle: vi.fn(async () => ({ enabled: true, enabledBaseIds: null })),
+      stats: vi.fn(async () => totals),
+      listDocuments: vi.fn(async () => []),
+      getIndexingStatus: vi.fn(async () => []),
+    }
+    const doc = boot(api)
+
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    expect(doc.querySelector('.kb-card').textContent).toContain('Engineering')
+    expect(getConfig).not.toHaveBeenCalled()
+    expect(doc.body.textContent).toContain('signOut')
+    // No create-base or settings buttons rendered for read-only users.
+    expect(doc.querySelector('.kb-base-actions')).toBeNull()
+
+    // Select base -> recall test button is present, settings gear and add-source button are hidden.
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(api.stats).toHaveBeenCalledWith('b1', expect.anything()))
+    expect(doc.querySelector('button[aria-label="settings"]')).toBeNull()
+    expect(doc.querySelector('.kb-add-source')).toBeNull()
+
+    // Simulated 401 session clear event re-gates to SignInScreen.
+    signedIn = false
+    page.window.triggerSessionClear()
+    await vi.waitFor(() => expect(doc.querySelector('[role="dialog"][aria-label="signIn"]')).toBeTruthy())
+  })
+
+  it('shows read-access denied screen with signOut when signed in without read permission', async () => {
+    const listBases = vi.fn(async () => [])
+    const api = {
+      authStatus: vi.fn(async () => ({
+        mode: 'ad',
+        signedIn: true,
+        canConfigure: false,
+        bootstrap: false,
+        user: { id: 'restricted', name: 'restricted', kind: 'ad', groups: [], permissions: [] },
+      })),
+      logout: vi.fn(async () => ({ signedOut: true })),
+      listBases,
+      getConfig: vi.fn(async () => ({})),
+    }
+    const doc = boot(api)
+
+    await vi.waitFor(() => expect(doc.querySelector('[role="alert"]')?.textContent).toBe('panelNeedsRead'))
+    expect(doc.body.textContent).toContain('signOut')
+    expect(listBases).not.toHaveBeenCalled()
+  })
+})

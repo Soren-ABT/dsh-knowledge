@@ -494,9 +494,9 @@ interface Envelope<T> {
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
 export class KnowledgeApi {
-  private request(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal, etag?: string): Promise<Response> {
+  private async request(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal, etag?: string): Promise<Response> {
     const timeout = AbortSignal.timeout(timeoutMs)
-    return fetch(`/knowledge${path}`, {
+    const response = await fetch(`/knowledge${path}`, {
       method,
       headers: {
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
@@ -510,11 +510,12 @@ export class KnowledgeApi {
       // not cut short while the server is still working.
       signal: signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout,
     })
+    if (!path.startsWith('/auth/')) checkSession(response)
+    return response
   }
 
   private async call<T>(method: string, path: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     const response = await this.request(method, path, body, timeoutMs, signal)
-    if (!path.startsWith('/auth/')) checkSession(response)
     const value = await this.readEnvelope<T>(response)
     if (path === '/auth/logout') sessionChanged('clear', response)
     if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh', response)

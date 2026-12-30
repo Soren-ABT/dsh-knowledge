@@ -12,7 +12,10 @@ export type KnowledgeKey =
   | 'oneDriveRemoved' | 'oneDriveSkipped' | 'oneDriveFailed'
   | 'sharePointTarget' | 'sharePointConnection' | 'sharePointTenantId' | 'sharePointClientId'
   | 'sharePointClientSecret' | 'sharePointBaseUrl' | 'sharePointTokenUrl' | 'sharePointSync' | 'sharePointStatus'
-  | 'signIn' | 'signOut' | 'authLoading'
+  | 'signIn' | 'signOut' | 'authLoading' | 'panelNeedsRead' | 'username' | 'password'
+  | 'confirmPassword' | 'passwordMismatch' | 'setAdminPassword' | 'adminPasswordHint'
+  | 'setupToken' | 'setupTokenHint' | 'signInHintSetup' | 'signInHintLocal'
+  | 'signInHintAd' | 'adSignInHint' | 'signInFailed'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
   | 'processorCheck' | 'processorChecking' | 'processorCheckSaved' | 'processorCheckSuccess'
   | 'processingTimeout' | 'structuredChunking' | 'structuredChunkingHint'
@@ -903,6 +906,20 @@ export const zh: Record<KnowledgeKey, string> = {
   signIn: '登录',
   signOut: '退出登录',
   authLoading: '正在验证登录状态…',
+  panelNeedsRead: '已登录。打开知识库面板需要 read 权限。请联系管理员。',
+  username: '域账号',
+  password: '密码',
+  confirmPassword: '确认密码',
+  passwordMismatch: '两次输入的密码不一致',
+  setAdminPassword: '设置管理员密码',
+  adminPasswordHint: '至少 10 个字符。密码以 scrypt 哈希保存在本机，不会发送给模型。',
+  setupToken: '首次设置令牌',
+  setupTokenHint: '首次设置需要一个一次性令牌；它打印在服务日志中。',
+  signInHintSetup: '首次使用：为这个知识库设置管理员密码。',
+  signInHintLocal: '输入管理员密码以继续。',
+  signInHintAd: '使用域账号登录；每个文档的读取权限会用你自己的 Kerberos 票据校验。',
+  adSignInHint: '需要 Samba/Kerberos 环境；登录会话在服务重启后失效。',
+  signInFailed: '登录失败',
   error: '出错了',
 }
 
@@ -1392,5 +1409,19 @@ export const en: Record<KnowledgeKey, string> = {
   signIn: 'Sign in',
   signOut: 'Sign out',
   authLoading: 'Checking sign-in status…',
+  panelNeedsRead: 'You are signed in. Opening the Knowledge panel requires read permission. Contact your administrator.',
+  username: 'Domain account',
+  password: 'Password',
+  confirmPassword: 'Confirm password',
+  passwordMismatch: 'Passwords do not match',
+  setAdminPassword: 'Set admin password',
+  adminPasswordHint: 'At least 10 characters. The password is stored locally as a scrypt hash and is never sent to a model.',
+  setupToken: 'First-run setup token',
+  setupTokenHint: 'First-run setup requires the one-time token printed in the service log.',
+  signInHintSetup: 'First run: set the administrator password for this knowledge library.',
+  signInHintLocal: 'Enter the administrator password to continue.',
+  signInHintAd: 'Sign in with your domain account. Each document is checked with your own Kerberos ticket.',
+  adSignInHint: 'Requires Samba/Kerberos. Sessions are cleared when the server restarts.',
+  signInFailed: 'Sign-in failed',
   error: 'Error',
 }

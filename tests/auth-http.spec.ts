@@ -15,6 +15,7 @@ import { knowledgeRoute } from '../src/knowledge/http.js'
 import { Config } from '../src/knowledge/config.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { promptReaderCookie, verifyChatReader } from '../src/knowledge/auth/chat-reader.js'
+import { ollamaBase } from '../src/knowledge/ollama.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -494,5 +495,153 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(bobSp.data?.value?.source?.deltaLink).toContain('secret-link')
     expect(bobSp.data?.value?.source?.reconciliation).toBe('epoch-secret-42')
     expect(bobSp.data?.value?.source?.continuation).toBeDefined()
+  })
+
+  it('enforces base ACL on PATCH/DELETE/restore, rejects ownerId mutation, blocks partial-ACL restore and delegated OneDrive tampering', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-base-acl-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        engadmin: { password: 'engadmin-password', groups: ['KB-Readers', 'KB-Settings'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins', 'KB-Settings'],
+      sync: ['KB-Admins', 'KB-Settings'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const hr = await service.createBase({
+      name: 'HR',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'HR', localRoot: '/srv/hr', verifyFiles: 'open' } },
+    })
+    const allowedDoc = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'allowed content' })
+    const deniedDoc = await service.addTextDocument({ baseId: eng.id, title: 'secret.md', content: 'classified content' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const hash = createHash('sha256').update('x').digest('hex')
+    await store.putDocument({ ...store.getDocument(allowedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/allowed.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(deniedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/secret.md', sourceHash: hash })
+
+    // Seed a delegated OneDrive base owned by alice.
+    const delegatedId = 'od-alice-base'
+    await store.putBase({
+      id: delegatedId,
+      name: 'OneDrive · Alice',
+      description: 'Delegated OneDrive folder',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      config: {
+        ownerId: 'alice',
+        sharepoint: { target: 'Private OneDrive folder', oneDrive: true, driveId: 'onedrive:test-1', delegated: 'fp-alice-1' },
+      },
+    })
+
+    const engAdminCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'engadmin', password: 'engadmin-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+
+    // engadmin has 'settings' but cannot access HR: PATCH/DELETE/restore on HR must 404.
+    expect((await call('PATCH', `/bases/${hr.id}`, { cookie: engAdminCookie, body: { name: 'Hacked HR' } })).status).toBe(404)
+    expect((await call('DELETE', `/bases/${hr.id}`, { cookie: engAdminCookie })).status).toBe(404)
+    expect((await call('POST', `/bases/${hr.id}/restore`, { cookie: engAdminCookie, body: { name: 'HR Copy' } })).status).toBe(404)
+    expect(store.getBase(hr.id)?.name).toBe('HR')
+
+    // engadmin can see Engineering base, but lacks access to secret.md -> restore must fail with 403 (no partial ACL-stripped clone).
+    const partialRestore = await call('POST', `/bases/${eng.id}/restore`, { cookie: engAdminCookie, body: { name: 'Eng Copy' } })
+    expect(partialRestore.status).toBe(403)
+    expect(store.listBases().some(b => b.name === 'Eng Copy')).toBe(false)
+
+    // PATCH/restore cannot mutate config.ownerId.
+    const patchOwner = await call('PATCH', `/bases/${eng.id}`, { cookie: engAdminCookie, body: { config: { ownerId: 'engadmin' } } })
+    expect(patchOwner.status).toBe(400)
+    expect(store.getBase(eng.id)?.config?.ownerId).toBeUndefined()
+    const restoreOwner = await call('POST', `/bases/${eng.id}/restore`, { cookie: bobCookie, body: { name: 'Owned Copy', config: { ownerId: 'bob' } } })
+    expect(restoreOwner.status).toBe(400)
+
+    // Even full admin (bob) cannot PATCH, DELETE, or restore another user's delegated OneDrive base.
+    expect((await call('PATCH', `/bases/${delegatedId}`, { cookie: bobCookie, body: { name: 'Stolen OD' } })).status).toBe(404)
+    expect((await call('DELETE', `/bases/${delegatedId}`, { cookie: bobCookie })).status).toBe(404)
+    expect((await call('POST', `/bases/${delegatedId}/restore`, { cookie: bobCookie, body: { name: 'OD Copy' } })).status).toBe(404)
+    expect(store.getBase(delegatedId)?.name).toBe('OneDrive · Alice')
+    await expect(service.restoreBase(delegatedId, 'Direct OD Copy')).rejects.toThrow(/Delegated OneDrive bases cannot be restored/)
+
+    // Full admin (bob) who can access every document in Engineering CAN restore it.
+    const okRestore = await call<{ id: string; name: string }>('POST', `/bases/${eng.id}/restore`, { cookie: bobCookie, body: { name: 'Eng Backup' } })
+    expect(okRestore.status).toBe(200)
+    expect(okRestore.data?.value?.name).toBe('Eng Backup')
+  })
+
+  it('requires models permission on /local-ollama/* and model management GET routes, and hardens ollamaBase URL parsing', async () => {
+    // Unit-check ollamaBase SSRF hardening.
+    expect(ollamaBase('')).toBe('http://127.0.0.1:11434')
+    expect(ollamaBase('  http://localhost:11434///  ')).toBe('http://localhost:11434')
+    expect(ollamaBase('https://ollama.internal:8443/prefix/')).toBe('https://ollama.internal:8443/prefix')
+    expect(() => ollamaBase('http://169.254.169.254/latest/meta-data/#')).toThrow(/query or fragment/)
+    expect(() => ollamaBase('http://169.254.169.254/latest/meta-data/#frag')).toThrow(/query or fragment/)
+    expect(() => ollamaBase('http://127.0.0.1:11434/?')).toThrow(/query or fragment/)
+    expect(() => ollamaBase('http://127.0.0.1:11434/?foo=bar')).toThrow(/query or fragment/)
+    expect(() => ollamaBase('http://user:pass@127.0.0.1:11434')).toThrow(/credentials/)
+    expect(() => ollamaBase('file:///etc/passwd')).toThrow(/http or https/)
+    expect(() => ollamaBase('ftp://ollama.internal')).toThrow(/http or https/)
+    expect(() => ollamaBase('not a url')).toThrow(/Invalid Ollama base URL/)
+
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-ollama-perm-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['**'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Models'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Models'],
+      sync: ['KB-Models'],
+      models: ['KB-Models'],
+      policy: ['KB-Models'],
+    }))
+    const { call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const aliceCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'alice', password: 'alice-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+
+    // Reader without 'models' is denied on all model management / Ollama / suggestion routes.
+    expect((await call('GET', '/local-ollama/tags?baseUrl=http://169.254.169.254/', { cookie: aliceCookie })).status).toBe(403)
+    expect((await call('GET', '/local-ollama/pulls', { cookie: aliceCookie })).status).toBe(403)
+    expect((await call('GET', '/local-models', { cookie: aliceCookie })).status).toBe(403)
+    expect((await call('GET', '/local-ocr', { cookie: aliceCookie })).status).toBe(403)
+    expect((await call('GET', '/model-suggestions', { cookie: aliceCookie })).status).toBe(403)
+    expect((await call('POST', '/probe-embedding-dimensions', { cookie: aliceCookie, body: {} })).status).toBe(403)
+
+    // Reader STILL has access to GET /local-model-status.
+    expect((await call('GET', '/local-model-status', { cookie: aliceCookie })).status).toBe(200)
+
+    // User with 'models' permission can access GET /local-models, /local-ocr, /model-suggestions, and /local-ollama/pulls.
+    expect((await call('GET', '/local-models', { cookie: bobCookie })).status).toBe(200)
+    expect((await call('GET', '/local-ocr', { cookie: bobCookie })).status).toBe(200)
+    expect((await call('GET', '/model-suggestions', { cookie: bobCookie })).status).toBe(200)
+    expect((await call('GET', '/local-ollama/pulls', { cookie: bobCookie })).status).toBe(200)
   })
 })

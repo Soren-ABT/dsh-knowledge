@@ -76,7 +76,7 @@ import {
   type OllamaPullStatus,
 } from './ollama.js'
 import { AccessController, graphPublicationPending } from './acl.js'
-import { AuthService } from './auth/service.js'
+import { AuthError, AuthService } from './auth/service.js'
 export { AuthError } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import { documentHeader, documentHeaders } from './document-header.js'
@@ -1599,18 +1599,57 @@ export class KnowledgeService extends Service {
   /** Cherry-style restore: re-embed every source document into a fresh base
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
-  async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
-    return this.trackImport(() => this.restoreBaseContents(sourceBaseId, name, config))
+  async restoreBase(
+    sourceBaseId: string,
+    name: string,
+    config?: BaseConfig,
+    actor: SessionUser | null = null,
+    signal?: AbortSignal,
+  ): Promise<KnowledgeBase> {
+    return this.trackImport(() => this.restoreBaseContents(sourceBaseId, name, config, actor, signal))
   }
 
-  private async restoreBaseContents(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
+  private async restoreBaseContents(
+    sourceBaseId: string,
+    name: string,
+    config?: BaseConfig,
+    actor: SessionUser | null = null,
+    signal?: AbortSignal,
+  ): Promise<KnowledgeBase> {
     const store = this.requireStore()
-    const source = store.getBase(sourceBaseId)
-    if (source === undefined) throw new Error(`knowledge base not found: ${sourceBaseId}`)
-    const ordered = restoreOrder(store.listDocuments(sourceBaseId))
-    if (ordered.some(doc => this.indexing.has(doc.id) || this.processingControllers.has(doc.id))) {
-      throw new ConflictError('source is still being indexed; retry after processing completes')
+    const initial = store.getBase(sourceBaseId)
+    if (initial === undefined) throw new NotFoundError(`knowledge base not found: ${sourceBaseId}`)
+    if (actor !== null && !await this.canAccessBase(actor, sourceBaseId, signal, true)) {
+      throw new NotFoundError(`knowledge base not found: ${sourceBaseId}`)
     }
+    if (initial.config?.sharepoint?.delegated !== undefined || config?.sharepoint?.delegated !== undefined) {
+      throw new ConflictError('Delegated OneDrive bases cannot be restored')
+    }
+    if (actor !== null && config !== undefined && 'ownerId' in config && config.ownerId !== initial.config?.ownerId) {
+      throw new ConflictError('base ownerId cannot be changed')
+    }
+    const { source, ordered } = await this.withBaseWriteLock(sourceBaseId, async () => {
+      const current = store.getBase(sourceBaseId)
+      if (current === undefined) throw new NotFoundError(`knowledge base not found: ${sourceBaseId}`)
+      if (current.config?.sharepoint?.delegated !== undefined) {
+        throw new ConflictError('Delegated OneDrive bases cannot be restored')
+      }
+      if (actor !== null) {
+        if (!await this.canAccessBase(actor, sourceBaseId, signal, true)) {
+          throw new NotFoundError(`knowledge base not found: ${sourceBaseId}`)
+        }
+        const headers = documentHeaders(store, sourceBaseId)
+        const allowed = await this.access.allowedRows(actor, headers, signal, true)
+        if (allowed.size !== headers.length) {
+          throw new AuthError(403, 'forbidden', 'Cannot restore a knowledge base containing documents you cannot access')
+        }
+      }
+      const snapshot = restoreOrder(store.listDocuments(sourceBaseId))
+      if (snapshot.some(doc => this.indexing.has(doc.id) || this.processingControllers.has(doc.id))) {
+        throw new ConflictError('source is still being indexed; retry after processing completes')
+      }
+      return { source: current, ordered: snapshot }
+    })
     // A model change overrides only the selected fields, including an
     // explicit opt-out of inherited reranking. No disk watcher is cloned.
     const base = await this.createBase({
@@ -1706,13 +1745,25 @@ export class KnowledgeService extends Service {
     }
   }
 
-  async deleteBase(id: string): Promise<void> {
-    return this.withDirectorySyncLock(id, () => this.withBaseWriteLock(id, () => this.deleteBaseUnlocked(id)))
+  async deleteBase(id: string, actor: SessionUser | null = null, signal?: AbortSignal): Promise<void> {
+    if (actor !== null && !await this.canAccessBase(actor, id, signal, true)) {
+      throw new NotFoundError(`knowledge base not found: ${id}`)
+    }
+    return this.withDirectorySyncLock(id, () => this.withBaseWriteLock(id, () => this.deleteBaseUnlocked(id, actor, signal)))
   }
 
-  private async deleteBaseUnlocked(id: string): Promise<void> {
+  private async deleteBaseUnlocked(id: string, actor: SessionUser | null = null, signal?: AbortSignal): Promise<void> {
     const store = this.requireStore()
-    if (store.getBase(id) === undefined) throw new Error(`knowledge base not found: ${id}`)
+    const existing = store.getBase(id)
+    if (existing === undefined) throw new NotFoundError(`knowledge base not found: ${id}`)
+    if (actor !== null) {
+      if (existing.config?.sharepoint?.delegated !== undefined && (existing.config.ownerId !== actor.id || !this.oneDrive.allowsBase(actor, id))) {
+        throw new NotFoundError(`knowledge base not found: ${id}`)
+      }
+      if (!await this.canAccessBase(actor, id, signal, true)) {
+        throw new NotFoundError(`knowledge base not found: ${id}`)
+      }
+    }
     const documents = store.listDocuments(id)
     for (const doc of documents) {
       this.processingControllers.get(doc.id)?.abort()
@@ -1757,15 +1808,40 @@ export class KnowledgeService extends Service {
     // enabledScope() must resolve to [] (fail closed), never broaden to all.
   }
 
-  async renameBase(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
-    const update = () => this.withBaseWriteLock(id, () => this.renameBaseUnlocked(id, request))
+  async renameBase(id: string, request: UpdateBaseRequest, actor: SessionUser | null = null, signal?: AbortSignal): Promise<KnowledgeBase> {
+    if (actor !== null && !await this.canAccessBase(actor, id, signal, true)) {
+      throw new NotFoundError(`knowledge base not found: ${id}`)
+    }
+    const update = () => this.withBaseWriteLock(id, () => this.renameBaseUnlocked(id, request, actor, signal))
     return request.group?.trim() ? this.groupWrites.run('groups', update) : update()
   }
 
-  private async renameBaseUnlocked(id: string, request: UpdateBaseRequest): Promise<KnowledgeBase> {
+  private async renameBaseUnlocked(
+    id: string,
+    request: UpdateBaseRequest,
+    actor: SessionUser | null = null,
+    signal?: AbortSignal,
+  ): Promise<KnowledgeBase> {
     const store = this.requireStore()
     const existing = store.getBase(id)
-    if (existing === undefined) throw new Error(`knowledge base not found: ${id}`)
+    if (existing === undefined) throw new NotFoundError(`knowledge base not found: ${id}`)
+    if (actor !== null) {
+      if (existing.config?.sharepoint?.delegated !== undefined && (existing.config.ownerId !== actor.id || !this.oneDrive.allowsBase(actor, id))) {
+        throw new NotFoundError(`knowledge base not found: ${id}`)
+      }
+      if (!await this.canAccessBase(actor, id, signal, true)) {
+        throw new NotFoundError(`knowledge base not found: ${id}`)
+      }
+      if (request.config !== undefined && 'ownerId' in request.config && request.config.ownerId !== existing.config?.ownerId) {
+        throw new ConflictError('base ownerId cannot be changed')
+      }
+      if (existing.config?.sharepoint?.delegated !== undefined && request.config?.sharepoint !== undefined) {
+        throw new ConflictError('Delegated OneDrive base settings are managed by the OneDrive connector')
+      }
+      if (existing.config?.sharepoint?.delegated === undefined && request.config?.sharepoint?.delegated !== undefined) {
+        throw new ConflictError('Create a delegated OneDrive base through the OneDrive connector.')
+      }
+    }
     const next: KnowledgeBase = {
       ...existing,
       name: request.name?.trim() || existing.name,

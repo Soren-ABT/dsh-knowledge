@@ -29,8 +29,24 @@ export function getOllamaPullStatus(model: string): OllamaPullStatus {
   return ollamaPullStatus.get(model) ?? { status: 'idle', progress: 0, message: '' }
 }
 
-function ollamaBase(baseUrl: string): string {
-  return (baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl.trim()).replace(/\/+$/, '')
+export function ollamaBase(baseUrl: string): string {
+  const raw = baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl.trim()
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error('Invalid Ollama base URL')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('Ollama base URL must use http or https')
+  }
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new Error('Ollama base URL must not contain credentials')
+  }
+  if (parsed.search !== '' || parsed.hash !== '' || raw.includes('?') || raw.includes('#')) {
+    throw new Error('Ollama base URL must not contain query or fragment')
+  }
+  return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '')
 }
 
 /** An installed Ollama model (name + on-disk size in bytes when reported). */
