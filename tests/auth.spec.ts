@@ -297,7 +297,7 @@ class SamDB:
         user_sid = b'S-1-5-21-100-200-300-1001'
         group_sid = b'S-1-5-21-100-200-300-2001'
         if base == '' and scope == 0:
-            if self.mode == 'windows':
+            if self.mode in ('windows', 'windows_multi_bytes'):
                 # Windows Server AD DS RootDSE does NOT return tokenGroups.
                 return [_Entry('', {})]
             return [_Entry('', {'tokenGroups': [user_sid, group_sid]})]
@@ -308,6 +308,19 @@ class SamDB:
                 'tokenGroups': [user_sid, group_sid],
             })]
         if base == 'DC=corp,DC=example' and expression and 'objectClass=user' in expression:
+            if self.mode == 'windows_multi_bytes':
+                return [
+                    _Entry('CN=AliceOther,CN=Users,DC=corp,DC=example', {
+                        'objectSid': [b'S-1-5-21-100-200-300-9999'],
+                        'userPrincipalName': [b'alice@other.example'],
+                        'sAMAccountName': [b'alice'],
+                    }),
+                    _Entry('CN=Alice,CN=Users,DC=corp,DC=example', {
+                        'objectSid': [user_sid],
+                        'userPrincipalName': [b'alice@corp.example'],
+                        'sAMAccountName': [b'alice'],
+                    }),
+                ]
             return [_Entry('CN=Alice,CN=Users,DC=corp,DC=example', {
                 'objectSid': [user_sid],
                 'userPrincipalName': ['alice@corp.example'],
@@ -335,7 +348,7 @@ class SamDB:
       principal: 'alice@CORP.EXAMPLE',
     })
 
-    for (const mode of ['samba4', 'windows'] as const) {
+    for (const mode of ['samba4', 'windows', 'windows_multi_bytes'] as const) {
       const stdout = execFileSync('python3', [workerPath], {
         env: { ...process.env, PYTHONPATH: stubDir, KRB5CCNAME: 'FILE:/tmp/fake', TEST_AD_MODE: mode },
         input: payload,

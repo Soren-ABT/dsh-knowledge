@@ -91,7 +91,9 @@ function extractCookie(headers: Headers, name = 'dsh_kb_session'): string {
 }
 
 describe('HTTP authentication, secret masking, and session lifecycle', () => {
-  it('leaves authMode=none open by default while still masking sharepointClientSecret', async () => {
+  it('leaves authMode=none open by default while still masking sharepointClientSecret and keeping OneDrive disabled', async () => {
+    vi.stubEnv('DSH_KNOWLEDGE_ONEDRIVE_CLIENT_ID', '76c41c00-13ef-4f29-841b-8a522758b41c')
+    vi.stubEnv('DSH_KNOWLEDGE_ONEDRIVE_ORIGIN', 'http://127.0.0.1:4173')
     const { call } = await startFixture({
       sharepointTenantId: 'tenant-1',
       sharepointClientId: 'client-1',
@@ -107,6 +109,11 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(cfg.data?.value?.sharepointClientSecret).toBe('')
     expect(cfg.data?.value?.hasSharepointClientSecret).toBe(true)
     expect(cfg.text).not.toContain('top-secret-spo')
+
+    const odStatus = await call<{ enabled: boolean; phase: string }>('GET', '/onedrive/status')
+    expect(odStatus.status).toBe(200)
+    expect(odStatus.data?.value).toEqual({ enabled: false, phase: 'idle' })
+    expect((await call('POST', '/onedrive/start', { body: {} })).status).toBe(403)
   })
 
   it('bootstraps local admin, masks all API keys on GET /config, and preserves saved secrets on PUT', async () => {
@@ -212,13 +219,14 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     await writeFile(usersFile, JSON.stringify({
       users: {
         alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        syncer: { password: 'syncer-password', groups: ['KB-Readers', 'KB-Syncers'], paths: ['Engineering', 'Engineering/allowed.md'] },
         bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
       },
     }))
     await writeFile(policyFile, JSON.stringify({
       read: ['KB-Readers'],
       settings: ['KB-Admins'],
-      sync: ['KB-Admins'],
+      sync: ['KB-Admins', 'KB-Syncers'],
       models: ['KB-Admins'],
       policy: ['KB-Admins'],
     }))
@@ -260,9 +268,27 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(chatToken).toBeTruthy()
     expect(verifyChatReader(service.auth, chatToken!)?.user.id).toBe('alice')
 
-    // Alice lacks settings permission.
+    // Alice lacks settings and sync permissions (including job cancel/status routes).
     expect((await call('GET', '/config', { cookie: aliceCookie })).status).toBe(403)
     expect((await call('POST', '/bases', { cookie: aliceCookie, body: { name: 'Nope' } })).status).toBe(403)
+    expect((await call('POST', '/import-directory/job-1/cancel', { cookie: aliceCookie, body: {} })).status).toBe(403)
+    expect((await call('POST', '/reindex/job-1/cancel', { cookie: aliceCookie, body: {} })).status).toBe(403)
+    expect((await call('GET', '/indexing-status', { cookie: aliceCookie })).status).toBe(403)
+
+    // Sync user without access to deniedDoc or HR base gets 404 on mutating document/base routes.
+    const syncLogin = await call('POST', '/auth/login', { body: { username: 'syncer', password: 'syncer-password' } })
+    const syncCookie = extractCookie(syncLogin.headers)
+    const patchDenied = await call('PATCH', `/documents/${deniedDoc.id}`, { cookie: syncCookie, body: { title: 'pwned.md' } })
+    expect(patchDenied.status).toBe(404)
+    expect(patchDenied.text).not.toContain('classified budget')
+    expect((await call('DELETE', `/documents/${deniedDoc.id}`, { cookie: syncCookie })).status).toBe(404)
+    expect((await call('POST', `/documents/${deniedDoc.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(404)
+    expect((await call('DELETE', '/documents', { cookie: syncCookie, body: { ids: [allowedDoc.id, deniedDoc.id] } })).status).toBe(404)
+    expect((await call('POST', '/documents/reindex', { cookie: syncCookie, body: { ids: [allowedDoc.id, deniedDoc.id] } })).status).toBe(404)
+    expect(store.getDocument(deniedDoc.id)?.title).toBe('secret.md')
+    expect(store.getDocument(allowedDoc.id)).toBeDefined()
+    expect((await call('POST', `/bases/${hr.id}/documents`, { cookie: syncCookie, body: { title: 'x', content: 'y' } })).status).toBe(404)
+    expect((await call('POST', `/bases/${hr.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(404)
 
     // Alice sees Engineering & Shared, NOT HR.
     const bases = await call<Array<{ id: string }>>('GET', '/bases', { cookie: aliceCookie })

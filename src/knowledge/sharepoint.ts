@@ -374,6 +374,7 @@ export class GraphClient {
    *  - Explicit SharePoint `sitegroup:` / `siteuser:` principals are preserved. */
   private directorySid(kind: SharePointAclEntry['kind'], id: string, signal?: AbortSignal): Promise<string | undefined> {
     if (id.startsWith('sitegroup:') || id.startsWith('siteuser:')) return Promise.resolve(id)
+    if (/^sid:S-1-5-21-(?:\d+-){3}\d+$/i.test(id)) return Promise.resolve(`sid:${id.slice(4).toUpperCase()}`)
     if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(id)) return Promise.resolve(undefined)
     const key = `${kind}:${id.toLowerCase()}`
     const previous = this.sidLookups.get(key)

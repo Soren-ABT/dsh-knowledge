@@ -11,6 +11,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
+import { knowledgeRoute } from '../src/knowledge/http.js'
 import { Config } from '../src/knowledge/config.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { sharePointAllows } from '../src/knowledge/acl.js'
@@ -140,6 +141,36 @@ describe('SharePoint GraphClient & ACL mapping', () => {
       { kind: 'group', principal: `entra:${cloudGroupId}`, permission: 'read' },
       { kind: 'group', principal: 'sitegroup:5', permission: 'read' },
     ]))
+  })
+
+  it('preserves AD SID claims extracted from SharePoint siteGroup and siteUser in resolveDirectorySids mode', async () => {
+    const groupSid = 'S-1-5-21-100-200-300-513'
+    const userSid = 'S-1-5-21-100-200-300-1001'
+    const client = new GraphClient({
+      tenantId: 'test',
+      clientId: 'test',
+      clientSecret: 'fixture',
+      baseUrl: 'https://graph.test/v1.0',
+      tokenUrl: 'https://graph.test/oauth2/v2.0/token',
+      resolveDirectorySids: true,
+    }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      if (url.endsWith('/permissions')) {
+        return Response.json({
+          value: [
+            { roles: ['read'], grantedToV2: { siteGroup: { id: '8', loginName: `c:0+.w|${groupSid.toLowerCase()}` } } },
+            { roles: ['write'], grantedToV2: { siteUser: { id: '9', loginName: `i:0#.w|${userSid.toLowerCase()}` } } },
+          ],
+        })
+      }
+      return new Response(null, { status: 404 })
+    })
+    const acl = await client.permissions('drive', 'sid-claim-item')
+    expect(acl).toEqual([
+      { kind: 'group', principal: `sid:${groupSid}`, permission: 'read' },
+      { kind: 'user', principal: `sid:${userSid}`, permission: 'write' },
+    ])
   })
 
   it('joins paged user and nested group grants by stable SID across different UPN suffixes', async () => {
@@ -274,12 +305,22 @@ describe('SharePoint end-to-end sync & external originals', () => {
 
     const docs = service.listDocuments(base.id)
     expect(docs).toHaveLength(1)
-    // On-demand external original is fetched once and served from OriginalCache on the second read!
+    // On-demand external original is fetched once and served from OriginalCache on the second read,
+    // including over HTTP GET /documents/:id/raw in default authMode='none'!
     const beforeCache = downloadHits
-    const raw1 = await service.getRawFileFor(undefined, docs[0]!.id)
-    const raw2 = await service.getRawFileFor(undefined, docs[0]!.id)
-    expect(Buffer.from(raw1!.bytes).toString('utf8')).toContain('Travel is reimbursed')
-    expect(Buffer.from(raw2!.bytes).toString('utf8')).toContain('Travel is reimbursed')
+    const route = knowledgeRoute(service)
+    if (route.kind !== 'prefix') throw new Error('Expected prefix route')
+    const httpServer = createServer((req, res) => { void route.handler(req, res) })
+    await new Promise<void>(resolve => httpServer.listen(0, '127.0.0.1', resolve))
+    const httpAddr = httpServer.address()
+    if (!httpAddr || typeof httpAddr === 'string') throw new Error('Missing HTTP server address')
+    cleanups.push(() => new Promise<void>(resolve => { httpServer.close(() => resolve()); httpServer.closeAllConnections() }))
+    const httpRaw1 = await fetch(`http://127.0.0.1:${httpAddr.port}/knowledge/documents/${docs[0]!.id}/raw`)
+    expect(httpRaw1.status).toBe(200)
+    expect(await httpRaw1.text()).toContain('Travel is reimbursed')
+    const httpRaw2 = await fetch(`http://127.0.0.1:${httpAddr.port}/knowledge/documents/${docs[0]!.id}/raw`)
+    expect(httpRaw2.status).toBe(200)
+    expect(await httpRaw2.text()).toContain('Travel is reimbursed')
     expect(downloadHits).toBe(beforeCache + 1)
 
     // Incremental delta sync sees no changes.

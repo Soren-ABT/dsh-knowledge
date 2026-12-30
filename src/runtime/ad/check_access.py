@@ -235,7 +235,12 @@ def _resolve_user_identity(db, creds, principal, ldb, ndr_unpack, security):
         lower_caller = caller.lower()
         exact = [
             row for row in matches
-            if "userPrincipalName" in row and str(row["userPrincipalName"][0]).lower() == lower_caller
+            if "userPrincipalName" in row
+            and (
+                row["userPrincipalName"][0].decode("utf-8")
+                if isinstance(row["userPrincipalName"][0], (bytes, bytearray))
+                else str(row["userPrincipalName"][0])
+            ).lower() == lower_caller
         ]
         if len(exact) != 1:
             raise ValueError("Kerberos principal matched multiple AD user objects")

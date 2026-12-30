@@ -282,16 +282,23 @@ async function route(
   user?: SessionUser,
   authMode: AuthMode = 'none',
 ): Promise<unknown | undefined> {
-  // /onedrive/* — delegated OneDrive connector
+  // /onedrive/* — delegated OneDrive connector (requires an authenticated session)
   if (segments[0] === 'onedrive' && segments.length === 2) {
+    const action = segments[1]
+    if (authMode === 'none') {
+      if (action === 'status' && method === 'GET') return { enabled: false, phase: 'idle' }
+      if (method === 'POST' && ['start', 'complete', 'preview', 'bind', 'sync', 'disconnect'].includes(action)) {
+        throw new OneDriveError(403, 'A signed-in Knowledge session and OneDrive configuration are required.')
+      }
+      return undefined
+    }
     const actor = user ?? service.auth?.authenticate?.({ headers: {} })
     if (!actor) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
     const signal = searchSignal ?? new AbortController().signal
-    const action = segments[1]
     if (action === 'status' && method === 'GET') return service.oneDrive.status(actor)
     if (method === 'POST') {
       if (action === 'start') {
-        const sessionSignal = authMode === 'none' ? new AbortController().signal : service.auth.sessionSignal(actor)
+        const sessionSignal = service.auth.sessionSignal(actor)
         return service.oneDrive.start(actor, sessionSignal, signal)
       }
       if (action === 'complete') return service.oneDrive.complete(actor, body.callback, signal)
@@ -557,12 +564,10 @@ async function route(
     }
     const baseId = segments[1]
     if (segments.length === 4 && segments[2] === 'sharepoint') {
-      if (segments[3] === 'status' && method === 'GET') {
-        if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal)) {
-          throw new NotFoundError(`knowledge base not found: ${baseId}`)
-        }
-        return service.sharePointStatus(baseId)
+      if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal)) {
+        throw new NotFoundError(`knowledge base not found: ${baseId}`)
       }
+      if (segments[3] === 'status' && method === 'GET') return service.sharePointStatus(baseId)
       if (segments[3] === 'sync' && method === 'POST') return service.syncSharePointBase(baseId)
       return undefined
     }
@@ -572,12 +577,11 @@ async function route(
       return undefined
     }
     if (segments.length === 3) {
-      if (segments[2] === 'stats' && method === 'GET') {
-        if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal)) {
-          throw new NotFoundError(`knowledge base not found: ${baseId}`)
-        }
-        return service.stats(baseId)
+      const isRestore = segments[2] === 'restore' && method === 'POST'
+      if (authMode !== 'none' && !isRestore && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal)) {
+        throw new NotFoundError(`knowledge base not found: ${baseId}`)
       }
+      if (segments[2] === 'stats' && method === 'GET') return service.stats(baseId)
       if (segments[2] === 'document-page' && method === 'GET') {
         const pageRequest = {
           parent: query.get('parent') ?? undefined, query: query.get('query') ?? '',
@@ -681,14 +685,32 @@ async function route(
   // /documents/:id (and sub-resources) + bulk routes
   if (segments[0] === 'documents') {
     if (segments.length === 1) {
-      if (method === 'DELETE') return service.deleteDocuments(readIds(body), { recursive: body.recursive === true })
+      if (method === 'DELETE') {
+        const ids = readIds(body)
+        if (authMode !== 'none' && service.canAccessDocument) {
+          for (const id of ids) {
+            if (!await service.canAccessDocument(user, id, searchSignal)) {
+              throw new NotFoundError(`document not found: ${id}`)
+            }
+          }
+        }
+        return service.deleteDocuments(ids, { recursive: body.recursive === true })
+      }
       return undefined
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
-      return service.reindexDocuments(readIds(body))
+      const ids = readIds(body)
+      if (authMode !== 'none' && service.canAccessDocument) {
+        for (const id of ids) {
+          if (!await service.canAccessDocument(user, id, searchSignal)) {
+            throw new NotFoundError(`document not found: ${id}`)
+          }
+        }
+      }
+      return service.reindexDocuments(ids)
     }
     const documentId = segments[1]
-    if (authMode !== 'none' && method === 'GET' && service.canAccessDocument) {
+    if (authMode !== 'none' && service.canAccessDocument) {
       if (!await service.canAccessDocument(user, documentId, searchSignal)) {
         throw new NotFoundError(`document not found: ${documentId}`)
       }
@@ -757,7 +779,7 @@ async function route(
       if (segments[2] === 'delete-impact' && method === 'GET') return service.getDeleteImpact(documentId)
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
       if (segments[2] === 'raw' && method === 'GET') {
-        const raw = authMode !== 'none' && service.getRawFileFor
+        const raw = service.getRawFileFor
           ? await service.getRawFileFor(user, documentId, searchSignal)
           : await service.getRawFile(documentId)
         if (raw === undefined) return undefined
@@ -870,6 +892,7 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   const root = segments[0]
   if (root === 'admin') return 'policy'
   if (root === 'config' || root === 'processors' || root === 'sharepoint') return 'settings'
+  if (root === 'import-directory' || root === 'reindex' || root === 'indexing-status') return 'sync'
   if (root === 'local-models' || root === 'local-ocr' || root === 'local-ollama'
     || root === 'local-model-status' || root === 'probe-embedding-dimensions') {
     return method === 'GET' ? 'read' : 'models'
@@ -889,7 +912,7 @@ function requiredPermission(method: string, segments: string[]): Permission | un
     if (segments[2] === 'sync-settings') return 'settings'
     return method === 'GET' ? 'read' : 'sync'
   }
-  return 'read'
+  return method === 'GET' ? 'read' : 'sync'
 }
 
 function isLoopbackAddress(address: string | undefined): boolean {
