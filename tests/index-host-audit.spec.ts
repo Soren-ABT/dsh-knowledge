@@ -190,6 +190,52 @@ describe('Carbon Audit #1 backport regressions', () => {
     }
   })
 
+  it('uses ext.listBasesFor on paged visible bases to return ACL-filtered documentCount and chunkCount', async () => {
+    const listBasesForCalls: Array<{ userId: string; baseIds: string[] }> = []
+    const fixture = createReaderFixture({
+      bases: [
+        { id: 'base-a', name: 'Alpha' },
+        { id: 'base-secret', name: 'Secret' },
+        { id: 'base-b', name: 'Beta' },
+        { id: 'base-c', name: 'Gamma' },
+      ],
+      canAccessBase: async (_user, baseId) => baseId !== 'base-secret',
+      listBasesFor: async (user, baseIds) => {
+        listBasesForCalls.push({ userId: user.id, baseIds })
+        return baseIds.map(id => ({
+          id,
+          description: `ACL summary for ${id}`,
+          documentCount: id === 'base-b' ? 1 : 0,
+          chunkCount: id === 'base-b' ? 3 : 0,
+        }))
+      },
+    })
+    const watch = await openWatch(fixture.handler, 'sess-bases-acl', READER_TOKEN)
+    try {
+      const reply = await exchange(fixture.handler, AbortSignal.timeout(3000), async peer => {
+        peer.send({ kind: 'bases', session: 'sess-bases-acl', run: watch.run, offset: 1, limit: 1 })
+        return peer.read()
+      })
+      expect(reply.kind).toBe('result')
+      expect(listBasesForCalls).toEqual([{ userId: 'reader-1', baseIds: ['base-b'] }])
+      expect(reply.value).toEqual({
+        totalItems: 3,
+        offset: 1,
+        limit: 1,
+        bases: [{
+          id: 'base-b',
+          name: 'Beta',
+          description: 'ACL summary for base-b',
+          documentCount: 1,
+          chunkCount: 3,
+        }],
+      })
+    } finally {
+      await watch.close()
+      fixture.cleanup()
+    }
+  })
+
   it('enforces reader ACLs in context (canAccessBase, searchAuthorized, filterDocumentIds, no remote rerank)', async () => {
     const hits = [
       {

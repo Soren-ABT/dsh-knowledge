@@ -93,6 +93,7 @@ export interface IndexHostServiceExtension {
   canAccessBase?(user: IndexReaderUser, baseId: string, signal: AbortSignal, strict?: boolean): Promise<boolean>
   canAccessDocument?(user: IndexReaderUser, docId: string, signal: AbortSignal, strict?: boolean): Promise<boolean>
   filterDocumentIds?(user: IndexReaderUser, docIds: string[], signal: AbortSignal, strict?: boolean): Promise<Set<string>>
+  listBasesFor?(user: IndexReaderUser, baseIds: string[], signal: AbortSignal): Promise<Array<{ id: string; name?: string; description?: string; documentCount?: number; chunkCount?: number }>>
   searchAuthorized?(user: IndexReaderUser, req: Parameters<KnowledgeService['search']>[0], options?: Parameters<KnowledgeService['search']>[1]): ReturnType<KnowledgeService['search']>
 }
 
@@ -561,8 +562,15 @@ export function indexHandler(ctx: Context) {
         const nodes = allNodes.slice(offset, offset + limit)
         return send({ baseId: req.baseId, totalItems: allNodes.length, offset, limit, nodes })
       }
-      const summaries = new Map(service.listBases().map(base => [base.id, base]))
-      const items = visible.slice(offset, offset + limit).map(base => {
+      const pageBases = visible.slice(offset, offset + limit)
+      const baseList = pageBases.length === 0
+        ? []
+        : reader && ext.listBasesFor
+          ? await ext.listBasesFor(reader, pageBases.map(base => base.id), signal)
+          : service.listBases()
+      check()
+      const summaries = new Map(baseList.map(base => [base.id, base]))
+      const items = pageBases.map(base => {
         const info = summaries.get(base.id)
         return {
           id: base.id,
