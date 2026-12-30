@@ -99,6 +99,7 @@ import type {
   AddTextDocumentRequest,
   AuthMode,
   BaseConfig,
+  BaseSourceInfo,
   BaseStats,
   BaseSummary,
   CreateBaseRequest,
@@ -903,7 +904,7 @@ export class KnowledgeService extends Service {
   }
 
   documentRequiresHostRescan(ids: readonly string[], mode?: 'reparse' | 'rechunk'): boolean {
-    if (mode === 'rechunk') return false
+    if (mode !== undefined) return false
     const store = this.requireStore()
     const byBase = new Map<string, string[]>()
     for (const id of ids) {
@@ -924,7 +925,8 @@ export class KnowledgeService extends Service {
     return false
   }
 
-  baseRequiresHostRescan(baseId: string): boolean {
+  baseRequiresHostRescan(baseId: string, mode?: 'reparse' | 'rechunk'): boolean {
+    if (mode !== undefined) return false
     const store = this.requireStore()
     return store.listDocuments(baseId).some(doc => doc.sourcePath !== undefined)
   }
@@ -953,13 +955,22 @@ export class KnowledgeService extends Service {
   async listBasesFor(user: SessionUser | undefined, baseIds?: readonly string[], signal?: AbortSignal): Promise<BaseSummary[]> {
     const all = this.listBases(baseIds)
     const store = this.requireStore()
+    const isAdmin = user?.permissions.includes('settings') === true
     const visible: BaseSummary[] = []
     for (const summary of all) {
       if (!await this.canAccessBase(user, summary.id, signal)) continue
       const headers = documentHeaders(store, summary.id)
       const allowed = await this.access.allowedRows(user, headers, signal)
+      const sanitizeSources = (items: readonly BaseSourceInfo[] | undefined): BaseSourceInfo[] | undefined => {
+        if (!items) return undefined
+        return items.map(item => {
+          const fullDir = isAdmin && store.catalog.tree(summary.id, [item.sourceId]).every(node => allowed.has(node.id))
+          return redactSourceInfoItem(item, !isAdmin, !fullDir)
+        })
+      }
       if (allowed.size === headers.length) {
-        visible.push(summary)
+        const sourceInfo = sanitizeSources(summary.sourceInfo)
+        visible.push(sourceInfo !== undefined ? { ...summary, sourceInfo } : summary)
         continue
       }
       const docs = store.listDocuments(summary.id).filter(doc => allowed.has(doc.id))
@@ -974,9 +985,10 @@ export class KnowledgeService extends Service {
       }
       const rootLines = baseSourceLines(roots)
       const sharepoint = summary.config?.sharepoint
-      const sourceInfo = sharepoint
+      const rawSourceInfo = sharepoint
         ? [{ sourceId: sharepoint.driveId, kind: 'sharepoint' as const, text: sharepoint.target }, ...rootLines]
         : (rootLines.length ? rootLines : undefined)
+      const sourceInfo = sanitizeSources(rawSourceInfo)
       const { sourceInfo: _prevSources, ...rest } = summary
       visible.push({
         ...rest,
@@ -1005,7 +1017,12 @@ export class KnowledgeService extends Service {
       this.directoryScans.size ? (id, title) => this.activeDirectoryScan(id, title) : undefined,
       allowed,
     )
-    return summaries.map(doc => redactSummaryScanDetails(doc, hasFullDir(doc.id)))
+    return summaries.map(doc => {
+      const safe = redactSummaryScanDetails(doc, hasFullDir(doc.id))
+      if (isAdmin || safe.sourcePath === undefined) return safe
+      const { sourcePath: _sp, ...rest } = safe
+      return { ...rest, bound: true }
+    })
   }
 
   async documentPageFor(
@@ -1104,7 +1121,19 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal,
   ) {
     if (!await this.canAccessDocument(user, id, signal)) throw new NotFoundError(`document not found: ${id}`)
-    return this.getDocument(id, opts)
+    const detail = this.getDocument(id, opts)
+    const isAdmin = user?.permissions.includes('settings') === true
+    const fullDetails = isAdmin && await this.hasSubtreeAccess(user, [id], signal)
+    let out = detail
+    if (!isAdmin && out.sourcePath !== undefined) {
+      const { sourcePath: _sp, ...rest } = out
+      out = { ...rest, bound: true }
+    }
+    if (!fullDetails && out.lastDirectorySync?.error !== undefined) {
+      const { error: _err, ...safeRun } = out.lastDirectorySync
+      out = { ...out, lastDirectorySync: safeRun }
+    }
+    return out
   }
 
   async getRawFileFor(user: SessionUser | undefined, id: string, signal?: AbortSignal) {
@@ -2200,12 +2229,7 @@ export class KnowledgeService extends Service {
         ]
         : summary.sourceInfo
       const sourceInfo = forTools && this.authMode !== 'none' && rawSources !== undefined
-        ? rawSources.map(item => {
-          if (item.sourcePath === undefined) return item
-          const { sourcePath, ...rest } = item
-          const safeText = sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? rest.kind
-          return { ...rest, bound: true, text: safeText }
-        })
+        ? rawSources.map(item => redactSourceInfoItem(item, true, true))
         : rawSources
       return {
         id: base.id,
@@ -3283,11 +3307,11 @@ export class KnowledgeService extends Service {
     })
   }
 
-  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean } = {}): Promise<ReindexDocumentResult> {
+  async reindexDocument(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; allowHostSource?: boolean } = {}): Promise<ReindexDocumentResult> {
     return this.trackImport(() => this.reindexTarget(id, options))
   }
 
-  private async reindexTarget(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean }): Promise<ReindexDocumentResult> {
+  private async reindexTarget(id: string, options: { mode?: 'reparse' | 'rechunk'; strictSource?: boolean; allowHostSource?: boolean }): Promise<ReindexDocumentResult> {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
@@ -3339,7 +3363,7 @@ export class KnowledgeService extends Service {
   }
 
   private async rebuildLeaf(document: KnowledgeDocument, options: {
-    mode?: 'reparse' | 'rechunk'; strictSource?: boolean; bindPath?: string
+    mode?: 'reparse' | 'rechunk'; strictSource?: boolean; bindPath?: string; allowHostSource?: boolean
   }): Promise<KnowledgeDocument> {
     const store = this.requireStore()
     const id = document.id
@@ -3370,7 +3394,7 @@ export class KnowledgeService extends Service {
         // Validate against the proposed path, but only publish the binding
         // together with the successfully parsed replacement generation.
         const source = options.bindPath ? { ...document, sourcePath: options.bindPath } : document
-        rebuilt = await this.sourceTextOf(source, controller.signal, options.strictSource)
+        rebuilt = await this.sourceTextOf(source, controller.signal, options.strictSource, options.allowHostSource !== false)
         if (options.bindPath) rebuilt.bindPath = options.bindPath
       }
       return await this.commitRebuiltDocument(document, rebuilt, controller.signal)
@@ -3546,7 +3570,7 @@ export class KnowledgeService extends Service {
    *  (parsed through the base's configured processor: MinerU first when set),
    *  then persisted text, then reconstructed chunks are used. Returns the rebuilt
    *  text and, when the raw copy was refreshed, its new base-relative path. */
-  private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false): Promise<RebuiltSource> {
+  private async sourceTextOf(document: KnowledgeDocument, signal?: AbortSignal, strictSource = false, allowHostSource = true): Promise<RebuiltSource> {
     const store = this.requireStore()
     const sourceFailures: string[] = []
     let failedLiveSourceBytes: Uint8Array | undefined
@@ -3555,7 +3579,7 @@ export class KnowledgeService extends Service {
     // that path so edits and a repointed source (setBaseSourcePath) are actually
     // applied — the old behavior rebuilt only from the persisted raw copy and
     // ignored sourcePath. An unreadable path falls through to the stored copy.
-    if (document.sourceType === 'file' && document.sourcePath !== undefined) {
+    if (allowHostSource && document.sourceType === 'file' && document.sourcePath !== undefined) {
       try {
         const buffer = await readFile(document.sourcePath)
         if (strictSource && buffer.byteLength === 0) throw new Error('source file is empty')
@@ -4193,7 +4217,7 @@ export class KnowledgeService extends Service {
    *  size of the base in documents, because a client that compares the job's
    *  total with its document count would otherwise read one directory holding 200
    *  files as a single unit of work. */
-  async startReindexBase(baseId: string): Promise<{ jobId: string; total: number; documentTotal: number }> {
+  async startReindexBase(baseId: string, options: { mode?: 'reparse' | 'rechunk'; allowHostSource?: boolean } = {}): Promise<{ jobId: string; total: number; documentTotal: number }> {
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const documents = store.listDocuments(baseId)
@@ -4211,7 +4235,7 @@ export class KnowledgeService extends Service {
       errors: [],
       done: false,
     })
-    this.background.run('reindex job', this.runReindexJob(jobId, baseId))
+    this.background.run('reindex job', this.runReindexJob(jobId, baseId, options))
     return { jobId, total: roots.length, documentTotal: documents.length }
   }
 
@@ -4225,7 +4249,7 @@ export class KnowledgeService extends Service {
     if (job !== undefined && !job.done) job.cancelled = true
   }
 
-  private async runReindexJob(jobId: string, baseId: string): Promise<void> {
+  private async runReindexJob(jobId: string, baseId: string, options: { mode?: 'reparse' | 'rechunk'; allowHostSource?: boolean } = {}): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     const store = this.requireStore()
@@ -4246,7 +4270,7 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        await this.reindexDocument(doc.id)
+        await this.reindexDocument(doc.id, options)
         job.imported += 1
       } catch (error) {
         job.errors.push({ file: doc.title, error: error instanceof Error ? error.message : String(error) })
@@ -4256,7 +4280,7 @@ export class KnowledgeService extends Service {
     job.current = ''
   }
 
-  async reindexDocuments(ids: readonly string[]): Promise<ReindexDocumentsResult> {
+  async reindexDocuments(ids: readonly string[], options: { mode?: 'reparse' | 'rechunk'; allowHostSource?: boolean } = {}): Promise<ReindexDocumentsResult> {
     const store = this.requireStore()
     // Fold the selection to its outermost roots first (Cherry's
     // `getOutermostSelectedItemIds`): a directory and one of its descendants
@@ -4275,7 +4299,7 @@ export class KnowledgeService extends Service {
         continue
       }
       try {
-        const result = await this.reindexDocument(id)
+        const result = await this.reindexDocument(id, options)
         reindexed += 1
         if (result.sync !== undefined) {
           items.push(...result.sync.items)
@@ -4385,8 +4409,9 @@ export class KnowledgeService extends Service {
     const visible = all.filter(doc => this.documentVisibleToService(doc.id))
     if (this.authMode === 'none') return visible
     return visible.map(doc => {
-      if (doc.sourcePath === undefined) return doc
-      const { sourcePath: _sp, ...rest } = doc
+      const safe = redactSummaryScanDetails(doc, false)
+      if (safe.sourcePath === undefined) return safe
+      const { sourcePath: _sp, ...rest } = safe
       return { ...rest, bound: true }
     })
   }
@@ -5411,6 +5436,20 @@ async function scanDirectory(root: string): Promise<string[]> {
   }
   await walk(root, 0)
   return found
+}
+
+function redactSourceInfoItem(item: BaseSourceInfo, stripPath: boolean, stripError: boolean): BaseSourceInfo {
+  let next: BaseSourceInfo = item
+  if (stripError && next.lastDirectorySync?.error !== undefined) {
+    const { error: _err, ...safeRun } = next.lastDirectorySync
+    next = { ...next, lastDirectorySync: safeRun }
+  }
+  if (stripPath && next.sourcePath !== undefined) {
+    const { sourcePath, ...rest } = next
+    const safeText = sourcePath.split(/[\\/]/).filter(Boolean).pop() || rest.kind
+    next = { ...rest, bound: true, text: safeText }
+  }
+  return next
 }
 
 function redactSummaryScanDetails(doc: DocumentSummary, fullDetails: boolean): DocumentSummary {

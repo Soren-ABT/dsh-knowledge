@@ -1175,9 +1175,13 @@ function KnowledgeWorkspace(props: {
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
     const isBound = Boolean(doc.bound ?? doc.sourcePath !== undefined)
-    if (doc.sourceType === 'directory' && isBound && mode === undefined) {
-      await run(() => requestDirectoryRescan(doc))
-      return
+    let effectiveMode = mode
+    if (doc.sourceType === 'directory' && isBound && effectiveMode === undefined) {
+      if (canConfigure) {
+        await run(() => requestDirectoryRescan(doc))
+        return
+      }
+      effectiveMode = 'reparse'
     }
     // Optimistic: mark the folder and its WHOLE subtree (all nesting levels)
     // as processing immediately — a fast reindex would otherwise finish
@@ -1190,7 +1194,7 @@ function KnowledgeWorkspace(props: {
     // reindex job reports progress continuously).
     setPollKick(kick => kick + 1)
     await run(async () => {
-      const result = await api.reindexDocument(doc.id, mode)
+      const result = await api.reindexDocument(doc.id, effectiveMode)
       // A directory rescan reports per-file outcomes: without them a rescan whose
       // files all failed still showed the green "reindexed" toast (issue #20).
       if (result.sync !== undefined) notifySync(`${t('reindexDone')}: ${doc.title}`, result.sync)
@@ -1202,7 +1206,7 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
+  }, [api, canConfigure, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
     await run(async () => {
@@ -1317,7 +1321,7 @@ function KnowledgeWorkspace(props: {
     }
     const rootIds = new Set(outermostSelectedIds(reindexable.map(doc => doc.id)))
     const roots = reindexable.filter(doc => rootIds.has(doc.id))
-    const bound = roots.filter(doc => doc.sourceType === 'directory' && Boolean(doc.bound ?? doc.sourcePath !== undefined))
+    const bound = canConfigure ? roots.filter(doc => doc.sourceType === 'directory' && Boolean(doc.bound ?? doc.sourcePath !== undefined)) : []
     const queuedIds = new Set(bound.map(doc => doc.id))
     const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
     const optimisticIds = collectSubtreeIds(ordinary.map(doc => doc.id))
@@ -1333,7 +1337,7 @@ function KnowledgeWorkspace(props: {
         setCheckedDocIds(new Set())
         return
       }
-      const result = await api.reindexDocuments(ordinary.map(doc => doc.id))
+      const result = await api.reindexDocuments(ordinary.map(doc => doc.id), !canConfigure ? 'reparse' : undefined)
       const totalSkipped = skipped + (result.skipped ?? 0)
       const failed = result.failed ?? 0
       const summary = `${t('reindexDone')} ${result.reindexed}${totalSkipped > 0 ? ` · ${t('bulkReindexSkipped')} ${totalSkipped}` : ''}${failed > 0 ? ` · ${t('syncFailed')} ${failed}` : ''}`
@@ -1352,7 +1356,7 @@ function KnowledgeWorkspace(props: {
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
+  }, [api, canConfigure, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
 
   const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
     // Keep the exact IDs the user confirmed. Selection may change while the

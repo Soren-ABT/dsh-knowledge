@@ -689,13 +689,18 @@ async function route(
         return service.documentPage(baseId, pageRequest)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
+        if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') {
+          throw new InvalidRequestError('mode must be reparse or rechunk')
+        }
+        const mode = body.mode as 'reparse' | 'rechunk' | undefined
+        const allowHostSource = authMode === 'none' || user?.permissions.includes('settings') === true
         if (authMode !== 'none') {
           if (service.assertFullBaseAccess) await service.assertFullBaseAccess(user, baseId, searchSignal)
-          if (user?.permissions.includes('settings') !== true && service.baseRequiresHostRescan?.(baseId)) {
+          if (!allowHostSource && mode === undefined && service.baseRequiresHostRescan?.(baseId, mode)) {
             throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission')
           }
         }
-        return service.startReindexBase(baseId)
+        return service.startReindexBase(baseId, { ...(mode !== undefined ? { mode } : {}), ...(!allowHostSource ? { allowHostSource: false } : {}) })
       }
       if (segments[2] === 'files-batch' && method === 'POST') {
         const bodyRequest = body as Partial<AddFilesRequest>
@@ -832,6 +837,11 @@ async function route(
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
+      if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') {
+        throw new InvalidRequestError('mode must be reparse or rechunk')
+      }
+      const mode = body.mode as 'reparse' | 'rechunk' | undefined
+      const allowHostSource = authMode === 'none' || user?.permissions.includes('settings') === true
       if (authMode !== 'none') {
         if (service.canAccessDocument) {
           for (const id of ids) {
@@ -841,13 +851,13 @@ async function route(
           }
         }
         if (service.assertSubtreeAccess) await service.assertSubtreeAccess(user, ids, searchSignal)
-        if (user?.permissions.includes('settings') !== true && service.documentRequiresHostRescan?.(ids)) {
+        if (!allowHostSource && mode === undefined && service.documentRequiresHostRescan?.(ids, mode)) {
           throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission')
         }
       }
-      const result = await service.reindexDocuments(ids)
+      const result = await service.reindexDocuments(ids, { ...(mode !== undefined ? { mode } : {}), ...(!allowHostSource ? { allowHostSource: false } : {}) })
       if (authMode !== 'none') {
-        const fullDetails = user?.permissions.includes('settings') === true
+        const fullDetails = allowHostSource
           && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, ids, searchSignal) : true)
         if (!fullDetails) return { ...result, items: [] }
       }
@@ -926,15 +936,16 @@ async function route(
       if (segments[2] === 'reindex' && method === 'POST') {
         if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') throw new InvalidRequestError('mode must be reparse or rechunk')
         const mode = body.mode as 'reparse' | 'rechunk' | undefined
+        const allowHostSource = authMode === 'none' || user?.permissions.includes('settings') === true
         if (authMode !== 'none') {
           if (service.assertSubtreeAccess) await service.assertSubtreeAccess(user, [documentId], searchSignal)
-          if (user?.permissions.includes('settings') !== true && service.documentRequiresHostRescan?.([documentId], mode)) {
+          if (!allowHostSource && mode === undefined && service.documentRequiresHostRescan?.([documentId], mode)) {
             throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission')
           }
         }
-        const result = await service.reindexDocument(documentId, { mode })
+        const result = await service.reindexDocument(documentId, { mode, ...(!allowHostSource ? { allowHostSource: false } : {}) })
         const fullDetails = authMode === 'none' || (
-          user?.permissions.includes('settings') === true
+          allowHostSource
           && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
         )
         const redacted = redactDocumentResponse(result as unknown as Record<string, unknown>, user, authMode, fullDetails)
@@ -1185,8 +1196,11 @@ function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined)
     }
     if (base.sourceInfo) {
       ;(next as { sourceInfo?: BaseSummary['sourceInfo'] }).sourceInfo = base.sourceInfo.map(item => {
-        if (item.sourcePath === undefined) return item
-        const { sourcePath, ...rest } = item
+        const safeItem = item.lastDirectorySync?.error !== undefined
+          ? { ...item, lastDirectorySync: redactDirectorySyncRun(item.lastDirectorySync) }
+          : item
+        if (safeItem.sourcePath === undefined) return safeItem
+        const { sourcePath, ...rest } = safeItem
         const safeText = safePathLabel(rest.text === sourcePath ? sourcePath : rest.text, rest.kind)
         return { ...rest, bound: true, text: safeText }
       })

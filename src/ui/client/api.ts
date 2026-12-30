@@ -946,8 +946,8 @@ export class KnowledgeApi {
     return this.call('POST', `/documents/${encodeURIComponent(documentId)}/refresh`, undefined, DOCUMENT_INDEX_TIMEOUT_MS)
   }
 
-  reindexDocuments(ids: string[]): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
-    return this.call('POST', '/documents/reindex', { ids }, 30 * 60_000)
+  reindexDocuments(ids: string[], mode?: 'reparse' | 'rechunk'): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
+    return this.call('POST', '/documents/reindex', { ids, ...(mode !== undefined ? { mode } : {}) }, 30 * 60_000)
   }
 
   /** Preview the subtree and durable snapshots a delete would remove. */

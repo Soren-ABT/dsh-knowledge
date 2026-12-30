@@ -740,6 +740,8 @@ export interface DocumentDetail {
   readonly url?: string
   /** Absolute live path for a locally tracked source, when applicable. */
   readonly sourcePath?: string
+  /** True when backed by a tracked local path (preserved even when sourcePath is redacted). */
+  readonly bound?: boolean
   /** Base-relative path of the persisted original source bytes (file docs). */
   readonly rawFilePath?: string
   readonly rawText?: string

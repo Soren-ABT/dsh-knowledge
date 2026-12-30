@@ -1380,6 +1380,69 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
       await vi.waitFor(() => expect(service.reindexJobStatus(bobBaseReindex.data!.value!.jobId)?.done).toBe(true))
     }
     await vi.waitFor(() => expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0))
+
+    // Audit #6A-1: GET /bases, GET /bases/:id/documents, GET /documents/:id, listDocuments(baseId, true), and getDocumentFor
+    // strip lastDirectorySync.error and directoryScan.lastPath while preserving bound: true.
+    const syncBasesList = await call<Array<{ id: string; sourceInfo?: Array<{ sourceId: string; lastDirectorySync?: { error?: string }; sourcePath?: string; bound?: boolean }> }>>('GET', '/bases', { cookie: syncCookie })
+    expect(syncBasesList.status).toBe(200)
+    expect(syncBasesList.text).not.toContain('EACCES')
+    expect(syncBasesList.text).not.toContain('secret.md')
+    const syncEngSources = syncBasesList.data?.value?.find(b => b.id === eng.id)?.sourceInfo
+    expect(syncEngSources?.[0]?.lastDirectorySync?.error).toBeUndefined()
+    expect(syncEngSources?.[0]?.sourcePath).toBeUndefined()
+    expect(syncEngSources?.[0]?.bound).toBe(true)
+
+    const syncDocsList = await call<Array<{ id: string; directoryScan?: { lastPath?: string }; lastDirectorySync?: { error?: string }; sourcePath?: string; bound?: boolean }>>('GET', `/bases/${eng.id}/documents`, { cookie: syncCookie })
+    expect(syncDocsList.status).toBe(200)
+    const syncTeamRow = syncDocsList.data?.value?.find(d => d.id === teamDir.id)
+    expect(syncTeamRow?.directoryScan?.lastPath).toBeUndefined()
+    expect(syncTeamRow?.lastDirectorySync?.error).toBeUndefined()
+    expect(syncTeamRow?.sourcePath).toBeUndefined()
+    expect(syncTeamRow?.bound).toBe(true)
+
+    const syncTeamDetail = await call<{ lastDirectorySync?: { error?: string }; sourcePath?: string; bound?: boolean }>('GET', `/documents/${teamDir.id}`, { cookie: syncCookie })
+    expect(syncTeamDetail.status).toBe(200)
+    expect(syncTeamDetail.data?.value?.lastDirectorySync?.error).toBeUndefined()
+    expect(syncTeamDetail.data?.value?.sourcePath).toBeUndefined()
+    expect(syncTeamDetail.data?.value?.bound).toBe(true)
+
+    const boundSharedDir = await service.createDirectory(boundShared.id, 'shared-dir')
+    await store.putDocument({
+      ...store.getDocument(boundSharedDir.id)!,
+      sourcePath: '/srv/shared/dir',
+      lastDirectorySync: { runId: 'r-sh', startedAt: 1, finishedAt: 2, status: 'failed', created: 0, updated: 0, unchanged: 0, deleted: 0, failed: 1, error: 'ENOENT /srv/shared/dir/priv.pdf' },
+    })
+    internals.directoryScans.set(boundSharedDir.id, { runId: 'scan-sh', items: [{ relativePath: 'priv.pdf' }], result: Promise.resolve() })
+    const toolSharedDocs = service.listDocuments(boundShared.id, true)
+    const toolSharedDir = toolSharedDocs.find(d => d.id === boundSharedDir.id)
+    expect(toolSharedDir?.sourcePath).toBeUndefined()
+    expect(toolSharedDir?.bound).toBe(true)
+    expect(toolSharedDir?.lastDirectorySync?.error).toBeUndefined()
+    expect(toolSharedDir?.directoryScan?.lastPath).toBeUndefined()
+    const toolSharedBase = service.listBases([boundShared.id], true)[0]
+    expect(toolSharedBase?.sourceInfo?.every(s => s.lastDirectorySync?.error === undefined)).toBe(true)
+
+    // Audit #6A-2: bulkReindex / base reindex with mode: 'reparse' succeeds for 'sync'-only users on bound dirs/bases without host rescan.
+    const boundChild = await service.addTextDocument({ baseId: boundShared.id, title: 'child.md', content: 'reparseable child text', parentDirectoryId: boundSharedDir.id })
+    await store.putDocument({ ...store.getDocument(boundChild.id)!, sourceType: 'file', fileName: 'child.md', sourcePath: '/srv/shared/dir/child.md' })
+    const syncBulkReparse = await call<{ reindexed: number; failed: number }>('POST', '/documents/reindex', {
+      cookie: syncCookie,
+      body: { ids: [boundSharedDir.id], mode: 'reparse' },
+    })
+    expect(syncBulkReparse.status).toBe(200)
+    expect(syncBulkReparse.data?.value?.reindexed).toBe(1)
+    expect(syncBulkReparse.data?.value?.failed).toBe(0)
+
+    const syncBaseReparse = await call<{ jobId: string }>('POST', `/bases/${boundShared.id}/reindex`, {
+      cookie: syncCookie,
+      body: { mode: 'reparse' },
+    })
+    expect(syncBaseReparse.status).toBe(200)
+    if (syncBaseReparse.data?.value?.jobId) {
+      service.cancelReindexJob(syncBaseReparse.data.value.jobId)
+      await vi.waitFor(() => expect(service.reindexJobStatus(syncBaseReparse.data!.value!.jobId)?.done).toBe(true))
+    }
+    await vi.waitFor(() => expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0))
     const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
     expect(syncReindexJob.status).toBe(200)
     expect(syncReindexJob.data?.value?.current).toBe('')
