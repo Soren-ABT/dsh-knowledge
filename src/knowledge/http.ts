@@ -42,6 +42,10 @@ import type {
   BaseConfig,
   BaseSummary,
   CreateBaseRequest,
+  DirectoryScanProgress,
+  DirectoryScanSnapshot,
+  DirectorySyncResult,
+  DirectorySyncRun,
   EmbeddingProvider,
   ImportUrlRequest,
   KnowledgeConfig,
@@ -135,9 +139,13 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     if (mode !== 'none') {
       user = service.auth?.authenticate?.(req)
       if (user === undefined) throw new AuthError(401, 'unauthorized', 'Sign in to continue')
-      const permission = requiredPermission(method, segments)
-      if (permission !== undefined && !user.permissions.includes(permission)) {
-        throw new AuthError(403, 'forbidden', `Your account lacks the "${permission}" permission`)
+      const required = requiredPermission(method, segments)
+      if (required !== undefined) {
+        const allowed = Array.isArray(required) ? required : [required]
+        if (!allowed.some(permission => user!.permissions.includes(permission))) {
+          const label = allowed.length === 1 ? `"${allowed[0]}"` : allowed.map(p => `"${p}"`).join(' or ')
+          throw new AuthError(403, 'forbidden', `Your account lacks the ${label} permission`)
+        }
       }
     }
 
@@ -558,8 +566,12 @@ async function route(
       }
     }
     if (method === 'GET') {
-      if (job && authMode !== 'none' && user?.permissions.includes('settings') !== true) {
-        return redactBackgroundJob(job)
+      if (job && authMode !== 'none') {
+        const fullBase = service.hasFullBaseAccess
+          ? await service.hasFullBaseAccess(user, job.baseId, searchSignal)
+          : true
+        if (!fullBase) return { ...job, current: '', errors: [] }
+        if (user?.permissions.includes('settings') !== true) return redactBackgroundJob(job)
       }
       return job
     }
@@ -580,8 +592,12 @@ async function route(
       }
     }
     if (method === 'GET') {
-      if (job && authMode !== 'none' && user?.permissions.includes('settings') !== true) {
-        return redactBackgroundJob(job)
+      if (job && authMode !== 'none') {
+        const fullBase = service.hasFullBaseAccess
+          ? await service.hasFullBaseAccess(user, job.baseId, searchSignal)
+          : true
+        if (!fullBase) return { ...job, current: '', errors: [] }
+        if (user?.permissions.includes('settings') !== true) return redactBackgroundJob(job)
       }
       return job
     }
@@ -672,7 +688,12 @@ async function route(
         }
         return service.documentPage(baseId, pageRequest)
       }
-      if (segments[2] === 'reindex' && method === 'POST') return service.startReindexBase(baseId)
+      if (segments[2] === 'reindex' && method === 'POST') {
+        if (authMode !== 'none' && service.assertFullBaseAccess) {
+          await service.assertFullBaseAccess(user, baseId, searchSignal)
+        }
+        return service.startReindexBase(baseId)
+      }
       if (segments[2] === 'files-batch' && method === 'POST') {
         const bodyRequest = body as Partial<AddFilesRequest>
         // A malformed body is a client mistake, not a missing endpoint: returning
@@ -680,6 +701,11 @@ async function route(
         // caller looking for the wrong problem.
         if (!Array.isArray(bodyRequest.files)) {
           throw new InvalidRequestError('files-batch requires a "files" array')
+        }
+        if (authMode !== 'none' && typeof bodyRequest.parentDirectoryId === 'string' && service.canAccessDocument) {
+          if (!await service.canAccessDocument(user, bodyRequest.parentDirectoryId, searchSignal)) {
+            throw new NotFoundError(`parent directory not found: ${bodyRequest.parentDirectoryId}`)
+          }
         }
         return service.addFiles({
           baseId,
@@ -694,7 +720,7 @@ async function route(
             ? { conflict: bodyRequest.conflict }
             : {}),
           ...(typeof bodyRequest.parentDirectoryId === 'string' ? { parentDirectoryId: bodyRequest.parentDirectoryId } : {}),
-        })
+        }, authMode !== 'none' ? (user ?? null) : null, searchSignal)
       }
       if (segments[2] === 'restore' && method === 'POST') {
         const config = validateBaseConfigInput(body.config, authMode, 'restore')
@@ -723,26 +749,40 @@ async function route(
         )
       }
       if (segments[2] === 'directories' && method === 'POST') {
-        return service.createDirectory(
+        const parentDirectoryId = typeof body.parentDirectoryId === 'string' ? body.parentDirectoryId : undefined
+        if (authMode !== 'none' && parentDirectoryId !== undefined && service.canAccessDocument) {
+          if (!await service.canAccessDocument(user, parentDirectoryId, searchSignal)) {
+            throw new NotFoundError(`parent directory not found: ${parentDirectoryId}`)
+          }
+        }
+        const created = await service.createDirectory(
           baseId,
           typeof body.title === 'string' ? body.title : 'directory',
-          typeof body.parentDirectoryId === 'string' ? body.parentDirectoryId : undefined,
+          parentDirectoryId,
         )
+        return redactDocumentResponse(created as unknown as Record<string, unknown>, user, authMode)
       }
       if (segments[2] === 'documents') {
         if (method === 'POST') {
+          const parentDirectoryId = typeof body.parentDirectoryId === 'string' ? body.parentDirectoryId : undefined
+          if (authMode !== 'none' && parentDirectoryId !== undefined && service.canAccessDocument) {
+            if (!await service.canAccessDocument(user, parentDirectoryId, searchSignal)) {
+              throw new NotFoundError(`parent directory not found: ${parentDirectoryId}`)
+            }
+          }
           if (typeof body.url === 'string') {
-            return service.addUrlDocument({
+            const added = await service.addUrlDocument({
               baseId,
               url: body.url,
               ...(typeof body.title === 'string' ? { title: body.title } : {}),
-              ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
+              ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
             } satisfies ImportUrlRequest)
+            return redactDocumentResponse(added as unknown as Record<string, unknown>, user, authMode)
           }
           const request = body as Partial<AddTextDocumentRequest & AddFileDocumentRequest>
           if (typeof request.contentBase64 === 'string') {
             const conflict = body.conflict
-            return service.addFileDocument({
+            const added = await service.addFileDocument({
               baseId,
               fileName: typeof body.fileName === 'string' ? body.fileName : 'document',
               ...(typeof body.mimeType === 'string' ? { mimeType: body.mimeType } : {}),
@@ -750,16 +790,18 @@ async function route(
               ...(conflict === 'keep' || conflict === 'replace' || conflict === 'rename' || conflict === 'detect'
                 ? { conflict: conflict as 'keep' | 'replace' | 'rename' | 'detect' }
                 : {}),
-              ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
+              ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
               contentBase64: request.contentBase64,
-            })
+            }, authMode !== 'none' ? (user ?? null) : null, searchSignal)
+            return redactDocumentResponse(added as unknown as Record<string, unknown>, user, authMode)
           }
-          return service.addTextDocument({
+          const added = await service.addTextDocument({
             baseId,
             title: typeof body.title === 'string' ? body.title : 'untitled',
             content: typeof body.content === 'string' ? body.content : '',
-            ...(typeof body.parentDirectoryId === 'string' ? { parentDirectoryId: body.parentDirectoryId } : {}),
+            ...(parentDirectoryId !== undefined ? { parentDirectoryId } : {}),
           })
+          return redactDocumentResponse(added as unknown as Record<string, unknown>, user, authMode)
         }
       }
     }
@@ -771,12 +813,15 @@ async function route(
     if (segments.length === 1) {
       if (method === 'DELETE') {
         const ids = readIds(body)
-        if (authMode !== 'none' && service.canAccessDocument) {
-          for (const id of ids) {
-            if (!await service.canAccessDocument(user, id, searchSignal)) {
-              throw new NotFoundError(`document not found: ${id}`)
+        if (authMode !== 'none') {
+          if (service.canAccessDocument) {
+            for (const id of ids) {
+              if (!await service.canAccessDocument(user, id, searchSignal)) {
+                throw new NotFoundError(`document not found: ${id}`)
+              }
             }
           }
+          if (service.assertSubtreeAccess) await service.assertSubtreeAccess(user, ids, searchSignal)
         }
         return service.deleteDocuments(ids, { recursive: body.recursive === true })
       }
@@ -784,14 +829,26 @@ async function route(
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       const ids = readIds(body)
-      if (authMode !== 'none' && service.canAccessDocument) {
-        for (const id of ids) {
-          if (!await service.canAccessDocument(user, id, searchSignal)) {
-            throw new NotFoundError(`document not found: ${id}`)
+      if (authMode !== 'none') {
+        if (service.canAccessDocument) {
+          for (const id of ids) {
+            if (!await service.canAccessDocument(user, id, searchSignal)) {
+              throw new NotFoundError(`document not found: ${id}`)
+            }
           }
         }
+        if (service.assertSubtreeAccess) await service.assertSubtreeAccess(user, ids, searchSignal)
+        if (user?.permissions.includes('settings') !== true && service.documentRequiresHostRescan?.(ids)) {
+          throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission')
+        }
       }
-      return service.reindexDocuments(ids)
+      const result = await service.reindexDocuments(ids)
+      if (authMode !== 'none') {
+        const fullDetails = user?.permissions.includes('settings') === true
+          && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, ids, searchSignal) : true)
+        if (!fullDetails) return { ...result, items: [] }
+      }
+      return result
     }
     const documentId = segments[1]
     if (authMode !== 'none' && service.canAccessDocument) {
@@ -815,13 +872,27 @@ async function route(
         const detail = authMode !== 'none' && service.getDocumentFor
           ? await service.getDocumentFor(user, documentId, opts, searchSignal)
           : service.getDocument(documentId, opts)
-        if (authMode !== 'none' && user?.permissions.includes('settings') !== true && detail) {
-          return redactDocumentSummary(detail)
+        if (authMode !== 'none' && detail) {
+          let out = user?.permissions.includes('settings') === true ? detail : redactDocumentSummary(detail)
+          if (out.lastDirectorySync?.error !== undefined) {
+            const fullDetails = user?.permissions.includes('settings') === true
+              && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
+            if (!fullDetails) {
+              out = { ...out, lastDirectorySync: redactDirectorySyncRun(out.lastDirectorySync) }
+            }
+          }
+          return out
         }
         return detail
       }
-      if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
+      if (method === 'PATCH') {
+        const renamed = await service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
+        return redactDocumentResponse(renamed as unknown as Record<string, unknown>, user, authMode)
+      }
       if (method === 'DELETE') {
+        if (authMode !== 'none' && service.assertSubtreeAccess) {
+          await service.assertSubtreeAccess(user, [documentId], searchSignal)
+        }
         return service.deleteDocument(documentId, { recursive: query.get('recursive') === 'true' || body.recursive === true })
           .then(() => ({ deleted: true }))
       }
@@ -847,7 +918,21 @@ async function route(
       }
       if (segments[2] === 'reindex' && method === 'POST') {
         if (body.mode !== undefined && body.mode !== 'reparse' && body.mode !== 'rechunk') throw new InvalidRequestError('mode must be reparse or rechunk')
-        return service.reindexDocument(documentId, { mode: body.mode as 'reparse' | 'rechunk' | undefined })
+        const mode = body.mode as 'reparse' | 'rechunk' | undefined
+        if (authMode !== 'none') {
+          if (service.assertSubtreeAccess) await service.assertSubtreeAccess(user, [documentId], searchSignal)
+          if (user?.permissions.includes('settings') !== true && service.documentRequiresHostRescan?.([documentId], mode)) {
+            throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission')
+          }
+        }
+        const result = await service.reindexDocument(documentId, { mode })
+        const redacted = redactDocumentResponse(result as unknown as Record<string, unknown>, user, authMode)
+        if (authMode !== 'none') {
+          const fullDetails = user?.permissions.includes('settings') === true
+            && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
+          if (!fullDetails) return redactReindexDocumentExtras(redacted)
+        }
+        return redacted
       }
       if (segments[2] === 'sync-settings' && method === 'PUT') {
         if (typeof body.intervalMinutes !== 'number' || ![0, 5, 15, 60].includes(body.intervalMinutes)) {
@@ -856,16 +941,35 @@ async function route(
         return service.setDirectorySyncInterval(documentId, body.intervalMinutes)
       }
       if (segments[2] === 'rescan') {
-        if (method === 'GET') return service.getDirectoryRescan(documentId)
+        if (method === 'GET') {
+          const snapshot = service.getDirectoryRescan(documentId)
+          if (authMode !== 'none') {
+            const fullDetails = user?.permissions.includes('settings') === true
+              && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
+            if (!fullDetails) return redactDirectoryScanSnapshot(snapshot)
+          }
+          return snapshot
+        }
         if (method === 'POST') {
           if (body.runId !== undefined && (typeof body.runId !== 'string' || body.runId.length === 0 || body.runId.length > 128)) {
             throw new InvalidRequestError('runId must be a non-empty string of at most 128 characters')
           }
+          if (authMode !== 'none' && service.assertSubtreeAccess) {
+            await service.assertSubtreeAccess(user, [documentId], searchSignal)
+          }
           return service.startDirectoryRescan(documentId, body.runId as string | undefined)
         }
       }
-      if (segments[2] === 'delete-impact' && method === 'GET') return service.getDeleteImpact(documentId)
-      if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
+      if (segments[2] === 'delete-impact' && method === 'GET') {
+        if (authMode !== 'none' && service.assertSubtreeAccess) {
+          await service.assertSubtreeAccess(user, [documentId], searchSignal)
+        }
+        return service.getDeleteImpact(documentId)
+      }
+      if (segments[2] === 'refresh' && method === 'POST') {
+        const refreshed = await service.refreshUrlDocument(documentId)
+        return redactDocumentResponse(refreshed as unknown as Record<string, unknown>, user, authMode)
+      }
       if (segments[2] === 'raw' && method === 'GET') {
         const raw = service.getRawFileFor
           ? await service.getRawFileFor(user, documentId, searchSignal)
@@ -994,6 +1098,62 @@ function redactDocumentSummary<T extends { sourcePath?: string; bound?: boolean 
   return { ...rest, bound: true } as T
 }
 
+function redactDocumentResponse<T extends Record<string, unknown>>(
+  value: T,
+  user: SessionUser | undefined,
+  authMode: AuthMode,
+): T {
+  if (authMode === 'none') return value
+  const isAdmin = user?.permissions.includes('settings') === true
+  const out: Record<string, unknown> = {}
+  const hasSourcePath = value.sourcePath !== undefined
+  for (const [key, entry] of Object.entries(value)) {
+    if (
+      key === 'acl'
+      || key === 'pendingSourceChildren'
+      || key === 'relocationRoots'
+      || key === 'graphPublicationPending'
+      || key === 'rawText'
+      || key.startsWith('sharePoint')
+    ) continue
+    if (!isAdmin && key === 'sourcePath') continue
+    out[key] = entry
+  }
+  if (!isAdmin && hasSourcePath) out.bound = true
+  return out as T
+}
+
+function redactDirectoryScanProgress(scan: DirectoryScanProgress): DirectoryScanProgress {
+  if (scan.lastPath === undefined) return scan
+  const { lastPath: _lp, ...rest } = scan
+  return rest
+}
+
+function redactDirectorySyncRun(run: DirectorySyncRun): DirectorySyncRun {
+  if (run.error === undefined) return run
+  const { error: _err, ...rest } = run
+  return rest
+}
+
+function redactDirectoryScanSnapshot(snapshot: DirectoryScanSnapshot): DirectoryScanSnapshot {
+  return {
+    ...(snapshot.active !== undefined ? { active: redactDirectoryScanProgress(snapshot.active) } : {}),
+    ...(snapshot.last !== undefined ? { last: redactDirectorySyncRun(snapshot.last) } : {}),
+  }
+}
+
+function redactReindexDocumentExtras<T extends Record<string, unknown>>(value: T): T {
+  let next: Record<string, unknown> = value
+  if (next.sync !== undefined && typeof next.sync === 'object' && next.sync !== null) {
+    const sync = next.sync as DirectorySyncResult
+    next = { ...next, sync: { ...sync, items: [] } }
+  }
+  if (next.lastDirectorySync !== undefined && typeof next.lastDirectorySync === 'object' && next.lastDirectorySync !== null) {
+    next = { ...next, lastDirectorySync: redactDirectorySyncRun(next.lastDirectorySync as DirectorySyncRun) }
+  }
+  return next as T
+}
+
 function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined): BaseSummary[] {
   const isAdmin = user?.permissions.includes('settings') === true
   if (isAdmin) return bases
@@ -1090,15 +1250,20 @@ async function withModelEndpoint<T>(
   return await run(url.toString())
 }
 
-function requiredPermission(method: string, segments: string[]): Permission | undefined {
+function requiredPermission(method: string, segments: string[]): Permission | readonly Permission[] | undefined {
   const root = segments[0]
   if (root === 'admin') return 'policy'
   if (root === 'config' || root === 'processors' || root === 'sharepoint') return 'settings'
-  if (root === 'import-directory' || root === 'reindex' || root === 'indexing-status') return 'sync'
+  if (root === 'import-directory') return ['sync', 'settings']
+  if (root === 'reindex' || root === 'indexing-status') return 'sync'
   if (root === 'local-model-status') return method === 'GET' ? 'read' : 'models'
   if (root === 'local-models' && (segments[1] === 'cache-directory' || segments[1] === 'migrate')) {
     return 'settings'
   }
+  if (root === 'local-models' && segments.length === 1 && method === 'GET') return ['models', 'settings']
+  if (root === 'local-ollama' && segments[1] === 'tags' && method === 'GET') return ['models', 'settings']
+  if (root === 'model-suggestions' && method === 'GET') return ['models', 'settings']
+  if (root === 'probe-embedding-dimensions' && method === 'POST') return ['models', 'settings']
   if (root === 'local-models' || root === 'local-ocr' || root === 'local-ollama'
     || root === 'model-suggestions' || root === 'probe-embedding-dimensions') {
     return 'models'
@@ -1120,6 +1285,7 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   }
   if (root === 'documents') {
     if (segments[2] === 'sync-settings') return 'settings'
+    if (segments[2] === 'rescan') return method === 'GET' ? 'read' : 'settings'
     return method === 'GET' ? 'read' : 'sync'
   }
   return method === 'GET' ? 'read' : 'sync'

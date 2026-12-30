@@ -298,4 +298,77 @@ describe('KnowledgePanel auth gate and read-only UX', () => {
     page.window.triggerSessionClear()
     await vi.waitFor(() => expect(page.window.localStorage.getItem(draftKey)).toBeNull())
   })
+
+  it('does not treat settings permission as sync in KnowledgeSection', async () => {
+    const getIndexingStatus = vi.fn(async () => [])
+    const getConfig = vi.fn(async () => ({
+      embeddingProvider: 'none',
+      embeddingBaseUrl: '',
+      embeddingModel: '',
+      embeddingApiKey: '',
+      rerankModel: '',
+      rerankBaseUrl: '',
+      rerankApiKey: '',
+      localRerankTimeoutMs: 60000,
+      smartChunk: true,
+      chunkSeparator: '\n\n',
+      chunkSize: 512,
+      chunkOverlap: 64,
+      topK: 5,
+      searchMode: 'lexical',
+      similarityThreshold: 0.3,
+      mmrDiversity: 0.5,
+      rrfVectorWeight: 1,
+      embeddingBatchSize: 16,
+      siblingChunks: 0,
+      hfEndpoint: '',
+      documentProcessorProvider: 'builtin',
+      mineruApiKey: '',
+      mineruApiHost: '',
+      semanticChunk: false,
+      semanticChunkThreshold: 0.5,
+      chunkTokenLimit: 0,
+      conflictStrategy: 'rename',
+      urlRefreshHours: 0,
+      localModelCacheDir: '',
+      imageCaptionProvider: 'off',
+      imageCaptionModel: '',
+      imageCaptionBaseUrl: '',
+      imageCaptionApiKey: '',
+      resumeInterruptedOnStartup: false,
+      autoRetrieve: false,
+      autoRetrieveWeight: 3,
+      localWorkerIdleTimeoutMs: 60000,
+    }))
+    const api = {
+      authStatus: vi.fn(async () => ({
+        mode: 'ad',
+        signedIn: true,
+        canConfigure: true,
+        bootstrap: false,
+        user: { id: 'setter', name: 'setter', kind: 'ad', groups: ['KB-Settings'], permissions: ['read', 'settings'] },
+      })),
+      logout: vi.fn(async () => ({ signedOut: true })),
+      listBases: vi.fn(async () => [{
+        id: 'base-1', name: 'Settings Base', description: '', documentCount: 1, chunkCount: 1, charCount: 10, createdAt: 1, updatedAt: 1,
+      }]),
+      getConfig,
+      listGroups: vi.fn(async () => []),
+      getKnowledgeToggle: vi.fn(async () => ({ enabled: true, enabledBaseIds: null })),
+      oneDriveStatus: vi.fn(async () => ({ enabled: false, phase: 'idle' })),
+      stats: vi.fn(async () => ({ baseId: 'base-1', documentCount: 1, chunkCount: 1, charCount: 10, embedded: false })),
+      listDocuments: vi.fn(async () => ([
+        { id: 'doc-1', baseId: 'base-1', title: 'Doc 1', sourceType: 'text', charCount: 10, chunkCount: 1, embedded: false, createdAt: 1 },
+      ])),
+      getIndexingStatus,
+    }
+    const doc = boot(api)
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('Doc 1'))
+    expect(getConfig).toHaveBeenCalled()
+    expect(getIndexingStatus).not.toHaveBeenCalled()
+    expect(doc.querySelector('.kb-add-source')).toBeNull()
+    expect(doc.querySelector('button[aria-label="settings"]')).not.toBeNull()
+  })
 })

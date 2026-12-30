@@ -79,7 +79,7 @@ import { AccessController, graphPublicationPending } from './acl.js'
 import { AuthError, AuthService } from './auth/service.js'
 export { AuthError } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
-import { documentHeader, documentHeaders } from './document-header.js'
+import { documentHeader, documentHeaders, type DocumentHeader } from './document-header.js'
 import { baseSourceLines } from './document-catalog.js'
 import { delegatedSourceId, OneDriveConnector } from './onedrive.js'
 import { OriginalCache } from './original-cache.js'
@@ -803,7 +803,16 @@ export class KnowledgeService extends Service {
     return allowed
   }
 
-  private async assertFullBaseAccess(actor: SessionUser, baseId: string, signal?: AbortSignal): Promise<void> {
+  async hasFullBaseAccess(user: SessionUser | undefined, baseId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
+    const store = this.requireStore()
+    if (!await this.canAccessBase(user, baseId, signal, fresh)) return false
+    const headers = documentHeaders(store, baseId)
+    if (headers.length === 0) return true
+    const allowed = await this.access.allowedRows(user, headers, signal, fresh)
+    return allowed.size === headers.length
+  }
+
+  async assertFullBaseAccess(actor: SessionUser | undefined, baseId: string, signal?: AbortSignal): Promise<void> {
     const store = this.requireStore()
     if (!await this.canAccessBase(actor, baseId, signal, true)) {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
@@ -813,6 +822,106 @@ export class KnowledgeService extends Service {
     if (allowed.size !== headers.length) {
       throw new AuthError(403, 'forbidden', 'This action requires access to every document in the knowledge base')
     }
+  }
+
+  async filterDocumentIds(
+    user: SessionUser | undefined,
+    ids: readonly string[],
+    signal?: AbortSignal,
+    fresh = false,
+  ): Promise<Set<string>> {
+    const store = this.requireStore()
+    const baseAccess = new Map<string, boolean>()
+    const headers: DocumentHeader[] = []
+    for (const id of ids) {
+      const doc = store.getDocument(id)
+      if (!doc) continue
+      let baseOk = baseAccess.get(doc.baseId)
+      if (baseOk === undefined) {
+        baseOk = await this.canAccessBase(user, doc.baseId, signal, fresh)
+        baseAccess.set(doc.baseId, baseOk)
+      }
+      if (!baseOk) continue
+      headers.push(documentHeader(doc))
+    }
+    if (headers.length === 0) return new Set()
+    return this.access.allowedRows(user, headers, signal, fresh)
+  }
+
+  async hasSubtreeAccess(
+    user: SessionUser | undefined,
+    ids: readonly string[],
+    signal?: AbortSignal,
+    fresh = false,
+  ): Promise<boolean> {
+    const store = this.requireStore()
+    const byBase = new Map<string, string[]>()
+    for (const id of ids) {
+      const doc = store.getDocument(id)
+      if (!doc) return false
+      const list = byBase.get(doc.baseId)
+      if (list) list.push(doc.id)
+      else byBase.set(doc.baseId, [doc.id])
+    }
+    for (const [baseId, rootIds] of byBase) {
+      if (!await this.canAccessBase(user, baseId, signal, fresh)) return false
+      const subtree = store.catalog.tree(baseId, rootIds)
+      if (subtree.length === 0) return false
+      const allowed = await this.filterDocumentIds(user, subtree.map(doc => doc.id), signal, fresh)
+      if (allowed.size !== subtree.length) return false
+    }
+    return true
+  }
+
+  async assertSubtreeAccess(
+    user: SessionUser | undefined,
+    ids: readonly string[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const store = this.requireStore()
+    const byBase = new Map<string, string[]>()
+    for (const id of ids) {
+      const doc = store.getDocument(id)
+      if (!doc) throw new NotFoundError(`document not found: ${id}`)
+      const list = byBase.get(doc.baseId)
+      if (list) list.push(doc.id)
+      else byBase.set(doc.baseId, [doc.id])
+    }
+    for (const [baseId, rootIds] of byBase) {
+      if (!await this.canAccessBase(user, baseId, signal, true)) {
+        throw new NotFoundError(`document not found: ${rootIds[0]}`)
+      }
+      const subtree = store.catalog.tree(baseId, rootIds)
+      const allowed = await this.filterDocumentIds(user, subtree.map(doc => doc.id), signal, true)
+      for (const rootId of rootIds) {
+        if (!allowed.has(rootId)) throw new NotFoundError(`document not found: ${rootId}`)
+      }
+      if (allowed.size !== subtree.length) {
+        throw new AuthError(403, 'forbidden', 'This action requires access to every document in the folder')
+      }
+    }
+  }
+
+  documentRequiresHostRescan(ids: readonly string[], mode?: 'reparse' | 'rechunk'): boolean {
+    if (mode === 'rechunk') return false
+    const store = this.requireStore()
+    const byBase = new Map<string, string[]>()
+    for (const id of ids) {
+      const doc = store.getDocument(id)
+      if (!doc) continue
+      if (doc.sourcePath !== undefined) return true
+      if (doc.sourceType === 'directory') {
+        const list = byBase.get(doc.baseId)
+        if (list) list.push(doc.id)
+        else byBase.set(doc.baseId, [doc.id])
+      }
+    }
+    for (const [baseId, rootIds] of byBase) {
+      for (const node of store.catalog.tree(baseId, rootIds)) {
+        if (node.sourcePath !== undefined) return true
+      }
+    }
+    return false
   }
 
   async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
@@ -882,12 +991,16 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const headers = documentHeaders(store, baseId)
     const allowed = await this.access.allowedRows(user, headers, signal)
-    return store.catalog.summaries(
+    const isAdmin = user?.permissions.includes('settings') === true
+    const hasFullDir = (id: string): boolean =>
+      isAdmin && store.catalog.tree(baseId, [id]).every(node => allowed.has(node.id))
+    const summaries = store.catalog.summaries(
       baseId,
       { ...store.docChunkStatus(baseId), indexing: this.indexing },
       this.directoryScans.size ? (id, title) => this.activeDirectoryScan(id, title) : undefined,
       allowed,
     )
+    return summaries.map(doc => redactSummaryScanDetails(doc, hasFullDir(doc.id)))
   }
 
   async documentPageFor(
@@ -900,6 +1013,9 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const headers = documentHeaders(store, baseId)
     const allowed = await this.access.allowedRows(user, headers, signal)
+    const isAdmin = user?.permissions.includes('settings') === true
+    const hasFullDir = (id: string): boolean =>
+      isAdmin && store.catalog.tree(baseId, [id]).every(node => allowed.has(node.id))
     this.browsingUntil = performance.now() + 1000
     const result = store.catalog.page(
       baseId,
@@ -914,7 +1030,17 @@ export class KnowledgeService extends Service {
     for (const [id, entry] of this.indexingFailures) {
       if (entry.baseId === baseId && !this.indexing.has(id) && allowed.has(id)) failed.push(id)
     }
-    return { ...result, failed }
+    return {
+      ...result,
+      scans: result.scans.map(scan => {
+        if (hasFullDir(scan.sourceId) || scan.lastPath === undefined) return scan
+        const { lastPath: _lp, ...rest } = scan
+        return rest
+      }),
+      documents: result.documents.map(doc => redactSummaryScanDetails(doc, hasFullDir(doc.id))),
+      context: result.context.map(doc => redactSummaryScanDetails(doc, hasFullDir(doc.id))),
+      failed,
+    }
   }
 
   async statsFor(user: SessionUser | undefined, baseId?: string, signal?: AbortSignal): Promise<BaseStats> {
@@ -2180,11 +2306,19 @@ export class KnowledgeService extends Service {
     }))
   }
 
-  async addFileDocument(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
-    return this.trackImport(() => this.prepareFileImport(request))
+  async addFileDocument(
+    request: AddFileDocumentRequest,
+    actor: SessionUser | null = null,
+    signal?: AbortSignal,
+  ): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
+    return this.trackImport(() => this.prepareFileImport(request, actor, signal))
   }
 
-  private async prepareFileImport(request: AddFileDocumentRequest): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
+  private async prepareFileImport(
+    request: AddFileDocumentRequest,
+    actor: SessionUser | null = null,
+    signal?: AbortSignal,
+  ): Promise<KnowledgeDocument & { skipped?: boolean; indexingStatus?: 'queued' }> {
     const store = this.requireStore()
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     // Reject unsupported formats before the row is created (Cherry's
@@ -2208,9 +2342,24 @@ export class KnowledgeService extends Service {
     const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
       // Re-run the conflict check against the freshest document list (a
       // concurrent add may have landed since the first pass above).
+      if (actor !== null && request.parentDirectoryId !== undefined) {
+        if (!await this.canAccessDocument(actor, request.parentDirectoryId, signal, true)) {
+          throw new NotFoundError(`parent directory not found: ${request.parentDirectoryId}`)
+        }
+      }
       this.assertDestination(request.baseId, request.parentDirectoryId)
       const conflictStrategyNow = request.conflict ?? this.getConfigFor(request.baseId).conflictStrategy
       const matches = store.catalog.files(request.baseId, request.parentDirectoryId, request.fileName)
+      if (actor !== null && matches.length > 0) {
+        for (const match of matches) {
+          if (!await this.canAccessDocument(actor, match.id, signal, true)) {
+            if (conflictStrategyNow !== 'rename') {
+              throw new AuthError(403, 'forbidden', 'Cannot resolve same-name conflict with a restricted document')
+            }
+            break
+          }
+        }
+      }
       const existing = matches[0]
       if (existing && conflictStrategyNow === 'keep') return { skippedDoc: existing }
       if (existing && conflictStrategyNow === 'detect') {
@@ -2220,6 +2369,20 @@ export class KnowledgeService extends Service {
         throw new ConflictError('multiple same-name documents in this folder; select a different file name')
       }
       const replacing = conflictStrategyNow === 'replace' ? existing : undefined
+      if (replacing && actor !== null && !actor.permissions.includes('settings')) {
+        if (replacing.sourcePath !== undefined) {
+          throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission to replace a server-path-bound file')
+        }
+        const base = store.getBase(request.baseId)
+        if (
+          replacing.sharePointItemId !== undefined
+          || replacing.sharePointDriveId !== undefined
+          || replacing.externalOriginal === true
+          || (base?.config?.sharepoint !== undefined && replacing.acl !== undefined)
+        ) {
+          throw new AuthError(403, 'forbidden', 'Cannot replace a SharePoint-managed document via manual upload')
+        }
+      }
       if (replacing && !request.contentBase64.trim()) throw new Error('replacement file content is required')
       let resolvedFileName = request.fileName
       let resolvedTitle = request.title?.trim() || replacing?.title || request.fileName
@@ -2419,8 +2582,17 @@ export class KnowledgeService extends Service {
    * contents (names alone suffice); a clean detect returns `clean` so the
    * caller re-submits with contents under the rename strategy.
    */
-  async addFiles(request: AddFilesRequest): Promise<AddFilesResult> {
+  async addFiles(
+    request: AddFilesRequest,
+    actor: SessionUser | null = null,
+    signal?: AbortSignal,
+  ): Promise<AddFilesResult> {
     const store = this.requireStore()
+    if (actor !== null && request.parentDirectoryId !== undefined) {
+      if (!await this.canAccessDocument(actor, request.parentDirectoryId, signal, true)) {
+        throw new NotFoundError(`parent directory not found: ${request.parentDirectoryId}`)
+      }
+    }
     this.assertDestination(request.baseId, request.parentDirectoryId)
     for (const file of request.files) {
       if (request.conflict !== 'detect' && !file.contentBase64?.trim()) {
@@ -2432,9 +2604,18 @@ export class KnowledgeService extends Service {
     }
     const seen = new Set<string>()
     const conflicts: string[] = []
+    const effectiveStrategy = request.conflict ?? this.getConfigFor(request.baseId).conflictStrategy
     for (const file of request.files) {
       const name = file.fileName
-      if (seen.has(name) || store.catalog.files(request.baseId, request.parentDirectoryId, name).length) conflicts.push(name)
+      const existingMatches = store.catalog.files(request.baseId, request.parentDirectoryId, name)
+      if (actor !== null && existingMatches.length > 0 && effectiveStrategy !== 'rename') {
+        for (const match of existingMatches) {
+          if (!await this.canAccessDocument(actor, match.id, signal, true)) {
+            throw new AuthError(403, 'forbidden', 'Cannot resolve same-name conflict with a restricted document')
+          }
+        }
+      }
+      if (seen.has(name) || existingMatches.length) conflicts.push(name)
       seen.add(name)
     }
     const uniqueConflicts = [...new Set(conflicts)]
@@ -2453,7 +2634,7 @@ export class KnowledgeService extends Service {
         ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
         contentBase64: file.contentBase64 ?? '',
         ...(strategy !== undefined ? { conflict: strategy } : {}),
-      })
+      }, actor, signal)
       accepted.push({
         id: doc.id,
         title: doc.title,
@@ -4352,7 +4533,7 @@ export class KnowledgeService extends Service {
     const normalizeUrl = (value: string): string => value.trim().replace(/\/+$/, '')
     const sameSavedEndpoint = provider === config.embeddingProvider
       && normalizeUrl(targetBaseUrl) === normalizeUrl(config.embeddingBaseUrl)
-    const apiKey = options.apiKey !== undefined
+    const apiKey = options.apiKey !== undefined && options.apiKey !== ''
       ? options.apiKey
       : (sameSavedEndpoint ? config.embeddingApiKey : '')
     const [vector] = await embedTexts(
@@ -5225,6 +5406,20 @@ async function scanDirectory(root: string): Promise<string[]> {
   }
   await walk(root, 0)
   return found
+}
+
+function redactSummaryScanDetails(doc: DocumentSummary, fullDetails: boolean): DocumentSummary {
+  if (fullDetails) return doc
+  let next: DocumentSummary = doc
+  if (next.directoryScan?.lastPath !== undefined) {
+    const { lastPath: _lp, ...safeScan } = next.directoryScan
+    next = { ...next, directoryScan: safeScan }
+  }
+  if (next.lastDirectorySync?.error !== undefined) {
+    const { error: _err, ...safeRun } = next.lastDirectorySync
+    next = { ...next, lastDirectorySync: safeRun }
+  }
+  return next
 }
 
 export default KnowledgeService

@@ -383,7 +383,7 @@ function KnowledgeWorkspace(props: {
   const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
   const { api, t, onClose, auth, onSignOut } = props
   const canConfigure = auth.mode === 'none' || auth.user?.permissions.includes('settings') === true
-  const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true || canConfigure
+  const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
   const panelRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLElement>(null)
   const tableRef = useRef<HTMLDivElement>(null)

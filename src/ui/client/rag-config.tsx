@@ -243,11 +243,12 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (embeddingChangedNow && values.embeddingProvider !== 'none') {
       setProbing(true)
       try {
+        const omitApiKey = (values.embeddingApiKey ?? '') === '' && values.embeddingApiKey === initial.embeddingApiKey
         const dimensions = await api.probeEmbeddingDimensions({
           provider: values.embeddingProvider,
           baseUrl: values.embeddingBaseUrl,
           model: values.embeddingModel,
-          apiKey: values.embeddingApiKey ?? '',
+          ...(omitApiKey ? {} : { apiKey: values.embeddingApiKey ?? '' }),
         })
         if (!Number.isFinite(dimensions) || dimensions <= 0) {
           throw new Error('embedding returned an invalid dimension')

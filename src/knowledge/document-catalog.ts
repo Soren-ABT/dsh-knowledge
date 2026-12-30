@@ -448,6 +448,30 @@ export class DocumentCatalog {
     const match = this.get(baseId)?.byFile(fileKey(parent, name))
     return match ? Array.isArray(match) ? match.map(copyDocument) : [copyDocument(match)] : []
   }
+
+  /** Expand one or more document IDs to their full directory subtrees in `baseId`. */
+  tree(baseId: string, rootIds: readonly string[]): KnowledgeDocument[] {
+    const base = this.get(baseId)
+    if (!base) return []
+    const out: KnowledgeDocument[] = []
+    const seen = new Set<string>()
+    for (const rootId of rootIds) {
+      const root = base.rows.get(rootId)
+      if (!root || seen.has(root.id)) continue
+      seen.add(root.id)
+      out.push(copyDocument(root))
+    }
+    for (let i = 0; i < out.length; i += 1) {
+      const node = out[i]!
+      if (node.sourceType !== 'directory') continue
+      for (const child of base.directory(node.id).rows) {
+        if (seen.has(child.id)) continue
+        seen.add(child.id)
+        out.push(copyDocument(child))
+      }
+    }
+    return out
+  }
 }
 
 /** Bounded list of a base's top-level sources (directory roots / files / URLs /

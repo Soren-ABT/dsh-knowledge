@@ -1116,4 +1116,277 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     const postRerank = await buildAutoRetrieveMessage(service, agent, 'What is the phoenix reactor pressure?')
     expect(postRerank).toBeUndefined()
   })
+
+  it('enforces Audit #5A upload conflict/parent ACLs, mutation redaction, subtree/rescan ACLs, settings/models split, and masked probe key fallback', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-kb-audit5a-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        syncer: { password: 'syncer-password', groups: ['KB-Readers', 'KB-Sync'], paths: ['Engineering', 'Engineering/team', 'Engineering/team/allowed.md'] },
+        setter: { password: 'setter-password', groups: ['KB-Readers', 'KB-Settings'], paths: ['Engineering'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins', 'KB-Settings'],
+      sync: ['KB-Admins', 'KB-Sync'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const hash = 'a'.repeat(64)
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const spo = await service.createBase({
+      name: 'SharePoint Team',
+      config: { sharepoint: { target: 'https://contoso.sharepoint.com/sites/eng', driveId: 'drive-sp' } },
+    })
+
+    const teamDir = await service.createDirectory(eng.id, 'team')
+    const secretDir = await service.createDirectory(eng.id, 'secret-dir')
+    await store.putDocument({
+      ...store.getDocument(teamDir.id)!,
+      sourcePath: '/srv/kb/team',
+      pendingSourceChildren: { x: '/srv/kb/team/x.md' },
+      relocationRoots: ['/srv/old'],
+      lastDirectorySync: {
+        runId: 'run-1',
+        startedAt: 1,
+        finishedAt: 2,
+        status: 'partial',
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        deleted: 0,
+        failed: 1,
+        error: 'EACCES reading /srv/kb/team/secret.md',
+      },
+    })
+    await store.putDocument({ ...store.getDocument(secretDir.id)!, sourcePath: '/srv/kb/secret-dir' })
+
+    const allowedFile = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'public team note', parentDirectoryId: teamDir.id })
+    const deniedFile = await service.addTextDocument({ baseId: eng.id, title: 'secret.md', content: 'secret payroll data', parentDirectoryId: teamDir.id })
+    await store.putDocument({
+      ...store.getDocument(allowedFile.id)!,
+      sourceType: 'file',
+      fileName: 'allowed.md',
+      sourcePath: '/srv/kb/team/allowed.md',
+      sourceHash: hash,
+      acl: [{ kind: 'user', principal: 'syncer', permission: 'read' }],
+    })
+    await store.putDocument({
+      ...store.getDocument(deniedFile.id)!,
+      sourceType: 'file',
+      fileName: 'secret.md',
+      sourcePath: '/srv/kb/team/secret.md',
+      sourceHash: hash,
+    })
+
+    const spFile = await service.addTextDocument({ baseId: spo.id, title: 'policy.md', content: 'sharepoint policy' })
+    await store.putDocument({
+      ...store.getDocument(spFile.id)!,
+      sourceType: 'file',
+      fileName: 'policy.md',
+      sharePointDriveId: 'drive-sp',
+      sharePointItemId: 'item-1',
+      sharePointPath: '/policy.md',
+      acl: [{ kind: 'user', principal: 'syncer', permission: 'read' }],
+    })
+
+    const internals = service as unknown as {
+      directoryScans: Map<string, { runId: string; items: Array<{ relativePath: string }>; result: Promise<unknown> }>
+      jobs: Map<string, { baseId: string; kind: 'directory' | 'reindex'; cancelled: boolean; imported: number; skipped: number; total: number; current: string; errors: Array<{ file: string; error: string }>; done: boolean }>
+    }
+    internals.directoryScans.set(teamDir.id, {
+      runId: 'scan-active',
+      items: [{ relativePath: 'secret.md' }],
+      result: Promise.resolve(),
+    })
+    internals.jobs.set('reindex-eng', {
+      baseId: eng.id,
+      kind: 'reindex',
+      cancelled: false,
+      imported: 0,
+      skipped: 0,
+      total: 2,
+      current: 'secret.md',
+      errors: [{ file: 'secret.md', error: 'failed secret.md' }],
+      done: false,
+    })
+    internals.jobs.set('dir-eng', {
+      baseId: eng.id,
+      kind: 'directory',
+      cancelled: false,
+      imported: 0,
+      skipped: 0,
+      total: 1,
+      current: '/srv/kb/team/allowed.md',
+      errors: [],
+      done: false,
+    })
+
+    const syncCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'syncer', password: 'syncer-password' } })).headers)
+    const setterCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'setter', password: 'setter-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+    const b64 = Buffer.from('replacement body', 'utf8').toString('base64')
+
+    // 1. parentDirectoryId ACL checks return 404 on denied parent across documents, files-batch, and directories.
+    expect((await call('POST', `/bases/${eng.id}/documents`, { cookie: syncCookie, body: { title: 'n', content: 'x', parentDirectoryId: secretDir.id } })).status).toBe(404)
+    expect((await call('POST', `/bases/${eng.id}/files-batch`, { cookie: syncCookie, body: { files: [{ fileName: 'x.md', contentBase64: b64 }], parentDirectoryId: secretDir.id } })).status).toBe(404)
+    expect((await call('POST', `/bases/${eng.id}/directories`, { cookie: syncCookie, body: { title: 'sub', parentDirectoryId: secretDir.id } })).status).toBe(404)
+
+    // 1b. Same-name upload conflict against inaccessible secret.md is rejected with 403 for keep/replace/detect (no id/metadata leak), while rename skips past it.
+    for (const conflict of ['keep', 'replace', 'detect'] as const) {
+      const res = await call('POST', `/bases/${eng.id}/documents`, {
+        cookie: syncCookie,
+        body: { fileName: 'secret.md', contentBase64: b64, parentDirectoryId: teamDir.id, conflict },
+      })
+      expect(res.status).toBe(403)
+      expect(res.text).not.toContain(deniedFile.id)
+    }
+    const batchDetect = await call('POST', `/bases/${eng.id}/files-batch`, {
+      cookie: syncCookie,
+      body: { files: [{ fileName: 'secret.md' }], parentDirectoryId: teamDir.id, conflict: 'detect' },
+    })
+    expect(batchDetect.status).toBe(403)
+    const renamed = await call<{ id: string; fileName?: string; rawText?: string }>('POST', `/bases/${eng.id}/documents`, {
+      cookie: syncCookie,
+      body: { fileName: 'secret.md', contentBase64: b64, parentDirectoryId: teamDir.id, conflict: 'rename' },
+    })
+    expect(renamed.status).toBe(200)
+    expect(renamed.data?.value?.fileName).toBe('secret_1.md')
+    expect(store.getDocument(deniedFile.id)?.rawText).toContain('secret payroll data')
+    await vi.waitFor(() => expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0))
+
+    // 1c. Non-settings caller cannot replace SMB/path-bound file or SharePoint-managed item via manual upload.
+    expect((await call('POST', `/bases/${eng.id}/documents`, {
+      cookie: syncCookie,
+      body: { fileName: 'allowed.md', contentBase64: b64, parentDirectoryId: teamDir.id, conflict: 'replace' },
+    })).status).toBe(403)
+    expect((await call('POST', `/bases/${spo.id}/documents`, {
+      cookie: syncCookie,
+      body: { fileName: 'policy.md', contentBase64: b64, conflict: 'replace' },
+    })).status).toBe(403)
+
+    // 2. Mutation endpoints redact internal fields (acl, pendingSourceChildren, relocationRoots, sharePoint*, rawText) and sourcePath for non-settings users.
+    const patchedAllowed = await call<Record<string, unknown>>('PATCH', `/documents/${allowedFile.id}`, {
+      cookie: syncCookie,
+      body: { title: 'allowed-renamed.md' },
+    })
+    expect(patchedAllowed.status).toBe(200)
+    expect(patchedAllowed.data?.value?.acl).toBeUndefined()
+    expect(patchedAllowed.data?.value?.rawText).toBeUndefined()
+    expect(patchedAllowed.data?.value?.sourcePath).toBeUndefined()
+    expect(patchedAllowed.data?.value?.bound).toBe(true)
+
+    const patchedSp = await call<Record<string, unknown>>('PATCH', `/documents/${spFile.id}`, {
+      cookie: syncCookie,
+      body: { title: 'policy-renamed.md' },
+    })
+    expect(patchedSp.status).toBe(200)
+    expect(patchedSp.data?.value?.acl).toBeUndefined()
+    expect(patchedSp.data?.value?.sharePointItemId).toBeUndefined()
+    expect(patchedSp.data?.value?.sharePointPath).toBeUndefined()
+    expect(patchedSp.data?.value?.rawText).toBeUndefined()
+
+    const createdText = await call<Record<string, unknown>>('POST', `/bases/${eng.id}/documents`, {
+      cookie: syncCookie,
+      body: { title: 'plain-note', content: 'body should not echo as rawText' },
+    })
+    expect(createdText.status).toBe(200)
+    expect(createdText.data?.value?.rawText).toBeUndefined()
+
+    // 3. Subtree ACL enforcement on delete, reindex, delete-impact; settings required for rescan/bound-path reindex; redaction on rescan/document-page/reindex-job.
+    expect((await call('DELETE', `/documents/${teamDir.id}?recursive=true`, { cookie: syncCookie })).status).toBe(403)
+    expect((await call('DELETE', '/documents', { cookie: syncCookie, body: { ids: [teamDir.id], recursive: true } })).status).toBe(403)
+    expect((await call('POST', `/documents/${teamDir.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(403)
+    expect((await call('POST', '/documents/reindex', { cookie: syncCookie, body: { ids: [teamDir.id] } })).status).toBe(403)
+    expect((await call('GET', `/documents/${teamDir.id}/delete-impact`, { cookie: syncCookie })).status).toBe(403)
+
+    // Host rescan & bound-path reindex require 'settings' even when leaf itself is accessible.
+    expect((await call('POST', `/documents/${teamDir.id}/rescan`, { cookie: syncCookie, body: { runId: 'r1' } })).status).toBe(403)
+    expect((await call('POST', `/documents/${allowedFile.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(403)
+    expect((await call('POST', '/documents/reindex', { cookie: syncCookie, body: { ids: [allowedFile.id] } })).status).toBe(403)
+
+    // GET /documents/:id/rescan and document-page scans redact lastPath and last.error for partial/non-settings callers.
+    const syncRescan = await call<{ active?: { lastPath?: string }; last?: { error?: string } }>('GET', `/documents/${teamDir.id}/rescan`, { cookie: syncCookie })
+    expect(syncRescan.status).toBe(200)
+    expect(syncRescan.data?.value?.active?.lastPath).toBeUndefined()
+    expect(syncRescan.data?.value?.last?.error).toBeUndefined()
+    expect(syncRescan.text).not.toContain('secret.md')
+
+    const syncPage = await call<{ scans: Array<{ lastPath?: string }> }>('GET', `/bases/${eng.id}/document-page?page=0&size=20`, { cookie: syncCookie })
+    expect(syncPage.status).toBe(200)
+    expect(syncPage.data?.value?.scans[0]?.lastPath).toBeUndefined()
+    expect(syncPage.text).not.toContain('secret.md')
+
+    // Admin with full subtree access still sees active.lastPath and last.error.
+    const bobRescan = await call<{ active?: { lastPath?: string }; last?: { error?: string } }>('GET', `/documents/${teamDir.id}/rescan`, { cookie: bobCookie })
+    expect(bobRescan.status).toBe(200)
+    expect(bobRescan.data?.value?.active?.lastPath).toBe('secret.md')
+    expect(bobRescan.data?.value?.last?.error).toContain('EACCES')
+
+    // POST /bases/:id/reindex requires full base access; GET /reindex/:jobId clears current/errors without full base access.
+    expect((await call('POST', `/bases/${eng.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(403)
+    const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
+    expect(syncReindexJob.status).toBe(200)
+    expect(syncReindexJob.data?.value?.current).toBe('')
+    expect(syncReindexJob.data?.value?.errors).toEqual([])
+    const bobReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: bobCookie })
+    expect(bobReindexJob.status).toBe(200)
+    expect(bobReindexJob.data?.value?.current).toBe('secret.md')
+    expect(bobReindexJob.data?.value?.errors).toHaveLength(1)
+
+    // 4 & 6. 'settings'-only user can call read-only model discovery + dimension probe + import-directory status, but not model mutations.
+    expect((await call('GET', '/model-suggestions', { cookie: setterCookie })).status).toBe(200)
+    expect((await call('GET', '/local-models', { cookie: setterCookie })).status).toBe(200)
+    expect((await call('POST', '/local-models/download?model=x', { cookie: setterCookie, body: {} })).status).toBe(403)
+    expect((await call('POST', '/local-ollama/pull', { cookie: setterCookie, body: { model: 'nomic-embed-text' } })).status).toBe(403)
+    expect((await call('GET', '/import-directory/dir-eng', { cookie: setterCookie })).status).toBe(200)
+
+    // 5. Masked embeddingApiKey: "" falls back to saved config.embeddingApiKey when probing same saved endpoint, never on different endpoint.
+    const seenAuthHeaders: string[] = []
+    const probeServer = createServer((req, res) => {
+      seenAuthHeaders.push(String(req.headers.authorization ?? ''))
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ embedding: [0.1, 0.2, 0.3, 0.4] }] }))
+    })
+    await new Promise<void>(resolve => probeServer.listen(0, '127.0.0.1', () => resolve()))
+    cleanups.push(() => new Promise<void>(resolve => probeServer.close(() => resolve())))
+    const addr = probeServer.address()
+    const probePort = typeof addr === 'object' && addr !== null ? addr.port : 0
+    const probeUrl = `http://127.0.0.1:${probePort}/v1`
+    await service.setConfig({
+      embeddingProvider: 'openai',
+      embeddingBaseUrl: probeUrl,
+      embeddingModel: 'text-embedding-3-small',
+      embeddingApiKey: 'saved-secret-key',
+    })
+    const sameProbe = await call<number>('POST', '/probe-embedding-dimensions', {
+      cookie: setterCookie,
+      body: { provider: 'openai', baseUrl: probeUrl, model: 'text-embedding-3-large', apiKey: '' },
+    })
+    expect(sameProbe.status).toBe(200)
+    expect(sameProbe.data?.value).toBe(4)
+    expect(seenAuthHeaders.at(-1)).toBe('Bearer saved-secret-key')
+
+    const diffProbe = await call<number>('POST', '/probe-embedding-dimensions', {
+      cookie: setterCookie,
+      body: { provider: 'openai', baseUrl: `${probeUrl}/other`, model: 'text-embedding-3-large', apiKey: '' },
+    })
+    expect(diffProbe.status).toBe(200)
+    expect(seenAuthHeaders.at(-1)).not.toContain('saved-secret-key')
+  })
 })
