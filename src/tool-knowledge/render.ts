@@ -153,9 +153,10 @@ function renderSearch(
   const warning = (unavailable.length ? `Retrieval incomplete (${unavailable.join(', ')} unavailable).\n` : '')
     + (rerankWarning ? fitPrefixToTokens(safeLabelValue(rerankWarning), limit < 512 ? 12 : 48) + '\n' : '')
   if (!value.hits.length) {
+    const singleLineQuery = value.query.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     const message = value.evidenceStatus === 'insufficient'
       ? 'Insufficient evidence in the selected sources. Try a different query or report the gap.'
-      : `no matches for "${value.query}"`
+      : `no matches for "${singleLineQuery}"`
     return ensureWellFormed(fitPrefixToTokens(warning + message, limit))
   }
 
@@ -688,6 +689,7 @@ export function safeLabelValue(value: string): string {
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ')
     .replace(/\[/g, '(')
     .replace(/\]/g, ')')
+    .replace(/;/g, ',')
     .replace(/\s{2,}/g, ' ')
     .trim()
   return normalized.length > LABEL_VALUE_LIMIT ? `${normalized.slice(0, snapSliceEnd(normalized, LABEL_VALUE_LIMIT - 3))}...` : normalized

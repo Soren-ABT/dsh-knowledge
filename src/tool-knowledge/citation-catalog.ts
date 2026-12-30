@@ -145,20 +145,20 @@ export class CitationCatalog {
     }))
 
     // Search results may announce a bounded hit count (`N/M hits shown` or `N result(s)`)
-    // on leading header lines (after at most 2 warning lines). Stop scanning as soon as
-    // any frame or measuredPassages body line appears so untrusted body text can never
-    // forge a hit header.
+    // on leading header lines (after at most 2 renderSearch warning lines). Stop scanning
+    // immediately on any non-warning line so 0-hit queries, measuredPassages, or untrusted
+    // body lines can never forge a hit header.
     let hitHeader: RegExpExecArray | null = null
     let lineOffset = 0
     for (let lineNo = 0; lineNo < 3 && lineOffset < content.length; lineNo++) {
       const nl = content.indexOf('\n', lineOffset)
       const line = content.slice(lineOffset, nl >= 0 ? nl : content.length)
-      if (line.startsWith('[') || /^\d+ docId=/.test(line)) break
       const matched = /^(\d+)(?:\/(\d+) hits shown| result\(s\))/.exec(line)
       if (matched) {
         hitHeader = matched
         break
       }
+      if (!/^(?:Retrieval incomplete \(|Rerank (?:degraded|skipped)\b)/.test(line)) break
       if (nl < 0) break
       lineOffset = nl + 1
     }
@@ -212,6 +212,7 @@ export class CitationCatalog {
         if (!rankMatch) continue
         const rank = rankMatch[1] ? Number(rankMatch[1]) : undefined
         if (kind === 'context' && rank !== undefined) continue
+        if (kind === 'knowledge_search' && hitHeader !== null && rank === undefined) continue
         const isSourceHeader = header[0].startsWith('[source: ')
         if (!isSourceHeader && (kind !== 'knowledge_search' || rank === undefined)) continue
         // While a frame is still open without having closed at its link, never
