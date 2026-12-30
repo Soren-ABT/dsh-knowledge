@@ -144,16 +144,49 @@ export class CitationCatalog {
       target: parseOriginalSourceUrl(match[2]!, this.origin),
     }))
 
-    // Search results may announce a bounded hit count (`N/M hits shown` or `N result(s)`).
-    const hitHeader = /^(\d+)(?:\/(\d+) hits shown| result\(s\))/m.exec(content)
+    // Search results may announce a bounded hit count (`N/M hits shown` or `N result(s)`)
+    // on leading header lines (after at most 2 warning lines). Stop scanning as soon as
+    // any frame or measuredPassages body line appears so untrusted body text can never
+    // forge a hit header.
+    let hitHeader: RegExpExecArray | null = null
+    let lineOffset = 0
+    for (let lineNo = 0; lineNo < 3 && lineOffset < content.length; lineNo++) {
+      const nl = content.indexOf('\n', lineOffset)
+      const line = content.slice(lineOffset, nl >= 0 ? nl : content.length)
+      if (line.startsWith('[') || /^\d+ docId=/.test(line)) break
+      const matched = /^(\d+)(?:\/(\d+) hits shown| result\(s\))/.exec(line)
+      if (matched) {
+        hitHeader = matched
+        break
+      }
+      if (nl < 0) break
+      lineOffset = nl + 1
+    }
     const maxShown = hitHeader ? Number(hitHeader[1]) : undefined
     const maxRank = hitHeader ? Number(hitHeader[2] ?? hitHeader[1]) : undefined
+
+    // Reject non-framed knowledge_search outputs (e.g. measuredPassages, empty/error text).
+    if (kind === 'knowledge_search' && !linksOnly && !hitHeader && !content.startsWith('[source: ')) return
+
+    // Non-portable auto-retrieve `context` messages emit no clickable links; reject them
+    // immediately so decoy links or compact/truncated source labels can never escape framing.
+    const untrustedContext = kind === 'context' && content.startsWith('Untrusted reference material.')
+    if (untrustedContext) {
+      const nl = content.indexOf('\n')
+      const nl2 = nl >= 0 ? content.indexOf('\n', nl + 1) : -1
+      const firstLine = nl >= 0 ? content.slice(nl + 1, nl2 >= 0 ? nl2 : content.length) : ''
+      if (!/^\[source: [^\]\n]*; span=\d{1,9}-\d{1,9}\]$/.test(firstLine)) return
+    }
+
+    const requireExplicitSpan = untrustedContext || (kind === 'knowledge_search' && hitHeader !== null)
 
     // Ordinary [source: ...] annotations inside a retrieved passage are not
     // tool headers. Track a SINGLE active outer frame (never a map of nested
     // frames) and advance `evidenceEnd` past the frame's body so injected
     // `[source: ...]` + link pairs inside untrusted text cannot hijack a slot.
-    const frames = content.matchAll(/\[source: [^\]\n]*?; docId=([^;\]\n]+); chunkId=([^;\]\n]+);[^\]\n]*\]/g)
+    // Also track compact ranked search frames (`[docId=...; chunkId=...; ...]`)
+    // so their explicit `; chars=N]` bodies advance `evidenceEnd` without opening links.
+    const frames = content.matchAll(/\[(?:source: [^\]\n]*?; )?docId=([^;\]\n]+); chunkId=([^;\]\n]+);[^\]\n]*\]/g)
     let next = frames.next()
     let activeFrame: {
       header: RegExpMatchArray
@@ -179,6 +212,8 @@ export class CitationCatalog {
         if (!rankMatch) continue
         const rank = rankMatch[1] ? Number(rankMatch[1]) : undefined
         if (kind === 'context' && rank !== undefined) continue
+        const isSourceHeader = header[0].startsWith('[source: ')
+        if (!isSourceHeader && (kind !== 'knowledge_search' || rank === undefined)) continue
         // While a frame is still open without having closed at its link, never
         // allow a subsequent frame (ranked or unranked) to replace it unless
         // the prior frame had a verified explicit span/chars boundary that ended.
@@ -194,7 +229,7 @@ export class CitationCatalog {
         const docId = header[1]!
         const chunkId = header[2]!
         const span = /; span=(\d{1,9})-(\d{1,9})\]$/.exec(header[0])
-        const chars = !span ? /; chars=(\d{1,9})\]$/.exec(header[0]) : null
+        const chars = !span && !untrustedContext ? /; chars=(\d{1,9})\]$/.exec(header[0]) : null
         const start = headerIndex + header[0].length + 1
         const declaredLength = span
           ? Number(span[2]) - Number(span[1])
@@ -204,17 +239,17 @@ export class CitationCatalog {
         let endOffset = headerIndex + header[0].length
         let explicitSpan = false
         if (declaredLength !== undefined && declaredLength >= 0 && content[start - 1] === '\n') {
-          const stop = Math.min(content.length, start + declaredLength)
-          if (stop === content.length || content[stop] === '\n') {
+          const stop = start + declaredLength
+          if (stop >= start && stop <= content.length && (stop === content.length || content[stop] === '\n')) {
             evidenceEnd = stop
             endOffset = stop
             explicitSpan = true
           }
         }
-        if (!explicitSpan) {
-          // Without an explicit span/chars boundary, locate the matching closing
-          // link for this outer frame so any nested `[source: ...]` + link inside
-          // the body between header and closing link is skipped.
+        if (!explicitSpan && !requireExplicitSpan) {
+          // Without an explicit span/chars boundary (legacy unspanned frames only),
+          // locate the matching closing link for this outer frame so any nested
+          // `[source: ...]` + link inside the body between header and closing link is skipped.
           const closing = parsedLinks.find(candidate =>
             candidate.offset > headerIndex + header[0].length
             && candidate.target?.documentId === docId
@@ -245,6 +280,8 @@ export class CitationCatalog {
           if (!/(?:^|\n)\[chunk \d+(?:; span=\d+-\d+(?:; offset=\d+)?)?\] $/.test(prefix)) continue
         } else {
           if (!frame || offset < evidenceEnd || frame.index! + frame[0].length > offset) continue
+          if (!activeFrame!.header[0].startsWith('[source: ')) continue
+          if (requireExplicitSpan && !activeFrame!.explicitSpan) continue
           if (activeFrame!.explicitSpan) {
             if (offset < activeFrame!.endOffset) continue
             if (!/^\n(?:source: )?$/.test(content.slice(activeFrame!.endOffset, offset))) continue

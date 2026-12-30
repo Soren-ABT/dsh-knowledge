@@ -212,7 +212,8 @@ function renderSearch(
       : parent ? Math.max(fair, Math.floor(remaining * 0.8)) : Math.max(fair, lead)
     const label = searchLabel(hit, index, baseNameOf(hit.baseId), share, parent?.rank)
     const isSourceFrame = label.includes('[source: ') && label.endsWith(']\n')
-    const stampOverhead = isSourceFrame ? displayTokens('; chars=999999') : 0
+    const stampChars = showCitations && label.endsWith(']\n')
+    const stampOverhead = stampChars ? displayTokens('; chars=99999') : 0
     const labelCost = displayTokens(label) + stampOverhead
     let budget = share - labelCost
     if (budget < 4) continue
@@ -283,11 +284,11 @@ function renderSearch(
       if (!name) continue
       renderedBody = '[' + name + '] ' + body
     }
-    const stampedLabel = isSourceFrame
+    const stampedLabel = stampChars
       ? `${label.slice(0, -2)}; chars=${renderedBody.length}]\n`
       : label
     let line = stampedLabel + renderedBody
-    if (showCitations && isSourceFrame) {
+    if (stampChars && isSourceFrame) {
       const citation = options.citationFor!(hit)
       const suffix = citation !== undefined
         ? `\nsource: [${citation.label}](${citation.href})`
@@ -339,15 +340,15 @@ function searchLabel(hit: SearchHit, index: number, baseName: string | undefined
   const heading = hit.heading && !hit.contextWindow?.anchor.heading
     ? ' / ' + fitPrefixToTokens(safeLabelValue(hit.heading), 20) : ''
   const rank = parent ? `\n[${index + 1} via ${parent} · lexical]` : `\n[${index + 1}] ${hit.score.toFixed(3)}`
+  const short = parent ? rank : `\n[${index + 1}]`
   if (configuredCounter() && share < 170) {
-    const short = parent ? rank : `\n[${index + 1}]`
     const label = `${short} [${ref}; ${name}]\n`
     return displayTokens(label) <= share - 24 ? label : `${short} [${ref}]\n`
   }
   const label = `${rank} [source: ${base}; ${ref}; title=${name}${heading}]\n`
   if (displayTokens(label) <= share * 0.55) return label
   const compact = `${rank} [${ref}; ${name}]\n`
-  return displayTokens(compact) <= share - 16 ? compact : `${parent ? rank : '\n'}[${ref}]\n`
+  return displayTokens(compact) <= share - 16 ? compact : `${short} [${ref}]\n`
 }
 
 function evidenceText(hit: SearchHit): string {
