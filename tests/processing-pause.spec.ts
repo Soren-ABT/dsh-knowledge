@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createServer } from 'node:http'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -206,5 +206,91 @@ describe('KnowledgeService pause, resume, notifications, and base export', () =>
     expect(expRes.status).toBe(200)
     const receiptRes = await fetch(url(`/operations/${opId}`))
     expect((await receiptRes.json() as { value: { state: string } }).value.state).toBe('completed')
+  })
+
+  it('rejects restoreBase, refreshUrlDocument, startDirectoryRescan, and reindexBase while paused and skips refreshStaleUrls', async () => {
+    const fetchMock = vi.fn(async () => new Response(
+      '<html><head><title>Paused Page</title></head><body><p>initial body</p></body></html>',
+      { headers: { 'content-type': 'text/html; charset=utf-8' } },
+    ))
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const service = await createTestService()
+      const base = await service.createBase({ name: 'Pause Barrier Base', config: { urlRefreshHours: 1 } })
+      await service.addTextDocument({ baseId: base.id, title: 'Note', content: 'Barrier content' })
+      const urlDoc = await service.addUrlDocument({ baseId: base.id, url: 'https://example.com/pause-barrier' })
+
+      const srcDir = await mkdtemp(join(tmpdir(), 'kb-pause-rescan-'))
+      dirs.push(srcDir)
+      await writeFile(join(srcDir, 'doc.txt'), 'Initial directory content')
+      const tree = await service.importDirectoryTree(base.id, srcDir)
+
+      // Backdate the URL document so refreshStaleUrls considers it stale.
+      const internal = service as unknown as {
+        requireStore(): { getDocument(id: string): Record<string, unknown> | undefined; putDocument(doc: Record<string, unknown>): Promise<void> }
+        refreshStaleUrls(): Promise<void>
+      }
+      const storedUrl = internal.requireStore().getDocument(urlDoc.id)!
+      await internal.requireStore().putDocument({ ...storedUrl, urlCheckedAt: Date.now() - 2 * 3600_000 })
+
+      const callsBeforePause = fetchMock.mock.calls.length
+      await service.pauseAllProcessing()
+
+      await expect(service.restoreBase(base.id, 'Copy While Paused')).rejects.toThrow(ProcessingPausedError)
+      await expect(service.refreshUrlDocument(urlDoc.id)).rejects.toThrow(ProcessingPausedError)
+      expect(() => service.startDirectoryRescan(tree.sourceId)).toThrow(ProcessingPausedError)
+      await expect(service.reindexBase(base.id)).rejects.toThrow(ProcessingPausedError)
+
+      await internal.refreshStaleUrls()
+      expect(fetchMock.mock.calls.length).toBe(callsBeforePause)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('pauses rescanDirectory between items and aborts cleanly when a delete arrives while paused', async () => {
+    const service = await createTestService()
+    const base = await service.createBase({ name: 'Directory Pause Base' })
+    const srcDir = await mkdtemp(join(tmpdir(), 'kb-rescan-gate-'))
+    dirs.push(srcDir)
+    await writeFile(join(srcDir, 'a.txt'), 'first file initial')
+    await writeFile(join(srcDir, 'b.txt'), 'second file initial')
+
+    const tree = await service.importDirectoryTree(base.id, srcDir)
+    await writeFile(join(srcDir, 'a.txt'), 'first file updated')
+    await writeFile(join(srcDir, 'b.txt'), 'second file updated')
+
+    const internal = service as unknown as {
+      processingGate: ProcessingGate
+      syncDirectoryFile(doc: { title: string }, sourcePath: string): Promise<'updated' | 'unchanged'>
+      rescanDirectory(doc: unknown): { result: Promise<unknown> }
+      requireStore(): { getDocument(id: string): unknown }
+    }
+    const origSync = internal.syncDirectoryFile.bind(service)
+    const synced: string[] = []
+    let firstDone!: () => void
+    const firstFileFinished = new Promise<void>(resolve => { firstDone = resolve })
+    internal.syncDirectoryFile = async (doc, sourcePath) => {
+      const outcome = await origSync(doc, sourcePath)
+      synced.push(doc.title)
+      if (synced.length === 1) {
+        internal.processingGate.pause()
+        firstDone()
+      }
+      return outcome
+    }
+
+    const rootDoc = internal.requireStore().getDocument(tree.sourceId)
+    const rescan = internal.rescanDirectory(rootDoc).result
+    await firstFileFinished
+    // Give the event loop a moment; b.txt must remain parked behind nextItem while paused.
+    await new Promise(resolve => setTimeout(resolve, 25))
+    expect(synced).toEqual(['a.txt'])
+
+    // Deleting the directory while the rescan is parked in nextItem must abort
+    // the paused rescan via withDirectory instead of deadlocking on the lock.
+    await service.deleteDocument(tree.sourceId, { recursive: true })
+    await expect(rescan).rejects.toMatchObject({ name: 'AbortError' })
+    expect(synced).toEqual(['a.txt'])
   })
 })

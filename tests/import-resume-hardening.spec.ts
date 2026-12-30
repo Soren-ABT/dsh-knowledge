@@ -8,12 +8,16 @@ import { existsSync } from 'node:fs'
 import { chmod, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { hostname, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
-import { DirectoryImportResumeStore, processStartIdentity, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { DirectoryImportResumeStore, processStartIdentity, type ResumeRecord, type ResumeStoreIdentity } from '../src/knowledge/import-resume.js'
+import { Config, KnowledgeService } from '../src/knowledge/index.js'
 
 const homes: string[] = []
+const disposers: Array<() => Promise<void> | void> = []
 
 afterEach(async () => {
+  while (disposers.length > 0) await disposers.pop()!()
   while (homes.length > 0) await rm(homes.pop()!, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
 })
 
@@ -260,5 +264,114 @@ describe('resume directory hardening', () => {
     await chmod(directory, 0o755)
     await store.remember({ jobId: randomUUID(), kind: 'flat', baseId: 'base', path: sourcePath(home) })
     expect(logs.some(message => message.includes('accessible by group/others'))).toBe(true)
+  })
+})
+
+describe('runResumedRecord reindex plan preservation', () => {
+  async function mountService(): Promise<KnowledgeService> {
+    const ctx = new Context()
+    ctx.provide('webServer', { register: () => () => {} })
+    const fiber = await ctx.plugin(KnowledgeService, Config({ embeddingProvider: 'none' } as Config))
+    disposers.push(() => fiber.dispose())
+    const service = ctx.get('knowledge') as unknown as KnowledgeService
+    await service.whenReady()
+    return service
+  }
+
+  function makeReindexRecord(baseId: string, plan: NonNullable<ResumeRecord['plan']>): ResumeRecord {
+    const now = Date.now()
+    return {
+      version: 1,
+      jobId: randomUUID(),
+      kind: 'reindex',
+      plan,
+      baseId,
+      path: baseId,
+      attempts: 1,
+      startedAt: now,
+      updatedAt: now,
+      store: { home: '/tmp/test', chunkStorePath: '/tmp/test/chunks.sqlite' },
+    }
+  }
+
+  it('honors record.plan.roots and mode=damaged without folding nested damaged leaves into manual parent folders', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'Resumed Damaged Plan Base' })
+    const folder = await service.createDirectory(base.id, 'Manual Folder')
+
+    const healthy = await service.addTextDocument({
+      baseId: base.id, title: 'Healthy Leaf', content: 'Healthy indexed document body', parentDirectoryId: folder.id,
+    })
+    const damagedPlanned = await service.addTextDocument({
+      baseId: base.id, title: 'Damaged Planned Leaf', content: 'Damaged leaf in explicit plan roots', parentDirectoryId: folder.id,
+    })
+    const damagedUnplanned = await service.addTextDocument({
+      baseId: base.id, title: 'Damaged Unplanned Leaf', content: 'Damaged leaf outside explicit plan roots', parentDirectoryId: folder.id,
+    })
+
+    const internal = service as unknown as {
+      requireStore(): {
+        getDocument(id: string): Record<string, unknown> | undefined
+        putDocument(doc: Record<string, unknown>): Promise<void>
+        deleteChunks(docId: string, baseId: string): Promise<void>
+      }
+      runResumedRecord(record: ResumeRecord): Promise<void>
+      reindexTarget(id: string, options: Record<string, unknown>): Promise<unknown>
+    }
+    const store = internal.requireStore()
+    for (const id of [damagedPlanned.id, damagedUnplanned.id]) {
+      await store.deleteChunks(id, base.id)
+      const doc = store.getDocument(id)!
+      await store.putDocument({ ...doc, chunkCount: 0, errorCode: 'embedding_provider', embeddingError: 'simulated failure' })
+    }
+
+    const reindexSpy = vi.spyOn(internal, 'reindexTarget')
+
+    // 1. Explicit roots + mode: 'damaged' repairs only the damaged root in plan,
+    // skipping healthy docs in roots and ignoring damaged docs outside roots.
+    const scopedRecord = makeReindexRecord(base.id, { mode: 'damaged', roots: [healthy.id, damagedPlanned.id] })
+    await internal.runResumedRecord(scopedRecord)
+
+    expect(reindexSpy.mock.calls.map(call => call[0])).toEqual([damagedPlanned.id])
+    expect(service.listDocuments(base.id).find(d => d.id === damagedPlanned.id)?.chunkCount).toBeGreaterThan(0)
+    expect(service.listDocuments(base.id).find(d => d.id === damagedUnplanned.id)?.chunkCount).toBe(0)
+    expect(service.reindexJobStatus(scopedRecord.jobId)).toMatchObject({
+      done: true, total: 2, imported: 1, skipped: 1,
+    })
+
+    reindexSpy.mockClear()
+
+    // 2. Empty roots + mode: 'damaged' discovers remaining nested damaged leaves
+    // directly instead of folding them into the manual parent folder (which skips).
+    const discoverRecord = makeReindexRecord(base.id, { mode: 'damaged', roots: [] })
+    await internal.runResumedRecord(discoverRecord)
+
+    expect(reindexSpy.mock.calls.map(call => call[0])).toEqual([damagedUnplanned.id])
+    expect(service.listDocuments(base.id).find(d => d.id === damagedUnplanned.id)?.chunkCount).toBeGreaterThan(0)
+    expect(service.reindexJobStatus(discoverRecord.jobId)).toMatchObject({
+      done: true, total: 1, imported: 1, skipped: 0,
+    })
+  })
+
+  it('honors explicit record.plan.roots for resumed full reindex records', async () => {
+    const service = await mountService()
+    const base = await service.createBase({ name: 'Resumed Full Plan Base' })
+    const docA = await service.addTextDocument({ baseId: base.id, title: 'Doc A', content: 'Content for document A' })
+    const docB = await service.addTextDocument({ baseId: base.id, title: 'Doc B', content: 'Content for document B' })
+
+    const internal = service as unknown as {
+      runResumedRecord(record: ResumeRecord): Promise<void>
+      reindexTarget(id: string, options: Record<string, unknown>): Promise<unknown>
+    }
+    const reindexSpy = vi.spyOn(internal, 'reindexTarget')
+
+    const record = makeReindexRecord(base.id, { mode: 'full', roots: [docA.id] })
+    await internal.runResumedRecord(record)
+
+    expect(reindexSpy.mock.calls.map(call => call[0])).toEqual([docA.id])
+    expect(reindexSpy.mock.calls.some(call => call[0] === docB.id)).toBe(false)
+    expect(service.reindexJobStatus(record.jobId)).toMatchObject({
+      done: true, total: 1, imported: 1, skipped: 0,
+    })
   })
 })

@@ -495,6 +495,7 @@ export class KnowledgeService extends Service {
   }
 
   private async refreshStaleUrls(): Promise<void> {
+    if (this.processingGate.paused) return
     const store = this.requireStore()
     const cutoffs = new Map<string, number>()
     const now = Date.now()
@@ -509,12 +510,12 @@ export class KnowledgeService extends Service {
       if (doc.sourceType === 'url' && doc.url && cutoff !== undefined && (doc.urlCheckedAt ?? doc.updatedAt ?? 0) < cutoff) stale.push(doc.id)
     }
     for (const id of stale) {
-      if (this.shutdown.signal.aborted) return
+      if (this.shutdown.signal.aborted || this.processingGate.paused) return
       try {
         const result = await this.refreshUrlDocument(id)
         if (result.changed) this.ctx.logger.info(`knowledge: URL auto-refreshed: ${result.title}`)
       } catch (error) {
-        if (this.shutdown.signal.aborted) return
+        if (this.shutdown.signal.aborted || error instanceof ProcessingPausedError) return
         this.ctx.logger.warn(`knowledge: URL auto-refresh failed for ${id}: ${error instanceof Error ? error.message : String(error)}`)
       }
     }
@@ -1046,7 +1047,10 @@ export class KnowledgeService extends Service {
         attemptStartedAt: Date.now(),
       }
       this.jobs.set(record.jobId, job)
-      await this.runReindexJob(record.jobId, record.baseId)
+      await this.runReindexJob(record.jobId, record.baseId, {
+        damagedOnly: record.plan?.mode === 'damaged',
+        explicitTargets: roots.length > 0 ? roots : undefined,
+      })
     }
   }
 
@@ -1388,6 +1392,7 @@ export class KnowledgeService extends Service {
    *  (with the source's current config), returning the new base. Raw source
    *  files are copied across so the restored base keeps the rebuild source. */
   async restoreBase(sourceBaseId: string, name: string, config?: BaseConfig): Promise<KnowledgeBase> {
+    this.assertProcessingAdmitted()
     return this.trackImport(() => this.restoreBaseContents(sourceBaseId, name, config))
   }
 
@@ -2442,6 +2447,7 @@ export class KnowledgeService extends Service {
 
   /** Publish changed URL content through the same generation journal as file rebuilds. */
   async refreshUrlDocument(id: string): Promise<{ changed: boolean; title: string; chunkCount: number }> {
+    this.assertProcessingAdmitted()
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
@@ -3030,14 +3036,16 @@ export class KnowledgeService extends Service {
     const pending = this.directoryScans.get(document.id)
     if (pending !== undefined) return pending
     const items: DirectorySyncItem[] = []
-    const result = this.withDirectorySyncLock(document.baseId, async () => {
-      const source = this.requireStore().getDocument(document.id)
-      if (source === undefined) throw new NotFoundError('directory source no longer exists')
-      this.assertSourceBindingReady(source)
-      const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId)
-      const current = this.requireStore().getDocument(source.id) ?? source
-      return { ...current, sync }
-    })
+    const result = this.processingGate.withDirectory(document.baseId, () =>
+      this.withDirectorySyncLock(document.baseId, async () => {
+        const source = this.requireStore().getDocument(document.id)
+        if (source === undefined) throw new NotFoundError('directory source no longer exists')
+        this.assertSourceBindingReady(source)
+        const sync = await this.syncDirectorySource(source, source.sourcePath!, 'synced', items, runId)
+        const current = this.requireStore().getDocument(source.id) ?? source
+        return { ...current, sync }
+      }),
+    )
     const scan = { runId, items, result }
     this.directoryScans.set(document.id, scan)
     const clear = (): void => { this.directoryScans.delete(document.id) }
@@ -3057,6 +3065,7 @@ export class KnowledgeService extends Service {
   }
 
   startDirectoryRescan(sourceId: string, runId?: string): DirectoryScanSnapshot {
+    this.assertProcessingAdmitted()
     const doc = this.requireStore().getDocument(sourceId)
     if (doc === undefined) throw new NotFoundError('directory source not found')
     if (doc.sourceType !== 'directory' || doc.sourcePath === undefined) {
@@ -3234,6 +3243,7 @@ export class KnowledgeService extends Service {
   }): Promise<void> {
     const { rootPath, diskPath, directory, depth, childrenByParent, items } = args
     if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+    await this.processingGate.nextItem(directory.baseId)
     this.assertIndexTargetAlive(directory.id, directory.baseId)
     if (depth > DIRECTORY_MAX_DEPTH) {
       items.push({
@@ -3273,6 +3283,8 @@ export class KnowledgeService extends Service {
     // User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
     for (const child of [...children]) {
+      if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+      await this.processingGate.nextItem(directory.baseId)
       const path = pendingPaths.get(child.id) ?? child.sourcePath
       if (!path) continue
       if (!this.sameSourcePath(dirname(path), diskPath)) {
@@ -3323,6 +3335,7 @@ export class KnowledgeService extends Service {
     for (const entry of entries) {
       if (kindConflicts.has(entry.name)) continue
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
+      await this.processingGate.nextItem(directory.baseId)
       this.assertIndexTargetAlive(directory.id, directory.baseId)
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
@@ -3356,6 +3369,7 @@ export class KnowledgeService extends Service {
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
           await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
         } catch (error) {
+          if (error instanceof Error && error.name === 'AbortError') throw error
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
         continue
@@ -3392,6 +3406,7 @@ export class KnowledgeService extends Service {
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
           : { relativePath, kind: 'file', documentId: document.id, action })
       } catch (error) {
+        if (error instanceof Error && error.name === 'AbortError') throw error
         items.push({ relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) })
       }
     }
@@ -3511,6 +3526,7 @@ export class KnowledgeService extends Service {
    *  drive) must not stop the remaining documents, exactly as the background job
    *  and the bulk endpoint already behave. */
   async reindexBase(baseId: string): Promise<{ reindexed: number; skipped: number; failed: number; items: DirectorySyncItem[] }> {
+    this.assertProcessingAdmitted()
     const store = this.requireStore()
     if (store.getBase(baseId) === undefined) throw new Error(`knowledge base not found: ${baseId}`)
     const ids = store.listDocuments(baseId).map(doc => doc.id)
@@ -3552,6 +3568,13 @@ export class KnowledgeService extends Service {
     return { reindexed, skipped, failed, items }
   }
 
+  private isDamagedReindexTarget(doc: KnowledgeDocument): boolean {
+    return doc.sourceType !== 'directory'
+      && doc.chunkCount === 0
+      && !hasCompletedEmptyIndex(doc)
+      && (doc.rawFilePath !== undefined || doc.rawText !== undefined || doc.sourcePath !== undefined)
+  }
+
   /** Start re-embedding a whole base as a cancellable background job.
    *
    *  `total` counts the folded SOURCE ROOTS the job walks, which is the same unit
@@ -3566,13 +3589,7 @@ export class KnowledgeService extends Service {
     const damagedOnly = options.damagedOnly === true
     const documents = store.listDocuments(baseId)
     const targets = damagedOnly
-      ? documents
-        .filter(doc =>
-          doc.sourceType !== 'directory'
-          && doc.chunkCount === 0
-          && !hasCompletedEmptyIndex(doc)
-          && (doc.rawFilePath !== undefined || doc.rawText !== undefined || doc.sourcePath !== undefined))
-        .map(doc => doc.id)
+      ? documents.filter(doc => this.isDamagedReindexTarget(doc)).map(doc => doc.id)
       : this.outermostSelectedIds(documents.map(document => document.id))
     const jobId = crypto.randomUUID()
     const now = Date.now()
@@ -3591,7 +3608,10 @@ export class KnowledgeService extends Service {
       startedAt: now,
       attemptStartedAt: now,
     })
-    this.background.run('reindex job', this.runReindexJob(jobId, baseId, damagedOnly ? targets : undefined))
+    this.background.run('reindex job', this.runReindexJob(jobId, baseId, {
+      damagedOnly,
+      explicitTargets: damagedOnly ? targets : undefined,
+    }))
     return { jobId, total: targets.length, documentTotal: documents.length }
   }
 
@@ -3608,11 +3628,21 @@ export class KnowledgeService extends Service {
     }
   }
 
-  private async runReindexJob(jobId: string, baseId: string, explicitTargets?: readonly string[]): Promise<void> {
+  private async runReindexJob(
+    jobId: string,
+    baseId: string,
+    options: { damagedOnly?: boolean; explicitTargets?: readonly string[] } = {},
+  ): Promise<void> {
     const job = this.jobs.get(jobId)
     if (job === undefined) return
     const store = this.requireStore()
-    const roots = explicitTargets ?? this.outermostSelectedIds(store.listDocuments(baseId).map(document => document.id))
+    const damagedOnly = options.damagedOnly === true
+    const roots = options.explicitTargets !== undefined
+      ? options.explicitTargets
+      : damagedOnly
+        ? store.listDocuments(baseId).filter(doc => this.isDamagedReindexTarget(doc)).map(doc => doc.id)
+        : this.outermostSelectedIds(store.listDocuments(baseId).map(document => document.id))
+    job.total = roots.length
     await this.processingGate.withJob(job, async () => {
       try {
         for (const id of roots) {
@@ -3629,6 +3659,10 @@ export class KnowledgeService extends Service {
           // Manually-created folders have no live source identity. They remain
           // organizational containers, not background-sync roots.
           if (doc.sourceType === 'directory' && doc.sourcePath === undefined) {
+            job.skipped += 1
+            continue
+          }
+          if (damagedOnly && !this.isDamagedReindexTarget(doc)) {
             job.skipped += 1
             continue
           }
