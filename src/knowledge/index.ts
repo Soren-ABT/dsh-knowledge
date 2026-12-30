@@ -1141,13 +1141,13 @@ export class KnowledgeService extends Service {
     return out
   }
 
-  async getRawFileFor(user: SessionUser | undefined, id: string, signal?: AbortSignal) {
-    if (!await this.canAccessDocument(user, id, signal, true)) throw new NotFoundError(`document not found: ${id}`)
+  private async loadExternalOriginalBytes(
+    doc: KnowledgeDocument,
+    signal?: AbortSignal,
+    verifyAccess?: (signal: AbortSignal) => Promise<void>,
+  ): Promise<Uint8Array | undefined> {
     const store = this.requireStore()
-    const doc = store.getDocument(id)
-    if (!doc) return undefined
-    if (!doc.externalOriginal) return this.getRawFile(id)
-    if (!doc.sharePointDriveId || !doc.sharePointItemId) return undefined
+    if (!doc.externalOriginal || !doc.sharePointDriveId || !doc.sharePointItemId) return undefined
     const base = store.getBase(doc.baseId)
     if (!base?.config?.sharepoint) return undefined
     const effectiveSignal = signal ? AbortSignal.any([this.shutdown.signal, signal]) : this.shutdown.signal
@@ -1160,7 +1160,7 @@ export class KnowledgeService extends Service {
       return bytes
     }
     const cap = this.getConfig().originalCacheBytes ?? 256 * 1024 * 1024
-    const bytes = doc.sourceHash && doc.fileSize !== undefined
+    return doc.sourceHash && doc.fileSize !== undefined
       ? await this.originalCache.load(
         {
           base: doc.baseId,
@@ -1171,14 +1171,24 @@ export class KnowledgeService extends Service {
         },
         cap,
         effectiveSignal,
-        async () => {
-          if (!await this.canAccessDocument(user, id, effectiveSignal, true)) {
-            throw new NotFoundError(`document not found: ${id}`)
-          }
-        },
+        verifyAccess ? () => verifyAccess(effectiveSignal) : async () => {},
         fetchBytes,
       )
       : await fetchBytes()
+  }
+
+  async getRawFileFor(user: SessionUser | undefined, id: string, signal?: AbortSignal) {
+    if (!await this.canAccessDocument(user, id, signal, true)) throw new NotFoundError(`document not found: ${id}`)
+    const store = this.requireStore()
+    const doc = store.getDocument(id)
+    if (!doc) return undefined
+    if (!doc.externalOriginal) return this.getRawFile(id)
+    const bytes = await this.loadExternalOriginalBytes(doc, signal, async effectiveSignal => {
+      if (!await this.canAccessDocument(user, id, effectiveSignal, true)) {
+        throw new NotFoundError(`document not found: ${id}`)
+      }
+    })
+    if (bytes === undefined) return undefined
     return {
       bytes,
       fileName: doc.fileName ?? doc.title,
@@ -1953,11 +1963,17 @@ export class KnowledgeService extends Service {
     })
     // A model change overrides only the selected fields, including an
     // explicit opt-out of inherited reranking. No disk watcher is cloned.
+    const rawMerged = config ? mergeBaseConfig(source.config, config) : source.config
+    let mergedConfig = rawMerged
+    if (rawMerged?.sharepoint) {
+      const { reconciliation: _r, continuation: _c, ...cleanSharePoint } = rawMerged.sharepoint
+      mergedConfig = { ...rawMerged, sharepoint: cleanSharePoint }
+    }
     const base = await this.createBase({
       name: name.trim() || `${source.name} (恢复)`,
       description: source.description,
       group: source.group,
-      config: config ? mergeBaseConfig(source.config, config) : source.config,
+      config: mergedConfig,
     })
     const written = new Map<string, KnowledgeDocument>()
     try {
@@ -1987,12 +2003,37 @@ export class KnowledgeService extends Service {
     base: KnowledgeBase, ordered: KnowledgeDocument[], written: Map<string, KnowledgeDocument>,
   ): Promise<void> {
     const store = this.requireStore()
+    const preserveSmb = base.config?.smb != null
+    const preserveSharePoint = base.config?.sharepoint !== undefined
+    const preservedMeta = (doc: KnowledgeDocument) => ({
+      ...(preserveSmb && doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
+      ...(doc.sourceHash !== undefined ? { sourceHash: doc.sourceHash } : {}),
+      ...(doc.fileSize !== undefined ? { fileSize: doc.fileSize } : {}),
+      ...(preserveSharePoint ? {
+        ...(doc.externalOriginal === true ? { externalOriginal: true } : {}),
+        ...(doc.acl !== undefined ? { acl: doc.acl } : {}),
+        ...(doc.sharePointDriveId !== undefined ? { sharePointDriveId: doc.sharePointDriveId } : {}),
+        ...(doc.sharePointItemId !== undefined ? { sharePointItemId: doc.sharePointItemId } : {}),
+        ...(doc.sharePointPath !== undefined ? { sharePointPath: doc.sharePointPath } : {}),
+        ...(doc.sharePointETag !== undefined ? { sharePointETag: doc.sharePointETag } : {}),
+        ...(doc.sharePointContentUpdatedAt !== undefined ? { sharePointContentUpdatedAt: doc.sharePointContentUpdatedAt } : {}),
+        ...(doc.sharePointWithheld !== undefined ? { sharePointWithheld: doc.sharePointWithheld } : {}),
+      } : {}),
+    })
     const copied = new Map<string, string>()
     for (const doc of ordered) {
       this.shutdown.signal.throwIfAborted()
       const parentDirectoryId = doc.parentDirectoryId ? copied.get(doc.parentDirectoryId) : undefined
       if (doc.sourceType === 'directory') {
-        const directory = await this.createDirectory(base.id, doc.title, parentDirectoryId)
+        let directory = await this.createDirectory(base.id, doc.title, parentDirectoryId)
+        if (preserveSmb && doc.sourcePath !== undefined) {
+          await this.withBaseWriteLock(base.id, async () => {
+            const current = store.getDocument(directory.id) ?? directory
+            const updated: KnowledgeDocument = { ...current, sourcePath: doc.sourcePath }
+            await store.putDocument(updated)
+            directory = updated
+          })
+        }
         copied.set(doc.id, directory.id)
         written.set(directory.id, directory)
         continue
@@ -2012,7 +2053,8 @@ export class KnowledgeService extends Service {
         rawFilePath = await store.raw.write(base.id, documentId, rawExtensionOf(doc.rawFilePath), raw)
       }
       if (!text.trim() && !hasCompletedEmptyIndex(doc)) {
-        if (!rawFilePath) throw new Error(`restore incomplete: missing source for ${doc.title}`)
+        const hasExternal = preserveSharePoint && doc.externalOriginal === true
+        if (!rawFilePath && !hasExternal) throw new Error(`restore incomplete: missing source for ${doc.title}`)
         // Preserve retryable parse failures without invoking an external parser.
         await this.withBaseWriteLock(base.id, async () => {
           this.assertDestination(base.id, parentDirectoryId)
@@ -2021,7 +2063,9 @@ export class KnowledgeService extends Service {
             ...(parentDirectoryId ? { parentDirectoryId } : {}),
             ...(doc.fileName ? { fileName: doc.fileName } : {}),
             ...(doc.mimeType ? { mimeType: doc.mimeType } : {}),
-            rawFilePath, charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: false,
+            ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+            ...preservedMeta(doc),
+            charCount: 0, chunkCount: 0, createdAt: Date.now(), incomplete: false,
             errorCode: doc.errorCode ?? 'parse_failed', embeddingError: doc.embeddingError ?? 'source requires reparsing',
           }
           await store.putDocument(failed)
@@ -2040,6 +2084,7 @@ export class KnowledgeService extends Service {
         ...(doc.url !== undefined ? { url: doc.url } : {}),
         ...(doc.urlTitleOverride ? { urlTitleOverride: true } : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+        ...preservedMeta(doc),
         text,
       })
       written.set(restored.id, restored)
@@ -3664,6 +3709,29 @@ export class KnowledgeService extends Service {
       } else {
         this.ctx.logger.warn(`knowledge: raw source file missing for "${document.title}", falling back to stored text`)
       }
+    } else if (document.externalOriginal === true) {
+      try {
+        const bytes = await this.loadExternalOriginalBytes(document, signal)
+        if (bytes !== undefined && bytes.byteLength > 0) {
+          const processed = await this.extractDocumentText({
+            baseId: document.baseId,
+            documentId: document.id,
+            fileName: document.fileName ?? document.title,
+            ...(document.mimeType !== undefined ? { mimeType: document.mimeType } : {}),
+            bytes,
+            signal,
+          })
+          const { text } = processed
+          if (text.trim().length > 0) return { text, processed }
+          throw new Error('parsed document is empty')
+        }
+        this.ctx.logger.warn(`knowledge: external original unavailable for "${document.title}", falling back to stored text`)
+      } catch (error) {
+        signal?.throwIfAborted()
+        const reason = error instanceof Error ? error.message : String(error)
+        sourceFailures.push(`external original: ${reason}`)
+        this.ctx.logger.warn(`knowledge: re-parsing external original failed, falling back to stored text: ${reason}`)
+      }
     }
     const text = document.rawText?.trim()
       ? document.rawText
@@ -4931,6 +4999,16 @@ export class KnowledgeService extends Service {
     rawFilePath?: string
     /** Absolute source path the item was imported from (file/path imports). */
     sourcePath?: string
+    sourceHash?: string
+    fileSize?: number
+    externalOriginal?: boolean
+    acl?: readonly SharePointAclEntry[]
+    sharePointDriveId?: string
+    sharePointItemId?: string
+    sharePointPath?: string
+    sharePointETag?: string
+    sharePointContentUpdatedAt?: number
+    sharePointWithheld?: boolean
     /** Pre-created placeholder id (already stored, shown while embedding). */
     placeholderId?: string
     /** Lets a restore distinguish its own interrupted write from a user edit. */
@@ -4979,6 +5057,16 @@ export class KnowledgeService extends Service {
         ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
         ...(input.sourcePath !== undefined ? { sourcePath: input.sourcePath } : {}),
+        ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
+        ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : {}),
+        ...(input.externalOriginal === true ? { externalOriginal: true } : {}),
+        ...(input.acl !== undefined ? { acl: input.acl } : {}),
+        ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),
+        ...(input.sharePointItemId !== undefined ? { sharePointItemId: input.sharePointItemId } : {}),
+        ...(input.sharePointPath !== undefined ? { sharePointPath: input.sharePointPath } : {}),
+        ...(input.sharePointETag !== undefined ? { sharePointETag: input.sharePointETag } : {}),
+        ...(input.sharePointContentUpdatedAt !== undefined ? { sharePointContentUpdatedAt: input.sharePointContentUpdatedAt } : {}),
+        ...(input.sharePointWithheld !== undefined ? { sharePointWithheld: input.sharePointWithheld } : {}),
         contentHash,
         rawText: input.text,
         charCount: input.text.length,

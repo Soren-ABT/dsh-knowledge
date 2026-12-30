@@ -1443,6 +1443,36 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
       await vi.waitFor(() => expect(service.reindexJobStatus(syncBaseReparse.data!.value!.jobId)?.done).toBe(true))
     }
     await vi.waitFor(() => expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0))
+
+    // Audit #8A-1: restoreBase preserves SMB sourcePath/sourceHash/fileSize on directories & files (stripping transient sync state)
+    // so restored SMB bases continue enforcing per-user AD ACLs instead of exposing denied documents.
+    await store.putDocument({
+      ...store.getDocument(teamDir.id)!,
+      syncIntervalMinutes: 15,
+      relocatingSource: true,
+    })
+    const restoredEng = await call<{ id: string }>('POST', `/bases/${eng.id}/restore`, {
+      cookie: bobCookie,
+      body: { name: 'Engineering Restored', config: { searchMode: 'lexical' } },
+    })
+    expect(restoredEng.status).toBe(200)
+    const restoredEngId = restoredEng.data!.value!.id
+    const restoredEngDocs = store.listDocuments(restoredEngId)
+    const restoredTeamDir = restoredEngDocs.find(d => d.sourceType === 'directory' && d.title === 'team')!
+    expect(restoredTeamDir.sourcePath).toBe('/srv/kb/team')
+    expect(restoredTeamDir.syncIntervalMinutes).toBeUndefined()
+    expect(restoredTeamDir.lastDirectorySync).toBeUndefined()
+    expect(restoredTeamDir.pendingSourceChildren).toBeUndefined()
+    expect(restoredTeamDir.relocatingSource).toBeUndefined()
+    const restoredSecret = restoredEngDocs.find(d => d.fileName === 'secret.md')!
+    expect(restoredSecret.sourcePath).toBe('/srv/kb/team/secret.md')
+    expect(restoredSecret.sourceHash).toBe(hash)
+    // Syncer is still denied restoredSecret in the restored SMB base!
+    const syncRestoredDocs = await call<Array<{ id: string; fileName?: string }>>('GET', `/bases/${restoredEngId}/documents`, { cookie: syncCookie })
+    expect(syncRestoredDocs.status).toBe(200)
+    expect(syncRestoredDocs.data?.value?.some(d => d.id === restoredSecret.id)).toBe(false)
+    expect(syncRestoredDocs.data?.value?.some(d => d.fileName === 'allowed.md')).toBe(true)
+
     const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
     expect(syncReindexJob.status).toBe(200)
     expect(syncReindexJob.data?.value?.current).toBe('')

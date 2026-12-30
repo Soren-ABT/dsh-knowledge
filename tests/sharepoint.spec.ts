@@ -326,5 +326,81 @@ describe('SharePoint end-to-end sync & external originals', () => {
     // Incremental delta sync sees no changes.
     const second = await service.syncSharePointBase(base.id)
     expect(second.status).toBe('unchanged')
+
+    // Audit #8A-1 & #8A-2: restoreBase preserves SharePoint ACL/externalOriginal metadata while stripping
+    // transient reconciliation/continuation cursors, supports retryable externalOriginal parse failures
+    // without rawFilePath, and sourceTextOf re-parses externalOriginal bytes on reindex without writing store.raw.
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const currentBase = store.getBase(base.id)!
+    await store.putBase({
+      ...currentBase,
+      config: {
+        ...currentBase.config,
+        sharepoint: {
+          ...currentBase.config!.sharepoint!,
+          reconciliation: 'epoch-transient',
+          continuation: { path: '', offset: 1, cycle: { anchor: 'a', distance: 0, span: 1 }, retry: false, directorySids: false },
+        },
+      },
+    })
+    const syncedDoc = store.getDocument(docs[0]!.id)!
+    const retryableId = crypto.randomUUID()
+    await store.putDocument({
+      id: retryableId,
+      baseId: base.id,
+      title: 'retryable.md',
+      sourceType: 'file',
+      fileName: 'retryable.md',
+      mimeType: 'text/markdown',
+      externalOriginal: true,
+      sourceHash: syncedDoc.sourceHash,
+      fileSize: syncedDoc.fileSize,
+      acl: syncedDoc.acl,
+      sharePointDriveId: 'drive-hr',
+      sharePointItemId: 'item1',
+      sharePointPath: '/HR/retryable.md',
+      sharePointETag: '"e1"',
+      sharePointWithheld: true,
+      charCount: 0,
+      chunkCount: 0,
+      createdAt: Date.now(),
+      incomplete: false,
+      errorCode: 'parse_failed',
+      embeddingError: 'transient parser failure',
+    })
+
+    const restoredBase = await service.restoreBase(base.id, 'HR SharePoint Restored', { searchMode: 'lexical' })
+    expect(restoredBase.config?.sharepoint?.driveId).toBe('drive-hr')
+    expect(restoredBase.config?.sharepoint?.reconciliation).toBeUndefined()
+    expect(restoredBase.config?.sharepoint?.continuation).toBeUndefined()
+
+    const restoredDocs = store.listDocuments(restoredBase.id)
+    expect(restoredDocs).toHaveLength(2)
+    const restoredPolicy = restoredDocs.find(d => d.title === syncedDoc.title)!
+    expect(restoredPolicy).toBeDefined()
+    expect(restoredPolicy.externalOriginal).toBe(true)
+    expect(restoredPolicy.rawFilePath).toBeUndefined()
+    expect(restoredPolicy.acl).toEqual(syncedDoc.acl)
+    expect(restoredPolicy.sharePointDriveId).toBe('drive-hr')
+    expect(restoredPolicy.sharePointItemId).toBe('item1')
+    expect(restoredPolicy.sharePointETag).toBe('"e1"')
+    expect(restoredPolicy.sourceHash).toBe(syncedDoc.sourceHash)
+    expect(restoredPolicy.fileSize).toBe(syncedDoc.fileSize)
+
+    const restoredRetryable = restoredDocs.find(d => d.title === 'retryable.md')!
+    expect(restoredRetryable.externalOriginal).toBe(true)
+    expect(restoredRetryable.rawFilePath).toBeUndefined()
+    expect(restoredRetryable.acl).toEqual(syncedDoc.acl)
+    expect(restoredRetryable.sharePointItemId).toBe('item1')
+    expect(restoredRetryable.sharePointWithheld).toBe(true)
+    expect(restoredRetryable.errorCode).toBe('parse_failed')
+
+    // Reindexing the retryable externalOriginal doc reloads hash-verified bytes from Graph/OriginalCache without writing to store.raw.
+    const reindexed = await service.reindexDocument(restoredRetryable.id)
+    expect(reindexed.rawFilePath).toBeUndefined()
+    expect(reindexed.externalOriginal).toBe(true)
+    expect(reindexed.errorCode).toBeUndefined()
+    expect(reindexed.rawText).toContain('Travel is reimbursed in 14 days.')
+    expect(reindexed.chunkCount).toBeGreaterThan(0)
   })
 })
