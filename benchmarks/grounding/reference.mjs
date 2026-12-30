@@ -29,12 +29,18 @@ export function fallbackSplitsNumber(source, at) {
 
   // Adjacent digits without whitespace (e.g. 132 split before 32, 123,400 split before 0)
   if (left === right && /\p{N}$/u.test(before) && /^\p{N}/u.test(after)) return true
-  // Decimal, grouping, fraction, or ratio separators between digits (e.g. 3.20, 123,400, 1/2)
-  if (/[.,'’ʼ٬٫/⁄∕:∶]$/u.test(before) && /^\p{N}/u.test(after)) {
+  // Decimal, grouping, or ratio separators immediately adjacent to digits (e.g. 3.20, 123,400, 3:4)
+  if (left === right && /[.,'’ʼ٬٫:∶]$/u.test(before) && /^\p{N}/u.test(after)) {
     const prev = source.slice(Math.max(0, left - 24), left - 1).trimEnd()
     if (!prev || /[\p{N}+±−\p{Pd}\p{Sc}]$/u.test(prev)) return true
   }
-  if (/\p{N}$/u.test(before) && /^[.,'’ʼ٬٫/⁄∕:∶]\s*\p{N}/u.test(after)) return true
+  if (left === right && /\p{N}$/u.test(before) && /^[.,'’ʼ٬٫:∶]\p{N}/u.test(after)) return true
+  // Fraction slashes may include spaces around the slash (e.g. 1/2, 1 / 2)
+  if (/[/⁄∕]$/u.test(before) && /^\p{N}/u.test(after)) {
+    const prev = source.slice(Math.max(0, left - 24), left - 1).trimEnd()
+    if (/\p{N}$/u.test(prev)) return true
+  }
+  if (/\p{N}$/u.test(before) && /^[/⁄∕]\s*\p{N}/u.test(after)) return true
   // Leading sign, currency symbol, or comparison operator before digits
   if (/[+±\p{Sc}!<>=~∼-]$/u.test(before) && /^(?:[+±-]|\p{Sc}|(?:[.,]\s*)?\p{N})/u.test(after)) return true
   // Trailing percent/permille or currency symbol attached to a number

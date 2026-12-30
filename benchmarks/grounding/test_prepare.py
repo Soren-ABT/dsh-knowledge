@@ -116,6 +116,41 @@ class PrepareHelpersTest(unittest.TestCase):
             self.assertEqual((root / "doc.pdf").read_bytes(), payload)
             self.assertEqual([p.name for p in root.iterdir()], ["doc.pdf"])
 
+    def test_download_bytes_rejects_non_https_urls(self):
+        called = []
+
+        @contextmanager
+        def fail_if_called(url, timeout=60):
+            called.append(url)
+            yield BytesIO(b"should not be read")
+
+        for bad_url in ("file:///etc/passwd", "http://example.invalid/doc.pdf", "https:///no-host", "relative.pdf"):
+            with self.assertRaises(ValueError):
+                prepare.download_bytes(bad_url, opener=fail_if_called)
+            with self.assertRaises(ValueError):
+                prepare_records.download_bytes(bad_url, opener=fail_if_called)
+        self.assertEqual(called, [])
+
+    def test_prepare_records_rejects_path_traversal_filenames(self):
+        digest = hashlib.sha256(b"data").hexdigest()
+        for bad_name in ("../escape.pdf", "nested/doc.pdf", "/tmp/abs.pdf", "..", "."):
+            with TemporaryDirectory() as tmp:
+                root = Path(tmp) / "out"
+                manifest = Path(tmp) / "records.tsv"
+                manifest.write_text(
+                    "file\tsha256\turl\tscannedPages\n"
+                    f"{bad_name}\t{digest}\thttps://example.invalid/doc.pdf\t0\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaises(ValueError):
+                    prepare_records.prepare(
+                        root, cpu_ocr=False, opener=fake_opener(b"data"), manifest_path=manifest,
+                    )
+
+    def test_font_dir_env_expands_user_home(self):
+        dirs = prepare.font_search_dirs(platform="linux", env={"KB_GROUNDING_FONT_DIR": "~/custom-fonts"})
+        self.assertEqual(dirs[0], Path.home() / "custom-fonts")
+
 
 if __name__ == "__main__":
     unittest.main()

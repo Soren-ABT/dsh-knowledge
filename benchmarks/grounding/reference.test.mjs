@@ -57,3 +57,10 @@ test('fallbackSplitsNumber guards numeric boundaries without catastrophic backtr
   assert.equal(fallbackSplitsNumber(adversarial, 1), false)
   assert.ok(performance.now() - start < 200, 'fallbackSplitsNumber must remain linear-time')
 })
+
+test('whitespace after punctuation does not falsely split neighboring numbers', () => {
+  assert.equal(hasLocator('In 1954, 32 jurisdictions opted in.', '32 jurisdictions'), true)
+  assert.equal(hasLocator('Page 12. 20 percent of vessels', '20 percent'), true)
+  assert.equal(hasLocator('Table 1: 20 percent decrease', '20 percent'), true)
+  assert.equal(hasLocator('In 1954, 32 jurisdictions', 'In 1954'), true)
+})

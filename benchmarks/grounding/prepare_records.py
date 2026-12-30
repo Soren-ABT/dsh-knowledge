@@ -7,13 +7,17 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 MAX_DOWNLOAD_BYTES = 32 * 1024 * 1024
 
 
 def download_bytes(url, max_bytes=MAX_DOWNLOAD_BYTES, timeout=90, opener=urlopen):
-    """Download up to max_bytes, raising a clear error instead of silently truncating."""
+    """Download up to max_bytes from an HTTPS URL, refusing silent truncation."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(f"Refusing non-HTTPS download URL: {url!r}")
     with opener(url, timeout=timeout) as response:
         data = response.read(max_bytes + 1)
     if len(data) > max_bytes:
@@ -43,7 +47,7 @@ def recognize(path, count):
     for page in range(1, count + 1):
         png = subprocess.run(
             ["pdftoppm", "-singlefile", "-png", "-gray", "-r", "180",
-             "-f", str(page), "-l", str(page), str(path)],
+             "-f", str(page), "-l", str(page), str(path.resolve())],
             check=True, capture_output=True, timeout=60,
         ).stdout
         text = subprocess.run(
@@ -57,10 +61,16 @@ def recognize(path, count):
 
 def prepare(root, cpu_ocr, max_bytes=MAX_DOWNLOAD_BYTES, opener=urlopen, manifest_path=None):
     root.mkdir(parents=True, exist_ok=True)
+    root_resolved = root.resolve()
     source_manifest = Path(__file__).with_name("records.tsv") if manifest_path is None else Path(manifest_path)
     with source_manifest.open(encoding="utf-8") as manifest:
         for row in csv.DictReader(manifest, delimiter="\t"):
-            path = root / row["file"]
+            name = row["file"]
+            if not name or Path(name).name != name or name in (".", ".."):
+                raise ValueError(f"Unsafe fixture filename in manifest: {name!r}")
+            path = root_resolved / name
+            if path.resolve().parent != root_resolved:
+                raise ValueError(f"Fixture path escapes root directory: {name!r}")
             if path.is_file():
                 data = path.read_bytes()
             else:

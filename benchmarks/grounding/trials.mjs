@@ -2,18 +2,46 @@
 // validation and citation endpoints without spending a live user's credits.
 // The interactive Harness and the durable queue have separate acceptance gates.
 import { build } from 'esbuild'
+import { existsSync } from 'node:fs'
 import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { planner } from '../../deploy/planner.mjs'
 import { withLibrary } from './library.mjs'
 import { norm } from './reference.mjs'
 
 const repository = fileURLToPath(new URL('../../', import.meta.url))
 
+async function loadPlanner() {
+  const plannerPath = fileURLToPath(new URL('../../deploy/planner.mjs', import.meta.url))
+  if (!existsSync(plannerPath)) {
+    throw Error(
+      'Live generation trials require deploy/planner.mjs and the citation/research runtime modules (PR 1, PR 5, and PR 7).'
+    )
+  }
+  const mod = await import(pathToFileURL(plannerPath).href)
+  if (typeof mod.planner !== 'function') {
+    throw Error('deploy/planner.mjs does not export a planner function.')
+  }
+  return mod.planner
+}
+
 // Compile a test entrypoint using the same Markdown and Python loaders as
 // build.mjs, keeping the public plugin exports unchanged.
 async function researchApi() {
+  const requiredModules = [
+    'src/knowledge/citations.ts',
+    'src/tool-knowledge/research-scheduler.ts',
+    'src/tool-knowledge/research-checkpoint.ts',
+    'src/tool-knowledge/research.ts',
+    'src/tool-knowledge/research-tool.ts',
+    'src/tool-knowledge/knowledge-skill.ts',
+  ]
+  const missing = requiredModules.filter(rel => !existsSync(join(repository, rel)))
+  if (missing.length) {
+    throw Error(
+      'Live generation trials require the PR 1/5/7 runtime and deploy modules. Missing: ' + missing.join(', ')
+    )
+  }
   const dir = await mkdtemp(join(repository, '.kb-build-probe-'))
   try {
     const outfile = join(dir, 'probe.mjs')
@@ -75,7 +103,7 @@ async function synthesize(config, question, report, api) {
   return answer
 }
 
-async function run({ id, question }, library, api, config, log) {
+async function run({ id, question }, library, api, planner, config, log) {
   const { service, base, scheduler } = library
   const start = performance.now()
   const timeline = []
@@ -122,6 +150,7 @@ const config = {
 if (!root || !output || !ids.length || new Set(ids).size !== ids.length ||
     !/^http:\/\/127\.0\.0\.1:[0-9]+$/.test(config.origin ?? '') || !config.tokenFile || !config.model)
   throw Error('Specify fixture, fresh log, unique case IDs and a local trial configuration.')
+const planner = await loadPlanner()
 const api = await researchApi()
 await writeFile(output, '', { flag: 'wx', mode: 0o600 })
 const log = record => appendFile(output, JSON.stringify(record) + '\n')
@@ -135,7 +164,7 @@ await withLibrary(resolve(root), async ({ service, base, cases, mode, home, mode
   for (const id of ids) {
     console.error(id, 'start')
     try {
-      const result = await run(prompts.get(id), { service, base, home, scheduler }, api, config, log)
+      const result = await run(prompts.get(id), { service, base, home, scheduler }, api, planner, config, log)
       await log(result)
       consecutiveFailures = result.stage === 'unavailable' ? consecutiveFailures + 1 : 0
     } catch (error) {

@@ -6,6 +6,7 @@ import sys
 import tempfile
 from html import escape
 from pathlib import Path
+from urllib.parse import urlparse
 from urllib.request import urlopen
 
 MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024
@@ -30,7 +31,7 @@ def font_search_dirs(platform=None, env=None):
     environ = os.environ if env is None else env
     dirs = []
     if environ.get("KB_GROUNDING_FONT_DIR"):
-        dirs.append(Path(environ["KB_GROUNDING_FONT_DIR"]))
+        dirs.append(Path(environ["KB_GROUNDING_FONT_DIR"]).expanduser())
     home = Path.home()
     if plat == "darwin":
         dirs.extend([
@@ -88,7 +89,10 @@ def find_font(filename, env_var, search_dirs=None, env=None):
 
 
 def download_bytes(url, max_bytes=MAX_DOWNLOAD_BYTES, timeout=60, opener=urlopen):
-    """Download up to max_bytes, raising a clear error instead of silently truncating."""
+    """Download up to max_bytes from an HTTPS URL, refusing silent truncation."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(f"Refusing non-HTTPS download URL: {url!r}")
     with opener(url, timeout=timeout) as response:
         data = response.read(max_bytes + 1)
     if len(data) > max_bytes:
