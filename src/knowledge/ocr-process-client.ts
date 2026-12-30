@@ -2,7 +2,7 @@ import { fork, type ChildProcess, type ForkOptions } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import {
   MAX_OCR_IMAGES, MAX_OCR_INPUT_BYTES, MAX_OCR_PAGES, OCR_PROTOCOL_VERSION, ocrError,
-  type OcrProcessRequest, type OcrProcessResponse,
+  type OcrProcessRequest, type OcrProcessResponse, type RecognizedPdfPage,
 } from './ocr-protocol.js'
 
 const MAX_PENDING = 16
@@ -15,7 +15,7 @@ interface Job {
   completed: number
   timer: NodeJS.Timeout
   cleanup(): void
-  resolve(pages: string[]): void
+  resolve(pages: RecognizedPdfPage[]): void
   reject(reason: unknown): void
 }
 
@@ -99,7 +99,7 @@ export class OcrProcessClient {
       if (message.ok === false && typeof message.error === 'string') {
         job.reject(ocrError(message.code === 'ocr_incomplete' ? message.code : 'ocr_failed', message.error))
       } else if (message.ok === true && message.operation === 'recognize' && typeof message.text === 'string') {
-        job.resolve([message.text])
+        job.resolve([{ page: 1, text: message.text }])
       } else if (message.ok === true && message.operation === 'recognize_pdf') {
         if (message.completed !== undefined) {
           if (message.completed !== job.completed + 1 || message.completed > MAX_OCR_IMAGES) return invalid()
@@ -108,9 +108,16 @@ export class OcrProcessClient {
           return
         }
         const pages = message.pages
+        const pageNumbers = message.pageNumbers
         if (!Array.isArray(pages) || pages.length > Math.min(job.completed, MAX_OCR_PAGES)
           || !pages.every(page => typeof page === 'string')) return invalid()
-        job.resolve(pages)
+        if (pageNumbers !== undefined && (
+          !Array.isArray(pageNumbers)
+          || pageNumbers.length !== pages.length
+          || !pageNumbers.every((num, idx) =>
+            Number.isSafeInteger(num) && num >= 1 && num <= MAX_OCR_PAGES && (idx === 0 || num > pageNumbers[idx - 1]!))
+        )) return invalid()
+        job.resolve(pages.map((text, idx) => ({ page: pageNumbers?.[idx] ?? (idx + 1), text })))
       } else {
         return invalid()
       }
@@ -134,15 +141,19 @@ export class OcrProcessClient {
 
   async recognize(png: Buffer, modelDir: string, signal?: AbortSignal): Promise<string> {
     const request = { protocolVersion: OCR_PROTOCOL_VERSION, id: ++this.sequence, operation: 'recognize' as const, png, modelDir }
-    const [text] = await this.enqueue(request, signal)
-    return text
+    const [entry] = await this.enqueue(request, signal)
+    return entry.text
   }
 
-  recognizePdf(pdf: Uint8Array, modelDir: string, deadline: number, signal?: AbortSignal): Promise<string[]> {
+  async recognizePdf(pdf: Uint8Array, modelDir: string, deadline: number, signal?: AbortSignal): Promise<string[]> {
+    return (await this.recognizePdfPages(pdf, modelDir, deadline, signal)).map(entry => entry.text)
+  }
+
+  recognizePdfPages(pdf: Uint8Array, modelDir: string, deadline: number, signal?: AbortSignal): Promise<RecognizedPdfPage[]> {
     return this.enqueue({ protocolVersion: OCR_PROTOCOL_VERSION, id: ++this.sequence, operation: 'recognize_pdf', pdf, modelDir, deadline }, signal)
   }
 
-  private enqueue(request: Request, signal?: AbortSignal): Promise<string[]> {
+  private enqueue(request: Request, signal?: AbortSignal): Promise<RecognizedPdfPage[]> {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (this.disposing) return Promise.reject(ocrError('ocr_failed', 'OCR process is shutting down'))
     if (typeof request.modelDir !== 'string') {
