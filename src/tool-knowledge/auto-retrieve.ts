@@ -358,9 +358,21 @@ async function prepareBackground(
     const injected = new VisibleEvidence(history.chunks)
     if (verify) {
       const current = () => !signal?.aborted && retrievalHistories.get(knowledge)?.get(agent.id) === history
+        && knowledge.isEnabled() && knowledge.getConfig().autoRetrieve
         && (!plan || plan.current())
+      const verifiedStillEnabled = (items: ReadonlyArray<{ hit: SearchHit }>): boolean => {
+        if (!current()) return false
+        const active = new Set(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => base.id))
+        const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
+        return items.every(({ hit }) => {
+          if (!active.has(hit.baseId)) return false
+          if (enforceDoc && !knowledge.documentVisibleToService(hit.docId)) return false
+          const config = knowledge.getConfigFor(hit.baseId)
+          return config.autoRetrieve && config.autoRetrieveWeight > 0
+        })
+      }
       const passages = await verify(text, searchResult.hits, current, signal)
-      if (!passages?.length || !current() || passages.length > (throttled && sameTopic ? 1 : AUTO_RETRIEVE_TOP_K)) return
+      if (!passages?.length || !verifiedStillEnabled(passages) || passages.length > (throttled && sameTopic ? 1 : AUTO_RETRIEVE_TOP_K)) return
       const counts = new Map<string, number>()
       let fresh = false
       for (const { hit, ranges } of passages) {

@@ -340,10 +340,14 @@ export class DocumentCatalog {
     baseId: string,
     state: ListingState,
     activeScan?: (id: string, title: string) => DirectoryScanProgress | undefined,
+    allowed?: ReadonlySet<string>,
   ): DocumentSummary[] {
     const base = this.get(baseId)
     if (!base) return []
-    return this.project(base, base.rows.values(), state, activeScan)
+    const rows = allowed === undefined
+      ? base.rows.values()
+      : [...base.rows.values()].filter(doc => allowed.has(doc.id))
+    return this.project(base, rows, state, activeScan, allowed)
   }
 
   private project(

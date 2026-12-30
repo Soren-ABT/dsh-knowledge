@@ -879,11 +879,15 @@ export class KnowledgeService extends Service {
 
   async listDocumentsFor(user: SessionUser | undefined, baseId: string, signal?: AbortSignal): Promise<DocumentSummary[]> {
     if (!await this.canAccessBase(user, baseId, signal)) throw new NotFoundError(`knowledge base not found: ${baseId}`)
-    const docs = this.listDocuments(baseId)
     const store = this.requireStore()
     const headers = documentHeaders(store, baseId)
     const allowed = await this.access.allowedRows(user, headers, signal)
-    return docs.filter(doc => allowed.has(doc.id))
+    return store.catalog.summaries(
+      baseId,
+      { ...store.docChunkStatus(baseId), indexing: this.indexing },
+      this.directoryScans.size ? (id, title) => this.activeDirectoryScan(id, title) : undefined,
+      allowed,
+    )
   }
 
   async documentPageFor(
@@ -1495,7 +1499,7 @@ export class KnowledgeService extends Service {
     const generation = this.reviewScope.signal
     const weights = new Map(baseIds.map(id => [id, this.getConfigFor(id).autoRetrieveWeight]))
     return async (query, candidates, active, signal) => {
-      if (candidates.some(hit => !bases.has(hit.baseId))) return
+      if (candidates.some(hit => !bases.has(hit.baseId) || !this.documentVisibleToService(hit.docId))) return
       let budget = 24000
       const hits = candidates.filter(hit => {
         if (!hit.text.trim() || hit.text.length > budget) return false
@@ -1507,12 +1511,13 @@ export class KnowledgeService extends Service {
       const stop = this.shutdown.signal
       const current = () => {
         if (generation.aborted || !active() || this.verifier !== verifier || !this.isEnabled() || !this.getConfig().autoRetrieve) return false
-        const selected = new Set(this.resolveInvocationScope().enabled.map(b => b.id))
+        const selected = new Set(this.resolveInvocationScope(undefined, true).enabled.map(b => b.id))
         return [...bases].every(id => {
           if (!selected.has(id)) return false
           const config = this.getConfigFor(id)
           return config.autoRetrieve && config.autoRetrieveWeight > 0 && config.autoRetrieveWeight === weights.get(id)
-        }) && currentEvidence(this.requireStore(), inputs)
+        }) && inputs.every(({ hit }) => this.documentVisibleToService(hit.docId))
+          && currentEvidence(this.requireStore(), inputs)
       }
       try {
         const caller = AbortSignal.any(signal ? [stop, generation, signal] : [stop, generation])
@@ -1532,12 +1537,13 @@ export class KnowledgeService extends Service {
             let remaining = 4
             for (const { anchor, ...probe } of probes) {
               if (hits.length >= 24 || !budget || !current()) return
+              const allowedDocIds = this.serviceAllowedDocIds(probe.baseIds)
               const result = await this.search({ ...probe, mode: 'lexical', topK: anchor ? 12 : 5 },
-                { invocation: true, rerank: 'skip', signal: reviewSignal, deadlineAt })
+                { invocation: true, rerank: 'skip', signal: reviewSignal, deadlineAt, ...(allowedDocIds !== undefined ? { allowedDocIds } : {}) })
               const candidates = anchor ? bridgeCandidates(result.hits, anchors, query, seen) : result.hits
               for (const candidate of candidates) {
-                if (seen.has(candidate.chunkId) || !bases.has(candidate.baseId) || !candidate.text.trim()
-                  || candidate.text.length > budget) continue
+                if (seen.has(candidate.chunkId) || !bases.has(candidate.baseId) || !this.documentVisibleToService(candidate.docId)
+                  || !candidate.text.trim() || candidate.text.length > budget) continue
                 const hit = { ...candidate, contextWindow: undefined }
                 seen.add(hit.chunkId)
                 hits.push(hit)
@@ -1568,7 +1574,7 @@ export class KnowledgeService extends Service {
       && config.rerankModel.trim() === 'local:' + AUTO_RERANKER
     return scoreResidentEvidence(this.requireStore(), query, inputs, () => {
       if (this.shutdown.signal.aborted || !this.isEnabled() || !matches(this.getConfig())) return false
-      const selected = new Set(this.resolveInvocationScope().enabled.map(b => b.id))
+      const selected = new Set(this.resolveInvocationScope(undefined, true).enabled.map(b => b.id))
       return [...ids].every(id => selected.has(id) && matches(this.getConfigFor(id)) && this.getConfigFor(id).autoRetrieveWeight > 0)
     }, deadlineAt, signal)
   }

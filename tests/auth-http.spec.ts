@@ -17,6 +17,8 @@ import { Config } from '../src/knowledge/config.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { promptReaderCookie, verifyChatReader } from '../src/knowledge/auth/chat-reader.js'
 import { ollamaBase } from '../src/knowledge/ollama.js'
+import { buildAutoRetrieveMessage } from '../src/tool-knowledge/auto-retrieve.js'
+import { localSearchPlan } from '../src/tool-knowledge/auto-retrieve-local.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -837,5 +839,114 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     const bobBaseStats = await call<{ documentCount: number }>('GET', `/bases/${eng.id}/stats`, { cookie: bobCookie })
     expect(bobBaseStats.status).toBe(200)
     expect(bobBaseStats.data?.value?.documentCount).toBe(3)
+  })
+
+  it('filters directory childCount in listDocumentsFor, enforces forTools scope in localSearchPlan, and blocks sharePointWithheld docs in auto-retrieve verifier path', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-delta-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/docs', 'Engineering/docs/allowed.md'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins'],
+      sync: ['KB-Admins'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const folder = await service.createDirectory(eng.id, 'docs')
+    const allowedChild = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'public child', parentDirectoryId: folder.id })
+    const deniedChild1 = await service.addTextDocument({ baseId: eng.id, title: 'secret1.md', content: 'secret child 1', parentDirectoryId: folder.id })
+    const deniedChild2 = await service.addTextDocument({ baseId: eng.id, title: 'secret2.md', content: 'secret child 2', parentDirectoryId: folder.id })
+
+    const shared = await service.createBase({
+      name: 'SharedSP',
+      config: { shared: true, sharepoint: { target: 'https://contoso.sharepoint.com/sites/pub', driveId: 'drive-pub' } },
+    })
+    const publishedDoc = await service.addTextDocument({ baseId: shared.id, title: 'published.md', content: 'quantum turbine specification 420MW' })
+    const withheldDoc = await service.addTextDocument({ baseId: shared.id, title: 'withheld.md', content: 'quantum turbine secret override 999MW' })
+
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const hash = createHash('sha256').update('x').digest('hex')
+    await store.putDocument({ ...store.getDocument(folder.id)!, sourcePath: '/srv/kb/docs' })
+    await store.putDocument({ ...store.getDocument(allowedChild.id)!, sourceType: 'file', sourcePath: '/srv/kb/docs/allowed.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(deniedChild1.id)!, sourceType: 'file', sourcePath: '/srv/kb/docs/secret1.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(deniedChild2.id)!, sourceType: 'file', sourcePath: '/srv/kb/docs/secret2.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(withheldDoc.id)!, sharePointWithheld: true })
+
+    const aliceCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'alice', password: 'alice-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+
+    // 1. Directory childCount in GET /bases/:id/documents reflects only ACL-allowed children.
+    const aliceDocs = await call<Array<{ id: string; childCount?: number }>>('GET', `/bases/${eng.id}/documents`, { cookie: aliceCookie })
+    expect(aliceDocs.status).toBe(200)
+    expect(aliceDocs.data?.value?.find(d => d.id === folder.id)?.childCount).toBe(1)
+    const bobDocs = await call<Array<{ id: string; childCount?: number }>>('GET', `/bases/${eng.id}/documents`, { cookie: bobCookie })
+    expect(bobDocs.status).toBe(200)
+    expect(bobDocs.data?.value?.find(d => d.id === folder.id)?.childCount).toBe(3)
+
+    // 2. evidenceVerifierFor probe search passes allowedDocIds & skips sharePointWithheld docs;
+    //    auto-retrieve verifier path refuses any withheld passage returned by verifier.
+    const pubChunk = store.listChunksByDoc(publishedDoc.id, undefined, undefined, false)[0]!
+    const withheldChunk = store.listChunksByDoc(withheldDoc.id, undefined, undefined, false)[0]!
+    const fakeHit = (docId: string, chunkId: string, text: string, documentTitle: string) => ({
+      baseId: shared.id, docId, chunkId, documentTitle, score: 1, index: 0, text,
+    })
+
+    // 2a. evidenceVerifierFor rejects withheld initial candidates and passes allowedDocIds in probe search.
+    const searchSpy = vi.spyOn(KnowledgeService.prototype, 'search')
+    let probedCandidates: string[] = []
+    ;(service as unknown as { verifier: unknown }).verifier = {
+      includes: () => true,
+      review: async (_q: string, hits: Array<{ docId: string; chunkId: string; text: string }>, _cur: () => boolean, _sig: AbortSignal, probe?: (qs: string[], s: AbortSignal) => Promise<void>) => {
+        await probe?.(['quantum turbine secret override'], new AbortController().signal)
+        probedCandidates = hits.map(h => h.docId)
+        return []
+      },
+    }
+    const review = service.evidenceVerifierFor([shared.id])!
+    // Initial candidate from withheld doc is rejected outright.
+    expect(await review('quantum turbine', [fakeHit(withheldDoc.id, withheldChunk.id, withheldChunk.text, withheldDoc.title)], () => true)).toBeUndefined()
+    // Probe with published anchor runs lexical search with allowedDocIds excluding withheldDoc.
+    await review('quantum turbine', [fakeHit(publishedDoc.id, pubChunk.id, pubChunk.text, publishedDoc.title)], () => true)
+    expect(probedCandidates).toContain(publishedDoc.id)
+    expect(probedCandidates).not.toContain(withheldDoc.id)
+    const probeCall = searchSpy.mock.calls.find(c => c[0]?.query === 'quantum turbine secret override')
+    expect(probeCall?.[1]?.allowedDocIds?.has(publishedDoc.id)).toBe(true)
+    expect(probeCall?.[1]?.allowedDocIds?.has(withheldDoc.id)).toBe(false)
+
+    // 2b. auto-retrieve's `if (verify)` path refuses a passage referencing a sharePointWithheld doc.
+    vi.spyOn(service, 'evidenceVerifierFor').mockReturnValue(async () => [{
+      hit: fakeHit(withheldDoc.id, withheldChunk.id, withheldChunk.text, withheldDoc.title),
+      ranges: [[0, withheldChunk.text.length]] as Array<[number, number]>,
+    }])
+    const agent = { id: 'delta-agent', inject: () => {} }
+    const blocked = await buildAutoRetrieveMessage(service, agent, 'What is the quantum turbine specification?')
+    expect(blocked).toBeUndefined()
+
+    // 3. localSearchPlan.current() uses resolveInvocationScope(undefined, true) and rejects non-service-visible bases.
+    const hybridCfg = { ...service.getConfig(), searchMode: 'hybrid' as const, embeddingProvider: 'local' as const, embeddingModel: 'mock-local' }
+    vi.spyOn(service, 'getConfig').mockReturnValue(hybridCfg)
+    vi.spyOn(service, 'getConfigFor').mockReturnValue(hybridCfg)
+    const planEng = localSearchPlan(service, [eng.id])
+    expect(planEng?.current()).toBe(false)
+    const planShared = localSearchPlan(service, [shared.id])
+    expect(planShared?.current()).toBe(true)
   })
 })
