@@ -128,7 +128,11 @@ function renderer(file: string, props: Record<string, unknown>) {
     clearInterval: () => {},
     setTimeout: () => 1,
     clearTimeout: () => {},
-    localStorage: { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) },
+    localStorage: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => storage.set(key, value),
+      removeItem: (key: string) => { storage.delete(key) },
+    },
   }
   const exported = load(file, {
     react,
@@ -137,6 +141,7 @@ function renderer(file: string, props: Record<string, unknown>) {
     './icons.js': new Proxy({}, { get: () => () => null }),
     './MineruDeploymentSection.js': { MineruDeploymentSection: mineruPlaceholder },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
+    './session-events.js': { watchSession: () => () => {} },
     './visible-poll.js': { startVisiblePoll: (poll: (signal: AbortSignal) => Promise<number>) => {
       const request = new AbortController()
       void poll(request.signal)
@@ -147,7 +152,8 @@ function renderer(file: string, props: Record<string, unknown>) {
   const render = (): Element => {
     stateCursor = 0
     refCursor = 0
-    const tree = component(props)
+    let tree = component(props)
+    if (typeof tree.type === 'function') tree = (tree.type as Component)(tree.props)
     if (mounting) {
       mounting = false
       for (const effect of effects) effect()

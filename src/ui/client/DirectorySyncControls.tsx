@@ -4,30 +4,35 @@ import type { Translate } from './locales.js'
 import { startVisiblePoll } from './visible-poll.js'
 import { C, style } from './theme.js'
 
-export function DirectorySyncControls({ source, busy, scanning, expanded = true, t, onScan, onBind, onInterval }: {
+export function DirectorySyncControls({ source, busy, scanning, expanded = true, canBind = true, canSchedule = true, canSync = true, t, onScan, onBind, onInterval }: {
   source: BaseSourceInfo; busy: boolean; scanning: boolean; t: Translate
   expanded?: boolean
+  canBind?: boolean
+  canSchedule?: boolean
+  canSync?: boolean
   onScan: () => void; onBind: () => void; onInterval: (minutes: number) => void
 }): JSX.Element {
-  const bound = source.sourcePath !== undefined
+  const bound = Boolean(source.bound ?? source.sourcePath !== undefined)
   const last = source.lastDirectorySync
   return (
     <>
-      {bound && <button type="button" className="kb-row kb-source-action" disabled={busy || scanning} onClick={onScan}>{t('directoryRescan')}</button>}
-      {(!bound || expanded) && (
+      {bound && canSync && <button type="button" className="kb-row kb-source-action" disabled={busy || scanning} onClick={onScan}>{t('directoryRescan')}</button>}
+      {canBind && (!bound || expanded) && (
         <button type="button" className="kb-row kb-source-action" disabled={busy} onClick={onBind}
           title={bound ? source.sourcePath : t('directoryUnboundHint')}>{t(bound ? 'sourcePathEdit' : 'directoryBind')}</button>
       )}
       {expanded && (bound ? (
-        <label className="kb-source-schedule">
-          {t('directorySyncInterval')}
-          <select style={{ ...style.input, width: 'auto', padding: '3px 6px', fontSize: 'inherit' }} aria-label={`${t('directorySyncInterval')}: ${source.text}`}
-            disabled={busy} value={source.syncIntervalMinutes ?? 0} onChange={event => onInterval(Number(event.target.value))}>
-            <option value={0}>{t('directorySyncManual')}</option>
-            {[5, 15, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} {t('directorySyncMinutes')}</option>)}
-          </select>
-        </label>
-      ) : <span className="kb-source-hint">{t('directoryUnboundHint')}</span>)}
+        canSchedule ? (
+          <label className="kb-source-schedule">
+            {t('directorySyncInterval')}
+            <select style={{ ...style.input, width: 'auto', padding: '3px 6px', fontSize: 'inherit' }} aria-label={`${t('directorySyncInterval')}: ${source.text}`}
+              disabled={busy} value={source.syncIntervalMinutes ?? 0} onChange={event => onInterval(Number(event.target.value))}>
+              <option value={0}>{t('directorySyncManual')}</option>
+              {[5, 15, 60].map(minutes => <option key={minutes} value={minutes}>{minutes} {t('directorySyncMinutes')}</option>)}
+            </select>
+          </label>
+        ) : null
+      ) : canBind ? <span className="kb-source-hint">{t('directoryUnboundHint')}</span> : null)}
       {last !== undefined && (expanded || last.failed > 0 || last.error !== undefined) && (
         <span role="status" style={{ flexBasis: '100%', fontSize: 12, overflowWrap: 'anywhere', color: last.failed > 0 ? C.danger : C.muted }} title={last.error}>
           {t('directoryLastSync')} {new Date(last.finishedAt).toLocaleString()} · {t('syncCreated')} {last.created} · {t('syncUpdated')} {last.updated} · {t('syncDeleted')} {last.deleted} · {t('syncUnchanged')} {last.unchanged} · {t('syncFailed')} {last.failed}

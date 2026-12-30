@@ -15,7 +15,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { applyGlobalProxy, httpFetch } from './net.js'
+import { applyGlobalProxy, errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
   isLocalEmbedProgress,
@@ -796,8 +796,9 @@ async function embedOpenAI(
 ): Promise<number[][]> {
   const url = `${trimBase(baseUrl)}/embeddings`
   const loopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(url)
-  const response = await httpFetch(url, {
-    ...(loopback ? { loopback: true, redirect: 'manual' as const } : {}),
+  const response = await httpFetchPinnedNoRedirect(url, {
+    ...(loopback ? { loopback: true } : {}),
+    allowPrivateProvider: true,
     method: 'POST',
     headers: {
       'content-type': 'application/json',
@@ -809,7 +810,7 @@ async function embedOpenAI(
     ...(signal !== undefined ? { signal } : {}),
   })
   if (!response.ok) {
-    throw new Error(`embedding request failed: HTTP ${response.status} ${await response.text()}`)
+    throw new Error(`embedding request failed: HTTP ${response.status} ${await errorBodyText(response)}`.trim())
   }
   const json = (await response.json()) as { data?: Array<{ index?: number; embedding?: number[] }> }
   if (!Array.isArray(json.data) || json.data.length !== texts.length) {
@@ -839,7 +840,8 @@ async function embedOllama(
 ): Promise<number[][]> {
   const base = trimBase(baseUrl.trim() === '' ? 'http://127.0.0.1:11434' : baseUrl)
   // Modern Ollama: POST /api/embed { model, input: [..] } -> { embeddings: [[..]] }
-  const response = await httpFetch(`${base}/api/embed`, {
+  const response = await httpFetchPinnedNoRedirect(`${base}/api/embed`, {
+    allowPrivateProvider: true,
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model, input: texts }),
@@ -858,7 +860,8 @@ async function embedOllama(
   const vectors: number[][] = []
   for (const text of texts) {
     if (retryAllowed && !retryAllowed()) throw new Error('embedding request no longer permitted')
-    const legacy = await httpFetch(`${base}/api/embeddings`, {
+    const legacy = await httpFetchPinnedNoRedirect(`${base}/api/embeddings`, {
+      allowPrivateProvider: true,
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ model, prompt: text }),
@@ -866,7 +869,7 @@ async function embedOllama(
       ...(retryAllowed && { retryAllowed }),
       ...(signal !== undefined ? { signal } : {}),
     })
-    if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await legacy.text()}`)
+    if (!legacy.ok) throw new Error(`ollama embedding failed: HTTP ${legacy.status} ${await errorBodyText(legacy)}`.trim())
     const json = (await legacy.json()) as { embedding?: number[] }
     if (json.embedding === undefined || json.embedding.length === 0) {
       throw new Error('ollama embedding response missing a vector')

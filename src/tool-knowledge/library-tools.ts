@@ -3,7 +3,7 @@ import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { inventoryLabel, inventoryOffset, inventoryPage, offsetParameter, outlineIndent } from './inventory.js'
 import { modelText } from './render.js'
-import { requireBaseEnabled, requireDocumentEnabled } from './tool-access.js'
+import { requireBaseEnabled, requireDocumentEnabled, requireServiceMutationAllowed } from './tool-access.js'
 
 function aggregateStats(rows: ReadonlyArray<ReturnType<KnowledgeService['stats']>>): ReturnType<KnowledgeService['stats']> {
   return rows.reduce<ReturnType<KnowledgeService['stats']>>((total, row) => ({
@@ -79,7 +79,10 @@ export function registerLibraryTools(ctx: Context): void {
       inventoryOffset(args.offset)
       if (args.baseId !== undefined) {
         requireBaseEnabled(knowledge, args.baseId)
-        return knowledge.listBaseOutline(args.baseId)
+        const outline = knowledge.listBaseOutline(args.baseId)
+        const filterDocs = knowledge.authMode !== 'none' || knowledge.serviceAllowedDocIds([args.baseId]) !== undefined
+        const nodes = filterDocs ? outline.nodes.filter(node => knowledge.documentVisibleToService(node.docId)) : outline.nodes
+        return { ...outline, totalItems: nodes.length, nodes }
       }
       return {
         bases: knowledge.enabledBases()
@@ -113,6 +116,7 @@ export function registerLibraryTools(ctx: Context): void {
       render: (_args, value: { id: string; name: string }) => modelText(`created knowledge base "${value.name}" (id ${value.id})`),
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       const base = await knowledge.createBase({ name: args.name, description: args.description })
       return { id: base.id, name: base.name }
     },
@@ -129,6 +133,7 @@ export function registerLibraryTools(ctx: Context): void {
       render: () => [{ type: 'text', text: 'deleted knowledge base' }],
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       requireBaseEnabled(knowledge, args.baseId)
       await knowledge.deleteBase(args.baseId)
       return { deleted: true }
@@ -156,6 +161,7 @@ export function registerLibraryTools(ctx: Context): void {
       render: (_args, value: { title: string; chunkCount: number }) => modelText(`added document "${value.title}" (${value.chunkCount} chunks)`),
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       requireBaseEnabled(knowledge, args.baseId)
       const doc = await knowledge.addTextDocument({ baseId: args.baseId, title: args.title, content: args.content })
       return { id: doc.id, title: doc.title, chunkCount: doc.chunkCount }
@@ -201,15 +207,18 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       inventoryOffset(args.offset)
       requireBaseEnabled(knowledge, args.baseId)
+      const filterDocs = knowledge.authMode !== 'none' || knowledge.serviceAllowedDocIds([args.baseId]) !== undefined
+      const docs = knowledge.listDocuments(args.baseId, true)
       return {
-        documents: knowledge.listDocuments(args.baseId).map(doc => ({
-          id: doc.id,
-          title: doc.title,
-          chunkCount: doc.chunkCount,
-          charCount: doc.charCount,
-          sourceType: doc.sourceType,
-          ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-        })),
+        documents: (filterDocs ? docs.filter(doc => knowledge.documentVisibleToService(doc.id)) : docs)
+          .map(doc => ({
+            id: doc.id,
+            title: doc.title,
+            chunkCount: doc.chunkCount,
+            charCount: doc.charCount,
+            sourceType: doc.sourceType,
+            ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
+          })),
       }
     },
   }))
@@ -227,6 +236,7 @@ export function registerLibraryTools(ctx: Context): void {
       render: () => [{ type: 'text', text: 'deleted document' }],
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       const doc = requireDocumentEnabled(knowledge, args.documentId)
       if (doc.baseId !== args.baseId) {
         throw new Error(`document "${doc.title}" does not belong to knowledge base ${args.baseId}`)
@@ -257,6 +267,7 @@ export function registerLibraryTools(ctx: Context): void {
       render: (_args, value: { title: string; chunkCount: number }) => modelText(`imported "${value.title}" (${value.chunkCount} chunks)`),
     },
     async execute(args, exec) {
+      requireServiceMutationAllowed(knowledge)
       requireBaseEnabled(knowledge, args.baseId)
       const doc = await knowledge.addUrlDocument({ baseId: args.baseId, url: args.url, title: args.title }, exec.signal)
       return { id: doc.id, title: doc.title, chunkCount: doc.chunkCount }
@@ -284,6 +295,7 @@ export function registerLibraryTools(ctx: Context): void {
           : `"${value.title}" is unchanged`),
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       requireDocumentEnabled(knowledge, args.documentId)
       return knowledge.refreshUrlDocument(args.documentId)
     },
@@ -317,8 +329,8 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       if (args.baseId !== undefined) requireBaseEnabled(knowledge, args.baseId)
       const stats = args.baseId !== undefined
-        ? knowledge.stats(args.baseId)
-        : aggregateStats(knowledge.resolveInvocationScope().enabled.map(base => knowledge.stats(base.id)))
+        ? knowledge.stats(args.baseId, true)
+        : aggregateStats(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => knowledge.stats(base.id, true)))
       return {
         documentCount: stats.documentCount,
         chunkCount: stats.chunkCount,

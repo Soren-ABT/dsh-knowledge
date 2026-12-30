@@ -27,7 +27,7 @@ export function localSearchPlan(knowledge: KnowledgeService, ids: readonly strin
     model,
     current: () => {
       if (!knowledge.isEnabled() || !matches(knowledge.getConfig())) return false
-      const active = new Set(knowledge.resolveInvocationScope().enabled.map(base => base.id))
+      const active = new Set(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => base.id))
       return ids.every(id => active.has(id) && eligible(id))
     },
   }

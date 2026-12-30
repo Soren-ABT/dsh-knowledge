@@ -1,4 +1,4 @@
-import { hashEmbeddingText, searchTextOf, validateDocumentGeneration, type StagedDocumentGeneration } from './chunkdb.js'
+import { hashEmbeddingText, searchTextOf, validateDocumentGeneration, type AuthEventRecord, type ManagedUserRecord, type StagedDocumentGeneration } from './chunkdb.js'
 import type { ConfigOverrides } from './domain.js'
 import { copyDocument, DocumentCatalog } from './document-catalog.js'
 import { hasCompletedEmptyIndex } from './index-state.js'
@@ -22,6 +22,9 @@ export class MemoryStore implements Store {
   private groups: string[] = []
   private enabled = true
   private enabledBaseIds: string[] | null = []
+  private adminPasswordHash: string | undefined
+  private readonly managedUsers = new Map<string, ManagedUserRecord>()
+  private readonly authEvents: AuthEventRecord[] = []
 
   listBases(): KnowledgeBase[] {
     return [...this.bases.values()]
@@ -242,11 +245,11 @@ export class MemoryStore implements Store {
       if (doc.sourceType === 'directory') continue
       if (doc.errorCode === 'parse_failed' || (doc.embeddingError !== undefined && !doc.incomplete)) continue
       if (doc.incomplete === true) {
-        if (doc.rawText !== undefined || doc.rawFilePath !== undefined) resume.push(id)
+        if (doc.rawText !== undefined || doc.rawFilePath !== undefined || doc.externalOriginal === true) resume.push(id)
         continue
       }
       if (withChunks.has(id) || hasCompletedEmptyIndex(doc)) continue
-      if (doc.rawText !== undefined || doc.rawFilePath !== undefined) {
+      if (doc.rawText !== undefined || doc.rawFilePath !== undefined || doc.externalOriginal === true) {
         if ((doc.updatedAt ?? doc.createdAt) < startedAt) resume.push(id)
         continue
       }
@@ -338,6 +341,47 @@ export class MemoryStore implements Store {
     }
   }
 
+  getAdminPasswordHash(): string | undefined {
+    return this.adminPasswordHash
+  }
+
+  async setAdminPasswordHash(hash: string): Promise<void> {
+    this.adminPasswordHash = hash
+  }
+
+  managedUser(userId: string): ManagedUserRecord | undefined {
+    return this.managedUsers.get(userId)
+  }
+
+  listManagedUsers(): ManagedUserRecord[] {
+    return [...this.managedUsers.values()].sort((a, b) => b.updatedAt - a.updatedAt)
+  }
+
+  setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }): ManagedUserRecord {
+    const existing = this.managedUsers.get(userId)
+    const disabled = patch.disabled ?? existing?.disabled ?? false
+    const storageLimitBytes = patch.storageLimitBytes === undefined
+      ? existing?.storageLimitBytes
+      : patch.storageLimitBytes ?? undefined
+    const record: ManagedUserRecord = {
+      userId,
+      disabled,
+      ...(storageLimitBytes !== undefined ? { storageLimitBytes } : {}),
+      updatedAt: Date.now(),
+    }
+    this.managedUsers.set(userId, record)
+    return record
+  }
+
+  recordAuthEvent(event: AuthEventRecord): void {
+    this.authEvents.unshift(event)
+    if (this.authEvents.length > 2000) this.authEvents.length = 2000
+  }
+
+  listAuthEvents(limit = 100): AuthEventRecord[] {
+    return this.authEvents.slice(0, Math.max(1, Math.min(1000, Math.trunc(limit))))
+  }
+
   async close(): Promise<void> {
     this.catalog.invalidate()
     this.byDoc.clear()
@@ -345,5 +389,7 @@ export class MemoryStore implements Store {
     this.staged.clear()
     this.documents.clear()
     this.bases.clear()
+    this.managedUsers.clear()
+    this.authEvents.length = 0
   }
 }

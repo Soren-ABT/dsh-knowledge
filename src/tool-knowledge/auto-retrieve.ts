@@ -211,8 +211,8 @@ async function prepareBackground(
     // Resolve an explicit base against the complete registry BEFORE enabled
     // scope and auto-retrieve switches/weights. Naming an inaccessible or
     // opted-out base must fail closed instead of searching other bases.
-    const scope = knowledge.resolveInvocationScope()
-    const namedBase = findNamedBase(scope.all, text)
+    const scope = knowledge.resolveInvocationScope(undefined, true)
+    const namedBase = findNamedBase(knowledge.resolveInvocationScope().all, text)
     const bases = scope.enabled.filter(base => {
       if (namedBase && base.id !== namedBase.id) return false
       const config = knowledge.getConfigFor(base.id)
@@ -298,6 +298,7 @@ async function prepareBackground(
     const currentPlan = () => !executionSignal.aborted && retrievalHistories.get(knowledge)?.get(agent.id) === history
       && plan?.current()
     let warmLocalModel: string | undefined
+    const allowedDocIds = knowledge.serviceAllowedDocIds?.(baseIds)
     try {
       if (plan) {
         const status = await awaitWithSignal(knowledge.getLocalModelStatus(plan.model), executionSignal).catch(() => undefined)
@@ -306,7 +307,13 @@ async function prepareBackground(
           warmLocalModel = plan.model
         }
       }
-      const options = { rerank: 'skip' as const, signal: executionSignal, deadlineAt, ...(warmLocalModel || verify ? { invocation: true } : {}) }
+      const options = {
+        rerank: 'skip' as const,
+        signal: executionSignal,
+        deadlineAt,
+        ...(allowedDocIds !== undefined ? { allowedDocIds } : {}),
+        ...(warmLocalModel || verify ? { invocation: true } : {}),
+      }
       const lexical = () => awaitWithSignal(knowledge.search(searchRequest, options), executionSignal)
       if (warmLocalModel) {
         try {
@@ -351,9 +358,22 @@ async function prepareBackground(
     const injected = new VisibleEvidence(history.chunks)
     if (verify) {
       const current = () => !signal?.aborted && retrievalHistories.get(knowledge)?.get(agent.id) === history
+        && knowledge.isEnabled() && knowledge.getConfig().autoRetrieve
         && (!plan || plan.current())
+      const verifiedStillEnabled = (items: ReadonlyArray<{ hit: SearchHit }>): boolean => {
+        if (!current()) return false
+        const active = new Set(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => base.id))
+        const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
+        return items.every(({ hit }) => {
+          if (!active.has(hit.baseId)) return false
+          if (typeof knowledge.baseVisibleToService === 'function' && !knowledge.baseVisibleToService(hit.baseId)) return false
+          if (enforceDoc && !knowledge.documentVisibleToService(hit.docId)) return false
+          const config = knowledge.getConfigFor(hit.baseId)
+          return config.autoRetrieve && config.autoRetrieveWeight > 0
+        })
+      }
       const passages = await verify(text, searchResult.hits, current, signal)
-      if (!passages?.length || !current() || passages.length > (throttled && sameTopic ? 1 : AUTO_RETRIEVE_TOP_K)) return
+      if (!passages?.length || !verifiedStillEnabled(passages) || passages.length > (throttled && sameTopic ? 1 : AUTO_RETRIEVE_TOP_K)) return
       const counts = new Map<string, number>()
       let fresh = false
       for (const { hit, ranges } of passages) {
@@ -406,12 +426,18 @@ async function prepareBackground(
     // The user can disable invocation, change scope or opt out while retrieval
     // is in flight. Check before sending evidence off-device and again before
     // delivery. Disposing the agent also invalidates its pending request.
-    function stillEnabled(): boolean {
+    function stillEnabled(items: ReadonlyArray<{ hit: SearchHit }> = scored): boolean {
       if (signal?.aborted || retrievalHistories.get(knowledge)?.get(agent.id) !== history
         || !knowledge.isEnabled() || !knowledge.getConfig().autoRetrieve) return false
-      const current = new Set(knowledge.resolveInvocationScope().enabled.map(base => base.id))
-      return participating.every(({ id }) => {
+      const current = new Set(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => base.id))
+      const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
+      if (enforceDoc && items.some(({ hit }) => !knowledge.documentVisibleToService(hit.docId))) return false
+      const baseIdsToCheck = items === scored
+        ? participating.map(({ id }) => id)
+        : [...new Set(items.map(({ hit }) => hit.baseId))]
+      return baseIdsToCheck.every(id => {
         if (!current.has(id)) return false
+        if (typeof knowledge.baseVisibleToService === 'function' && !knowledge.baseVisibleToService(id)) return false
         const config = knowledge.getConfigFor(id)
         return config.autoRetrieve && config.autoRetrieveWeight > 0
       })
@@ -541,7 +567,9 @@ async function prepareBackground(
         }
       }
     }
-    const rendered = renderAutoRetrieveBackground(companion ? [...compact, companion] : compact, nameOf, relevanceQuery, identifiers,
+    const finalCandidates = companion ? [...compact, companion] : compact
+    if (!stillEnabled(finalCandidates)) return undefined
+    const rendered = renderAutoRetrieveBackground(finalCandidates, nameOf, relevanceQuery, identifiers,
       knowledge.getConfig().autoRetrieveCitation !== false, (match, title, body) =>
         supportsQuestion(match, title, body) || (companion?.matchText === match && companion.hit.documentTitle === title), comparison)
     if (rendered === undefined || signal?.aborted) return undefined

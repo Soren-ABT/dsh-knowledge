@@ -1,3 +1,12 @@
+/** Raised when a caller submits a malformed or incomplete request payload. */
+export class InvalidRequestError extends Error {
+  readonly code = 'invalid_request'
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidRequestError'
+  }
+}
+
 /** Raised by same-name conflict detection (`conflict: 'detect'`); the HTTP
  *  layer maps it to 409 Conflict so callers can re-submit with a strategy. */
 export class ConflictError extends Error {

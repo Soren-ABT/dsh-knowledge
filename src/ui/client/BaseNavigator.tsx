@@ -20,6 +20,7 @@ interface NavigatorProps {
   groups: string[]
   selectedBaseId: string | null
   busy: boolean
+  canManage?: boolean
   navWidth: number
   paneRef: React.RefObject<HTMLElement | null>
   setDialog: (dialog: BaseDialog) => void
@@ -36,7 +37,7 @@ type Line = { base: BaseSummary } | { group: string; count: number; collapsed: b
 // Keep the base filter and group collapse state local. Editing the search
 // field does not disturb the current directory, live progress or preview.
 export const BaseNavigator = memo(function BaseNavigator({
-  t, bases, groups, selectedBaseId, busy, navWidth, paneRef, setDialog, selectBase, moveBase,
+  t, bases, groups, selectedBaseId, busy, canManage = true, navWidth, paneRef, setDialog, selectBase, moveBase,
 }: NavigatorProps): JSX.Element {
   const [filter, setFilter] = useState('')
   const [collapsed, setCollapsed] = useState<string[]>([])
@@ -185,14 +186,16 @@ export const BaseNavigator = memo(function BaseNavigator({
         {filter && <button type="button" className="kb-row" aria-label={t('clearBaseFilter')}
           onClick={() => { changeFilter(''); inputRef.current?.focus() }}><IconX size={12} /></button>}
       </div>
-      <div className="kb-base-actions">
-        <button type="button" className="kb-row" onClick={() => setDialog({ kind: 'createBase' })} disabled={busy}>
-          <IconPlus size={15} />{t('newBase')}
-        </button>
-        <button type="button" className="kb-row" onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
-          <IconFolder size={14} />{t('newGroup')}
-        </button>
-      </div>
+      {canManage && (
+        <div className="kb-base-actions">
+          <button type="button" className="kb-row" onClick={() => setDialog({ kind: 'createBase' })} disabled={busy}>
+            <IconPlus size={15} />{t('newBase')}
+          </button>
+          <button type="button" className="kb-row" onClick={() => setDialog({ kind: 'createGroup' })} disabled={busy}>
+            <IconFolder size={14} />{t('newGroup')}
+          </button>
+        </div>
+      )}
       <div ref={scrollRef} className="kb-scroll kb-library-scroll"
         onKeyDown={event => {
           const target = event.target as HTMLElement
@@ -231,7 +234,7 @@ export const BaseNavigator = memo(function BaseNavigator({
                       <span className="kb-nav-name">{group || t('ungrouped')}</span>
                       <span className="kb-nav-count">{count.toLocaleString()}</span>
                     </button>
-                    {group && actions(group, () => groupRowMenu(group))}
+                    {canManage && group && actions(group, () => groupRowMenu(group))}
                   </div>
                 )
               }
@@ -249,7 +252,7 @@ export const BaseNavigator = memo(function BaseNavigator({
                     <span className="kb-nav-name">{base.name}</span>
                     <span className="kb-nav-count" title={meta}>{count}</span>
                   </button>
-                  {actions(base.name, () => baseRowMenu(base))}
+                  {canManage && actions(base.name, () => baseRowMenu(base))}
                 </div>
               )
             })}

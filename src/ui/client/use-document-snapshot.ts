@@ -68,6 +68,7 @@ export function useDocumentSnapshot(
   currentBase: { current: string | null },
   refreshSummaries: (signal: AbortSignal) => Promise<void>,
   watchScan: (scan: DirectoryScanProgress) => void,
+  canSync = true,
 ) {
   const [documentIndex, setDocumentIndex] = useState(emptyIndex)
   const [stats, setStats] = useState<BaseStats | null>(null)
@@ -180,7 +181,7 @@ export function useDocumentSnapshot(
 
   const ready = stats !== null
   useEffect(() => {
-    if (baseId === null || !ready) return
+    if (baseId === null || !ready || !canSync) return
     let failures = 0
     return startVisiblePoll(async signal => {
       // A job can finish between the list response and this first status read.
@@ -220,7 +221,7 @@ export function useDocumentSnapshot(
         return ++failures <= 3 ? 800 : null
       }
     })
-  }, [api, baseId, currentBase, ready, pollKick, load])
+  }, [api, baseId, currentBase, ready, canSync, pollKick, load])
 
   useEffect(() => {
     if (!documentIndex.scheduled || baseId === null) return

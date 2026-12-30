@@ -26,6 +26,18 @@ export function extensionOf(fileName: string): string {
   return idx >= 0 ? fileName.slice(idx + 1).toLowerCase() : ''
 }
 
+const SUPPORTED_EXT_SET = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
+
+/** Whether a file name has an extension supported by the knowledge parser. */
+export function supportsDocument(fileName: string): boolean {
+  return SUPPORTED_EXT_SET.has(extensionOf(fileName))
+}
+
+/** Validate a MIME type string (with optional parameters) before placing it in an HTTP header. */
+export function isValidMimeType(value: string): boolean {
+  return /^[a-z0-9][a-z0-9!#$&^_.+-]{0,63}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,127}(?:\s*;\s*[a-z0-9_-]+=(?:"[^"\r\n]*"|[a-z0-9_.+-]+))*$/i.test(value.trim())
+}
+
 /** Content-Type by file name. Directory imports historically omitted the
  *  document MIME, so both the raw-file route and the service derive it here
  *  instead of serving every PDF as application/octet-stream. */

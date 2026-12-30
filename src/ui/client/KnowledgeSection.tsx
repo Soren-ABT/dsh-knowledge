@@ -14,6 +14,7 @@ import type { JSX, CSSProperties, DragEvent } from 'react'
 import { RecallPanel, emptyRecallDraft } from './RecallPanel.js'
 import { KnowledgeApi } from './api.js'
 import { BaseNavigator } from './BaseNavigator.js'
+import { OneDriveControls } from './OneDriveControls.js'
 import { ResizeHandle } from './ResizeHandle.js'
 import type { BaseDialog } from './BaseNavigator.js'
 import { KnowledgeToggle } from './KnowledgeToggle.js'
@@ -26,6 +27,7 @@ import { sameSet, useDocumentSnapshot } from './use-document-snapshot.js'
 import { useLocalModelStatus } from './use-local-model-status.js'
 import { startVisiblePoll } from './visible-poll.js'
 import type {
+  AuthStatus,
   BaseSourceInfo,
   BaseStats,
   BaseSummary,
@@ -37,6 +39,7 @@ import type {
   DocumentSummary,
   KnowledgeConfig,
 } from './api.js'
+import { watchSession } from './session-events.js'
 import { C, PANEL_CSS, accentSoft, avatarColor, formatRelativeTime, style } from './theme.js'
 import {
   IconBook,
@@ -149,9 +152,238 @@ type DialogState =
   | { kind: 'addText' }
   | null
 
+const TRUSTED_LOCAL_AUTH: AuthStatus = {
+  mode: 'none',
+  signedIn: true,
+  canConfigure: true,
+  bootstrap: false,
+}
+
+/** Authentication gate: checks deployment auth status before mounting the
+ *  workspace so unauthenticated sessions render SignInScreen instead of firing
+ *  authenticated `/knowledge/*` calls. */
 function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void }): JSX.Element {
-  const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
   const { api, t, onClose } = props
+  const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
+  const pendingPanel = useRef<HTMLDivElement>(null)
+  const [auth, setAuth] = useState<AuthStatus | null>(() =>
+    typeof api.authStatus === 'function' ? null : TRUSTED_LOCAL_AUTH,
+  )
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => {
+    if (typeof api.authStatus !== 'function') {
+      setAuth(TRUSTED_LOCAL_AUTH)
+      return
+    }
+    let cancelled = false
+    let generation = 0
+    let active: AbortController | null = null
+    const refresh = (): void => {
+      active?.abort()
+      const controller = new AbortController()
+      active = controller
+      const current = ++generation
+      void api.authStatus(controller.signal).then(status => {
+        if (!cancelled && current === generation) {
+          setError(null)
+          setAuth(status)
+        }
+      }).catch((failure: unknown) => {
+        if (!cancelled && !controller.signal.aborted && current === generation) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        }
+      })
+    }
+    const unwatch = watchSession(() => {
+      setAuth(null)
+      setError(null)
+      refresh()
+    })
+    refresh()
+    return () => {
+      cancelled = true
+      active?.abort()
+      unwatch()
+    }
+  }, [api])
+  const needsRead = auth !== null && auth.mode !== 'none' && auth.signedIn && !auth.user?.permissions.includes('read')
+  useEffect(() => {
+    if (auth !== null && !needsRead) return
+    return listenForEscape(pendingPanel.current, onClose)
+  }, [auth, needsRead, onClose])
+  if (auth === null || needsRead) {
+    return (
+      <div ref={pendingPanel} role="dialog" aria-modal="true" aria-label={t('nav')} tabIndex={-1}
+        style={{ ...style.panel, '--kb-titlebar-inset': `${titlebarInset}px` } as CSSProperties} className="kb-panel-in">
+        <div className="kb-titlebar-band" style={style.titlebarBand} data-window-drag="" aria-hidden="true" />
+        <div className="kb-panel-header" style={style.header}>
+          <div style={style.headerLeft}><IconBook size={20} color={C.accent} /><span style={style.headerTitle}>{t('nav')}</span></div>
+          <button style={style.closeButton} onClick={onClose} title={t('close')} aria-label={t('close')}>✕</button>
+        </div>
+        <div style={{ ...style.empty, flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10 }}>
+          {needsRead ? (
+            <>
+              <span role="alert">{t('panelNeedsRead')}</span>
+              <button type="button" style={style.button} onClick={() => void api.logout().catch(failure => setError(failure instanceof Error ? failure.message : String(failure)))}>
+                {t('signOut')}
+              </button>
+              {error !== null && <span role="alert" style={{ color: C.danger }}>{error}</span>}
+            </>
+          ) : error !== null ? (
+            <span role="alert" style={{ color: C.danger }}>{error}</span>
+          ) : (
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+              <span className="kb-spinner" style={style.spinner} />{t('authLoading')}
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+  if (auth.mode !== 'none' && !auth.signedIn) {
+    return <SignInScreen api={api} t={t} status={auth} onClose={onClose} onSignedIn={setAuth} />
+  }
+  const signOut = async (): Promise<void> => {
+    try {
+      await api.logout()
+    } catch (failure) {
+      setAuth(null)
+      setError(failure instanceof Error ? failure.message : String(failure))
+    }
+  }
+  return <KnowledgeWorkspace api={api} t={t} onClose={onClose} auth={auth} onSignOut={() => void signOut()} />
+}
+
+/** Local-password / Active Directory sign-in and first-run admin bootstrap. */
+function SignInScreen(props: {
+  api: KnowledgeApi
+  t: Translate
+  status: AuthStatus
+  onClose: () => void
+  onSignedIn: (status: AuthStatus) => void
+}): JSX.Element {
+  const { api, t, status, onClose, onSignedIn } = props
+  const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
+  const signInPanel = useRef<HTMLDivElement>(null)
+  useEffect(() => listenForEscape(signInPanel.current, onClose), [onClose])
+  const bootstrap = status.mode === 'local' && status.bootstrap
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [setupToken, setSetupToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const submit = async (): Promise<void> => {
+    if (password.length === 0 || busy) return
+    if (bootstrap && password !== confirmPassword) {
+      setError(t('passwordMismatch'))
+      return
+    }
+    setBusy(true)
+    setError('')
+    try {
+      const next = bootstrap
+        ? await api.setAdminPassword(password, setupToken)
+        : await api.login(status.mode === 'ad' ? { username, password } : { password })
+      if (!next.signedIn) throw new Error(t('signInFailed'))
+      setPassword('')
+      setConfirmPassword('')
+      onSignedIn(next)
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div ref={signInPanel} role="dialog" aria-modal="true" aria-label={t('signIn')} tabIndex={-1}
+      style={{ ...style.panel, '--kb-titlebar-inset': `${titlebarInset}px` } as CSSProperties} className="kb-panel-in">
+      <div className="kb-titlebar-band" style={style.titlebarBand} data-window-drag="" aria-hidden="true" />
+      <div className="kb-panel-header" style={style.header}>
+        <div style={style.headerLeft}><IconBook size={20} color={C.accent} /><span style={style.headerTitle}>{t('nav')}</span></div>
+        <button style={style.closeButton} onClick={onClose} title={t('close')} aria-label={t('close')}>✕</button>
+      </div>
+      <div style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24, overflowY: 'auto' }}>
+        <form
+          style={{ width: 'min(360px, 100%)', display: 'flex', flexDirection: 'column', gap: 10 }}
+          onSubmit={event => { event.preventDefault(); void submit() }}
+        >
+          <div style={{ fontSize: 20, fontWeight: 700 }}>{t('signIn')}</div>
+          <div style={{ fontSize: 12.5, color: C.muted, lineHeight: 1.5 }}>
+            {bootstrap ? t('signInHintSetup') : status.mode === 'ad' ? t('signInHintAd') : t('signInHintLocal')}
+          </div>
+          {status.mode === 'ad' && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: C.muted }}>
+              {t('username')}
+              <input
+                style={style.input}
+                value={username}
+                autoComplete="username"
+                autoFocus
+                onChange={event => setUsername(event.target.value)}
+              />
+            </label>
+          )}
+          <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: C.muted }}>
+            {bootstrap ? t('setAdminPassword') : t('password')}
+            <input
+              style={style.input}
+              type="password"
+              value={password}
+              autoComplete={bootstrap ? 'new-password' : 'current-password'}
+              autoFocus={status.mode !== 'ad'}
+              onChange={event => setPassword(event.target.value)}
+            />
+          </label>
+          {bootstrap && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: C.muted }}>
+              {t('confirmPassword')}
+              <input
+                style={style.input}
+                type="password"
+                value={confirmPassword}
+                autoComplete="new-password"
+                onChange={event => setConfirmPassword(event.target.value)}
+              />
+            </label>
+          )}
+          {bootstrap && (
+            <label style={{ display: 'flex', flexDirection: 'column', gap: 5, fontSize: 12, color: C.muted }}>
+              {t('setupToken')}
+              <input
+                style={style.input}
+                type="password"
+                value={setupToken}
+                autoComplete="one-time-code"
+                spellCheck={false}
+                onChange={event => setSetupToken(event.target.value)}
+              />
+            </label>
+          )}
+          {bootstrap && <div style={{ fontSize: 11.5, color: C.muted }}>{t('adminPasswordHint')}</div>}
+          {bootstrap && <div style={{ fontSize: 11.5, color: C.muted }}>{t('setupTokenHint')}</div>}
+          {error !== '' && <div role="alert" style={{ fontSize: 12, color: C.danger, lineHeight: 1.45 }}>{error}</div>}
+          <button type="submit" style={{ ...style.primary, justifyContent: 'center', padding: '8px 14px' }} disabled={busy || password.length === 0}>
+            {busy ? t('authLoading') : bootstrap ? t('setAdminPassword') : t('signIn')}
+          </button>
+          {status.mode === 'ad' && <div style={{ fontSize: 11, color: C.muted }}>{t('adSignInHint')}</div>}
+        </form>
+      </div>
+    </div>
+  )
+}
+
+function KnowledgeWorkspace(props: {
+  api: KnowledgeApi
+  t: Translate
+  onClose: () => void
+  auth: AuthStatus
+  onSignOut: () => void
+}): JSX.Element {
+  const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
+  const { api, t, onClose, auth, onSignOut } = props
+  const canConfigure = auth.mode === 'none' || auth.user?.permissions.includes('settings') === true
+  const canSync = auth.mode === 'none' || auth.user?.permissions.includes('sync') === true
   const panelRef = useRef<HTMLDivElement>(null)
   const mainRef = useRef<HTMLElement>(null)
   const tableRef = useRef<HTMLDivElement>(null)
@@ -274,7 +506,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
   const { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick,
     remote, navigate, changingPage } =
-    useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan)
+    useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan, canSync)
   const busy = pendingActions > 0 || (selectedBaseId !== null && stats === null && listError === null)
 
   const refreshBases = useCallback(async (): Promise<void> => {
@@ -288,7 +520,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     try {
       const [nextBases, nextConfig, nextGroups, nextToggle] = await Promise.all([
         api.listBases(signal),
-        api.getConfig(signal),
+        canConfigure ? api.getConfig(signal) : Promise.resolve(null),
         api.listGroups(signal),
         toggleWrites.current.then(() => api.getKnowledgeToggle(signal)),
       ])
@@ -307,7 +539,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     } finally {
       if (baseRequest.current === request) baseRequest.current = null
     }
-  }, [api])
+  }, [api, canConfigure])
 
   useEffect(() => {
     void run(refreshBases)
@@ -942,9 +1174,14 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   }, [t])
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
-    if (doc.sourceType === 'directory' && doc.sourcePath !== undefined && mode === undefined) {
-      await run(() => requestDirectoryRescan(doc))
-      return
+    const isBound = Boolean(doc.bound ?? doc.sourcePath !== undefined)
+    let effectiveMode = mode
+    if (isBound && effectiveMode === undefined) {
+      if (doc.sourceType === 'directory' && canConfigure) {
+        await run(() => requestDirectoryRescan(doc))
+        return
+      }
+      if (!canConfigure) effectiveMode = 'reparse'
     }
     // Optimistic: mark the folder and its WHOLE subtree (all nesting levels)
     // as processing immediately — a fast reindex would otherwise finish
@@ -957,7 +1194,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     // reindex job reports progress continuously).
     setPollKick(kick => kick + 1)
     await run(async () => {
-      const result = await api.reindexDocument(doc.id, mode)
+      const result = await api.reindexDocument(doc.id, effectiveMode)
       // A directory rescan reports per-file outcomes: without them a rescan whose
       // files all failed still showed the green "reindexed" toast (issue #20).
       if (result.sync !== undefined) notifySync(`${t('reindexDone')}: ${doc.title}`, result.sync)
@@ -969,7 +1206,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
+  }, [api, canConfigure, run, reloadDocuments, notify, notifySync, t, collectSubtreeIds, requestDirectoryRescan])
 
   const refreshUrlDoc = useCallback(async (doc: DocumentSummary): Promise<void> => {
     await run(async () => {
@@ -1084,7 +1321,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     }
     const rootIds = new Set(outermostSelectedIds(reindexable.map(doc => doc.id)))
     const roots = reindexable.filter(doc => rootIds.has(doc.id))
-    const bound = roots.filter(doc => doc.sourceType === 'directory' && doc.sourcePath !== undefined)
+    const bound = canConfigure ? roots.filter(doc => doc.sourceType === 'directory' && Boolean(doc.bound ?? doc.sourcePath !== undefined)) : []
     const queuedIds = new Set(bound.map(doc => doc.id))
     const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
     const optimisticIds = collectSubtreeIds(ordinary.map(doc => doc.id))
@@ -1100,7 +1337,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         setCheckedDocIds(new Set())
         return
       }
-      const result = await api.reindexDocuments(ordinary.map(doc => doc.id))
+      const result = await api.reindexDocuments(ordinary.map(doc => doc.id), !canConfigure ? 'reparse' : undefined)
       const totalSkipped = skipped + (result.skipped ?? 0)
       const failed = result.failed ?? 0
       const summary = `${t('reindexDone')} ${result.reindexed}${totalSkipped > 0 ? ` · ${t('bulkReindexSkipped')} ${totalSkipped}` : ''}${failed > 0 ? ` · ${t('syncFailed')} ${failed}` : ''}`
@@ -1119,7 +1356,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       for (const id of optimisticIds) next.delete(id)
       return next
     })
-  }, [api, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
+  }, [api, canConfigure, run, reloadDocuments, notify, checkedDocs, t, collectSubtreeIds, outermostSelectedIds, requestDirectoryRescan])
 
   const bulkDelete = useCallback(async (ids: string[], recursive = false): Promise<void> => {
     // Keep the exact IDs the user confirmed. Selection may change while the
@@ -1232,7 +1469,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const addSourceMenu: MenuEntry[] = [
     { key: 'file', label: t('tabFile'), icon: <IconDoc size={15} />, onSelect: () => fileInputRef.current?.click() },
     { key: 'dir', label: t('tabDir'), icon: <IconFolder size={15} />, onSelect: () => dirInputRef.current?.click() },
-    { key: 'path', label: t('tabPath'), icon: <IconFolderInput size={15} />, onSelect: () => promptForPath() },
+    ...(canConfigure ? [{ key: 'path', label: t('tabPath'), icon: <IconFolderInput size={15} />, onSelect: () => promptForPath() }] : []),
     { key: 'url', label: t('tabUrl'), icon: <IconLink size={15} />, onSelect: () => promptForUrl() },
     { key: 'text', label: t('tabText'), icon: <IconPencil size={15} />, onSelect: () => setDialog({ kind: 'addText' }) },
   ]
@@ -1247,34 +1484,41 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       // Cherry's directory row menu: drill into it, reindex its subtree,
       // delete it (Cherry also shows view-chunks on a completed directory;
       // dsh directories carry no chunks of their own, so that entry is N/A).
+      const isBound = Boolean(doc.bound ?? doc.sourcePath !== undefined)
       return [
         { key: 'open', label: t('openFolder'), icon: <IconFolderOpen size={14} />, onSelect: () => drillIntoDirectory(doc.id) },
-        { key: 'reindex', label: t(doc.sourcePath === undefined ? 'reindexButton' : 'directoryRescan'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
-        ...(doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(doc.sourcePath === undefined ? 'directoryBind' : 'sourcePathEdit'),
-          onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath }) }] : []),
-        ...(doc.parentDirectoryId === undefined && doc.sourcePath !== undefined ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
+        ...(canSync ? [
+          { key: 'reindex', label: t(isBound && canConfigure ? 'directoryRescan' : 'reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
+        ] : []),
+        ...(canConfigure && doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(isBound ? 'sourcePathEdit' : 'directoryBind'),
+          onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath, ...(isBound ? { bound: true } : {}) }) }] : []),
+        ...(canConfigure && doc.parentDirectoryId === undefined && isBound ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
           key: `sync-${minutes}`, label: `${minutes === 0 ? t('directorySyncManual') : `${minutes} ${t('directorySyncMinutes')}`}${(doc.syncIntervalMinutes ?? 0) === minutes ? ' ✓' : ''}`,
           onSelect: () => setSyncInterval(doc.id, minutes),
         })) }] : []),
-        { key: 'sep' },
-        { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
+        ...(canSync ? [
+          { key: 'sep' as const },
+          { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
+        ] : []),
       ]
     }
     return [
       { key: 'preview', label: t('viewSource'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'preview') },
       { key: 'chunks', label: t('viewChunks'), icon: <IconEye size={14} />, onSelect: () => void openDocument(doc.id, 'chunks') },
-      ...(doc.status === 'processing' || isPending(doc, lexicalOnly) || optimisticProcessing.has(doc.id)
-        ? [{ key: 'cancel-processing', label: t('cancel'), onSelect: () => void cancelProcessing(doc) }] : []),
-      { key: 'reindex', label: t('reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
-      { key: 'reparse', label: t('reparseDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'reparse') },
-      ...(doc.processing ? [{ key: 'rechunk', label: t('rechunkDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'rechunk') }] : []),
-      ...(doc.sourceType === 'url'
-        ? [{ key: 'refresh-url', label: t('refreshUrl'), icon: <IconRefresh size={14} />, onSelect: () => void refreshUrlDoc(doc) }]
-        : []),
-      { key: 'sep' },
-      { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
+      ...(canSync ? [
+        ...(doc.status === 'processing' || isPending(doc, lexicalOnly) || optimisticProcessing.has(doc.id)
+          ? [{ key: 'cancel-processing', label: t('cancel'), onSelect: () => void cancelProcessing(doc) }] : []),
+        { key: 'reindex', label: t('reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
+        { key: 'reparse', label: t('reparseDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'reparse') },
+        ...(doc.processing ? [{ key: 'rechunk', label: t('rechunkDocument'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc, 'rechunk') }] : []),
+        ...(doc.sourceType === 'url'
+          ? [{ key: 'refresh-url', label: t('refreshUrl'), icon: <IconRefresh size={14} />, onSelect: () => void refreshUrlDoc(doc) }]
+          : []),
+        { key: 'sep' as const },
+        { key: 'delete', label: t('delete'), danger: true, onSelect: () => setDialog({ kind: 'confirmDeleteDoc', doc }) },
+      ] : []),
     ]
-  }, [t, drillIntoDirectory, reindexDoc, promptForSourcePath, setSyncInterval, openDocument, lexicalOnly,
+  }, [t, canConfigure, canSync, drillIntoDirectory, reindexDoc, promptForSourcePath, setSyncInterval, openDocument, lexicalOnly,
     optimisticProcessing, cancelProcessing, refreshUrlDoc])
 
   return (
@@ -1292,7 +1536,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           )}
         </div>
         <span style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          {toggle !== null && (
+          {canConfigure && toggle !== null && (
             <KnowledgeToggle
               enabled={toggle.enabled}
               enabledBaseIds={toggle.enabledBaseIds}
@@ -1301,6 +1545,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
               onChange={updateToggle}
             />
           )}
+          {auth.mode !== 'none' && (
+            <button type="button" className="kb-row" style={style.ghostButton} onClick={onSignOut}>
+              {t('signOut')}
+            </button>
+          )}
           <button style={style.closeButton} onClick={onClose} title={t('close')} aria-label={t('close')}>✕</button>
         </span>
       </div>
@@ -1308,17 +1557,24 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       <Toasts toasts={toasts} onDismiss={dismissToast} />
 
       <div style={style.body}>
-        <BaseNavigator t={t} bases={bases} groups={groups} selectedBaseId={selectedBaseId} busy={busy}
+        <BaseNavigator t={t} bases={bases} groups={groups} selectedBaseId={selectedBaseId} busy={busy} canManage={canConfigure}
           navWidth={navWidth} paneRef={navRef} setDialog={setDialog} selectBase={selectBase} moveBase={moveBase} />
 
         <ResizeHandle pane={navRef} edge="right" width={navWidth} min={220} max={360}
           label={t('dragResize')} onChange={setNavWidth} />
 
         <main ref={mainRef} style={style.main} className="kb-scroll">
+          <OneDriveControls
+            api={api}
+            t={t}
+            paused={false}
+            refresh={refreshBases}
+            select={async (baseId) => { selectBase(baseId) }}
+          />
           {selectedBaseId === null || selectedBase === null ? (
             <div style={{ ...style.card, ...style.empty }}>
               <div style={{ fontSize: 30, marginBottom: 8, color: C.muted }}><IconBook size={30} color={C.muted} /></div>
-              {globalConfig !== null && bases.length === 0 ? (
+              {canConfigure && globalConfig !== null && bases.length === 0 ? (
                 <>
                   <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 4 }}>{t('firstBaseTitle')}</div>
                   <div style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 14 }}>{t('firstBaseHint')}</div>
@@ -1327,7 +1583,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                   </button>
                 </>
               ) : (
-                <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{t(globalConfig === null && busy ? 'processing' : 'selectBase')}</div>
+                <div style={{ fontSize: 14, fontWeight: 600, color: C.text }}>{t(canConfigure && globalConfig === null && busy ? 'processing' : 'selectBase')}</div>
               )}
             </div>
           ) : (
@@ -1343,7 +1599,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                   </span>
                 </span>
                 <span style={style.actionsRow}>
-                  {stats?.staleEmbeddings === true ? (
+                  {canConfigure && stats?.staleEmbeddings === true ? (
                     <button
                       className="kb-row"
                       style={{
@@ -1365,15 +1621,17 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                       >
                         <IconFlask size={14} />{t('recallTest')}
                       </button>
-                      <button
-                        className="kb-iconbtn"
-                        style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoft } : {}) }}
-                        title={t('settings')}
-                        aria-label={t('settings')}
-                        onClick={() => setRagOpen(v => !v)}
-                      >
-                        <IconSliders size={14} />
-                      </button>
+                      {canConfigure && (
+                        <button
+                          className="kb-iconbtn"
+                          style={{ ...style.iconOnlyButton, ...(ragOpen ? { color: C.accent, background: accentSoft } : {}) }}
+                          title={t('settings')}
+                          aria-label={t('settings')}
+                          onClick={() => setRagOpen(v => !v)}
+                        >
+                          <IconSliders size={14} />
+                        </button>
+                      )}
                     </>
                   )}
                 </span>
@@ -1381,10 +1639,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
               <div className="kb-library-meta" key={selectedBase.id}>
                 <SourceSummary sources={selectedBase.sourceInfo ?? []} scans={directoryScans}
+                  canBind={canConfigure} canSync={canSync}
                   t={t} busy={busy} onBind={promptForSourcePath} onScan={scanSource} onInterval={setSyncInterval} />
                 {selectedDoc === null && stats !== null && stats.documentCount > 0 && (
                   <BaseMetrics stats={stats} updatedAt={selectedBase.updatedAt} lexicalOnly={lexicalOnly}
-                    t={t} openSettings={() => setRagOpen(true)} />
+                    t={t} openSettings={canConfigure ? () => setRagOpen(true) : undefined} />
                 )}
               </div>
 
@@ -1412,10 +1671,10 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                     className="kb-document-table"
                     aria-busy={changingPage || undefined}
                     style={dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : undefined}
-                    onDragEnter={handleDragEnter}
-                    onDragOver={handleDragOver}
-                    onDragLeave={handleDragLeave}
-                    onDrop={handleDrop}
+                    onDragEnter={canSync ? handleDragEnter : undefined}
+                    onDragOver={canSync ? handleDragOver : undefined}
+                    onDragLeave={canSync ? handleDragLeave : undefined}
+                    onDrop={canSync ? handleDrop : undefined}
                   >
                     {dragOver && (
                       <div style={{
@@ -1460,12 +1719,12 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                           </div>
                         ) : null}
                         <PageControls t={t} count={count} page={changingPage ? requestedPage : page} onPage={changePage} />
-                        {!someChecked && !allChecked && (
+                        {canSync && !someChecked && !allChecked && (
                           <PopoverMenu align="end" width={180} entries={addSourceMenu} trigger={addSourceTrigger} />
                         )}
                       </div>
                     ) : null}
-                    {someChecked || allChecked ? (
+                    {canSync && (someChecked || allChecked) ? (
                       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
                         <span style={{ fontSize: 13, fontWeight: 600 }}>{t('selected')} {checkedDocs.length}</span>
                         <span style={style.actionsRow}>
@@ -1498,12 +1757,14 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                           : localModelStatus.status === 'error'
                             ? ` · ${t('localModelErrorTitle')}`
                             : ` · ${t('localModelNotReadyTitle')}`}
-                        <button
-                          style={{ color: C.accent, cursor: 'pointer', background: 'none', border: 'none', fontSize: 11, padding: '0 2px', textDecoration: 'underline' }}
-                          onClick={() => setRagOpen(true)}
-                        >
-                          {t('goToSettings')}
-                        </button>
+                        {canConfigure && (
+                          <button
+                            style={{ color: C.accent, cursor: 'pointer', background: 'none', border: 'none', fontSize: 11, padding: '0 2px', textDecoration: 'underline' }}
+                            onClick={() => setRagOpen(true)}
+                          >
+                            {t('goToSettings')}
+                          </button>
+                        )}
                       </span>
                     )}
                     {count === 0
@@ -1529,9 +1790,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                               <div style={{ fontSize: 14, fontWeight: 600, color: C.text, marginBottom: 14 }}>{t('firstUploadTitle')}</div>
                               {/* Same add-source dropdown as the table header, so
                                   the entry point is identical everywhere. */}
-                              <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                <PopoverMenu align="start" width={180} entries={addSourceMenu} trigger={addSourceTrigger} />
-                              </div>
+                              {canSync && (
+                                <div style={{ display: 'flex', justifyContent: 'center' }}>
+                                  <PopoverMenu align="start" width={180} entries={addSourceMenu} trigger={addSourceTrigger} />
+                                </div>
+                              )}
                               {selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
                                 <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
                                   {localModelStatus.status === 'downloading' ? (
@@ -1561,9 +1824,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                                       </div>
                                     </>
                                   )}
-                                  <button style={{ ...style.button, marginTop: 4 }} onClick={() => setRagOpen(true)}>
-                                    {t('goToSettings')}
-                                  </button>
+                                  {canConfigure && (
+                                    <button style={{ ...style.button, marginTop: 4 }} onClick={() => setRagOpen(true)}>
+                                      {t('goToSettings')}
+                                    </button>
+                                  )}
                                 </div>
                               )}
                               {lexicalOnly && (
@@ -1613,7 +1878,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           )}
         </main>
 
-        {ragOpen && globalConfig !== null && selectedBase !== null && (
+        {ragOpen && canConfigure && globalConfig !== null && selectedBase !== null && (
           <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={setSidePanelWidth} resizeLabel={t('dragResize')}>
             <RagConfigPanel
               base={selectedBase}
@@ -1630,7 +1895,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           <SidePanel title={t('recallTest')} onClose={() => setRecallOpen(false)} width={sidePanelWidth} onResizeWidth={setSidePanelWidth} resizeLabel={t('dragResize')}>
             <RecallPanel key={selectedBase.id} api={api} baseId={selectedBase.id} draft={recall} onChange={setRecall} t={t}
               indexed={!lexicalOnly && globalConfig?.vectorIndex === 'int8'
-                && (selectedBase.config?.searchMode ?? globalConfig.searchMode) !== 'lexical'} />
+                && (selectedBase.config?.searchMode ?? globalConfig?.searchMode) !== 'lexical'} />
           </SidePanel>
         )}
       </div>
@@ -1921,7 +2186,7 @@ function BaseMetrics({ stats, updatedAt, lexicalOnly, t, openSettings }: {
   updatedAt: number
   lexicalOnly: boolean
   t: Translate
-  openSettings: () => void
+  openSettings?: () => void
 }): JSX.Element {
   const [expanded, setExpanded] = useState(false)
   return (
@@ -1936,10 +2201,12 @@ function BaseMetrics({ stats, updatedAt, lexicalOnly, t, openSettings }: {
             <path d="m3 4.5 3 3 3-3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
-        {!stats.embedded && lexicalOnly && (
+        {!stats.embedded && lexicalOnly && (openSettings !== undefined ? (
           <button type="button" className="kb-row kb-lexical-settings" onClick={openSettings}
             aria-label={`${t('lexicalOnly')} · ${t('settings')}`} title={t('embeddingNotConfigured')}>{t('lexicalOnly')}</button>
-        )}
+        ) : (
+          <span className="kb-lexical-settings" title={t('embeddingNotConfigured')}>{t('lexicalOnly')}</span>
+        ))}
       </div>
       {expanded && (
         <div className="kb-metrics-detail" role="group" aria-label={t('baseStatistics')}>

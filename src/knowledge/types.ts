@@ -5,6 +5,111 @@
  * @module dsh-knowledge/knowledge/types
  */
 
+/** Authentication mode. Default `'none'` keeps single-user upstream deployments identical out of the box. */
+export type AuthMode = 'none' | 'local' | 'ad'
+
+/** Access-control mode reported on search diagnostics. */
+export type AclMode = 'none' | 'ad' | 'sharepoint' | 'delegated'
+
+/** SMB coordinates attached to a directory-backed knowledge base for live AD ACL verification. */
+export interface SmbConfig {
+  readonly server: string
+  readonly share: string
+  readonly prefix?: string
+  readonly localRoot?: string
+  /**
+   * Per-file verification mode:
+   * - `false` / omitted: check containing folder access only (fastest).
+   * - `'open'`: verify `SEC_FILE_READ_DATA` open access on the file handle without hashing bytes over SMB.
+   * - `true` / `'digest'`: open and verify SHA-256 of the file bytes against the indexed digest.
+   */
+  readonly verifyFiles?: boolean | 'open' | 'digest'
+}
+
+/** One durable permission entry captured from Microsoft Graph at sync time. */
+export interface SharePointAclEntry {
+  readonly kind: 'user' | 'group'
+  readonly principal: string
+  readonly permission: 'read' | 'write' | 'full'
+}
+
+/** Persisted summary of the last Microsoft Graph sync run. */
+export interface SharePointSyncRun {
+  readonly startedAt: number
+  readonly finishedAt: number
+  readonly status: 'synced' | 'unchanged' | 'partial' | 'failed'
+  readonly created: number
+  readonly updated: number
+  readonly unchanged: number
+  readonly deleted: number
+  readonly failed: number
+  readonly pendingRetries?: number
+  readonly pendingRetriesLowerBound?: boolean
+  readonly error?: string
+}
+
+/** Resumable delta continuation state for multi-page Graph syncs. */
+export interface SharePointSyncContinuation {
+  readonly path: string
+  readonly offset: number
+  readonly prefixHash?: string
+  readonly cycle: { readonly anchor: string; readonly distance: number; readonly span: number }
+  readonly retry: boolean
+  readonly directorySids: boolean
+  readonly folderCheck?: 'empty' | 'files' | 'required'
+  readonly verifiedThrough?: string
+  readonly unresolved?: ReadonlyArray<{ readonly id: string; readonly file: boolean }>
+}
+
+/** Microsoft Graph drive identity attached to a SharePoint / OneDrive base. */
+export interface SharePointSource {
+  readonly target: string
+  readonly siteId?: string
+  readonly driveId: string
+  readonly oneDrive?: boolean
+  readonly deltaToken?: string
+  readonly deltaLink?: string
+  readonly reconciliation?: string
+  readonly continuation?: SharePointSyncContinuation
+  readonly delegated?: string
+  readonly lastSync?: SharePointSyncRun
+}
+
+/** Resolved Microsoft Graph site/drive target before base creation. */
+export interface SharePointResolvedDrive {
+  readonly target: string
+  readonly siteId: string
+  readonly driveId: string
+  readonly oneDrive: boolean
+}
+
+/** One itemized outcome of a Microsoft Graph delta sync. */
+export interface SharePointSyncItem {
+  readonly path: string
+  readonly action: 'created' | 'updated' | 'unchanged' | 'deleted' | 'skipped' | 'failed'
+  readonly documentId?: string
+  readonly reason?: string
+  readonly error?: string
+}
+
+/** Truthful aggregate result of a Microsoft Graph delta sync. */
+export interface SharePointSyncResult {
+  readonly baseId: string
+  readonly status: 'synced' | 'unchanged' | 'partial'
+  readonly created: number
+  readonly updated: number
+  readonly unchanged: number
+  readonly deleted: number
+  readonly failed: number
+  readonly pendingRetries: number
+  readonly pendingRetriesLowerBound?: boolean
+  readonly deltaCommitted: boolean
+  readonly truncated: boolean
+  readonly startedAt: number
+  readonly finishedAt: number
+  readonly items: readonly SharePointSyncItem[]
+}
+
 /** Supported embedding backends. `local` runs in-process (transformers.js); `none` keeps the base lexical-only. */
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
 
@@ -95,6 +200,14 @@ export interface BaseConfig {
   readonly autoRetrieveWeight?: number
   /** Whether interrupted imports in this base resume when the service starts. */
   readonly resumeInterruptedOnStartup?: boolean
+  /** Mark this base readable by every authenticated user (bypasses per-file SMB/Graph ACLs). */
+  readonly shared?: boolean
+  /** Private base owner account ID (for personal/delegated bases). */
+  readonly ownerId?: string
+  /** SMB coordinates for live per-user Kerberos access checks. */
+  readonly smb?: SmbConfig
+  /** Microsoft Graph drive binding for SharePoint / OneDrive bases. */
+  readonly sharepoint?: SharePointSource
 }
 
 /** One knowledge base (a namespace of documents). */
@@ -262,6 +375,30 @@ export interface KnowledgeDocument {
   readonly lastDirectorySync?: DirectorySyncRun
   /** SHA-256 of the source text, for duplicate detection. */
   readonly contentHash?: string
+  /** SHA-256 of the original source bytes (for SMB digest verification & external originals). */
+  readonly sourceHash?: string
+  /** Size and floor(mtime) of the original source at last import. */
+  readonly fileSize?: number
+  readonly fileMtime?: number
+  /** Importing account ID for attribution. */
+  readonly importedBy?: string
+  /** Reserved storage estimate while a queued upload is still parsing/embedding. */
+  readonly quotaReservedBytes?: number
+  /** Relocating source marker while a tracked directory moves. */
+  readonly relocatingSource?: boolean
+  readonly directoryIdentity?: string
+  readonly relocationRoots?: readonly string[]
+  /** True when original bytes live in an external source (SharePoint/OneDrive) instead of raw storage. */
+  readonly externalOriginal?: boolean
+  readonly sharePointDriveId?: string
+  readonly sharePointItemId?: string
+  readonly sharePointPath?: string
+  readonly sharePointWithheld?: boolean
+  readonly sharePointReconciliation?: string
+  readonly sharePointETag?: string
+  readonly sharePointContentUpdatedAt?: number
+  /** Permission snapshot copied from Microsoft Graph at sync time. */
+  readonly acl?: readonly SharePointAclEntry[]
   /**
    * Base-relative path of the document's original source bytes in the raw
    * store (`<baseId>/<docId><ext>`, under `<chunkStoreDir>/knowledge-raw`).
@@ -394,6 +531,16 @@ export interface KnowledgeConfig {
   readonly autoRetrieveWeight: number
   /** Local-model worker idle timeout in ms (0 = never release; see Config). */
   readonly localWorkerIdleTimeoutMs: number
+  /** Microsoft Graph app credentials for SharePoint / OneDrive sync. */
+  readonly sharepointTenantId?: string
+  readonly sharepointClientId?: string
+  readonly sharepointClientSecret?: string
+  readonly sharepointBaseUrl?: string
+  readonly sharepointTokenUrl?: string
+  /** Keep external originals in Graph rather than copying into local raw storage. */
+  readonly externalOriginals?: boolean
+  /** On-demand byte budget for cached external originals (bytes). */
+  readonly originalCacheBytes?: number
 }
 
 /** One file of a batch import (content optional for the detect round). */
@@ -501,6 +648,8 @@ export interface DocumentSummary {
   /** Absolute live path for locally tracked files and directory containers.
    * Administrative UI/API only; never included in model-facing search hits. */
   readonly sourcePath?: string
+  /** True when backed by a tracked local path (preserved even when sourcePath is redacted). */
+  readonly bound?: boolean
   readonly charCount: number
   readonly tokenCount?: number
   readonly chunkCount: number
@@ -531,11 +680,13 @@ export interface BaseSourceInfo {
   readonly lastDirectorySync?: DirectorySyncRun
   /** Top-level document/container that owns this source. */
   readonly sourceId: string
-  readonly kind: DocumentSourceType
+  readonly kind: DocumentSourceType | 'sharepoint'
   /** Directory path / file name / URL / 'node'. */
   readonly text: string
   /** Absolute tracked path when this source can be repointed. */
   readonly sourcePath?: string
+  /** True when backed by a tracked local path (preserved even when sourcePath is redacted). */
+  readonly bound?: boolean
 }
 
 /** Summary of one knowledge base, for listing UIs. */
@@ -591,6 +742,8 @@ export interface DocumentDetail {
   readonly url?: string
   /** Absolute live path for a locally tracked source, when applicable. */
   readonly sourcePath?: string
+  /** True when backed by a tracked local path (preserved even when sourcePath is redacted). */
+  readonly bound?: boolean
   /** Base-relative path of the persisted original source bytes (file docs). */
   readonly rawFilePath?: string
   readonly rawText?: string
@@ -610,6 +763,8 @@ export interface CreateBaseRequest {
   readonly description?: string
   readonly group?: string
   readonly config?: BaseConfig
+  /** Resolve this Microsoft Graph target through Graph and create a graph-backed base. */
+  readonly sharepoint?: { readonly target: string }
 }
 
 /** Payload for updating a knowledge base (name, description, group, per-base config). */
@@ -649,6 +804,7 @@ export interface AddFileDocumentRequest {
 export interface ImportDirectoryRequest {
   readonly baseId: string
   readonly path: string
+  readonly importedBy?: string
 }
 
 /** Payload for importing a document from a URL. */
@@ -745,8 +901,21 @@ export interface SearchResult {
   readonly reranked: boolean
   /** Structured diagnostics for a configured reranker. Omitted when disabled. */
   readonly rerank?: RerankStatus
+  /** Per-user permission diagnostics; present only when an ACL was applied. */
+  readonly acl?: SearchAclStatus
   readonly elapsedMs: number
   readonly hits: SearchHit[]
+}
+
+/** Truthful report of one per-user access-control pass. */
+export interface SearchAclStatus {
+  readonly mode: AclMode
+  /** Distinct candidate documents, including shared and cached rows. */
+  readonly checked: number
+  /** Denied candidates hidden from this principal. */
+  readonly hidden: number
+  /** Base visibility and document filtering time, excluding ranking and reranking. */
+  readonly elapsedMs: number
 }
 
 export type RerankErrorCode =

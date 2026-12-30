@@ -6,7 +6,7 @@ import type { DocumentEvidence } from '../knowledge/processing-types.js'
 import { budgetedDocumentPage, budgetedEvidence } from './document-budget.js'
 import { modelText, renderKnowledgeReadResult } from './render.js'
 import { citationChunkId } from './short-citation.js'
-import { requireBaseEnabled, requireDocumentEnabled } from './tool-access.js'
+import { requireBaseEnabled, requireDocumentEnabled, requireServiceMutationAllowed } from './tool-access.js'
 import { contextWindowSchema, parsedBlockSchema, processingInfoSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
 
 const directorySyncItemSchema = {
@@ -264,6 +264,7 @@ export function registerDocumentTools(ctx: Context): void {
           + value.sync.items.filter(item => item.action === 'failed').map(item => `\n${item.relativePath}: ${item.error?.message ?? 'sync failed'}`).join('')),
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       const doc = requireDocumentEnabled(knowledge, args.documentId)
       if (doc.baseId !== args.baseId) {
         throw new Error(`document "${doc.title}" does not belong to knowledge base ${args.baseId}`)
@@ -289,6 +290,7 @@ export function registerDocumentTools(ctx: Context): void {
         `reindexed ${value.reindexed} document(s); skipped=${value.skipped}, failed=${value.failed}`),
     },
     async execute(args) {
+      requireServiceMutationAllowed(knowledge)
       requireBaseEnabled(knowledge, args.baseId)
       const result = await knowledge.reindexBase(args.baseId)
       return { ...result, items: directoryItemsOutput(result.items) }
