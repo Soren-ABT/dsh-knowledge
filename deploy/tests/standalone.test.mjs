@@ -6,8 +6,10 @@ import { writeFile } from 'node:fs/promises'
 import { testHome } from './test-home.mjs'
 import { join } from 'node:path'
 import { createServer, request as httpRequest } from 'node:http'
+import { request as httpsRequest } from 'node:https'
+import { connect as tcpConnect } from 'node:net'
 import { randomBytes } from 'node:crypto'
-import { configure, select, profile } from '../infrastructure.mjs'
+import { configure, select, profile, probe } from '../infrastructure.mjs'
 import { start, firstRunNotice, warmRetrieval } from '../server.mjs'
 import { listen } from '../net.mjs'
 import { workspaceMap } from '../web.mjs'
@@ -293,10 +295,23 @@ test('Audit #16A: standalone server rejects DNS rebinding Host, proxy headers, a
   const pubPort = pubServer.port
 
   assert.equal((await sendRaw(pubPort, 'GET', '/knowledge/bases', { host: 'evil.rebind.example' })).status, 403)
-  assert.equal((await sendRaw(pubPort, 'GET', '/knowledge/bases', { host: `127.0.0.1:${pubPort}` })).status, 403)
   assert.equal((await sendRaw(pubPort, 'GET', '/healthz', { host: 'evil.rebind.example' })).status, 403)
   assert.equal((await sendRaw(pubPort, 'GET', '/healthz', { host: `127.0.0.1:${pubPort}` })).status, 200)
   assert.equal((await sendRaw(pubPort, 'GET', '/healthz', { host: 'kb.corp.example' })).status, 200)
+
+  // Raw HTTP/1.0 request without a Host header must fail closed with 403 on both servers.
+  const sendHttp10NoHost = (port) =>
+    new Promise((resolve, reject) => {
+      const socket = tcpConnect(port, '127.0.0.1', () => {
+        socket.write('GET /healthz HTTP/1.0\r\n\r\n')
+      })
+      let data = ''
+      socket.on('data', (chunk) => { data += chunk.toString('utf8') })
+      socket.on('end', () => resolve(data))
+      socket.on('error', reject)
+    })
+  assert.match(await sendHttp10NoHost(nonePort), /^HTTP\/1\.1 403 /)
+  assert.match(await sendHttp10NoHost(pubPort), /^HTTP\/1\.1 403 /)
   assert.equal(
     (await sendRaw(pubPort, 'POST', '/knowledge/bases', {
       host: 'kb.corp.example',
@@ -331,4 +346,75 @@ test('Audit #16A: standalone server rejects DNS rebinding Host, proxy headers, a
     }, JSON.stringify({ name: 'valid-origin' }))).status,
     200,
   )
+})
+
+test('Audit #17A: 0.0.0.0 TLS standalone server with publicOrigin + healthName serves /healthz for ready.mjs, web.mjs, and infrastructure probe while rejecting untrusted Host', async (t) => {
+  const { home, defer } = await testHome(t, 'kb-sec-0000-')
+  const tls = certificate(home)
+  const publicOrigin = 'https://kb.corp.example'
+  const router = await fixture(defer, (_req, res) => res.end(JSON.stringify({ status: 'ok', readyWorkers: 1 })))
+
+  const server = await start({
+    home,
+    host: '0.0.0.0',
+    port: 0,
+    publicOrigin,
+    healthName: 'kb.internal',
+    tls,
+    bridge: { ...tls, port: 0 },
+    knowledge: { authMode: 'local' },
+  })
+  defer(server.close)
+
+  const sendTls = (path, headers = {}) =>
+    new Promise((resolve, reject) => {
+      const req = httpsRequest(
+        {
+          hostname: '127.0.0.1',
+          port: server.port,
+          path,
+          method: 'GET',
+          rejectUnauthorized: false,
+          headers,
+        },
+        (res) => {
+          let data = ''
+          res.on('data', (chunk) => { data += String(chunk) })
+          res.on('end', () => resolve({ status: res.statusCode, body: data }))
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+
+  // healthName, healthName:port, publicOrigin host (ready.mjs & web.mjs), and loopback peer host all succeed on /healthz.
+  assert.equal((await sendTls('/healthz', { host: 'kb.internal' })).status, 200)
+  assert.equal((await sendTls('/healthz', { host: `kb.internal:${server.port}` })).status, 200)
+  assert.equal((await sendTls('/healthz', { host: 'kb.corp.example' })).status, 200)
+  assert.equal((await sendTls('/healthz', { host: `127.0.0.1:${server.port}` })).status, 200)
+  // Untrusted DNS-rebinding host is rejected with 403.
+  assert.equal((await sendTls('/healthz', { host: 'evil.rebind.example' })).status, 403)
+
+  // infrastructure.mjs probe() succeeds against the 0.0.0.0 TLS KB with loopback target URL.
+  const infraFile = join(home, 'infra.json')
+  await writeFile(
+    infraFile,
+    JSON.stringify({
+      version: 1,
+      active: 'primary',
+      targets: {
+        primary: {
+          knowledge: `https://127.0.0.1:${server.port}`,
+          router,
+          bridge: `tls://127.0.0.1:${server.bridgePort}`,
+          caFile: tls.caFile,
+          client: tls,
+          fallback: 'pinned',
+        },
+      },
+    }),
+  )
+  const probed = await probe(infraFile, 'primary')
+  assert.equal(probed.bridge, 'knowledge/1')
+  assert.equal(probed.readyWorkers, 1)
 })

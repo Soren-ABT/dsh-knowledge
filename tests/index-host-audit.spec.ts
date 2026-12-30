@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { PassThrough } from 'node:stream'
 import { describe, expect, it, vi } from 'vitest'
 import { exchange, untilAbort } from '../src/tool-knowledge/index-channel.js'
 import { indexHandler, type IndexHostServiceExtension, type IndexReaderUser } from '../src/tool-knowledge/index-host.js'
@@ -744,23 +745,68 @@ describe('Carbon Audit #1 backport regressions', () => {
       expect(statusCode).toBe(204)
       expect(renewed).toEqual([['sess-1', READER_TOKEN]])
 
-      // 4. registerPublicViewer listens on webserver/request and rejects non-loopback peers with 403.
+      // 4. registerPublicViewer listens on webserver/request and rejects non-loopback peers, forwarding headers, cross-site Sec-Fetch-Site, and foreign/null Origin with 403.
       const viewerCtx = makeCtx(ORIGIN)
       registerPublicViewer(viewerCtx.ctx as never, 'http://127.0.0.1:8780')
       expect(viewerCtx.events.has('connection/request')).toBe(false)
       const viewerHandler = viewerCtx.events.get('webserver/request')?.[0]
       expect(viewerHandler).toBeTypeOf('function')
-      await viewerHandler!(
-        {
-          method: 'GET',
-          url: '/api/knowledge/viewer/documents/doc-1/text-window',
-          headers: { host: 'evil.example' },
-          socket: { remoteAddress: '203.0.113.10' },
-        },
-        res,
-        async () => {},
-      )
-      expect(statusCode).toBe(403)
+      const callViewer = async (headers: Record<string, string>, remoteAddress = '127.0.0.1') => {
+        statusCode = 0
+        await viewerHandler!(
+          {
+            method: 'GET',
+            url: '/api/knowledge/viewer/documents/doc-1/text-window',
+            headers,
+            socket: { remoteAddress },
+          },
+          res,
+          async () => {},
+        )
+        return statusCode
+      }
+      expect(await callViewer({ host: 'evil.example' }, '203.0.113.10')).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', 'x-forwarded-for': '203.0.113.10' })).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', forwarded: 'for=203.0.113.10' })).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', 'x-real-ip': '203.0.113.10' })).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', 'sec-fetch-site': 'cross-site' })).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', 'sec-fetch-site': 'same-site' })).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', origin: 'null' })).toBe(403)
+      expect(await callViewer({ host: '127.0.0.1:4173', origin: 'https://evil.example' })).toBe(403)
+
+      // Matching Origin + Sec-Fetch-Site: none passes the guard and invokes upstream fetch.
+      const origFetch = globalThis.fetch
+      const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      }))
+      globalThis.fetch = fetchMock as unknown as typeof fetch
+      try {
+        const viewerRes = Object.assign(new PassThrough(), {
+          headersSent: false,
+          writeHead(code: number) { statusCode = code; this.headersSent = true; return this },
+        })
+        viewerRes.resume()
+        statusCode = 0
+        await viewerHandler!(
+          {
+            method: 'GET',
+            url: '/api/knowledge/viewer/documents/doc-1/text-window',
+            headers: {
+              host: '127.0.0.1:4173',
+              'sec-fetch-site': 'none',
+              origin: 'http://127.0.0.1:4173',
+            },
+            socket: { remoteAddress: '127.0.0.1' },
+          },
+          viewerRes,
+          async () => {},
+        )
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(statusCode).toBe(200)
+      } finally {
+        globalThis.fetch = origFetch
+      }
     } finally {
       if (prevReqReader === undefined) delete process.env.DSH_KNOWLEDGE_REQUIRE_READER
       else process.env.DSH_KNOWLEDGE_REQUIRE_READER = prevReqReader

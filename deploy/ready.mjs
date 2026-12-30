@@ -10,7 +10,7 @@ const hostname = cfg.healthName ?? (role === 'web' ? new URL(cfg.publicOrigin).h
 if (!hostname) throw Error('Set healthName to the server certificate DNS name')
 const data = await jsonRequest(new URL('https://127.0.0.1:' + port + '/healthz'), {
   servername: hostname,
-  ...(role === 'web' && { headers: { host: new URL(cfg.publicOrigin).host } }),
+  ...((role === 'web' || role === 'kb') && cfg.publicOrigin && { headers: { host: new URL(cfg.publicOrigin).host } }),
   signal: AbortSignal.timeout(5000),
 })
 if (

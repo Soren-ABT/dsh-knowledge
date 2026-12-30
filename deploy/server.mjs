@@ -47,28 +47,26 @@ function hasForwardingHeaders(req) {
   )
 }
 
-function isAllowedHost(req, path, { isLocalBind, publicOriginUrl }) {
+function isAllowedHost(
+  req,
+  peerAddress,
+  { bindHost, boundPort, publicOriginUrl, infraHosts, healthName, bindLiteral },
+) {
   const hostHeader = req.headers.host
   if (typeof hostHeader !== 'string') return false
   const normalized = hostHeader.trim().toLowerCase()
   if (!normalized || /[\s/\\]/.test(normalized)) return false
-  const trusted = configuredTrustedHosts()
-  if (publicOriginUrl) {
-    if (normalized === publicOriginUrl.host.toLowerCase() || trusted.has(normalized)) return true
-    if (
-      (req.method ?? 'GET').toUpperCase() === 'GET' &&
-      path === '/healthz' &&
-      isLoopbackAddress(req.socket?.remoteAddress) &&
-      LOOPBACK_KNOWLEDGE_HOST.test(normalized)
-    ) {
-      return true
-    }
-    return false
+  if (configuredTrustedHosts().has(normalized)) return true
+  if (publicOriginUrl && normalized === publicOriginUrl.host.toLowerCase()) return true
+  if ((local(bindHost) || isLoopbackAddress(peerAddress)) && LOOPBACK_KNOWLEDGE_HOST.test(normalized)) return true
+  if (infraHosts.has(normalized)) return true
+  if (healthName && (normalized === healthName || (boundPort !== undefined && normalized === `${healthName}:${boundPort}`))) {
+    return true
   }
-  if (isLocalBind) {
-    return LOOPBACK_KNOWLEDGE_HOST.test(normalized) || trusted.has(normalized)
+  if (bindLiteral && (normalized === bindLiteral || (boundPort !== undefined && normalized === `${bindLiteral}:${boundPort}`))) {
+    return true
   }
-  return trusted.size === 0 || trusted.has(normalized)
+  return false
 }
 
 function isAllowedOrigin(originHeader, hostHeader, publicOriginUrl) {
@@ -291,10 +289,34 @@ export async function start(input) {
     if (process.env.KB_VECTOR_PREWARM === '1') await warmRetrieval(service)
     await finishWarmup?.()
     const publicOriginUrl = config.publicOrigin ? serviceOrigin(config.publicOrigin) : undefined
-    const isLocalBind = local(host)
+    const infraHosts = new Set()
+    const addInfraTarget = (target) => {
+      if (!target?.knowledge) return
+      try {
+        infraHosts.add(serviceOrigin(target.knowledge).host.toLowerCase())
+      } catch {
+        /* ignore malformed target */
+      }
+    }
+    addInfraTarget(config.activeInfrastructure?.target)
+    if (config.infrastructureFile) {
+      try {
+        const infraDoc = JSON.parse(await readFile(config.infrastructureFile, 'utf8'))
+        for (const target of Object.values(infraDoc?.targets ?? {})) addInfraTarget(target)
+      } catch {
+        /* ignore unreadable optional infrastructure file */
+      }
+    }
+    const healthName = typeof config.healthName === 'string' ? config.healthName.trim().toLowerCase() : ''
+    const bindLiteral =
+      host !== '0.0.0.0' && host !== '::'
+        ? (host.includes(':') ? `[${host.toLowerCase()}]` : host.toLowerCase())
+        : ''
+    let boundPort = config.port && config.port > 0 ? config.port : undefined
     const account =
       config.publicOrigin?.startsWith('https://') && service.auth && gatewayAccess(service, config.publicOrigin)
     const serve = (req, res) => {
+      const peerAddress = req.socket?.remoteAddress
       res.setHeader('X-Content-Type-Options', 'nosniff')
       if (req.socket.encrypted) res.setHeader('Strict-Transport-Security', 'max-age=31536000')
       res.setHeader('Cache-Control', 'no-store')
@@ -312,11 +334,20 @@ export async function start(input) {
         if (hasForwardingHeaders(req)) {
           return rejectForbidden(res, 'Proxied knowledge requests require local or AD authentication')
         }
-        if (req.socket?.remoteAddress !== undefined && !isLoopbackAddress(req.socket.remoteAddress)) {
+        if (!isLoopbackAddress(peerAddress)) {
           return rejectForbidden(res, 'Trusted-local knowledge requests must come from this machine')
         }
       }
-      if (!isAllowedHost(req, path, { isLocalBind, publicOriginUrl })) {
+      if (
+        !isAllowedHost(req, peerAddress, {
+          bindHost: host,
+          boundPort,
+          publicOriginUrl,
+          infraHosts,
+          healthName,
+          bindLiteral,
+        })
+      ) {
         return rejectForbidden(res, 'Untrusted Host header')
       }
       if (mode === 'none' || (method !== 'GET' && method !== 'HEAD')) {
@@ -397,6 +428,7 @@ export async function start(input) {
     const server = config.tls ? https(await certificate(config.tls), serve) : http(serve)
     teardown.push(await listen(server, host, config.port ?? 8780))
     const port = server.address().port
+    boundPort = port
     origin ??=
       (config.tls ? 'https://' : 'http://') + (host.includes(':') ? '[' + host + ']' : host) + ':' + port
     let bridgePort

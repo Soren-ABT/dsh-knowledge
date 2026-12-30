@@ -279,6 +279,8 @@ export async function startGateway(input) {
     if (req.method === 'GET' && req.url === '/healthz' && !upgrade) {
       const check = await jsonRequest(new URL('/healthz', kb), {
         ca,
+        servername: tlsName(kb),
+        headers: { host: origin.host },
         signal: AbortSignal.timeout(4000),
       }).catch(() => null)
       return res

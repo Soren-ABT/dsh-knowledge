@@ -18,10 +18,29 @@ export function registerPublicViewer(ctx: Context, origin: string) {
     if (isInlineHtml && parsedUrl.searchParams.get('inline') !== '1') return next()
     // An anonymous KB is loopback-only. Keep that boundary on both ends
     // even when the Harness itself also accepts network connections.
-    const peer = req.socket.remoteAddress?.replace(/^::ffff:/, '')
+    const peer = req.socket?.remoteAddress?.replace(/^::ffff:/, '')
+    const host = typeof req.headers.host === 'string' ? req.headers.host.trim() : ''
+    const hasForwarding = Object.entries(req.headers).some(
+      ([name, value]) => value !== undefined && (name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-')),
+    )
+    const rawFetchSite = req.headers['sec-fetch-site']
+    const badFetchSite = rawFetchSite !== undefined && (() => {
+      const values = Array.isArray(rawFetchSite) ? rawFetchSite : [rawFetchSite]
+      return values.length !== 1 || !['same-origin', 'none'].includes(values[0]!.trim().toLowerCase())
+    })()
+    const rawOrigin = req.headers.origin
+    const badOrigin = rawOrigin !== undefined && (() => {
+      if (Array.isArray(rawOrigin)) return true
+      const trimmed = rawOrigin.trim().toLowerCase()
+      if (!trimmed || trimmed === 'null' || !host) return true
+      const lowerHost = host.toLowerCase()
+      return trimmed !== `http://${lowerHost}` && trimmed !== `https://${lowerHost}`
+    })()
     if (!peer || !['127.0.0.1', '::1'].includes(peer) ||
-        !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(req.headers.host ?? '') ||
-        (req.headers['sec-fetch-site'] && req.headers['sec-fetch-site'] !== 'same-origin')) {
+        hasForwarding ||
+        !/^(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?$/i.test(host) ||
+        badFetchSite ||
+        badOrigin) {
       res.writeHead(403).end()
       return
     }
