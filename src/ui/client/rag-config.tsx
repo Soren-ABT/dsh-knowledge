@@ -10,7 +10,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { KnowledgeApi } from './api.js'
 import { useLocalModelStatus } from './use-local-model-status.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, ModelSuggestions, SearchMode } from './api.js'
-import { accentSoft, C, style } from './theme.js'
+import { accentSoft, C, progressFill, style } from './theme.js'
 import { IconRefresh } from './icons.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { KnowledgeKey, Translate } from './locales.js'
@@ -542,8 +542,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                     <>
                       <span className="kb-spinner" style={style.spinner} />
                       <span style={{ color: C.accent }}>{t('localModelDownloading')} {Math.floor(localStatus.progress)}%</span>
-                      <div style={{ flex: 1, height: 4, borderRadius: 2, background: C.surface2 }}>
-                        <div style={{ width: `${localStatus.progress}%`, height: 4, borderRadius: 2, background: C.accent }} />
+                      <div style={{ flex: 1, height: 4, borderRadius: 2, background: C.surface2, overflow: 'hidden' }}>
+                        <div className="kb-progress-fill" style={progressFill(localStatus.progress)} />
                       </div>
                     </>
                   )}
@@ -710,8 +710,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           {scope === 'global' && (
             <Section title={t('vectorIndex')} hint={t('vectorIndexHint')}>
               <select aria-label={t('vectorIndex')} style={style.input} value={values.vectorIndex ?? 'exact'}
-                onChange={event => patch({ vectorIndex: event.target.value === 'int8' ? 'int8' : 'exact' })}>
+                onChange={event => patch({ vectorIndex: event.target.value === 'int8' ? 'int8'
+                  : event.target.value === 'compact' ? 'compact' : 'exact' })}>
                 <option value="exact">{t('vectorExact')}</option>
+                <option value="compact">{t('vectorCompact')}</option>
                 <option value="int8">{t('vectorInt8')}</option>
               </select>
             </Section>

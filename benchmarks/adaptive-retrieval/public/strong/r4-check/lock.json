@@ -1,0 +1,26 @@
+{
+  "created": "2026-12-26T14:41:44.069Z",
+  "frozenSource": "f3aaa3376558b33341dadb7779f7784eede48b68c1110b21d920d2431bff2cbd",
+  "source": "semantic-r4/frozen. Recompile actual ChunkDatabase and retrieval code from all hash-verified files. Preserve R3 data, queries, vectors, metrics and fusion procedure.",
+  "procedure": "Two independent fresh SQLite files using all unit float32 vectors, 1000 queries per task in batches of 24 via exact vectorMany. Recheck each row and byte stream. Nine single-scan checks. Compare 1000 x 40 candidate ID and score streams to R3 and NumPy, report all fixed metrics and differences. No per-query output.",
+  "files": {
+    "../frozen.hashes.json": "179f72c691fa29ad295dc7ca08a0490feb8f1ec8149a8bb75b2287716a9d7745",
+    "../frozen/scripts/benchmark-ranking.mjs": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7",
+    "../frozen/package.json": "c272235d11cf6a0b4cd57df437977d3febe43f6fbde18685b311cabb13696304",
+    "r4-check/verified.mjs": "ddae6bb9363b6bdb5c29767394ac9f9c92fdd644ebced59d64b54ecb88721d45",
+    "r4-check/freeze.mjs": "43f228f761d3d8eb774a30155cc7cb8b19c49a049668e7bee6da7194e779d4bc",
+    "plugin-check/plugin-lock.json": "5e47b7267182fdff128df6de389ff7d06bc9b560762ad43b1ca4e7dcf658e6ae",
+    "strong-lock.json": "cb61fabc5d30ea6242344227f21e4e5d91f857812019ea74753de0e25536048f",
+    "plugin-check/freeze-plugin.mjs": "0fd9113ba842c7f9521148258ee8c857b65f1451f266be5989cde158aa8a7289",
+    "plugin-check/native-main.mjs": "7756e35917545238d0c3aee2834946b2238e6809c319a99b9ed03a2afcff3f1b",
+    "plugin-verified.mjs": "0db92e412108b568f7b95d3e1885398804cd372566bff05e51c9a6976a5ae2c6",
+    "result-med/summary.json": "26657e0f7de561d27612ae49e46a258aa3e85bca36cc4b18508b43575560873d",
+    "result-ecom/summary.json": "e4c6c8b1d0a03c81ecb56c31d5373cbd5b17249b1002ffdde2b1887e4e7fb949",
+    "MedicalRetrieval.corpus.json": "5861cec7ae1574123a493410ad1da23c0e972bb44d3306de1e0ef7a232482714",
+    "MedicalRetrieval.queries.json": "5b4f2de90a47bca3b4239e34a8c82fbf0afa019a04a693f68290d9b40d7cd2bd",
+    "EcomRetrieval.corpus.json": "67ae884ddf1c83639f23fa696e24c996a551d99d719ac9db20870743ae04ac57",
+    "EcomRetrieval.queries.json": "b399988688cb0cd483f8f8a853673dd50e6d9ce6282521288678ed78e6651533",
+    "plugin-check/med/summary.json": "5bf0c5f6df0f749f65e8393b9278c4656df995daf5b5f96352fa93c99f1fb2b6",
+    "plugin-check/ecom/summary.json": "e3bd5cd05ed64a753a41d5c9711b661a76227d2023e72527a442b90974c52819"
+  }
+}

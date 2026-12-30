@@ -5,6 +5,18 @@ import { createGzip } from 'node:zlib'
 
 const BATCH_BYTES = 32 * 1024
 
+/** Weak comparison for the opaque UUIDs issued by the catalog. Never
+ * reflect caller-supplied tags into a response. */
+export function listingRevisions(header?: string): ReadonlySet<string> | undefined {
+  if (!header) return undefined
+  const revisions = new Set<string>()
+  for (const member of header.split(',')) {
+    const match = /^(?:W\/)?"([a-f0-9-]{36})"$/.exec(member.trim())
+    if (match) revisions.add(match[1])
+  }
+  return revisions
+}
+
 // An explicit gzip exclusion wins over a wildcard. Treat malformed weights
 // conservatively rather than sending a representation the peer can't read.
 function acceptsGzip(header: string | undefined): boolean {
@@ -43,11 +55,19 @@ function* encodeList(rows: readonly unknown[]): Generator<string, string> {
 }
 
 /** Only stored document summaries and chunk arrays enter this transport. */
-export async function sendStoredList(res: ServerResponse, rows: readonly unknown[], acceptEncoding?: string): Promise<void> {
+export async function sendStoredList(
+  res: ServerResponse, rows: readonly unknown[] | undefined, acceptEncoding?: string, revision?: string,
+): Promise<void> {
   const headers = {
     'content-type': 'application/json',
     'cache-control': 'private, no-store',
     'vary': 'Accept-Encoding',
+    ...(revision ? { etag: 'W/"' + revision + '"' } : {}),
+  }
+  if (!rows) {
+    res.writeHead(304, headers)
+    res.end()
+    return
   }
   const encoded = encodeList(rows)
   let frame = encoded.next()

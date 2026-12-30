@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // End-to-end Chinese evidence benchmark against a freshly built plugin.
-// Usage: node scripts/benchmark-zh-evidence.mjs pilot|evaluation [--per-query] [--local-models DIR] [--check]
+// Usage: node scripts/benchmark-zh-evidence.mjs pilot|evaluation [--auto] [--per-query] [--local-models DIR] [--check]
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
@@ -12,7 +12,7 @@ import { CONFIG, fakeWebServer, metadataDomain } from './benchmark-fixture.mjs'
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
-  options: { 'per-query': { type: 'boolean' }, 'local-models': { type: 'string' }, check: { type: 'boolean' } },
+  options: { auto: { type: 'boolean' }, 'per-query': { type: 'boolean' }, 'local-models': { type: 'string' }, check: { type: 'boolean' } },
 })
 const [split] = positionals
 assert(positionals.length === 1 && ['pilot', 'evaluation'].includes(split), 'Pass pilot or evaluation')
@@ -88,7 +88,10 @@ function checkPilot(report) {
   assert.equal(report.sha256, 'a059797ad025c8ef2df5ae64ca4a3446ca434b007354b23c30d120783a003d1f',
     'Chinese pilot fixtures changed. Review labels and floors before replacing the fingerprint.')
   for (const [stage, floors] of Object.entries(minimum)) {
-    const { all, noAnswer } = report[stage]
+    const { all, noAnswer, automatic } = report[stage]
+    if (values.auto && automatic?.complete !== 20) {
+      failures.push(`${stage}.automatic.complete expected 20, got ${automatic?.complete}`)
+    }
     for (const [metric, floor] of Object.entries(floors)) {
       if (!(all[metric] >= floor)) failures.push(`${stage}.${metric} expected >= ${floor}, got ${all[metric]}`)
     }
@@ -149,6 +152,7 @@ try {
   async function measure(stage, mode) {
     const rows = []
     const negatives = []
+    const automatic = []
     for (const [id, category, query, labels] of questions) {
       if (category === '无答案') {
         if (mode !== 'lexical') continue
@@ -171,12 +175,33 @@ try {
       const evidenceRanks = expected.map(key => observed.findIndex((hit, i) =>
         hit === key && windows[i].includes(labels[key]) && rendered.includes(windows[i])) + 1)
       rows.push({ id, category, expected, observed, documentRanks, evidenceRanks })
+      if (values.auto && mode === 'lexical') {
+        // Each expected quote was verified unique to its document above.
+        // Measure the final, budgeted prompt on a fresh agent, separately
+        // from explicit search and without sharing follow-up history.
+        const response = await buildAutoRetrieveMessage(service, { id: `zh-${stage}-auto-${id}`, inject() {} }, query)
+        const text = response?.message.content[0].text ?? ''
+        const excerpts = text.split(/\n(?=\[source: )/u).slice(1).map(line => {
+          const end = line.indexOf('] ')
+          const docId = line.slice(0, end).match(/; docId=([^;]+);/u)?.[1]
+          return { key: keyById.get(docId), body: end < 0 ? '' : line.slice(end + 2) }
+        })
+        const visible = expected.filter(key => excerpts.some(hit => hit.key === key && hit.body.includes(labels[key])))
+        automatic.push({ id, expected, visible, injected: response !== undefined })
+      }
     }
     const categories = [...new Set(rows.map(r => r.category))]
     return {
       all: summarize(rows),
       byCategory: Object.fromEntries(categories.map(c => [c, summarize(rows.filter(r => r.category === c))])),
       ...(negatives.length ? { noAnswer: { count: negatives.length, injected: negatives.filter(r => r.injected).map(r => r.id) } } : {}),
+      ...(automatic.length ? { automatic: {
+        questions: automatic.length,
+        injected: automatic.filter(r => r.injected).length,
+        complete: automatic.filter(r => r.visible.length === r.expected.length).length,
+        visibleRecall: automatic.reduce((sum, r) => sum + r.visible.length / r.expected.length, 0) / automatic.length,
+        ...(values['per-query'] ? { rows: automatic } : {}),
+      } } : {}),
       ...(values['per-query'] ? { rows } : {}),
     }
   }

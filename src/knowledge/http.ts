@@ -8,7 +8,7 @@
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { sendStoredList } from './http-list-response.js'
+import { listingRevisions, sendStoredList } from './http-list-response.js'
 import type { KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 import { StorageUnavailableError } from './store.js'
@@ -63,6 +63,16 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
 
     if (segments[0] === 'processors' && segments[1] === 'managed') requireLocalManagement(req, service.managementBindHost)
 
+    if (method === 'GET' && segments.length === 3 && segments[0] === 'bases' && segments[2] === 'documents') {
+      if (res.destroyed) return
+      const condition = req.headers['if-none-match']
+      const listing = service.documentListing?.(segments[1], listingRevisions(condition))
+        ?? { documents: service.listDocuments(segments[1]) }
+      await sendStoredList(res, condition?.trim() === '*' ? undefined : listing.documents,
+        req.headers['accept-encoding'], listing.revision)
+      return
+    }
+
     const body = method === 'GET' ? undefined : await readJson(req)
     // A completed POST body closes the request stream even on success.
     // Watch the response instead. Never cancel a write on client disconnect.
@@ -94,10 +104,8 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     // Do not negotiate compression on settings, echoed requests, errors,
     // raw downloads or any other route which may combine secrets with input.
-    if (method === 'GET' && segments.length === 3 && Array.isArray(value) && (
-      (segments[0] === 'bases' && segments[2] === 'documents') ||
-      (segments[0] === 'documents' && segments[2] === 'chunks')
-    )) {
+    if (method === 'GET' && segments.length === 3 && Array.isArray(value) &&
+        segments[0] === 'documents' && segments[2] === 'chunks') {
       await sendStoredList(res, value, req.headers['accept-encoding'])
       return
     }
@@ -209,8 +217,8 @@ async function route(
   if (segments[0] === 'config') {
     if (method === 'GET') return service.getConfig()
     if (method === 'PUT') {
-      if (body.vectorIndex !== undefined && body.vectorIndex !== 'exact' && body.vectorIndex !== 'int8') {
-        throw new InvalidRequestError('vectorIndex must be exact or int8')
+      if (body.vectorIndex !== undefined && body.vectorIndex !== 'exact' && body.vectorIndex !== 'int8' && body.vectorIndex !== 'compact') {
+        throw new InvalidRequestError('vectorIndex must be exact, compact or int8')
       }
       return service.setConfig(body as ConfigOverrides)
     }
@@ -397,6 +405,13 @@ async function route(
     }
     if (segments.length === 3) {
       if (segments[2] === 'stats' && method === 'GET') return service.stats(baseId)
+      if (segments[2] === 'document-page' && method === 'GET') {
+        return service.documentPage(baseId, {
+          parent: query.get('parent') ?? undefined, query: query.get('query') ?? '',
+          page: strictIntQuery(query, 'page', 0, Number.MAX_SAFE_INTEGER) ?? 0,
+          size: strictIntQuery(query, 'size', 1, 100) ?? 100,
+        })
+      }
       if (segments[2] === 'reindex' && method === 'POST') return service.startReindexBase(baseId)
       if (segments[2] === 'files-batch' && method === 'POST') {
         const bodyRequest = body as Partial<AddFilesRequest>
@@ -451,7 +466,6 @@ async function route(
         )
       }
       if (segments[2] === 'documents') {
-        if (method === 'GET') return service.listDocuments(baseId)
         if (method === 'POST') {
           if (typeof body.url === 'string') {
             return service.addUrlDocument({
@@ -579,7 +593,7 @@ async function route(
     searchStringList(body.baseIds, 'baseIds')
     searchStringList(body.queries, 'queries')
     if (body.baseId !== undefined && body.baseIds !== undefined) throw new InvalidRequestError('specify either baseId or baseIds')
-    for (const name of ['mmr', 'groupByDocument', 'exactVector']) {
+    for (const name of ['mmr', 'groupByDocument', 'exactVector', 'semantic', 'adaptive', 'requireEvidence', 'multiHop']) {
       if (body[name] !== undefined && typeof body[name] !== 'boolean') throw new InvalidRequestError(`${name} must be a boolean`)
     }
     if (body.mode !== undefined && (typeof body.mode !== 'string' || !['auto', 'lexical', 'vector', 'hybrid'].includes(body.mode))) {

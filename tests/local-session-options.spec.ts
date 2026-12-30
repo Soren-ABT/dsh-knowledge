@@ -67,7 +67,7 @@ describe('local ONNX session options (issue #95)', () => {
     it(`wires session options into every model load in ${file}`, async () => {
       const source = await readFile(new URL(`../src/knowledge/${file}`, import.meta.url), 'utf8')
       const loads = source.match(/(?:tf\.pipeline|AutoModel\.from_pretrained)\(/g) ?? []
-      const wired = source.match(/session_options: LOCAL_SESSION_OPTIONS/g) ?? []
+      const wired = source.match(/session_options: (?:LOCAL_SESSION_OPTIONS|\{ \.\.\.LOCAL_SESSION_OPTIONS, \.\.\.threads \})/g) ?? []
       expect(loads.length, file).toBeGreaterThan(0)
       expect(wired.length, `${file}: every local model load must pass session_options`).toBe(loads.length)
     })

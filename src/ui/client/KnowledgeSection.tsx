@@ -14,17 +14,20 @@ import type { CSSProperties, DragEvent } from 'react'
 import { RecallPanel, emptyRecallDraft } from './RecallPanel.js'
 import { KnowledgeApi } from './api.js'
 import { BaseNavigator } from './BaseNavigator.js'
+import { ResizeHandle } from './ResizeHandle.js'
 import type { BaseDialog } from './BaseNavigator.js'
 import { KnowledgeToggle } from './KnowledgeToggle.js'
 import { getTitlebarInset, subscribeTitlebarInset } from './titlebar-safe-area.js'
 import { DocumentDetailPanel } from './DocumentDetailPanel.js'
 import { Checkbox, DocumentRow, isPending } from './DocumentRow.js'
-import { PageControls, PAGE_SIZE, lastPage } from './PageControls.js'
+import { PageControls, PAGE_SIZE } from './PageControls.js'
+import { useDirectoryPage } from './use-directory-filter.js'
 import { sameSet, useDocumentSnapshot } from './use-document-snapshot.js'
 import { useLocalModelStatus } from './use-local-model-status.js'
 import { startVisiblePoll } from './visible-poll.js'
 import type {
   BaseSourceInfo,
+  BaseStats,
   BaseSummary,
   DeleteImpact,
   DirectoryScanProgress,
@@ -34,7 +37,7 @@ import type {
   DocumentSummary,
   KnowledgeConfig,
 } from './api.js'
-import { C, PANEL_CSS, accentSoft, avatarColor, formatRelativeTime, formatSize, style } from './theme.js'
+import { C, PANEL_CSS, accentSoft, avatarColor, formatRelativeTime, style } from './theme.js'
 import {
   IconBook,
   IconDoc,
@@ -44,9 +47,11 @@ import {
   IconPencil,
   IconPlus,
   IconRefresh,
+  IconSearch,
   IconSliders,
   IconTrash,
   IconFolder,
+  IconFolderInput,
   IconFolderOpen,
 } from './icons.js'
 import {
@@ -66,7 +71,8 @@ import type { RestoreEmbeddingConfig, Toast } from './dialogs.js'
 import { ContextMenu, PopoverMenu } from './popover.js'
 import type { MenuEntry } from './popover.js'
 import { RagConfigPanel } from './rag-config.js'
-import { DirectoryScanStatus, DirectorySyncControls } from './DirectorySyncControls.js'
+import { DirectoryScanStatus } from './DirectorySyncControls.js'
+import { SourceSummary } from './SourceSummary.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
 import type { Translate } from './locales.js'
 import type { KnowledgePanelStore } from './panel-store.js'
@@ -147,7 +153,10 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const titlebarInset = useSyncExternalStore(subscribeTitlebarInset, getTitlebarInset, () => 0)
   const { api, t, onClose } = props
   const panelRef = useRef<HTMLDivElement>(null)
+  const mainRef = useRef<HTMLElement>(null)
   const tableRef = useRef<HTMLDivElement>(null)
+  const searchRef = useRef<HTMLInputElement>(null)
+  const returnPoint = useRef<{ id: string; top: number } | null>(null)
   useLayoutEffect(() => {
     const panel = panelRef.current!
     const doc = panel.ownerDocument
@@ -196,6 +205,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const [requestedPage, setPage] = useState(0)
   const [docFilter, setDocFilter] = useState('')
   const [navWidth, setNavWidth] = useState(272)
+  const navRef = useRef<HTMLElement>(null)
   // Sliding side panels (settings / recall test) are resizable too; the width
   // is shared between them so the user's preference sticks while the panel is
   // open.
@@ -262,7 +272,8 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     if (revision === summaryRevision.current && !signal.aborted) setBases(summaries)
   }, [api])
 
-  const { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick } =
+  const { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick,
+    remote, navigate, changingPage } =
     useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan)
   const busy = pendingActions > 0 || (selectedBaseId !== null && stats === null && listError === null)
 
@@ -323,35 +334,13 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     })
   }, [api, notify, t])
 
-  const resizeEnd = useRef<(() => void) | null>(null)
-  useEffect(() => () => resizeEnd.current?.(), [])
-  const resize = (event: React.MouseEvent, onDrag: (delta: number) => void): void => {
-    event.preventDefault()
-    resizeEnd.current?.()
-    const startX = event.clientX
-    const onMove = (ev: MouseEvent): void => onDrag(ev.clientX - startX)
-    const onUp = (): void => {
-      document.removeEventListener('mousemove', onMove)
-      document.removeEventListener('mouseup', onUp)
-      window.removeEventListener('blur', onUp)
-      resizeEnd.current = null
-    }
-    resizeEnd.current = onUp
-    document.addEventListener('mousemove', onMove)
-    document.addEventListener('mouseup', onUp)
-    window.addEventListener('blur', onUp)
-  }
-  const onNavResizeStart = (event: React.MouseEvent): void =>
-    resize(event, delta => setNavWidth(Math.min(360, Math.max(220, navWidth + delta))))
-  const onSideResizeStart = (event: React.MouseEvent): void =>
-    resize(event, delta => setSidePanelWidth(Math.min(680, Math.max(360, sidePanelWidth - delta))))
-
   const importTargetSeq = useRef(0)
 
   const selectBase = useCallback(async (id: string): Promise<void> => {
     if (!mounted.current) return
     ++importTargetSeq.current
     selectedBaseRef.current = id
+    returnPoint.current = null
     setDirectoryScans([])
     setContextMenu(null)
     setSelectedBaseId(id)
@@ -367,27 +356,30 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   }, [loadBase])
 
   const openDocument = useCallback((id: string, mode: 'preview' | 'chunks'): void => {
+    returnPoint.current = { id, top: mainRef.current?.scrollTop ?? 0 }
     setSelectedDocId(id)
     setDetailMode(mode)
   }, [])
 
   const drillIntoDirectory = useCallback((directoryId: string): void => {
     ++importTargetSeq.current
+    navigate(directoryId, '', 0)
     setSelectedDocId(null)
     setCurrentDirectoryId(directoryId)
     setCheckedDocIds(new Set())
     setPage(0)
     setDocFilter('')
-  }, [])
+  }, [navigate])
 
   const navigateUp = useCallback((): void => {
     ++importTargetSeq.current
     const current = currentDirectoryId !== null ? documentIndex.byId.get(currentDirectoryId) : undefined
+    navigate(current?.parentDirectoryId ?? null, '', 0)
     setCurrentDirectoryId(current?.parentDirectoryId ?? null)
     setCheckedDocIds(new Set())
     setPage(0)
     setDocFilter('')
-  }, [currentDirectoryId, documentIndex])
+  }, [currentDirectoryId, documentIndex, navigate])
 
   // ── base actions ────────────────────────────────────────────────────────
 
@@ -1003,15 +995,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   // ── bulk selection ────────────────────────────────────────────────────────
 
   const directory = documentIndex.children.get(currentDirectoryId)
-  const visibleDocuments = useMemo(() => {
-    const term = docFilter.trim().toLowerCase()
-    if (!term || !directory) return directory ?? []
-    return directory.filter(doc => doc.title.toLowerCase().includes(term)
-      || doc.fileName?.toLowerCase().includes(term) || doc.url?.toLowerCase().includes(term))
-  }, [directory, docFilter])
-  const page = Math.min(requestedPage, lastPage(visibleDocuments.length))
-  const renderedDocuments = useMemo(() =>
-    visibleDocuments.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), [page, visibleDocuments])
+  const { page, count, renderedDocuments, rowGroups } = useDirectoryPage(directory, docFilter, requestedPage, remote)
+  const hasRows = (remote?.total ?? directory?.length ?? 0) > 0
+  const listRef = useCallback((node: HTMLDivElement | null) => {
+    if (node) node.inert = changingPage
+  }, [changingPage])
   // A checkbox belongs only to the current, filtered page. A snapshot that
   // removes a row must also drop its check, even if the ID later returns.
   const checkedDocs = useMemo(() =>
@@ -1026,17 +1014,48 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
     return () => { currentSelection.current = new Set() }
   }, [checkedDocs, checkedDocIds.size])
   useLayoutEffect(() => {
-    if (page !== requestedPage) setPage(page)
-  }, [page, requestedPage])
+    if (!changingPage && page !== requestedPage) setPage(page)
+  }, [page, requestedPage, changingPage])
+  useLayoutEffect(() => {
+    returnPoint.current = null
+    if (mainRef.current) mainRef.current.scrollTop = 0
+  }, [selectedBaseId, currentDirectoryId])
+  useLayoutEffect(() => {
+    const main = mainRef.current
+    if (!main) return
+    if (selectedDocId !== null) {
+      main.scrollTop = 0
+      main.querySelector<HTMLButtonElement>('.kb-detail-back')?.focus({ preventScroll: true })
+    } else if (returnPoint.current) {
+      const { top, id } = returnPoint.current
+      returnPoint.current = null
+      main.scrollTop = top
+      const opener = Array.from(main.querySelectorAll<HTMLButtonElement>('.kb-doc-open'))
+        .find(button => button.dataset.docId === id)
+      opener?.focus({ preventScroll: true })
+    }
+  }, [selectedDocId])
+  // Keep the toolbar in place while typing. Only scroll this pane, and
+  // only if the start of the result set is already above the viewport.
+  const showResultsStart = (): void => {
+    const main = mainRef.current
+    const table = tableRef.current
+    if (!main || !table || main.scrollTop === 0) return
+    const delta = table.getBoundingClientRect().top - main.getBoundingClientRect().top
+    if (delta < -1) main.scrollTop += delta
+  }
   const changePage = (next: number): void => {
+    showResultsStart()
     setCheckedDocIds(new Set())
     setContextMenu(null)
+    navigate(currentDirectoryId, docFilter, next)
     setPage(next)
-    tableRef.current?.scrollIntoView?.({ block: 'start' })
   }
   const changeFilter = (next: string): void => {
+    showResultsStart()
     setCheckedDocIds(new Set())
     setContextMenu(null)
+    navigate(currentDirectoryId, next, 0)
     setPage(0)
     setDocFilter(next)
   }
@@ -1210,22 +1229,18 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
   const selectedDoc = selectedDocId === null ? null : documentIndex.byId.get(selectedDocId) ?? null
   const lexicalOnly = (selectedBase?.config?.embeddingProvider ?? globalConfig?.embeddingProvider) === 'none'
   const currentDirectoryTitle = currentDirectoryId !== null ? documentIndex.byId.get(currentDirectoryId)?.title ?? '' : ''
-  const baseSourceGlyph = (kind: 'text' | 'file' | 'url' | 'directory'): JSX.Element => {
-    switch (kind) {
-      case 'directory': return <IconFolderOpen size={12} />
-      case 'url': return <IconLink size={12} />
-      case 'file': return <IconDoc size={12} />
-      default: return <IconPencil size={12} />
-    }
-  }
-
   const addSourceMenu: MenuEntry[] = [
-    { key: 'file', label: t('tabFile'), onSelect: () => fileInputRef.current?.click() },
-    { key: 'dir', label: t('tabDir'), onSelect: () => dirInputRef.current?.click() },
-    { key: 'path', label: t('tabPath'), onSelect: () => promptForPath() },
-    { key: 'url', label: t('tabUrl'), onSelect: () => promptForUrl() },
-    { key: 'text', label: t('tabText'), onSelect: () => setDialog({ kind: 'addText' }) },
+    { key: 'file', label: t('tabFile'), icon: <IconDoc size={15} />, onSelect: () => fileInputRef.current?.click() },
+    { key: 'dir', label: t('tabDir'), icon: <IconFolder size={15} />, onSelect: () => dirInputRef.current?.click() },
+    { key: 'path', label: t('tabPath'), icon: <IconFolderInput size={15} />, onSelect: () => promptForPath() },
+    { key: 'url', label: t('tabUrl'), icon: <IconLink size={15} />, onSelect: () => promptForUrl() },
+    { key: 'text', label: t('tabText'), icon: <IconPencil size={15} />, onSelect: () => setDialog({ kind: 'addText' }) },
   ]
+  const addSourceTrigger = (expanded: boolean): JSX.Element => (
+    <button type="button" className="kb-primary kb-add-source" style={style.primary} disabled={busy} aria-expanded={expanded}>
+      <IconPlus size={15} />{t('addSource')}
+    </button>
+  )
 
   const docRowMenu = useCallback((doc: DocumentSummary): MenuEntry[] => {
     if (doc.sourceType === 'directory') {
@@ -1294,24 +1309,12 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
       <div style={style.body}>
         <BaseNavigator t={t} bases={bases} groups={groups} selectedBaseId={selectedBaseId} busy={busy}
-          navWidth={navWidth} setDialog={setDialog} selectBase={selectBase} moveBase={moveBase} />
+          navWidth={navWidth} paneRef={navRef} setDialog={setDialog} selectBase={selectBase} moveBase={moveBase} />
 
-        <div
-          className="kb-sash"
-          onMouseDown={onNavResizeStart} role="separator" aria-orientation="vertical" tabIndex={0}
-          aria-valuemin={220} aria-valuemax={360} aria-valuenow={navWidth}
-          onKeyDown={event => {
-            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
-            event.preventDefault()
-            const delta = event.key === 'ArrowLeft' ? -10 : 10
-            setNavWidth(width => Math.min(360, Math.max(220, width + delta)))
-          }}
-          style={{ width: 8, cursor: 'col-resize', flexShrink: 0, background: 'transparent', borderRight: `1px solid ${C.border}` }}
-          title={t('dragResize')}
-          aria-label={t('dragResize')}
-        />
+        <ResizeHandle pane={navRef} edge="right" width={navWidth} min={220} max={360}
+          label={t('dragResize')} onChange={setNavWidth} />
 
-        <main style={style.main} className="kb-scroll">
+        <main ref={mainRef} style={style.main} className="kb-scroll">
           {selectedBaseId === null || selectedBase === null ? (
             <div style={{ ...style.card, ...style.empty }}>
               <div style={{ fontSize: 30, marginBottom: 8, color: C.muted }}><IconBook size={30} color={C.muted} /></div>
@@ -1376,34 +1379,14 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                 </span>
               </div>
 
-              {/* Base origin(s), between the name and the stats: directory
-                  path / file / URL / node for manually added text. The pencil
-                  repoints the base's source path (validated server-side). */}
-              {(selectedBase.sourceInfo ?? []).length > 0 && (
-                <div style={style.baseSourceRow}>
-                  {selectedBase.sourceInfo!.map(source => (
-                    <span key={source.sourceId} style={{ ...style.baseSourceItem, ...(source.kind === 'directory' ? { flexBasis: '100%', flexWrap: 'wrap' } : {}) }}>
-                      <span style={style.baseSourceGlyph}>{baseSourceGlyph(source.kind)}</span>
-                      <span style={style.baseSourceText} title={source.text}>{source.text}</span>
-                      {source.kind === 'directory' && (
-                        <DirectorySyncControls source={source} busy={busy} scanning={directoryScans.some(scan => scan.sourceId === source.sourceId)} t={t} onScan={() => scanSource(source.sourceId)}
-                          onBind={() => promptForSourcePath(source)} onInterval={minutes => setSyncInterval(source.sourceId, minutes)} />
-                      )}
-                      {source.kind !== 'directory' && source.sourcePath !== undefined && (
-                        <button
-                          className="kb-iconbtn"
-                          style={{ ...style.baseSourceEdit, ...style.iconOnlyButton }}
-                          title={t('sourcePathEdit')}
-                          aria-label={`${t('sourcePathEdit')}: ${source.text}`}
-                          onClick={() => promptForSourcePath(source)}
-                        >
-                          <IconPencil size={11} />
-                        </button>
-                      )}
-                    </span>
-                  ))}
-                </div>
-              )}
+              <div className="kb-library-meta" key={selectedBase.id}>
+                <SourceSummary sources={selectedBase.sourceInfo ?? []} scans={directoryScans}
+                  t={t} busy={busy} onBind={promptForSourcePath} onScan={scanSource} onInterval={setSyncInterval} />
+                {selectedDoc === null && stats !== null && stats.documentCount > 0 && (
+                  <BaseMetrics stats={stats} updatedAt={selectedBase.updatedAt} lexicalOnly={lexicalOnly}
+                    t={t} openSettings={() => setRagOpen(true)} />
+                )}
+              </div>
 
               {directoryScans.map(scan => (
                 <DirectoryScanStatus key={scan.sourceId + '/' + scan.runId} initial={scan} api={api} t={t} onFinish={finishScan} />
@@ -1424,32 +1407,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                 />
               ) : (
                 <>
-                  {stats !== null && (
-                    <div className="kb-stats" style={style.statsRow}>
-                      <StatChip value={stats.documentCount} label={t('statsSourceDocs')} title={t('statsSourceDocsTitle')} />
-                      <StatChip value={stats.storedDocCount} label={t('statsStoredDocs')} title={t('statsStoredDocsTitle')} />
-                      <StatChip value={stats.chunkCount} label={t('statsChunks')} />
-                      <StatChip value={stats.tokenCount} label={t('statsTokens')} />
-                      <StatChip value={formatSize(stats.charCount)} label={t('statsChars')} />
-                      <StatChip value={stats.embedded ? '✓' : '—'} label={stats.embedded ? t('embedded') : t('notEmbedded')} />
-                      {stats.embeddingDimensions !== undefined && (
-                        <StatChip value={`${stats.embeddingDimensions}d`} label={t('statsDims')} />
-                      )}
-                    </div>
-                  )}
-
-                  {stats !== null && stats.documentCount > 0 && !stats.embedded && lexicalOnly && (
-                      <div style={{ ...style.warningHint, color: C.muted, background: C.surface2, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                        <span>{t('embeddingNotConfigured')}</span>
-                        <button style={{ ...style.button, flexShrink: 0 }} onClick={() => setRagOpen(true)}>
-                          <IconSliders size={13} />{t('settings')}
-                        </button>
-                      </div>
-                    )}
-
                   <div
                     ref={tableRef}
-                    style={{ ...style.card, containerType: 'inline-size', ...(dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : {}) }}
+                    className="kb-document-table"
+                    aria-busy={changingPage || undefined}
+                    style={dragOver ? { outline: `2px dashed ${C.accent}`, outlineOffset: -4 } : undefined}
                     onDragEnter={handleDragEnter}
                     onDragOver={handleDragOver}
                     onDragLeave={handleDragLeave}
@@ -1472,17 +1434,35 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                         <span style={{ fontSize: 12, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{currentDirectoryTitle}</span>
                       </div>
                     )}
-                    {(directory?.length || docFilter) ? (
-                      <div className="kb-doc-tools" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 6 }}>
-                        <div style={{ display: 'flex', alignItems: 'center', flex: '1 1 200px', minWidth: 0, gap: 4 }}>
-                          <input type="search" style={{ ...style.input, minWidth: 0, flex: 1 }} value={docFilter}
-                            aria-label={t('searchDirectory')} placeholder={t('searchDirectory')}
-                            onChange={event => changeFilter(event.currentTarget.value)} />
-                          {docFilter && <button style={style.iconOnlyButton} type="button"
-                            aria-label={t('clearDirectoryFilter')} title={t('clearDirectoryFilter')}
-                            onClick={() => changeFilter('')}>×</button>}
-                        </div>
-                        <PageControls t={t} count={visibleDocuments.length} page={page} onPage={changePage} />
+                    {(hasRows || docFilter || currentDirectoryId !== null || documentIndex.byId.size > 0) ? (
+                      <div className="kb-doc-tools">
+                        {(hasRows || docFilter) ? (
+                          <div className="kb-filter">
+                            <IconSearch size={15} />
+                            <input ref={searchRef} type="search" value={docFilter} aria-label={t('searchDirectory')}
+                              title={t('searchDirectory')} placeholder={t('directorySearchPlaceholder')}
+                              onKeyDown={event => {
+                                if (event.key !== 'Escape' || !docFilter || event.nativeEvent.isComposing || event.keyCode === 229) return
+                                event.preventDefault()
+                                event.stopPropagation()
+                                changeFilter('')
+                              }}
+                              onChange={event => changeFilter(event.currentTarget.value)} />
+                            {docFilter.trim() && !changingPage && <span className="kb-match-count" aria-live={count <= PAGE_SIZE ? 'polite' : 'off'}>{t('directoryMatches').replace('{count}', count.toLocaleString())}</span>}
+                            {docFilter && (
+                              <button className="kb-row" type="button" aria-label={t('clearDirectoryFilter')} title={t('clearDirectoryFilter')}
+                                onClick={() => { changeFilter(''); searchRef.current?.focus({ preventScroll: true }) }}>
+                                <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                                  <path d="m4 4 6 6m0-6-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+                                </svg>
+                              </button>
+                            )}
+                          </div>
+                        ) : null}
+                        <PageControls t={t} count={count} page={changingPage ? requestedPage : page} onPage={changePage} />
+                        {!someChecked && !allChecked && (
+                          <PopoverMenu align="end" width={180} entries={addSourceMenu} trigger={addSourceTrigger} />
+                        )}
                       </div>
                     ) : null}
                     {someChecked || allChecked ? (
@@ -1501,47 +1481,39 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                           </button>
                         </span>
                       </div>
-                    ) : (
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-                        <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                          <span style={{ fontSize: 11, color: C.muted }}>
-                            {t('updatedAtText')} {formatRelativeTime(selectedBase.updatedAt, t)}
-                          </span>
-                          {selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
-                            <span
-                              style={{
-                                display: 'inline-flex', alignItems: 'center', gap: 4,
-                                fontSize: 11, color: localModelStatus.status === 'error' ? C.danger : C.warn,
-                                whiteSpace: 'nowrap',
-                              }}
-                              title={localModelStatus.message || undefined}
-                            >
-                              <span style={{ width: 7, height: 7, borderRadius: 999, background: localModelStatus.status === 'error' ? C.danger : C.warn, flexShrink: 0 }} />
-                              {t('localModelStatusLabel')}
-                              {localModelStatus.status === 'downloading'
-                                ? ` ${Math.round(localModelStatus.progress)}%`
-                                : localModelStatus.status === 'error'
-                                  ? ` · ${t('localModelErrorTitle')}`
-                                  : ` · ${t('localModelNotReadyTitle')}`}
-                              <button
-                                style={{ color: C.accent, cursor: 'pointer', background: 'none', border: 'none', fontSize: 11, padding: '0 2px', textDecoration: 'underline' }}
-                                onClick={() => setRagOpen(true)}
-                              >
-                                {t('goToSettings')}
-                              </button>
-                            </span>
-                          )}
-                        </span>
-                        <PopoverMenu
-                          align="end"
-                          trigger={<button className="kb-primary" style={style.primary} disabled={busy}><IconPlus />{t('addSource')}</button>}
-                          entries={addSourceMenu}
-                        />
-                      </div>
+                    ) : null}
+                    {documentIndex.byId.size > 0 && selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
+                      <span
+                        style={{
+                          display: 'inline-flex', alignItems: 'center', gap: 4,
+                          fontSize: 11, color: localModelStatus.status === 'error' ? C.danger : C.warn,
+                          flexWrap: 'wrap', marginBlock: 6,
+                        }}
+                        title={localModelStatus.message || undefined}
+                      >
+                        <span style={{ width: 7, height: 7, borderRadius: 999, background: localModelStatus.status === 'error' ? C.danger : C.warn, flexShrink: 0 }} />
+                        {t('localModelStatusLabel')}
+                        {localModelStatus.status === 'downloading'
+                          ? ` ${Math.round(localModelStatus.progress)}%`
+                          : localModelStatus.status === 'error'
+                            ? ` · ${t('localModelErrorTitle')}`
+                            : ` · ${t('localModelNotReadyTitle')}`}
+                        <button
+                          style={{ color: C.accent, cursor: 'pointer', background: 'none', border: 'none', fontSize: 11, padding: '0 2px', textDecoration: 'underline' }}
+                          onClick={() => setRagOpen(true)}
+                        >
+                          {t('goToSettings')}
+                        </button>
+                      </span>
                     )}
-                    {visibleDocuments.length === 0
+                    {count === 0
                       ? (
-                          docFilter.trim() ? (
+                          listError !== null ? (
+                            <div role="alert" style={{ ...style.empty, overflowWrap: 'anywhere' }}>
+                              <div style={{ marginBottom: 12, color: C.danger }}>{listError}</div>
+                              <button style={style.button} onClick={() => void selectBase(selectedBase.id)}>{t('evidenceRetry')}</button>
+                            </div>
+                          ) : changingPage ? null : docFilter.trim() ? (
                             <div role="status" style={style.empty}>{t('noMatchingDocuments')}</div>
                           ) : currentDirectoryId !== null ? (
                             <div style={style.empty}>
@@ -1549,11 +1521,6 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                                 <IconFolder size={26} color={C.muted} />
                               </div>
                               <div style={{ fontSize: 13, fontWeight: 600, color: C.text }}>{t('emptyFolder')}</div>
-                            </div>
-                          ) : listError !== null ? (
-                            <div role="alert" style={{ ...style.empty, overflowWrap: 'anywhere' }}>
-                              <div style={{ marginBottom: 12, color: C.danger }}>{listError}</div>
-                              <button style={style.button} onClick={() => void selectBase(selectedBase.id)}>{t('evidenceRetry')}</button>
                             </div>
                           ) : stats === null && busy ? (
                             <div role="status" style={style.empty}>{t('processing')}</div>
@@ -1563,11 +1530,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                               {/* Same add-source dropdown as the table header, so
                                   the entry point is identical everywhere. */}
                               <div style={{ display: 'flex', justifyContent: 'center' }}>
-                                <PopoverMenu
-                                  align="start"
-                                  trigger={<button className="kb-primary" style={style.primary} disabled={busy}><IconPlus />{t('addSource')}</button>}
-                                  entries={addSourceMenu}
-                                />
+                                <PopoverMenu align="start" width={180} entries={addSourceMenu} trigger={addSourceTrigger} />
                               </div>
                               {selectedBaseLocalModel !== null && localModelStatus !== null && localModelStatus.status !== 'ready' && (
                                 <div style={{ marginTop: 18, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 }}>
@@ -1618,22 +1581,28 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                           )
                         )
                       : (
-                          <div style={{ marginTop: 8 }}>
+                          <div ref={listRef} className="kb-doc-list" style={{ marginTop: 8 }}>
                             <div className="kb-doc kb-doc-head">
                               <Checkbox checked={allChecked} indeterminate={someChecked} onChange={() => toggleAll()} ariaLabel={t('selectAll')} />
-                              <span>{t('baseName')}</span>
+                              <span className="kb-doc-name">{t('baseName')}</span>
                               <span className="kb-doc-type">{t('type')}</span>
-                              <span>{t('status')}</span>
+                              <span className="kb-doc-chunks">{t('statsChunks')}</span>
+                              <span className="kb-doc-size" title={t('estimatedSizeHint')}>{t('estimatedSize')}</span>
+                              <span className="kb-doc-state-head">{t('status')}</span>
                               <span className="kb-doc-time">{t('updatedAtColumn')}</span>
                               <span />
                             </div>
-                            {renderedDocuments.map(doc => (
-                              <DocumentRow key={doc.id} doc={doc} t={t} tick={nowTick}
-                                checked={checkedDocIds.has(doc.id)} lexicalOnly={lexicalOnly}
-                                importing={documentIndex.importing.has(doc.id)} progress={progress.get(doc.id)}
-                                optimistic={optimisticProcessing.has(doc.id)} toggleDoc={toggleDoc}
-                                openDocument={openDocument} drillIntoDirectory={drillIntoDirectory}
-                                setContextMenu={setContextMenu} menuOpen={contextMenu?.doc.id === doc.id} />
+                            {rowGroups.map(({ rows, height }, block) => (
+                              <div key={block} className="kb-doc-group" style={{ containIntrinsicBlockSize: `auto ${height}px` }}>
+                                {rows === null ? <div aria-hidden="true" style={{ height }} /> : rows.map(doc => (
+                                  <DocumentRow key={doc.id} doc={doc} t={t} tick={nowTick}
+                                    checked={checkedDocIds.has(doc.id)} lexicalOnly={lexicalOnly}
+                                    importing={documentIndex.importing.has(doc.id)} progress={progress.get(doc.id)}
+                                    optimistic={optimisticProcessing.has(doc.id)} toggleDoc={toggleDoc}
+                                    openDocument={openDocument} drillIntoDirectory={drillIntoDirectory}
+                                    setContextMenu={setContextMenu} menuOpen={contextMenu?.doc.id === doc.id} />
+                                ))}
+                              </div>
                             ))}
                           </div>
                         )}
@@ -1645,7 +1614,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         </main>
 
         {ragOpen && globalConfig !== null && selectedBase !== null && (
-          <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
+          <SidePanel title={t('baseSettings')} onClose={() => setRagOpen(false)} width={sidePanelWidth} onResizeWidth={setSidePanelWidth} resizeLabel={t('dragResize')}>
             <RagConfigPanel
               base={selectedBase}
               globalConfig={globalConfig}
@@ -1658,7 +1627,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         )}
 
         {recallOpen && selectedBase !== null && (
-          <SidePanel title={t('recallTest')} onClose={() => setRecallOpen(false)} width={sidePanelWidth} onResizeWidth={onSideResizeStart}>
+          <SidePanel title={t('recallTest')} onClose={() => setRecallOpen(false)} width={sidePanelWidth} onResizeWidth={setSidePanelWidth} resizeLabel={t('dragResize')}>
             <RecallPanel key={selectedBase.id} api={api} baseId={selectedBase.id} draft={recall} onChange={setRecall} t={t}
               indexed={!lexicalOnly && globalConfig?.vectorIndex === 'int8'
                 && (selectedBase.config?.searchMode ?? globalConfig.searchMode) !== 'lexical'} />
@@ -1921,31 +1890,21 @@ function SidePanel(props: {
   title: string
   onClose: () => void
   children: React.ReactNode
-  width?: number
-  onResizeWidth?: (event: React.MouseEvent) => void
+  width: number
+  onResizeWidth: (width: number) => void
+  resizeLabel: string
 }): JSX.Element {
-  const resizable = props.onResizeWidth !== undefined
   const sideRef = useRef<HTMLDivElement>(null)
   useEffect(() => listenForEscape(sideRef.current, props.onClose), [props.onClose])
   return (
-    <div style={style.sidePanelScrim} onClick={props.onClose}>
+    <div className="kb-drawer-scrim" style={style.sidePanelScrim} onClick={props.onClose}>
       <div
         ref={sideRef} role="dialog" aria-modal="true" aria-label={props.title}
-        style={{ ...style.sidePanel, width: props.width ?? 460, flexDirection: 'row' }}
+        className="kb-drawer" style={{ ...style.sidePanel, width: props.width, flexDirection: 'row' }}
         onClick={(e) => e.stopPropagation()}
       >
-        {resizable && (
-          <div
-            className="kb-sash"
-            onMouseDown={props.onResizeWidth}
-            style={{
-              width: 8, cursor: 'col-resize', flexShrink: 0, alignSelf: 'stretch',
-              position: 'relative', zIndex: 6, borderRight: `1px solid ${C.border}`,
-            }}
-            title="Drag to resize"
-            aria-label="Drag to resize"
-          />
-        )}
+        <ResizeHandle pane={sideRef} edge="left" width={props.width} min={360} max={680}
+          label={props.resizeLabel} onChange={props.onResizeWidth} />
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           <div style={style.sidePanelHeader}>
             <span style={{ fontSize: 14, fontWeight: 600 }}>{props.title}</span>
@@ -1958,11 +1917,41 @@ function SidePanel(props: {
   )
 }
 
-function StatChip(props: { value: string | number; label: string; title?: string }): JSX.Element {
+function BaseMetrics({ stats, updatedAt, lexicalOnly, t, openSettings }: {
+  stats: BaseStats
+  updatedAt: number
+  lexicalOnly: boolean
+  t: Translate
+  openSettings: () => void
+}): JSX.Element {
+  const [expanded, setExpanded] = useState(false)
   return (
-    <span style={style.statChip} title={props.title}>
-      <span style={style.statValue}>{props.value}</span>
-      <span style={style.statLabel}>{props.label}</span>
-    </span>
+    <>
+      <div className="kb-metrics">
+        <button type="button" className="kb-row kb-metrics-toggle" title={t('baseStatistics')}
+          aria-expanded={expanded} onClick={() => setExpanded(value => !value)}>
+          <span title={t('statsSourceDocsTitle')}><b>{stats.documentCount.toLocaleString()}</b> {t('statsSourceDocs')}</span>
+          <span aria-hidden="true">·</span>
+          <span><b>{stats.chunkCount.toLocaleString()}</b> {t('statsChunks')}</span>
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path d="m3 4.5 3 3 3-3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
+        {!stats.embedded && lexicalOnly && (
+          <button type="button" className="kb-row kb-lexical-settings" onClick={openSettings}
+            aria-label={`${t('lexicalOnly')} · ${t('settings')}`} title={t('embeddingNotConfigured')}>{t('lexicalOnly')}</button>
+        )}
+      </div>
+      {expanded && (
+        <div className="kb-metrics-detail" role="group" aria-label={t('baseStatistics')}>
+          <span title={t('statsStoredDocsTitle')}>{t('statsStoredDocs')} <b>{stats.storedDocCount.toLocaleString()}</b></span>
+          <span>{t('statsChars')} <b>{stats.charCount.toLocaleString()}</b></span>
+          <span>{t('statsTokens')} <b>{stats.tokenCount.toLocaleString()}</b></span>
+          <span>{stats.embedded ? t('embedded') : t('notEmbedded')}</span>
+          {stats.embeddingDimensions !== undefined && <span>{t('statsDims')} <b>{stats.embeddingDimensions}</b></span>}
+          <span>{t('updatedAtText')} {formatRelativeTime(updatedAt, t)}</span>
+        </div>
+      )}
+    </>
   )
 }

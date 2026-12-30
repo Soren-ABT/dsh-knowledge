@@ -2,50 +2,87 @@ import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import type { LaneResult } from './chunkdb.js'
 import { indexLocked, nonBlockingIndexWrite } from './lazy-index.js'
 import type { KnowledgeChunk } from './types.js'
-import { releaseVectorBuffer, type VectorScores } from './vector-score.js'
-import { dropVectorPages, vectorPageState, VectorPages, VectorPageSearch } from './vector-pages.js'
+import { releaseVectorBuffer, VectorScores } from './vector-score.js'
+import { dropVectorPages, vectorPageState, VectorPages, VectorPageSearch, type VectorScope } from './vector-pages.js'
 import { DenseShortlist, MAX_DIMENSIONS } from './vector-quantization.js'
+import { NativeVectorCache } from './vector-native.js'
 
-interface VectorScanRequest {
+interface VectorScanRequest extends VectorScope {
   readonly scores: VectorScores
-  readonly baseIds: string[]
   /** A bound JSON array of included document ids, if the search selected any. */
   readonly selectedDocuments?: string
-  readonly excludedDocuments: boolean
   readonly int8: boolean
-  readonly model?: string
-  /** SQL fragments are produced by the chunk store. User values are bound. */
-  readonly restriction: string
-  readonly params: string[]
+  readonly compact?: boolean
+  readonly cacheEpoch?: number
   readonly deadlineAt?: number
   readonly signal?: AbortSignal
   readonly columns: string
   readonly decode: (row: Record<string, SQLOutputValue>) => KnowledgeChunk
 }
 
+interface WaitingBatch {
+  request: VectorScanRequest
+  vectors: Float32Array[]
+  result: Promise<LaneResult[]>
+}
+
+function sameScan(a: VectorScanRequest, b: VectorScanRequest): boolean {
+  const equal = (x: readonly string[], y: readonly string[]) => x.length === y.length && x.every((v, i) => v === y[i])
+  return a.columns === b.columns && a.scores.limit === b.scores.limit && a.model === b.model
+    && a.scores.queries[0].values.length === b.scores.queries[0].values.length
+    && a.selectedDocuments === b.selectedDocuments && a.excludedDocuments === b.excludedDocuments
+    && a.compact === b.compact && a.cacheEpoch === b.cacheEpoch
+    && a.restriction === b.restriction && equal(a.params, b.params) && equal(a.baseIds, b.baseIds)
+}
+
 const SLICE_MS = 6
 const CHECK_ROWS = 128
 const MAX_BATCH_BYTES = 256 * 1024
 const CHECK_WINNERS = 16
+// Large JSON sets are cheaper to bind once to a streaming statement.
+const MAX_BATCH_FILTER_CHARS = 2048
+const MAX_INDEX_FILTER_CHARS = 16 * 1024
 
 function timeoutError(): DOMException {
   return new DOMException('knowledge search deadline exceeded', 'TimeoutError')
 }
 
-/** Stream fixed-width batches over the existing (base_id, rowid) index.
+/** Stream bounded batches over the existing (base_id, rowid) index.
  * The inner LIMIT bounds work even for an entire library of NULLs or a
  * different model. Read ids and payloads from the same ordered input.
  * SQLite concatenates raw bytes with no separator. Cast back to BLOB in
  * SQL so invalid UTF-8, embedded NULs and float bit patterns never enter a
  * JS string. Use this only for UTF-8 stores to avoid encoding conversion. */
-function* scanBatches(db: DatabaseSync, request: VectorScanRequest, width: number): Generator<void> {
+function* scanBatches(db: DatabaseSync, request: VectorScanRequest, widths: number[], cache?: NativeVectorCache): Generator<void> {
   const { scores, baseIds, restriction, params } = request
-  const limit = Math.min(CHECK_ROWS, Math.floor(MAX_BATCH_BYTES / width))
+  let matrix = widths.length === 1 && !request.int8 && scores.queries.length <= 4
+    ? cache?.begin(db, request, widths[0] / 4, request.compact) : undefined
+  if (matrix?.ready) {
+    try {
+      const complete = yield* matrix.search(scores, db)
+      if (complete !== false) return
+      // A dense tie band may make exact reloads more expensive than streaming.
+      // Preserve the snapshot for less ambiguous queries.
+      cache?.fallback()
+    } catch {
+      cache?.drop()
+    }
+    // Do not mix a partial multi-query pass with the streaming fallback.
+    matrix = undefined
+    scores.total = 0
+    for (const query of scores.queries) query.winners.length = 0
+  }
+  const limit = Math.min(CHECK_ROWS, Math.floor(MAX_BATCH_BYTES / Math.max(...widths)))
+  // The common uniform-width case needs only row ids and a shared stride.
+  // Mixed queries use sizes from exactly the same filtered rows as the BLOB.
+  const match = widths.length === 1 ? `length(v) = ${widths[0]}` : `length(v) IN (${widths.join(',')})`
+  const sizes = widths.length === 1 ? '' : `json_group_array(length(v) / 4) FILTER (WHERE ${match}) AS sizes,`
   const batch = db.prepare(`
     SELECT max(rid) AS last,
       count(*) FILTER (WHERE length(v) > 0 AND length(v) % 4 = 0) AS total,
-      json_group_array(rid) FILTER (WHERE length(v) = ${width}) AS ids,
-      CAST(group_concat(v, '') FILTER (WHERE length(v) = ${width}) AS BLOB) AS vectors
+      json_group_array(rid) FILTER (WHERE ${match}) AS ids,
+      ${sizes}
+      CAST(group_concat(v, '') FILTER (WHERE ${match}) AS BLOB) AS vectors
     FROM (SELECT c.rowid AS rid, CASE WHEN typeof(c.embedding) = 'blob'${restriction} THEN c.embedding END AS v
           FROM chunk c INDEXED BY chunk_base_idx
           WHERE c.base_id = ? AND c.rowid > ? ORDER BY c.rowid LIMIT ${limit})
@@ -59,7 +96,14 @@ function* scanBatches(db: DatabaseSync, request: VectorScanRequest, width: numbe
       scores.total += row.total as number
       const blob = row.vectors as Uint8Array | null
       if (blob) {
-        scores.acceptBatch(JSON.parse(row.ids as string), blob, base)
+        const ids = JSON.parse(row.ids as string) as number[]
+        scores.acceptBatch(ids, blob, base, sizes ? JSON.parse(row.sizes as string) : undefined)
+        if (matrix) {
+          try { matrix.append(ids, blob, base) } catch {
+            cache?.drop()
+            matrix = undefined
+          }
+        }
         releaseVectorBuffer(blob)
       }
       yield
@@ -67,13 +111,13 @@ function* scanBatches(db: DatabaseSync, request: VectorScanRequest, width: numbe
   }
 }
 
-function* scanExact(db: DatabaseSync, request: VectorScanRequest): Generator<void> {
+function* scanExact(db: DatabaseSync, request: VectorScanRequest, cache?: NativeVectorCache): Generator<void> {
   const { scores, baseIds, selectedDocuments, restriction, params } = request
-  const dimensions = scores.queries[0].values.length
-  if (!selectedDocuments && !request.excludedDocuments && dimensions > 0 && dimensions <= MAX_DIMENSIONS
-    && scores.queries.every(q => q.values.length === dimensions)
+  const widths = [...new Set(scores.queries.map(q => q.values.byteLength))]
+  if (!selectedDocuments && (request.excludedDocuments?.length ?? 0) <= MAX_BATCH_FILTER_CHARS
+    && widths.length <= 4 && widths.every(width => width > 0 && width <= MAX_DIMENSIONS * Float32Array.BYTES_PER_ELEMENT)
     && db.prepare('PRAGMA encoding').get()?.encoding === 'UTF-8') {
-    yield* scanBatches(db, request, dimensions * Float32Array.BYTES_PER_ELEMENT)
+    yield* scanBatches(db, request, widths, cache)
     return
   }
   // A CASE keeps excluded BLOBs out of JS while allowing checkpoints even
@@ -108,17 +152,20 @@ function* scanExact(db: DatabaseSync, request: VectorScanRequest): Generator<voi
 }
 
 /** A single reusable read connection keeps the write connection free between
- * slices. Each scan and its winner lookup share one snapshot. No implicit rowid
- * survives the snapshot, and no copy of the corpus is held in memory. */
+ * slices. Each scan and its winner lookup share one snapshot. Only the
+ * opt-in native cache keeps version-bound vectors across snapshots. */
 export class VectorScan {
   private readonly file: string
+  private readonly native = new NativeVectorCache()
   private reader?: DatabaseSync
   private readonly pending = new Set<() => void>()
+  private tail?: WaitingBatch
   private busy = false
   private closed = false
   private pages?: VectorPages
   private dropRetry?: NodeJS.Timeout
   private warned = false
+  private cacheEpoch = 0
 
   constructor(private readonly writer: DatabaseSync) {
     this.file = String(writer.prepare('PRAGMA database_list').get()?.file ?? '')
@@ -133,7 +180,7 @@ export class VectorScan {
 
   private builderFor(request: VectorScanRequest): VectorPages | undefined {
     const { scores } = request
-    if (!request.int8 || request.selectedDocuments || request.excludedDocuments
+    if (!request.int8 || request.selectedDocuments || (request.excludedDocuments?.length ?? 0) > MAX_INDEX_FILTER_CHARS
       || !(scores.limit > 0 && scores.limit <= 256) || scores.queries.length > 4
       || scores.queries.some(q => q.values.length > MAX_DIMENSIONS)) return
     try { return this.builder() } catch { this.warnIndex() }
@@ -155,6 +202,8 @@ export class VectorScan {
   }
 
   dropIndex(): void {
+    this.cacheEpoch++
+    this.native.drop()
     this.cancelDrop()
     this.pages?.close()
     this.pages = undefined
@@ -190,6 +239,8 @@ export class VectorScan {
     return this.busy
   }
 
+  nativeStatus() { return this.native.status() }
+
   /** Serialize scans on this reader only. Other plugin operations (including
    * writes) may proceed while SQLite retains its WAL read snapshot. */
   async run(request: VectorScanRequest): Promise<LaneResult[]> {
@@ -197,12 +248,41 @@ export class VectorScan {
     // Capture the builder before queueing. A drop cancels all earlier
     // requests' ability to schedule a fresh build.
     const builder = this.builderFor(request)
+    request = { ...request, cacheEpoch: this.cacheEpoch }
     // An in-memory database has no independent read connection. Finish the
     // scan synchronously so unrelated writes never share its transaction.
     if (!this.file) return this.scan(request, builder)
+    // Only coalesce adjacent requests already waiting for the same reader.
+    // Do not delay idle reads, join an active snapshot, cross filters or
+    // make an independently cancellable caller depend on another request.
+    const tail = this.tail
+    this.tail = undefined
+    if (this.busy && !request.signal && request.deadlineAt === undefined && !request.int8
+      && request.scores.queries.length === 1) {
+      const vector = request.scores.queries[0].values
+      if (tail && sameScan(tail.request, request)) {
+        const index = tail.vectors.push(vector) - 1
+        if (tail.vectors.length < 4) this.tail = tail
+        // Winners can overlap. Keep nested embeddings and source spans
+        // private to each consumer even though hydration was shared.
+        return [structuredClone((await tail.result)[index])]
+      }
+      const vectors = [vector]
+      const result = this.read(request, builder, vectors)
+      this.tail = { request, vectors, result }
+      return [(await result)[0]]
+    }
+    return this.read(request, builder)
+  }
+
+  private async read(request: VectorScanRequest, builder?: VectorPages, vectors?: Float32Array[]): Promise<LaneResult[]> {
     if (this.busy) await this.wait(request)
+    if (this.tail?.vectors === vectors) this.tail = undefined
     this.busy = true
     try {
+      if (vectors && vectors.length > 1) {
+        request = { ...request, scores: new VectorScores(vectors, request.scores.limit) }
+      }
       return await this.scan(request, builder)
     } finally {
       const next = this.pending.values().next().value
@@ -271,7 +351,9 @@ export class VectorScan {
       if (builder && this.pages === builder) {
         try {
           const state = vectorPageState(db)
-          build = state !== 'ready'
+          // Filtered reads can reuse a prepared index, but should never
+          // initiate a full-database backfill on their own.
+          build = state === 'dirty' || (state === 'cold' && !request.excludedDocuments)
           if (state !== 'cold') {
             const search = new VectorPageSearch(scores)
             for (const _ of search.run(db, request, state === 'dirty')) {
@@ -287,7 +369,8 @@ export class VectorScan {
         }
       }
       if (reranked === undefined) {
-        for (const _ of scanExact(db, request)) {
+        const cache = this.file && request.cacheEpoch === this.cacheEpoch ? this.native : undefined
+        for (const _ of scanExact(db, request, cache)) {
           const pause = checkpoint()
           if (pause) await pause
         }
@@ -314,6 +397,7 @@ export class VectorScan {
         hits: query.winners.map(hit => ({ ...hydrated.get(hit.rowid)!, score: hit.score })),
       }))
     } finally {
+      this.native.finish(finished, scores.total)
       if (!this.closed) db.exec('RELEASE knowledge_vector_snapshot')
       // Don't grow the WAL with a background rebuild while the cold
       // search itself is still pinning a snapshot.
@@ -330,6 +414,8 @@ export class VectorScan {
 
   close(): void {
     this.closed = true
+    this.native.drop()
+    this.tail = undefined
     this.cancelDrop()
     this.pages?.close()
     this.reader?.close()

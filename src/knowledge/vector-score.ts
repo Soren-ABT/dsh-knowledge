@@ -72,12 +72,23 @@ export class VectorScores {
     this.score(rowid, base, group, values, 0)
   }
 
-  /** One SQLite BLOB and one typed view for an entire uniform-width batch.
-   * The caller also counts valid embeddings of other dimensions. */
-  acceptBatch(ids: readonly number[], blob: Uint8Array, base: number): void {
+  /** One SQLite BLOB and one typed view for the entire batch. The caller
+   * also counts valid embeddings outside the queried dimensions. */
+  acceptBatch(ids: readonly number[], blob: Uint8Array, base: number, sizes?: readonly number[]): void {
+    const values = new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
+    if (sizes) {
+      let offset = 0
+      for (let i = 0; i < ids.length; i++) {
+        const group = this.byDimension.get(sizes[i])
+        if (!group || offset + sizes[i] > values.length) throw new Error('invalid vector batch')
+        this.score(ids[i], base, group, values, offset)
+        offset += sizes[i]
+      }
+      if (offset !== values.length || sizes.length !== ids.length) throw new Error('invalid vector batch')
+      return
+    }
     const dimensions = this.queries[0].values.length
     if (blob.byteLength !== ids.length * dimensions * 4) throw new Error('invalid vector batch')
-    const values = new Float32Array(blob.buffer, blob.byteOffset, blob.byteLength / 4)
     for (let i = 0; i < ids.length; i++) this.score(ids[i], base, this.queries, values, i * dimensions)
   }
 

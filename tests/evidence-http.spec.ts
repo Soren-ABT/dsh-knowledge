@@ -1,11 +1,11 @@
 import { createServer, type Server } from 'node:http'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { knowledgeRoute } from '../src/knowledge/http.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 import type { KnowledgeDocument } from '../src/knowledge/types.js'
 import { composeDocumentEvidence } from '../src/knowledge/evidence.js'
 import { parsedTextDocument } from '../src/knowledge/parsed-document.js'
-import { vi } from 'vitest'
+import { loopbackRequest } from './helpers/loopback-http.js'
 
 const servers: Server[] = []
 afterEach(async () => {
@@ -59,24 +59,24 @@ describe('evidence HTTP boundary', () => {
       { 'content-type': 'application/json', 'x-dsh-mineru-management': '1', origin: 'https://untrusted.example' },
     ]
     for (const headers of rejectedHeaders) {
-      expect((await fetch(url, { method: 'POST', headers, body })).status).toBe(403)
+      expect((await loopbackRequest(url, { method: 'POST', headers, body })).status).toBe(403)
     }
     expect(preflight).not.toHaveBeenCalled()
     const headers = { 'content-type': 'application/json', 'x-dsh-mineru-management': '1', origin }
     const pythonUrl = `${origin}/knowledge/processors/managed/python`
-    expect((await fetch(pythonUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(403)
+    expect((await loopbackRequest(pythonUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })).status).toBe(403)
     expect(pythonEnvironments).not.toHaveBeenCalled()
-    expect((await fetch(pythonUrl, { method: 'POST', headers, body: '{"executable":42}' })).status).toBe(400)
-    expect((await fetch(pythonUrl, { method: 'POST', headers, body: '{"executable":"selected-python"}' })).status).toBe(200)
+    expect((await loopbackRequest(pythonUrl, { method: 'POST', headers, body: '{"executable":42}' })).status).toBe(400)
+    expect((await loopbackRequest(pythonUrl, { method: 'POST', headers, body: '{"executable":"selected-python"}' })).status).toBe(200)
     expect(pythonEnvironments).toHaveBeenCalledExactlyOnceWith('selected-python')
-    expect((await fetch(url, { method: 'POST', headers, body: '{"root":42}' })).status).toBe(400)
+    expect((await loopbackRequest(url, { method: 'POST', headers, body: '{"root":42}' })).status).toBe(400)
     expect(preflight).not.toHaveBeenCalled()
-    expect((await fetch(url, { method: 'POST', headers, body })).status).toBe(200)
+    expect((await loopbackRequest(url, { method: 'POST', headers, body })).status).toBe(200)
     expect(preflight).toHaveBeenCalledExactlyOnceWith({ root: 'chosen-directory', existingModels: undefined, pythonExecutable: undefined, hfEndpoint: '', pythonIndexUrl: 'https://pypi.org/simple' })
     const prepareUrl = `${origin}/knowledge/processors/managed/prepare`
-    expect((await fetch(prepareUrl, { method: 'POST', headers, body: '{"planId":"plan"}' })).status).toBe(400)
+    expect((await loopbackRequest(prepareUrl, { method: 'POST', headers, body: '{"planId":"plan"}' })).status).toBe(400)
     expect(prepare).not.toHaveBeenCalled()
-    expect((await fetch(prepareUrl, { method: 'POST', headers, body: '{"planId":"plan","confirm":true}' })).status).toBe(200)
+    expect((await loopbackRequest(prepareUrl, { method: 'POST', headers, body: '{"planId":"plan","confirm":true}' })).status).toBe(200)
     expect(prepare).toHaveBeenCalledExactlyOnceWith('plan')
   })
   it('distinguishes malformed cursors, missing blocks, and genuine server failures', async () => {
@@ -104,11 +104,11 @@ describe('evidence HTTP boundary', () => {
       ['doc/evidence?pageIndex=-1', 400, 'invalid_request'],
       ['broken/evidence', 500, 'error'],
     ] as const) {
-      const response = await fetch(`${base}/${path}`)
+      const response = await loopbackRequest(`${base}/${path}`)
       expect(response.status, path).toBe(status)
       expect(await response.json()).toMatchObject({ ok: false, error: { code } })
     }
-    const response = await fetch(`${base}/doc/evidence?blockId=text%3A0&blockOffset=2`)
+    const response = await loopbackRequest(`${base}/doc/evidence?blockId=text%3A0&blockOffset=2`)
     expect(response.status).toBe(200)
     expect(await response.json()).toMatchObject({ ok: true, value: { blocks: [{ text: 'llo', textStart: 2, textEnd: 5 }] } })
   })

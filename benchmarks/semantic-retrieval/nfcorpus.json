@@ -1,0 +1,111 @@
+{
+  "dataset": "BEIR/NFCorpus",
+  "split": "test",
+  "url": "https://public.ukp.informatik.tu-darmstadt.de/thakur/BEIR/datasets/nfcorpus.zip",
+  "catalog": "https://github.com/beir-cellar/beir#beers-available-datasets",
+  "publishedMd5": "a89dba18a62ef92f7d323ec890a0d38d",
+  "measuredSha256": "efe5be03f8c5b86a5870102d0599d227c8c6e2484328e68c6522560385671b0b",
+  "documents": 3633,
+  "queries": 323,
+  "chunks": 3633,
+  "workload": "One full document per chunk, title in context. ChunkDatabase.lexical, Top40, unique doc IDs.",
+  "metrics": "Linear-grade trec_eval ndcg_cut. Positive labels for recall, hit and secondary binary nDCG. Macro means.",
+  "latency": "Milliseconds from lexical call to document IDs. Serial paired queries in test TSV order, alternating AB/BA. Index ready, first call included.",
+  "bootstrap": {
+    "seed": 20261226,
+    "draws": 10000,
+    "generator": "xorshift32",
+    "method": "paired query resampling with replacement, 95% percentile intervals (unadjusted)"
+  },
+  "node": "v24.16.0",
+  "platform": "win32",
+  "harnessSha256": {
+    "builder": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7",
+    "evaluate": "683884da9e7ffb5da19b5a6a434068ca2c1d3d7355cc3c8af4ef3ae0fd3cef4f",
+    "metrics": "8e1143a40605dc5debb5fc96873386ced177700d67685eede31e5a8cb01d4db1"
+  },
+  "before": {
+    "bundlesSha256": {
+      "lane.mjs": "984f74d543099591fc586adf0b7aa6ee26dc0cd078431e3d3f83e0b3c8f8ad2a",
+      "lexical-worker.mjs": "80d57dbcc1d59f6a98e073595afb6c7c68d00e60d6569890a8e73d48779b5819"
+    },
+    "insertMs": 2236.4358,
+    "prepareMs": 187.97299999999996,
+    "ndcg10": 0.31299454485261524,
+    "recall10": 0.15225649925869697,
+    "hit1": 0.4179566563467492,
+    "binaryNdcg10": 0.31265103716384607,
+    "meanMs": 2.74894179566564,
+    "p50Ms": 1.7166999999999462,
+    "p95Ms": 6.387899999999718
+  },
+  "frozen": {
+    "bundlesSha256": {
+      "lane.mjs": "308734b92e3169066ce36348022b840c5ad9ee046ecfcf8d695c66fc159dc623",
+      "lexical-worker.mjs": "a1801bf072111d14887df7d2d435e6956fe024c87768bcfba5efc1f6d9441415"
+    },
+    "insertMs": 2520.1298000000006,
+    "prepareMs": 235.48959999999988,
+    "ndcg10": 0.3130384925364365,
+    "recall10": 0.15225649925869697,
+    "hit1": 0.4179566563467492,
+    "binaryNdcg10": 0.3126808986088242,
+    "meanMs": 2.7284003095975367,
+    "p50Ms": 1.6927999999998065,
+    "p95Ms": 6.099499999999352
+  },
+  "frozenMinusBefore": {
+    "ndcg10": {
+      "delta": 0.00004394768382128097,
+      "ci95": [
+        0,
+        0.0001318430514638429
+      ],
+      "increased": 1,
+      "unchanged": 322,
+      "decreased": 0
+    },
+    "recall10": {
+      "delta": 0,
+      "ci95": [
+        0,
+        0
+      ],
+      "increased": 0,
+      "unchanged": 323,
+      "decreased": 0
+    },
+    "hit1": {
+      "delta": 0,
+      "ci95": [
+        0,
+        0
+      ],
+      "increased": 0,
+      "unchanged": 323,
+      "decreased": 0
+    },
+    "binaryNdcg10": {
+      "delta": 0.000029861444978110824,
+      "ci95": [
+        0,
+        0.00008958433493433247
+      ],
+      "increased": 1,
+      "unchanged": 322,
+      "decreased": 0
+    },
+    "ms": {
+      "delta": -0.02054148606810306,
+      "ci95": [
+        -0.12261099071207852,
+        0.05618777089782501
+      ],
+      "increased": 163,
+      "unchanged": 0,
+      "decreased": 160
+    }
+  },
+  "started": "2026-12-26T13:08:00.149Z",
+  "finished": "2026-12-26T13:08:07.375Z"
+}

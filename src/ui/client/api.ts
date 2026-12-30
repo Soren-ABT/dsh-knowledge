@@ -171,6 +171,26 @@ export interface DocumentSummary {
   updatedAt?: number
 }
 
+export interface DirectoryRequest {
+  parent?: string
+  query: string
+  page: number
+  size: number
+}
+
+export interface DirectoryPage {
+  documents: DocumentSummary[]
+  context: DocumentSummary[]
+  page: number
+  count: number
+  total: number
+  scheduled: boolean
+  scans: DirectoryScanProgress[]
+  active: string[]
+  failed: string[]
+  importing: string[]
+}
+
 export interface LocalModelStatus {
   model: string
   status: 'idle' | 'downloading' | 'ready' | 'error'
@@ -234,7 +254,7 @@ export interface KnowledgeConfig {
   chunkOverlap: number
   topK: number
   searchMode: SearchMode
-  vectorIndex?: 'exact' | 'int8'
+  vectorIndex?: 'exact' | 'int8' | 'compact'
   similarityThreshold: number
   mmrDiversity: number
   rrfVectorWeight: number
@@ -272,6 +292,10 @@ export interface KnowledgeConfig {
 }
 
 export interface SearchHit {
+  hop?: { viaChunkId: string; kind: 'identifier' | 'quote' | 'name' | 'terms'; scoreKind: 'lexical_relevance'; focus: string }
+  semanticFocus?: number
+  semanticFocusEnd?: number
+  semanticChunkId?: string
   chunkId: string
   docId: string
   baseId: string
@@ -315,9 +339,16 @@ export interface ContextWindow {
 }
 
 export interface SearchResult {
+  semanticRoute?: 'base' | 'focus' | 'forced'
+  pairRanked?: boolean
+  graphRanked?: boolean
+  graphReader?: boolean
+  graphContextual?: boolean
+  evidenceReader?: boolean
+  evidenceStatus?: 'candidate' | 'insufficient' | 'unavailable'
   query: string
   mode: SearchMode
-  scoreKind?: 'lexical_relevance' | 'vector_similarity' | 'rrf' | 'rerank'
+  scoreKind?: 'lexical_relevance' | 'vector_similarity' | 'rrf' | 'adaptive_fusion' | 'graph_fusion' | 'rerank'
   retrieval?: {
     requestedMode: SearchMode
     effectiveMode: SearchMode
@@ -417,11 +448,15 @@ interface Envelope<T> {
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
 export class KnowledgeApi {
-  private async call<T>(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal): Promise<T> {
+  private request(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal, etag?: string): Promise<Response> {
     const timeout = AbortSignal.timeout(timeoutMs)
-    const response = await fetch(`/knowledge${path}`, {
+    return fetch(`/knowledge${path}`, {
       method,
-      headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}) },
+      headers: {
+        ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}),
+        ...(etag ? { 'If-None-Match': etag } : {}),
+      },
       body: body !== undefined ? JSON.stringify(body) : undefined,
       // A hung host must not pin the panel's busy state forever: fail the
       // call with a clear error instead of an indefinite spinner. Long-running
@@ -429,6 +464,13 @@ export class KnowledgeApi {
       // not cut short while the server is still working.
       signal: signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeout]) : timeout,
     })
+  }
+
+  private async call<T>(method: string, path: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
+    return this.readEnvelope(await this.request(method, path, body, timeoutMs, signal))
+  }
+
+  private async readEnvelope<T>(response: Response): Promise<T> {
     let envelope: Envelope<T>
     try {
       envelope = (await response.json()) as Envelope<T>
@@ -638,6 +680,27 @@ export class KnowledgeApi {
     return this.call('GET', `/bases/${encodeURIComponent(baseId)}/documents`, undefined, undefined, signal)
   }
 
+  async documentPage(baseId: string, page: DirectoryRequest, signal: AbortSignal): Promise<DirectoryPage | undefined> {
+    const params = new URLSearchParams({ page: String(page.page), size: String(page.size) })
+    if (page.parent !== undefined) params.set('parent', page.parent)
+    if (page.query) params.set('query', page.query)
+    const response = await this.request('GET', `/bases/${encodeURIComponent(baseId)}/document-page?${params}`, undefined, undefined, signal)
+    // Older hosts expose only the original snapshot endpoint.
+    if (response.status === 404) return undefined
+    return this.readEnvelope<DirectoryPage>(response)
+  }
+
+  /** A validator belongs to the panel's current inventory. It is never
+   * shared across panels or persisted in a browser cache. */
+  async listDocumentSnapshot(baseId: string, signal?: AbortSignal, previous?: string): Promise<{
+    documents?: DocumentSummary[]; etag?: string
+  }> {
+    const response = await this.request('GET', `/bases/${encodeURIComponent(baseId)}/documents`, undefined, undefined, signal, previous)
+    const etag = response.headers.get('etag') ?? undefined
+    if (response.status === 304 && previous && etag === previous) return { etag }
+    return { documents: await this.readEnvelope<DocumentSummary[]>(response), etag }
+  }
+
   addTextDocument(baseId: string, title: string, content: string, parentDirectoryId?: string): Promise<{ id: string; title: string; chunkCount: number }> {
     return this.call('POST', `/bases/${encodeURIComponent(baseId)}/documents`, {
       baseId, title, content,
@@ -804,6 +867,10 @@ export class KnowledgeApi {
     baseIds?: string[]
     topK?: number
     groupByDocument?: boolean
+    semantic?: boolean
+    adaptive?: boolean
+    requireEvidence?: boolean
+    multiHop?: boolean
     exactVector?: boolean
     mode?: SearchMode
     threshold?: number

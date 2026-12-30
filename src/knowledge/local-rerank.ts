@@ -2,8 +2,10 @@
 
 import { fork, type ChildProcess, type ForkOptions } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { ensureWellFormed } from './text-safety.js'
 import {
   LOCAL_RERANK_PROTOCOL_VERSION,
+  WARM_RERANK_MODEL,
   isProgressEvent,
   isResponseEnvelope,
   type LocalRerankOperation,
@@ -74,7 +76,8 @@ const exiting = new Set<Promise<void>>()
 let disposing: Promise<void> | undefined
 class LifecycleError extends LocalRerankError {}
 let childGeneration = 0
-let progressListener: ((event: LocalRerankProgressEvent) => void) | undefined
+type ProgressListener = (event: LocalRerankProgressEvent, cacheDir: string) => void
+let progressListener: ProgressListener | undefined
 /** Notified when the child that was serving a model is gone. Callers use it to
  *  drop per-child state that nothing else can clear — most importantly a latched
  *  `validating`, which otherwise makes the readiness gate refuse every later
@@ -86,8 +89,9 @@ let childGoneListener: ((modelId: string) => void) | undefined
 let served: { modelId: string; cacheDir: string; warm: boolean } | undefined
 
 /** Whether a rerank request will pay a model load before it can score. */
-export function localRerankChildIsWarm(modelId?: string): boolean {
+export function localRerankChildIsWarm(modelId?: string, cacheDir?: string): boolean {
   return child !== null && served?.warm === true && (modelId === undefined || served.modelId === modelId)
+    && (cacheDir === undefined || served.cacheDir === cacheDir)
 }
 
 function notifyChildGone(modelId: string | undefined): void {
@@ -169,7 +173,7 @@ function onMessage(message: unknown, generation: number): void {
   // replacement (#18).
   if (generation !== childGeneration) return
   if (isProgressEvent(message)) {
-    if (message.modelId === active?.modelId) progressListener?.(message)
+    if (active && message.modelId === active.modelId) progressListener?.(message, active.request.cacheDir)
     return
   }
   const entry = active
@@ -189,6 +193,7 @@ function onMessage(message: unknown, generation: number): void {
     return
   }
   if (message.ok === false) {
+    if (served && (entry.operation === 'rerank' || entry.operation === 'self_test')) served.warm = false
     finishActive(normalizeChildError(message))
     return
   }
@@ -197,7 +202,8 @@ function onMessage(message: unknown, generation: number): void {
     // A scored response proves the model is loaded in this child, i.e. the next
     // request will not pay the load again.
     if (entry.operation === 'dispose') served = undefined
-    else if (served && (entry.operation === 'rerank' || entry.operation === 'self_test')) served.warm = true
+    else if (served && entry.operation === 'self_test') served.warm = true
+    else if (served && entry.request.operation === 'rerank') served.warm = entry.request.texts.length > 0
     finishActive(undefined, value)
   } catch (error) {
     finishActive(error instanceof Error ? error : new Error(String(error)))
@@ -265,6 +271,11 @@ function pump(): void {
       next.resolve(undefined)
       continue
     }
+    const warmOnly = next.request.operation === 'rerank' && next.request.warmOnly
+    if (warmOnly && (!child?.connected || !localRerankChildIsWarm(next.modelId, next.request.cacheDir))) {
+      next.resolve(undefined)
+      continue
+    }
     if (Date.now() >= next.deadline) {
       next.cleanup()
       next.reject(new LocalRerankError('timeout', 'local rerank request timed out while queued', true))
@@ -273,7 +284,7 @@ function pump(): void {
     active = next
     clearIdleTimer()
     try {
-      const running = spawnChild()
+      const running = warmOnly ? child! : spawnChild()
       if (next.operation !== 'dispose' && (served?.modelId !== next.modelId || served.cacheDir !== next.request.cacheDir)) {
         notifyChildGone(served?.modelId)
         served = { modelId: next.modelId, cacheDir: next.request.cacheDir, warm: false }
@@ -300,7 +311,7 @@ function callProcess(
   cacheDir: string,
   hfEndpoint: string | undefined,
   timeoutMs: number,
-  input?: { query: string; texts: string[] },
+  input?: { query: string; texts: string[]; warmOnly?: true },
   signal?: AbortSignal,
 ): Promise<unknown> {
   if (signal?.aborted === true) return Promise.reject(abortError(signal))
@@ -311,7 +322,8 @@ function callProcess(
   const id = ++requestSequence
   const base = { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id, operation, modelId, cacheDir, hfEndpoint }
   const request = operation === 'rerank'
-    ? { ...base, operation, query: input?.query ?? '', texts: input?.texts ?? [] } as LocalRerankRequest
+    ? { ...base, operation, query: input?.query ?? '', texts: input?.texts ?? [],
+        ...(input?.warmOnly ? { warmOnly: true } : {}) } as LocalRerankRequest
     : { ...base, operation } as LocalRerankRequest
   return new Promise((resolve, reject) => {
     const deadline = Date.now() + timeoutMs
@@ -415,7 +427,7 @@ export function setLocalRerankIdleTimeoutMs(ms: number): void {
   armIdleTimer()
 }
 
-export function setLocalRerankProgressListener(listener: ((event: LocalRerankProgressEvent) => void) | undefined): void {
+export function setLocalRerankProgressListener(listener: ProgressListener | undefined): void {
   progressListener = listener
 }
 
@@ -445,11 +457,56 @@ export async function rerankInLocalProcess(
   }
 }
 
+/** Opportunistic inference only. Never occupy a queue slot behind foreground
+ * work, launch a process, recover a circuit, or switch the native session.
+ * The caller owns permissions, readiness checks and the evidence budget. */
+export async function rerankWarmLocal(
+  modelId: string, cacheDir: string, query: string, texts: readonly string[], timeoutMs: number, signal?: AbortSignal,
+): Promise<number[] | undefined> {
+  if (signal?.aborted) throw abortError(signal)
+  if (modelId !== WARM_RERANK_MODEL || !texts.length || !Number.isFinite(timeoutMs) || timeoutMs <= 0
+    || disposing || active || queue.length || !child?.connected || !localRerankChildIsWarm(modelId, cacheDir)
+    || circuits.get(modelId)?.openUntil) return undefined
+  const worker = child
+  const expires = Date.now() + timeoutMs
+  const input = { query: ensureWellFormed(query), texts: texts.map(ensureWellFormed), warmOnly: true as const }
+  // A short proactive deadline only detaches this waiter. Keep the process
+  // busy until the native call replies, with a separate stall watchdog.
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let abort: (() => void) | undefined
+  try {
+    const stop = new Promise<undefined>(resolve => {
+      abort = () => resolve(undefined)
+      timer = setTimeout(abort, timeoutMs)
+      signal?.addEventListener('abort', abort, { once: true })
+    })
+    const result = await Promise.race([
+      callProcess('rerank', modelId, cacheDir, undefined, Math.max(timeoutMs, 60_000), input).catch(() => undefined),
+      stop,
+    ])
+    if (signal?.aborted) throw abortError(signal)
+    if (Date.now() >= expires || worker !== child || !localRerankChildIsWarm(modelId, cacheDir)
+      || !Array.isArray(result) || result.length !== texts.length
+      || result.some(value => !Number.isFinite(value) || value < 0 || value > 1)) return undefined
+    return result
+  } finally {
+    clearTimeout(timer)
+    if (abort) signal?.removeEventListener('abort', abort)
+  }
+}
+
 export async function loadLocalReranker(modelId: string, cacheDir: string, hfEndpoint?: string): Promise<void> {
   await callProcess('load', modelId, cacheDir, hfEndpoint, 30 * 60_000)
 }
 
-export async function selfTestLocalReranker(modelId: string, cacheDir: string, hfEndpoint?: string): Promise<LocalRerankHealthReport> {
+export async function selfTestLocalReranker(
+  modelId: string, cacheDir: string, hfEndpoint?: string, reopen = false,
+): Promise<LocalRerankHealthReport> {
+  // A changed fingerprint invalidates the native session as well as the
+  // marker. Serialize disposal without cancelling other callers' requests.
+  if (reopen && localRerankChildIsWarm(modelId, cacheDir)) {
+    await callProcess('dispose', modelId, cacheDir, hfEndpoint, 3000)
+  }
   const health = await callProcess('self_test', modelId, cacheDir, hfEndpoint, 5 * 60_000) as LocalRerankHealthReport
   circuitSuccess(modelId)
   return health

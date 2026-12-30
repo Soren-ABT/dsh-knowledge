@@ -1,0 +1,15 @@
+{
+  "created": "2026-12-26T13:58:38.986Z",
+  "reason": "The original run stopped before input() because vector-scan.ts now includes an optional cache. Pin both scanner hashes and verify top 40 IDs and scores for every query, with no data or metric changes.",
+  "files": {
+    "../lock.json": "23477533e648e40ca010a8dadc755b7dfb5d279b8783d262291569ff6fb6b02f",
+    "public.mjs": "5a488a954aac185737aa7bc3996eb9d3ea0b5433ac79c51e29e8ed9ddebe35a3",
+    "public-data.mjs": "ccfdb2981cf01f5094d946da0259c2cfaf8973904e3d66e7e779303f5d7eb3cd",
+    "metrics.mjs": "25f23ea60da89c54da21badb94ea2465e4a4d25eabf6e99ddbec532ad4a31056",
+    "../before/scripts/benchmark-ranking.mjs": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7",
+    "public-verified.mjs": "3da4933f09c36e631873744aee165259059c96b985843313bb46fe37475c315c",
+    "amend.mjs": "ff2f7e65d2091543db6d5e50f79ec43b9d11e356db559192f7848bf45ce359cf",
+    "run-med.log": "2315bf63c73304117ad16c6dd2fb031ad021d6cb324a19fcd630156b8b91d2cd",
+    "run-ecom.log": "2315bf63c73304117ad16c6dd2fb031ad021d6cb324a19fcd630156b8b91d2cd"
+  }
+}

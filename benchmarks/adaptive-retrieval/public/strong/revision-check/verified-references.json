@@ -1,0 +1,151 @@
+{
+  "local": {
+    "1_Pooling/config.json": {
+      "verified": "Git blob object ID",
+      "digest": "b68441c3f37d8bee79501ca0afe536bf19753928",
+      "size": 297
+    },
+    "2_Dense/config.json": {
+      "verified": "Git blob object ID",
+      "digest": "795e85185bfaa6e7ecc714be842bb25299c22aa6",
+      "size": 116
+    },
+    "2_Dense/model.safetensors": {
+      "verified": "LFS SHA-256",
+      "digest": "1bc36494c57e541f1bf2459387e2f8c64c4c91421b09efba6325db2654b6207b",
+      "size": 7347392
+    },
+    "config.json": {
+      "verified": "Git blob object ID",
+      "digest": "df7e4db82b6b5f04eea5af187e7a7bbd9284288f",
+      "size": 647
+    },
+    "config_sentence_transformers.json": {
+      "verified": "Git blob object ID",
+      "digest": "5a7219b64ecba7385972175ae84ed500bd045c7b",
+      "size": 205
+    },
+    "model.safetensors": {
+      "verified": "LFS SHA-256",
+      "digest": "740b6bc960b37b80eb192c858e8e16efe599ef909a2d9864b4b7e0469984050f",
+      "size": 1302134568
+    },
+    "modules.json": {
+      "verified": "Git blob object ID",
+      "digest": "8885f9a958fdc9be2d592c125ff53438ec8b04d8",
+      "size": 341
+    },
+    "sentence_bert_config.json": {
+      "verified": "Git blob object ID",
+      "digest": "f789d99277496b282d19020415c5ba9ca79ac875",
+      "size": 53
+    },
+    "special_tokens_map.json": {
+      "verified": "Git blob object ID",
+      "digest": "9bbecc17cabbcbd3112c14d6982b51403b264bfa",
+      "size": 695
+    },
+    "tokenizer.json": {
+      "verified": "Git blob object ID",
+      "digest": "82b2e57a947d76646c17642f21af18da43d6d950",
+      "size": 439377
+    },
+    "tokenizer_config.json": {
+      "verified": "Git blob object ID",
+      "digest": "2487f2c85e5018c2e98dfc16bdaa13de236220a1",
+      "size": 1463
+    },
+    "vocab.txt": {
+      "verified": "Git blob object ID",
+      "digest": "ca4f9781030019ab9b253c6dcb8c7878b6dc87a5",
+      "size": 109540
+    }
+  },
+  "references": {
+    "EcomRetrieval": {
+      "allRecords": 101,
+      "comparable": 72,
+      "oldRevision": 44,
+      "newRevision": 28,
+      "topNdcg10": [
+        {
+          "model": "Kingsoft-LLM/QZhou-Embedding-Zh",
+          "ndcg10": 0.78806,
+          "r10": 0.933,
+          "ndcg1": 0.639,
+          "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+          "mteb": "1.38.30",
+          "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding-Zh/0321ccb126413d1e49c5ce908e802b63d35f18e2/EcomRetrieval.json"
+        }
+      ],
+      "topRecall10": [
+        {
+          "model": "Kingsoft-LLM/QZhou-Embedding-Zh",
+          "ndcg10": 0.78806,
+          "r10": 0.933,
+          "ndcg1": 0.639,
+          "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+          "mteb": "1.38.30",
+          "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding-Zh/0321ccb126413d1e49c5ce908e802b63d35f18e2/EcomRetrieval.json"
+        }
+      ],
+      "sameModel": {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "ndcg10": 0.75851,
+        "r10": 0.922,
+        "ndcg1": 0.588,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.1.17",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/IEITYuan__Yuan-embedding-2.0-zh/b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee/EcomRetrieval.json"
+      }
+    },
+    "MedicalRetrieval": {
+      "allRecords": 99,
+      "comparable": 69,
+      "oldRevision": 43,
+      "newRevision": 26,
+      "topNdcg10": [
+        {
+          "model": "IEITYuan/Yuan-embedding-2.0-zh",
+          "ndcg10": 0.76268,
+          "r10": 0.887,
+          "ndcg1": 0.639,
+          "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+          "mteb": "2.1.17",
+          "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/IEITYuan__Yuan-embedding-2.0-zh/b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee/MedicalRetrieval.json"
+        }
+      ],
+      "topRecall10": [
+        {
+          "model": "IEITYuan/Yuan-embedding-2.0-zh",
+          "ndcg10": 0.76268,
+          "r10": 0.887,
+          "ndcg1": 0.639,
+          "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+          "mteb": "2.1.17",
+          "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/IEITYuan__Yuan-embedding-2.0-zh/b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee/MedicalRetrieval.json"
+        }
+      ],
+      "sameModel": {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "ndcg10": 0.76268,
+        "r10": 0.887,
+        "ndcg1": 0.639,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.1.17",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/IEITYuan__Yuan-embedding-2.0-zh/b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee/MedicalRetrieval.json"
+      }
+    }
+  },
+  "provenance": {
+    "encoder-frozen.py": "64cbebd41374445e1f55c6a593e3245c084ebb8b4f9b16b65253734cda0ed0f3",
+    "../encode.py": "a34ab4a0edd817fbd6a4b7fd236b7b9e33ee1ba08603e9312f72b7cbedcec334",
+    "protocol.json": "2ba12766c0b23d86606b745d1377f02dd6312a6dca6432d05206ac5765ab0aba",
+    "revision-check/report.json": "eca58ac21b664bc7319d62597c48d85fbef242d23313f22fa29ab07e25ed2953",
+    "revision-check/model-report.json": "16a320f77ef23e16efa590399d96438c4cfb11376ecb652a58727baa285e4955",
+    "revision-check/check-references.mjs": "890fdd0db4f62a7dc141e3dab2cac215a4021411303c3d4919173d303daf7c67",
+    "../../semantic-r3/rank/official-summary.json": "080108c0224588e5e64ff189279b1739a6a39a41a328a483e68f0d06bc35710a",
+    "plugin-check/med/summary.json": "5bf0c5f6df0f749f65e8393b9278c4656df995daf5b5f96352fa93c99f1fb2b6",
+    "plugin-check/ecom/summary.json": "e3bd5cd05ed64a753a41d5c9711b661a76227d2023e72527a442b90974c52819"
+  }
+}

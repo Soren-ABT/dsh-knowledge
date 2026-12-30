@@ -1,0 +1,696 @@
+{
+  "meta": {
+    "name": "EcomRetrieval",
+    "manifest": {
+      "0": {
+        "source": "7c1ea34d6ed9b85c9a56eb22107a5f4dbf6cc7b1842019a240e0d4e21e99f5e4",
+        "checkout": "before",
+        "lane": "38749c69ce27474d27a3819beab604125528c708067c2aa6e576fc6c34ae8a26",
+        "worker": "36c32ef26aadeaac4b1204cd7efcda192dde1e089167ace37b74888c88791426",
+        "fusion": "b4ae7563aa2c87d2dc3eb31d16304101c7fe0d64576197e444d057f15ecae7e1"
+      },
+      "1": {
+        "source": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+        "checkout": "frozen",
+        "lane": "efdbdce1c1bb49b9669c8ec76522d7be83b0c2f0645ce6ae36750e6f26bd65ed",
+        "worker": "635439fe45b9950d0f19c6178c53f85dca2b74003c00a666e18164ed267a8333",
+        "fusion": "4c84dd13b8b2a377a89fa4724dbaab321a0929b8e2daa356247744c086d88f3f"
+      }
+    },
+    "node": "v24.16.0",
+    "files": [
+      [
+        "corpus",
+        "ad50bc86e74f45ac57ad5b2f475e564a6baef4b286d0af803ac673e26ba0e059"
+      ],
+      [
+        "queries",
+        "ddf99eba426a21182755979e5c8f3b0afe93808096437779a7ab2d6a316df686"
+      ],
+      [
+        "qrels",
+        "189c199c2a3c615f8ec476549039e00f8e49f18905ede786d4003237d71d2933"
+      ]
+    ],
+    "scripts": {
+      "public-verified.mjs": "3da4933f09c36e631873744aee165259059c96b985843313bb46fe37475c315c",
+      "public-data.mjs": "ccfdb2981cf01f5094d946da0259c2cfaf8973904e3d66e7e779303f5d7eb3cd",
+      "metrics.mjs": "25f23ea60da89c54da21badb94ea2465e4a4d25eabf6e99ddbec532ad4a31056",
+      "../before/scripts/benchmark-ranking.mjs": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7"
+    },
+    "memory": {
+      "start": {
+        "rssMiB": 69.96,
+        "maxRssMiB": 73.81
+      },
+      "afterCorpus": {
+        "rssMiB": 172.45,
+        "maxRssMiB": 197.94
+      },
+      "afterQueries": {
+        "rssMiB": 236.49,
+        "maxRssMiB": 263.64
+      },
+      "afterRanking": {
+        "rssMiB": 302.05,
+        "maxRssMiB": 302.05
+      }
+    },
+    "documents": 100902,
+    "queries": 1000,
+    "labels": 1000,
+    "corpus": {
+      "model": "Xenova/bge-small-zh-v1.5",
+      "modelHashes": {
+        "config.json": "d4193ead3a810fd694fa8a31d7fc72fbaebc0668b603e398734bf2f6538ff42f",
+        "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+        "tokenizer_config.json": "e6f3b96db926a37d4039995fbf5ad17de158dfb8f6343d607e4dbaad18d75f5a",
+        "onnx/model_quantized.onnx": "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+      },
+      "checked": 100902,
+      "vectors": "00d2810a8c698ef7895c168d71cfdad423fdb6ebcb0d6fda29745b271d9403cf",
+      "corpusBatch": 24,
+      "reused": true,
+      "ms": 7247
+    },
+    "queryVectors": "b171213d58dda81758272cd3b7f5856a5249e1840ae0cc2f7574de415daffbe2",
+    "queryEncodingMs": {
+      "mean": 1.68715,
+      "p50": 1.6304,
+      "p95": 2.2111,
+      "p99": 2.7652
+    },
+    "scan": {
+      "batch": 24,
+      "verifiedEqualQueries": 1000,
+      "verifyMs": 114786.71480000005,
+      "ms": 114286.74009999997,
+      "singleMs": {
+        "mean": 754.79196,
+        "p50": 681.2219,
+        "p95": 1129.6088,
+        "p99": 1129.6088
+      },
+      "checked": 9,
+      "limit": 40
+    },
+    "elapsedMs": 280049
+  },
+  "all": {
+    "n": 1000,
+    "lexBefore": {
+      "ndcg10": 0.54264,
+      "hit1": 0.423,
+      "recall10": 0.677,
+      "recall40": 0.772
+    },
+    "lexAfter": {
+      "ndcg10": 0.56259,
+      "hit1": 0.435,
+      "recall10": 0.7,
+      "recall40": 0.795
+    },
+    "vector": {
+      "ndcg10": 0.56483,
+      "hit1": 0.417,
+      "recall10": 0.723,
+      "recall40": 0.839
+    },
+    "hybridBefore": {
+      "ndcg10": 0.5956,
+      "hit1": 0.445,
+      "recall10": 0.753,
+      "recall40": 0.867
+    },
+    "hybridAfter": {
+      "ndcg10": 0.60589,
+      "hit1": 0.45,
+      "recall10": 0.764,
+      "recall40": 0.869
+    },
+    "deltaLex": {
+      "ndcg10": {
+        "delta": 0.01995,
+        "ci95": [
+          0.01015,
+          0.02992
+        ],
+        "gain": 117,
+        "loss": 74
+      },
+      "hit1": {
+        "delta": 0.012,
+        "ci95": [
+          -0.002,
+          0.026
+        ],
+        "gain": 32,
+        "loss": 20
+      },
+      "recall10": {
+        "delta": 0.023,
+        "ci95": [
+          0.01,
+          0.037
+        ],
+        "gain": 36,
+        "loss": 13
+      },
+      "recall40": {
+        "delta": 0.023,
+        "ci95": [
+          0.011,
+          0.035
+        ],
+        "gain": 30,
+        "loss": 7
+      }
+    },
+    "deltaHybrid": {
+      "ndcg10": {
+        "delta": 0.01029,
+        "ci95": [
+          0.004,
+          0.01661
+        ],
+        "gain": 92,
+        "loss": 49
+      },
+      "hit1": {
+        "delta": 0.005,
+        "ci95": [
+          -0.005,
+          0.015
+        ],
+        "gain": 15,
+        "loss": 10
+      },
+      "recall10": {
+        "delta": 0.011,
+        "ci95": [
+          0,
+          0.022
+        ],
+        "gain": 21,
+        "loss": 10
+      },
+      "recall40": {
+        "delta": 0.002,
+        "ci95": [
+          -0.006,
+          0.01
+        ],
+        "gain": 10,
+        "loss": 8
+      }
+    },
+    "hybridMinusVector": {
+      "ndcg10": {
+        "delta": 0.04106,
+        "ci95": [
+          0.02794,
+          0.05476
+        ],
+        "gain": 181,
+        "loss": 152
+      },
+      "hit1": {
+        "delta": 0.033,
+        "ci95": [
+          0.014,
+          0.053
+        ],
+        "gain": 67,
+        "loss": 34
+      },
+      "recall10": {
+        "delta": 0.041,
+        "ci95": [
+          0.022,
+          0.06
+        ],
+        "gain": 69,
+        "loss": 28
+      },
+      "recall40": {
+        "delta": 0.03,
+        "ci95": [
+          0.016,
+          0.044
+        ],
+        "gain": 43,
+        "loss": 13
+      }
+    },
+    "hybridMinusLex": {
+      "ndcg10": {
+        "delta": 0.0433,
+        "ci95": [
+          0.02942,
+          0.05724
+        ],
+        "gain": 207,
+        "loss": 145
+      },
+      "hit1": {
+        "delta": 0.015,
+        "ci95": [
+          -0.007,
+          0.038
+        ],
+        "gain": 74,
+        "loss": 59
+      },
+      "recall10": {
+        "delta": 0.064,
+        "ci95": [
+          0.045,
+          0.083
+        ],
+        "gain": 79,
+        "loss": 15
+      },
+      "recall40": {
+        "delta": 0.074,
+        "ci95": [
+          0.057,
+          0.091
+        ],
+        "gain": 80,
+        "loss": 6
+      }
+    },
+    "lexicalMs": {
+      "before": {
+        "mean": 14.44965,
+        "p50": 6.01,
+        "p95": 20.2493,
+        "p99": 541.1646
+      },
+      "after": {
+        "mean": 16.95678,
+        "p50": 7.9868,
+        "p95": 26.5153,
+        "p99": 527.1868
+      }
+    }
+  },
+  "dev": {
+    "n": 500,
+    "lexBefore": {
+      "ndcg10": 0.55371,
+      "hit1": 0.432,
+      "recall10": 0.698,
+      "recall40": 0.79
+    },
+    "lexAfter": {
+      "ndcg10": 0.58218,
+      "hit1": 0.454,
+      "recall10": 0.73,
+      "recall40": 0.818
+    },
+    "vector": {
+      "ndcg10": 0.58019,
+      "hit1": 0.436,
+      "recall10": 0.732,
+      "recall40": 0.854
+    },
+    "hybridBefore": {
+      "ndcg10": 0.60818,
+      "hit1": 0.466,
+      "recall10": 0.764,
+      "recall40": 0.88
+    },
+    "hybridAfter": {
+      "ndcg10": 0.62319,
+      "hit1": 0.476,
+      "recall10": 0.78,
+      "recall40": 0.888
+    },
+    "deltaLex": {
+      "ndcg10": {
+        "delta": 0.02847,
+        "ci95": [
+          0.01457,
+          0.04366
+        ],
+        "gain": 65,
+        "loss": 33
+      },
+      "hit1": {
+        "delta": 0.022,
+        "ci95": [
+          0.004,
+          0.042
+        ],
+        "gain": 18,
+        "loss": 7
+      },
+      "recall10": {
+        "delta": 0.032,
+        "ci95": [
+          0.012,
+          0.052
+        ],
+        "gain": 21,
+        "loss": 5
+      },
+      "recall40": {
+        "delta": 0.028,
+        "ci95": [
+          0.012,
+          0.046
+        ],
+        "gain": 17,
+        "loss": 3
+      }
+    },
+    "deltaHybrid": {
+      "ndcg10": {
+        "delta": 0.01502,
+        "ci95": [
+          0.00609,
+          0.0246
+        ],
+        "gain": 48,
+        "loss": 22
+      },
+      "hit1": {
+        "delta": 0.01,
+        "ci95": [
+          -0.002,
+          0.024
+        ],
+        "gain": 8,
+        "loss": 3
+      },
+      "recall10": {
+        "delta": 0.016,
+        "ci95": [
+          0,
+          0.032
+        ],
+        "gain": 13,
+        "loss": 5
+      },
+      "recall40": {
+        "delta": 0.008,
+        "ci95": [
+          -0.004,
+          0.02
+        ],
+        "gain": 7,
+        "loss": 3
+      }
+    },
+    "hybridMinusVector": {
+      "ndcg10": {
+        "delta": 0.04301,
+        "ci95": [
+          0.02445,
+          0.06243
+        ],
+        "gain": 86,
+        "loss": 74
+      },
+      "hit1": {
+        "delta": 0.04,
+        "ci95": [
+          0.012,
+          0.068
+        ],
+        "gain": 36,
+        "loss": 16
+      },
+      "recall10": {
+        "delta": 0.048,
+        "ci95": [
+          0.022,
+          0.074
+        ],
+        "gain": 36,
+        "loss": 12
+      },
+      "recall40": {
+        "delta": 0.034,
+        "ci95": [
+          0.014,
+          0.054
+        ],
+        "gain": 22,
+        "loss": 5
+      }
+    },
+    "hybridMinusLex": {
+      "ndcg10": {
+        "delta": 0.04101,
+        "ci95": [
+          0.0219,
+          0.06065
+        ],
+        "gain": 104,
+        "loss": 75
+      },
+      "hit1": {
+        "delta": 0.022,
+        "ci95": [
+          -0.01,
+          0.052
+        ],
+        "gain": 37,
+        "loss": 26
+      },
+      "recall10": {
+        "delta": 0.05,
+        "ci95": [
+          0.024,
+          0.076
+        ],
+        "gain": 35,
+        "loss": 10
+      },
+      "recall40": {
+        "delta": 0.07,
+        "ci95": [
+          0.046,
+          0.096
+        ],
+        "gain": 38,
+        "loss": 3
+      }
+    },
+    "lexicalMs": {
+      "before": {
+        "mean": 15.31077,
+        "p50": 5.9947,
+        "p95": 18.0327,
+        "p99": 574.3548
+      },
+      "after": {
+        "mean": 17.89676,
+        "p50": 8.4286,
+        "p95": 23.522,
+        "p99": 634.4218
+      }
+    }
+  },
+  "evaluation": {
+    "n": 500,
+    "lexBefore": {
+      "ndcg10": 0.53157,
+      "hit1": 0.414,
+      "recall10": 0.656,
+      "recall40": 0.754
+    },
+    "lexAfter": {
+      "ndcg10": 0.543,
+      "hit1": 0.416,
+      "recall10": 0.67,
+      "recall40": 0.772
+    },
+    "vector": {
+      "ndcg10": 0.54948,
+      "hit1": 0.398,
+      "recall10": 0.714,
+      "recall40": 0.824
+    },
+    "hybridBefore": {
+      "ndcg10": 0.58302,
+      "hit1": 0.424,
+      "recall10": 0.742,
+      "recall40": 0.854
+    },
+    "hybridAfter": {
+      "ndcg10": 0.58859,
+      "hit1": 0.424,
+      "recall10": 0.748,
+      "recall40": 0.85
+    },
+    "deltaLex": {
+      "ndcg10": {
+        "delta": 0.01143,
+        "ci95": [
+          -0.00172,
+          0.02527
+        ],
+        "gain": 52,
+        "loss": 41
+      },
+      "hit1": {
+        "delta": 0.002,
+        "ci95": [
+          -0.018,
+          0.022
+        ],
+        "gain": 14,
+        "loss": 13
+      },
+      "recall10": {
+        "delta": 0.014,
+        "ci95": [
+          -0.004,
+          0.032
+        ],
+        "gain": 15,
+        "loss": 8
+      },
+      "recall40": {
+        "delta": 0.018,
+        "ci95": [
+          0.002,
+          0.034
+        ],
+        "gain": 13,
+        "loss": 4
+      }
+    },
+    "deltaHybrid": {
+      "ndcg10": {
+        "delta": 0.00557,
+        "ci95": [
+          -0.00286,
+          0.01424
+        ],
+        "gain": 44,
+        "loss": 27
+      },
+      "hit1": {
+        "delta": 0,
+        "ci95": [
+          -0.014,
+          0.014
+        ],
+        "gain": 7,
+        "loss": 7
+      },
+      "recall10": {
+        "delta": 0.006,
+        "ci95": [
+          -0.008,
+          0.02
+        ],
+        "gain": 8,
+        "loss": 5
+      },
+      "recall40": {
+        "delta": -0.004,
+        "ci95": [
+          -0.016,
+          0.006
+        ],
+        "gain": 3,
+        "loss": 5
+      }
+    },
+    "hybridMinusVector": {
+      "ndcg10": {
+        "delta": 0.03911,
+        "ci95": [
+          0.02049,
+          0.05868
+        ],
+        "gain": 95,
+        "loss": 78
+      },
+      "hit1": {
+        "delta": 0.026,
+        "ci95": [
+          0,
+          0.054
+        ],
+        "gain": 31,
+        "loss": 18
+      },
+      "recall10": {
+        "delta": 0.034,
+        "ci95": [
+          0.008,
+          0.062
+        ],
+        "gain": 33,
+        "loss": 16
+      },
+      "recall40": {
+        "delta": 0.026,
+        "ci95": [
+          0.006,
+          0.048
+        ],
+        "gain": 21,
+        "loss": 8
+      }
+    },
+    "hybridMinusLex": {
+      "ndcg10": {
+        "delta": 0.04559,
+        "ci95": [
+          0.02553,
+          0.06579
+        ],
+        "gain": 103,
+        "loss": 70
+      },
+      "hit1": {
+        "delta": 0.008,
+        "ci95": [
+          -0.024,
+          0.04
+        ],
+        "gain": 37,
+        "loss": 33
+      },
+      "recall10": {
+        "delta": 0.078,
+        "ci95": [
+          0.052,
+          0.106
+        ],
+        "gain": 44,
+        "loss": 5
+      },
+      "recall40": {
+        "delta": 0.078,
+        "ci95": [
+          0.054,
+          0.104
+        ],
+        "gain": 42,
+        "loss": 3
+      }
+    },
+    "lexicalMs": {
+      "before": {
+        "mean": 13.58852,
+        "p50": 6.0694,
+        "p95": 25.1044,
+        "p99": 74.2312
+      },
+      "after": {
+        "mean": 16.0168,
+        "p50": 7.6548,
+        "p95": 32.5125,
+        "p99": 67.7307
+      }
+    }
+  }
+}

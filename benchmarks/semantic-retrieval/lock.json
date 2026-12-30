@@ -1,0 +1,22 @@
+{
+  "node": "v24.16.0",
+  "files": {
+    "before/lib/knowledge/index.js": "2e8a4354eb47a94f380977290c63213f0796c3241cfa4be46d67fb40fee7831c",
+    "before/lib/tool-knowledge/index.js": "704617c17f8529fa6bd1c9e7773353b1f51d4b9891094a71b83b320aa100e9d9",
+    "before/lib/client.js": "2a7215083c4717c84142f3e75fe3364694371fc58628b6fa93acae9ff08029c6",
+    "frozen/lib/knowledge/index.js": "4a02a7d02d6dd42baf17eb4fb62d267be5f711af6f0bddaa81b3523296964b5e",
+    "frozen/lib/tool-knowledge/index.js": "673a77690112ec3845ffe7ce06e1444de6f58b46420908b29faf9d0dad2f8fe8",
+    "frozen/lib/client.js": "5683d1db3ceef4ed2308e061d15ba872e67e9b3a0ae9ba4b394e4c7d16c76781",
+    "sealed/records.mjs": "7d4b031796e58f7f8e0dedb32db824027b1cc3ed9a15ce33a7ad598b342da8ec",
+    "sealed/validate.mjs": "6ad978ec467129972105c6a224dfffb9d8c8f595723ee2b2b7bb50040ca57e64",
+    "frozen/scripts/benchmark-semantic.mjs": "5556458cbfc2b9943adeea48e46a517b935644e605af5d2d9c544ed8291c6fb0",
+    "frozen/scripts/benchmark-fixture.mjs": "ffdc713154de65e200ccd68b6b23f4b54a9b4692c7b16878e9aebfe7cbfb4bd3",
+    "frozen/benchmarks/semantic-retrieval/protocol.md": "89642179755dc4281a6d5ae86d657a16451a57da12841a67d822f5686f2a947e",
+    "rank/evaluate.mjs": "f1d11ccfcae3cf64d857370a7a51da004787bce631340b9ac31b00c95bc99c20",
+    "english/heldout.mjs": "a50b13b5d06a5f5312ed9bb529ea7035f459fdf5e4019851c2b7e64e1b3c6448",
+    "external/evaluate.mjs": "683884da9e7ffb5da19b5a6a434068ca2c1d3d7355cc3c8af4ef3ae0fd3cef4f",
+    "external/metrics.mjs": "8e1143a40605dc5debb5fc96873386ced177700d67685eede31e5a8cb01d4db1"
+  },
+  "before": "184aa7087992195c0fa233c7627e8b6c8a04eb337477a7c2380da5a42d590b09",
+  "frozen": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f"
+}

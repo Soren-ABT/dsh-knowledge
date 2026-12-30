@@ -26,10 +26,12 @@ export interface MenuEntry {
 }
 
 export function PopoverMenu(props: {
-  trigger: ReactNode
+  trigger: ReactNode | ((expanded: boolean) => ReactNode)
   entries: readonly MenuEntry[] | (() => readonly MenuEntry[])
   align?: 'start' | 'end'
+  width?: number
 }): JSX.Element {
+  const width = props.width ?? MENU_WIDTH
   const entries = (): readonly MenuEntry[] => typeof props.entries === 'function' ? props.entries() : props.entries
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
@@ -39,7 +41,11 @@ export function PopoverMenu(props: {
   // every menu action silently dies).
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<ViewportPosition | null>(null)
-  useEffect(() => listenForEscape(menuRef.current, () => setOpen(false)), [open])
+  const focusOnOpen = useRef(false)
+  useEffect(() => listenForEscape(menuRef.current, () => {
+    setOpen(false)
+    ref.current?.querySelector('button')?.focus({ preventScroll: true })
+  }), [open])
 
   useEffect(() => {
     if (!open) return
@@ -73,7 +79,11 @@ export function PopoverMenu(props: {
       props.align,
     )
     setPos(current => current?.top === next.top && current.left === next.left ? current : next)
-  }, [open, props.align, props.entries])
+    if (focusOnOpen.current) {
+      focusOnOpen.current = false
+      menuRef.current.querySelector('button')?.focus({ preventScroll: true })
+    }
+  }, [open, props.align, props.entries, width])
 
   const toggle = (): void => {
     const next = !open
@@ -82,7 +92,7 @@ export function PopoverMenu(props: {
       const rect = ref.current.getBoundingClientRect()
       setPos(placePopover(
         rect,
-        { width: MENU_WIDTH, height: estimateMenuHeight(entries()) },
+        { width, height: estimateMenuHeight(entries()) },
         { width: window.innerWidth, height: window.innerHeight },
         props.align,
       ))
@@ -93,9 +103,14 @@ export function PopoverMenu(props: {
     <div ref={ref} style={{ position: 'relative', display: 'inline-flex' }}>
       <span
         style={{ display: 'inline-flex' }}
-        onClick={(e) => { e.stopPropagation(); toggle() }}
+        onClick={(e) => {
+          e.stopPropagation()
+          if (ref.current?.querySelector('button')?.disabled) return
+          focusOnOpen.current = !open && e.detail === 0
+          toggle()
+        }}
       >
-        {props.trigger}
+        {typeof props.trigger === 'function' ? props.trigger(open) : props.trigger}
       </span>
       {open && pos !== null && createPortal(
         <div
@@ -106,7 +121,7 @@ export function PopoverMenu(props: {
             position: 'fixed',
             top: pos.top,
             left: pos.left,
-            width: MENU_WIDTH,
+            width,
             maxWidth: 'calc(100vw - 16px)',
             // Body-level portal: sit above the whole panel (zIndex 300) so the
             // menu can never be buried by list rows or clipped by a scrollable
@@ -114,6 +129,15 @@ export function PopoverMenu(props: {
             zIndex: 1000,
           }}
           onClick={(e) => e.stopPropagation()}
+          onKeyDown={event => {
+            if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+            const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(':scope > div > button'))
+            const from = buttons.indexOf(event.target as HTMLButtonElement)
+            if (from < 0) return
+            event.preventDefault()
+            const step = event.key === 'ArrowDown' ? 1 : -1
+            buttons[(from + step + buttons.length) % buttons.length].focus({ preventScroll: true })
+          }}
         >
           <MenuItems entries={entries()} onCloseAll={() => setOpen(false)} />
         </div>,

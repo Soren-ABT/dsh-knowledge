@@ -1,5 +1,5 @@
 import { clampInt } from './bounds.js'
-import { passageFocus } from './passage-focus.js'
+import { foldForOffsets, passageFocus } from './passage-focus.js'
 import type { ContextChunkExcerpt, ContextWindow, KnowledgeChunk } from './types.js'
 import { estimateContextTokens, serializeContextWindow, serializeExcerpt } from './context-protocol.js'
 import { sliceSourceSpans } from './source-spans.js'
@@ -251,11 +251,9 @@ function cropExcerpt(
 function focusRange(text: string, focus: string | undefined): { start: number; end: number } | undefined {
   const needle = focus?.trim()
   if (needle === undefined || needle.length === 0) return undefined
-  const haystack = text.toLowerCase()
-  const exact = haystack.indexOf(needle.toLowerCase())
-  if (exact >= 0) return { start: exact, end: exact + needle.length }
   const passage = passageFocus(text, needle)
   if (passage) return passage
+  const haystack = foldForOffsets(text)
 
   // Fall back to the longest meaningful query component (identifier, word or
   // CJK run), keeping generic prompt words from stealing the centre.
@@ -269,7 +267,7 @@ function focusRange(text: string, focus: string | undefined): { start: number; e
     .filter(component => component.length >= 2 && !ignored.has(component.toLowerCase()))
     .sort((a, b) => b.length - a.length)
   for (const candidate of candidates) {
-    const index = haystack.indexOf(candidate.toLowerCase())
+    const index = haystack.indexOf(foldForOffsets(candidate))
     if (index >= 0) return { start: index, end: index + candidate.length }
   }
   return undefined

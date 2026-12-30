@@ -1,0 +1,9 @@
+{
+  "portBoundToLoopback": true,
+  "dimensions": 1792,
+  "withinTopic": 0.7286554546056833,
+  "different": 0.5925417845618585,
+  "n": 24,
+  "median": 29.844300000000658,
+  "p95": 36.07800000000134
+}

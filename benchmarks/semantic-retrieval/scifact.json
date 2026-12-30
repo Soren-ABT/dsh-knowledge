@@ -1,0 +1,70 @@
+{
+  "dataset": "BEIR/SciFact",
+  "split": "test",
+  "queries": 300,
+  "seed": 20261215,
+  "draws": 10000,
+  "original": {
+    "ndcg10": 0.6912,
+    "hit1": 0.58667,
+    "recall10": 0.80283,
+    "p50Ms": 3.754,
+    "p95Ms": 14.629
+  },
+  "current": {
+    "ndcg10": 0.69287,
+    "hit1": 0.58667,
+    "recall10": 0.80617,
+    "p50Ms": 3.6,
+    "p95Ms": 7.962
+  },
+  "outcomes": {
+    "ndcg10": {
+      "delta": 0.00167,
+      "percentile95": [
+        0,
+        0.005
+      ],
+      "improved": 1,
+      "regressed": 0
+    },
+    "hit1": {
+      "delta": 0,
+      "percentile95": [
+        0,
+        0
+      ],
+      "improved": 0,
+      "regressed": 0
+    },
+    "recall10": {
+      "delta": 0.00333,
+      "percentile95": [
+        0,
+        0.01
+      ],
+      "improved": 1,
+      "regressed": 0
+    }
+  },
+  "snapshots": [
+    {
+      "lane": "baseline",
+      "hashes": {
+        "src/knowledge/word-index.ts": "1877146c0c5df9d922da4cd3d76b996b230ac0ac8008658d245026b86097493a",
+        "src/knowledge/lexical-reader.ts": "e0a7bdc3bc1156542e15c58b297503badb7eb6e1c44f6e1b270cf35adbaf78cf",
+        "build/lane.mjs": "ab277064d546679614295d8bed2835c1e5190338498bb0a10d65d95678f2cc48",
+        "build/lexical-worker.mjs": "69ddd2379cd3d78aca25418b5cb309688c8eadd4c6c4166120d0ee85aef45654"
+      }
+    },
+    {
+      "lane": "current",
+      "hashes": {
+        "src/knowledge/word-index.ts": "699e2cddbe60b78a12a15307b019b3a853e4ac6176b201362b0da3f2af6fa0a2",
+        "src/knowledge/lexical-reader.ts": "44c608b160224e2088d98fd01bfb8f303ed07ad561ae38b711b7f7b6d32cdffe",
+        "build/lane.mjs": "09d87fe6de8f2252894bfa1eb6da6ecf4c9eac8c06176fbcef577008b67824d4",
+        "build/lexical-worker.mjs": "d1286147e2619e0b873fb2fa594fc6a1f95e3e6dbcf77d9fcf3285d2b5250fc2"
+      }
+    }
+  ]
+}

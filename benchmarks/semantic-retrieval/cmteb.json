@@ -1,0 +1,164 @@
+{
+  "mode": "released",
+  "node": "v24.16.0",
+  "datasets": {
+    "EcomRetrieval": {
+      "files": {
+        "corpus": [
+          "corpus",
+          "ad50bc86e74f45ac57ad5b2f475e564a6baef4b286d0af803ac673e26ba0e059"
+        ],
+        "queries": [
+          "queries",
+          "ddf99eba426a21182755979e5c8f3b0afe93808096437779a7ab2d6a316df686"
+        ],
+        "qrels": [
+          "qrels",
+          "189c199c2a3c615f8ec476549039e00f8e49f18905ede786d4003237d71d2933"
+        ]
+      },
+      "name": "EcomRetrieval",
+      "documents": 100902,
+      "fold": "second500",
+      "all": {
+        "n": 500,
+        "ndcg10": {
+          "before": 0.52384,
+          "after": 0.53157,
+          "delta": 0.00773,
+          "ci95": [
+            -0.00404,
+            0.01965
+          ],
+          "gain": 42,
+          "loss": 32
+        },
+        "hit1": {
+          "before": 0.408,
+          "after": 0.414,
+          "delta": 0.006,
+          "ci95": [
+            -0.012,
+            0.024
+          ],
+          "gain": 12,
+          "loss": 9
+        },
+        "recall10": {
+          "before": 0.65,
+          "after": 0.656,
+          "delta": 0.006,
+          "ci95": [
+            -0.01,
+            0.022
+          ],
+          "gain": 10,
+          "loss": 7
+        },
+        "ms": {
+          "before": {
+            "p50": 2.078,
+            "p95": 6.605
+          },
+          "after": {
+            "p50": 2.665,
+            "p95": 8.439
+          },
+          "difference": {
+            "p50": 0.212,
+            "p95": 2.99
+          }
+        }
+      }
+    },
+    "MedicalRetrieval": {
+      "files": {
+        "corpus": [
+          "MedicalRetrieval-corpus-00000-of-00001-ee9a640f70deeff5",
+          "12396859662981d743670222d6805c5cadfd0e54d13dcb60afe3fe99e6fa836d"
+        ],
+        "queries": [
+          "MedicalRetrieval-queries-00000-of-00001-eeb3bbcd890c48b3",
+          "902c339479228740210e96db9c119ebc82cb19b18942e5352e8c9a58431ee8a0"
+        ],
+        "qrels": [
+          "MedicalRetrieval-qrels-dev-00000-of-00001-e80499fb7880bec9",
+          "e240f2ce1be409b5e0ab5efae8af9a8387d0fdca7abe37a3bb499b081be8c544"
+        ]
+      },
+      "name": "MedicalRetrieval",
+      "documents": 100999,
+      "fold": "all",
+      "all": {
+        "n": 1000,
+        "ndcg10": {
+          "before": 0.36943,
+          "after": 0.36863,
+          "delta": -0.0008,
+          "ci95": [
+            -0.00191,
+            0
+          ],
+          "gain": 0,
+          "loss": 3
+        },
+        "hit1": {
+          "before": 0.31,
+          "after": 0.309,
+          "delta": -0.001,
+          "ci95": [
+            -0.003,
+            0
+          ],
+          "gain": 0,
+          "loss": 1
+        },
+        "recall10": {
+          "before": 0.435,
+          "after": 0.434,
+          "delta": -0.001,
+          "ci95": [
+            -0.003,
+            0
+          ],
+          "gain": 0,
+          "loss": 1
+        },
+        "ms": {
+          "before": {
+            "p50": 13.32,
+            "p95": 51.462
+          },
+          "after": {
+            "p50": 13.319,
+            "p95": 52.727
+          },
+          "difference": {
+            "p50": 0.029,
+            "p95": 3.914
+          }
+        }
+      }
+    }
+  },
+  "snapshots": [
+    {
+      "checkout": "baseline",
+      "sha256": {
+        "chunkdb": "ab277064d546679614295d8bed2835c1e5190338498bb0a10d65d95678f2cc48",
+        "worker": "69ddd2379cd3d78aca25418b5cb309688c8eadd4c6c4166120d0ee85aef45654",
+        "index": "45491a7b704fd8fafaff9306742699aaf7420b68d1d90de59403c1ed245858a4",
+        "ranking": "a53dd53baea916900f0f28307cf9827391a7b19b36f1d5e7dcc169161b8edafc"
+      }
+    },
+    {
+      "checkout": "current",
+      "sha256": {
+        "chunkdb": "81f19f5f6f0f94941f24dd1b34bd381e5fc6d3c681a464596e0078de79dd19e3",
+        "worker": "4fda44da67fe1fc462c3b58a9399d24900f6cca665ebb7b401cb485bfdbf5116",
+        "index": "597011db0ab25bf62d60896036b91c1c55be18e4d2ca49678b3abacc7ce3fa93",
+        "ranking": "bb07fe95dc4344ad1ce321f6e12f3c37db3f6d5cfd0b6702ba86d83d6b2400e4"
+      }
+    }
+  ]
+}

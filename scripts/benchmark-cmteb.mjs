@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Public Chinese retrieval benchmarks. Run against a disposable file-backed
 // database. Verify files before parsing and keep hyparquet out of the plugin.
-import { runRanking } from './benchmark-ranking.mjs'
+import { buildLane, runRanking } from './benchmark-ranking.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -10,7 +10,6 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { DatabaseSync } from 'node:sqlite'
-import { build } from 'esbuild'
 
 const sets = {
   EcomRetrieval: {
@@ -82,7 +81,7 @@ const dir = await mkdtemp(join(tmpdir(), 'knowledge-cmteb-'))
 let chunks, reader
 try {
   const outfile = join(dir, 'lane.mjs')
-  await build({ entryPoints: [resolve('src/knowledge/chunkdb.ts')], outfile, platform: 'node', format: 'esm', bundle: true })
+  await buildLane(outfile)
   const { ChunkDatabase } = await import(pathToFileURL(outfile).href)
   const path = join(dir, 'chunks.sqlite')
   chunks = new ChunkDatabase(path)
@@ -102,7 +101,7 @@ try {
   console.log(JSON.stringify({ dataset: 'C-MTEB/' + name, split, queries: relevant.size, documents: documents.length,
     lexical, insertMs, warmupMs, originalBytes, addedBytes }))
 } finally {
-  chunks?.close()
+  await chunks?.close()
   reader?.close()
   await rm(dir, { recursive: true, force: true, maxRetries: 5 })
 }

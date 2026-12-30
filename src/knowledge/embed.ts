@@ -224,9 +224,11 @@ const stoppingWorkers = new Set<Promise<void>>()
 let localWorkerIdleTimer: ReturnType<typeof setTimeout> | null = null
 let localRequestSeq = 0
 let localActiveModelId: string | null = null
+let localActiveCacheDir: string | undefined
 const localPending = new Map<number, {
   operation: LocalEmbedOperation
   modelId: string
+  cacheDir: string
   expectedCount?: number
   refreshTimeout?: () => void
   resolve: (value: unknown) => void
@@ -318,7 +320,7 @@ function ensureLocalWorker(): ChildProcess {
       // the same child therefore cannot help, so replace it: that is what makes
       // embedLocal's "one clean restart" a real restart. A failed `download` is a
       // transport problem and keeps its child (and its resumable staging cache).
-      if (pending.operation === 'load' || pending.operation === 'embed') {
+      if (pending.operation === 'load' || (pending.operation === 'embed' && message.error.code !== 'not_loaded')) {
         void terminateLocalWorker(failure)
       }
       pending.reject(failure)
@@ -327,10 +329,10 @@ function ensureLocalWorker(): ChildProcess {
     try {
       if (pending.operation === 'embed') {
         const vectors = validateEmbeddingResponse(message, pending.expectedCount ?? 0)
-        markRuntimeLoaded(pending.modelId)
+        markRuntimeLoaded(pending.modelId, pending.cacheDir)
         pending.resolve(vectors)
       } else {
-        if (pending.operation === 'load') markRuntimeLoaded(pending.modelId)
+        if (pending.operation === 'load') markRuntimeLoaded(pending.modelId, pending.cacheDir)
         if (pending.operation === 'release') {
           markRuntimeUnloaded(pending.modelId)
         }
@@ -380,14 +382,16 @@ function validateEmbeddingResponse(response: LocalEmbedResponse, expectedCount: 
 function markRuntimeUnloaded(modelId: string): void {
   if (modelId === localActiveModelId) {
     localActiveModelId = null
+    localActiveCacheDir = undefined
     void readiness.reset()
   }
   localModelStatus.set(modelId, { ...getLocalModelStatus(modelId), runtimeState: 'unloaded' })
 }
 
-function markRuntimeLoaded(modelId: string): void {
+function markRuntimeLoaded(modelId: string, cacheDir: string): void {
   if (localActiveModelId !== null && localActiveModelId !== modelId) markRuntimeUnloaded(localActiveModelId)
   localActiveModelId = modelId
+  localActiveCacheDir = cacheDir
   const current = getLocalModelStatus(modelId)
   localModelStatus.set(modelId, {
     ...current, status: 'ready', progress: 100, message: '', runtimeState: 'loaded',
@@ -398,6 +402,7 @@ function markRuntimeLoaded(modelId: string): void {
 
 function resetRuntimeStates(error?: Error): void {
   localActiveModelId = null
+  localActiveCacheDir = undefined
   void readiness.reset()
   for (const [id, state] of localModelStatus) {
     if (state.runtimeState !== undefined && state.runtimeState !== 'unloaded') {
@@ -437,7 +442,7 @@ function postToWorker(id: number, message: unknown): void {
 
 function callWorker(
   operation: LocalEmbedOperation,
-  payload: { modelId: string; texts?: string[]; pooling?: Pooling; cacheDir?: string },
+  payload: { modelId: string; texts?: string[]; pooling?: Pooling; cacheDir?: string; warmOnly?: boolean },
   signal?: AbortSignal,
 ): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -487,7 +492,9 @@ function callWorker(
     }
     armRequestTimer()
     signal?.addEventListener('abort', onAbort, { once: true })
+    const cacheDir = payload.cacheDir ?? localModelCacheDir()
     localPending.set(id, {
+      cacheDir,
       operation,
       ...(progressAware ? { refreshTimeout: armRequestTimer } : {}),
       modelId: payload.modelId,
@@ -505,11 +512,12 @@ function callWorker(
         id,
         operation,
         modelId: payload.modelId,
-        cacheDir: payload.cacheDir ?? localModelCacheDir(),
+        cacheDir,
         hfEndpoint: hfEndpointOverride
           ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
         texts: payload.texts,
         pooling: payload.pooling,
+        ...(payload.warmOnly ? { warmOnly: true } : {}),
       })
     } catch (error) {
       localPending.delete(id)
@@ -517,6 +525,29 @@ function callWorker(
       reject(error instanceof Error ? error : new Error(String(error)))
     }
   })
+}
+
+/** Best effort for automatic retrieval. Skip a busy worker and never retry,
+ * launch, switch or load a model. A caller timeout only detaches its wait. */
+export async function embedWarmLocal(
+  modelId: string, texts: readonly string[], signal?: AbortSignal,
+): Promise<number[][] | undefined> {
+  throwIfAborted(signal)
+  const cacheDir = localModelCacheDir()
+  if (shutdown || !localWorker?.connected || localActiveModelId !== modelId || localPending.size
+    || localActiveCacheDir !== cacheDir
+    || localEmbeddingLoads.size || getLocalModelStatus(modelId).runtimeState !== 'loaded') return undefined
+  try {
+    const result = callWorker('embed', {
+      modelId, cacheDir, texts: texts.map(ensureWellFormed), pooling: poolingFor(modelId), warmOnly: true,
+    }) as Promise<number[][]>
+    const vectors = await withAbortSignal(result, signal)
+    return localActiveCacheDir === cacheDir && localModelCacheDir() === cacheDir && localActiveModelId === modelId
+      ? vectors : undefined
+  } catch {
+    throwIfAborted(signal)
+    return undefined
+  }
 }
 
 async function embedLocal(modelId: string, texts: readonly string[], signal?: AbortSignal): Promise<number[][]> {
@@ -764,7 +795,9 @@ async function embedOpenAI(
   retryAllowed?: () => boolean,
 ): Promise<number[][]> {
   const url = `${trimBase(baseUrl)}/embeddings`
+  const loopback = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?\//i.test(url)
   const response = await httpFetch(url, {
+    ...(loopback ? { loopback: true, redirect: 'manual' as const } : {}),
     method: 'POST',
     headers: {
       'content-type': 'application/json',

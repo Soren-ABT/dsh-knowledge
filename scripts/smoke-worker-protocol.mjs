@@ -3,25 +3,19 @@
  * Worker-bundle protocol smoke: prove that every emitted companion bundle
  * actually LOADS and answers on its own wire protocol.
  *
- * Why this exists: `verify-package.mjs` only checks that these files are present
- * in the tarball, and vitest runs `src/`, where three of the four companion files
- * do not exist (their `.ts` sources are compiled to `lib/` only). The real child
- * implementations — `embed-worker.ts` (bundled into `embed-process.mjs`),
- * `rerank-process.ts`, `ocr-process.ts` — were therefore executed by NO test and
- * NO gate, so a bundle that cannot start shipped green.
+ * Exercise the files built for distribution, including the real SQLite
+ * read path. The checks use temporary data and never download models.
  *
- * Every request below is local and returns immediately (`release`/`dispose`/
- * `shutdown`, or a parse that just fails); nothing downloads a model and no
- * network is used.
- *
- * Usage: node scripts/smoke-worker-protocol.mjs   (run after a build)
+ * Usage: node scripts/smoke-worker-protocol.mjs [--graph-dir <local contextual pack>]
  */
 import { fork } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { finished } from 'node:stream/promises'
 import { fileURLToPath } from 'node:url'
 import { Worker } from 'node:worker_threads'
+import { DatabaseSync } from 'node:sqlite'
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const LIB = join(ROOT, 'lib', 'knowledge')
@@ -114,14 +108,77 @@ async function smokeForkedBundle({ name, file, probe }) {
     record(name, `answered ${probe.operation}, survived, and exited 0 on shutdown`)
   } catch (error) {
     fail(name, error instanceof Error ? error.message : String(error))
-    child.kill('SIGKILL')
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
+  }
+}
+
+// The graph process has its own IPC contract. A missing model pack must
+// terminate it silently. With a local pack, also test inference and disconnect.
+async function smokeGraphBundle(dir, withModels) {
+  const name = 'graph-process.mjs'
+  const child = fork(join(LIB, name), [], {
+    stdio: ['ignore', 'ignore', 'pipe', 'ipc'], serialization: 'advanced', windowsHide: true,
+  })
+  const config = { dir, device: 'cpu', contextual: true }
+  let stderr = false
+  let replied = false
+  child.stderr.on('data', () => { stderr = true })
+  child.on('message', () => { replied = true })
+  // On Windows the parent can miss "close" after disconnecting the IPC
+  // channel. Independently require a process exit and drained diagnostics.
+  const exited = new Promise(resolve => {
+    child.once('error', () => resolve('error'))
+    child.once('exit', resolve)
+  })
+  const closed = Promise.all([exited, finished(child.stderr)]).then(([code]) => code, () => 'stream error')
+  try {
+    const start = { id: 1, op: 'start', version: 1, config }
+    if (!withModels) {
+      child.send(start)
+      const code = await waitForExit(closed)
+      if (code !== 1 || replied || stderr) throw new Error('missing graph weights must fail silently with exit 1')
+      record(name, 'rejected unavailable local weights without exposing paths or errors')
+      return
+    }
+    const ready = nextMessage(child, name + ' start')
+    child.send(start)
+    const response = await ready
+    if (response?.version !== 1 || response.id !== 1 || response.op !== 'start' || response.value !== true) {
+      throw new Error('unexpected graph startup response')
+    }
+    const embedding = nextMessage(child, name + ' embed')
+    child.send({ id: 2, op: 'embed', version: 1, config, limit: 136, rows: [[2054]] })
+    const reply = await embedding
+    if (reply?.version !== 1 || reply.id !== 2 || reply.op !== 'embed' || reply.value?.length !== 1 ||
+        !(reply.value[0] instanceof Float32Array) || reply.value[0].length !== 384 || !reply.value[0].every(Number.isFinite)) {
+      throw new Error('invalid graph embedding response')
+    }
+    const pairs = [{ prefix: [2054, 2003], body: [1996, 2800, 2003, 2630] }]
+    for (const [id, op] of [[3, 'score'], [4, 'read']]) {
+      const pending = nextMessage(child, name + ' ' + op)
+      child.send({ id, op, version: 1, config, pairs })
+      const result = await pending
+      const row = result?.value?.[0]
+      const values = op === 'score' ? [row] : [row?.bridge, row?.final, row?.relevance]
+      if (result?.version !== 1 || result.id !== id || result.op !== op || result.value?.length !== 1 ||
+          !values.every(Number.isFinite)) throw new Error('invalid graph ' + op + ' response')
+    }
+    child.disconnect()
+    const code = await waitForExit(closed)
+    if (code !== 0) throw new Error(`graph process did not exit cleanly after disconnect (${code})`)
+    record(name, 'loaded contextual pack, embedded, scored, read and disconnected cleanly')
+  } catch (error) {
+    fail(name, error instanceof Error ? error.message : String(error))
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
   }
 }
 
 /** Start one worker-thread bundle, optionally exchange one request, then require
  *  a clean exit. */
-async function smokeWorkerBundle({ name, file, probe, expectReply }) {
-  const worker = new Worker(join(LIB, file))
+async function smokeWorkerBundle({ name, file, probe, expectReply, workerData }) {
+  const worker = new Worker(join(LIB, file), { workerData })
   try {
     if (probe !== undefined) {
       const replyPromise = nextMessage(worker, `${name} probe`)
@@ -144,12 +201,32 @@ async function smokeWorkerBundle({ name, file, probe, expectReply }) {
       : 'loaded, answered its probe, and exited 0 on shutdown')
   } catch (error) {
     fail(name, error instanceof Error ? error.message : String(error))
+  } finally {
     void worker.terminate()
   }
 }
 
 const tmp = mkdtempSync(join(tmpdir(), 'dsh-worker-smoke-'))
 try {
+  const database = join(tmp, 'probe.sqlite')
+  const writer = new DatabaseSync(database)
+  writer.exec(`CREATE TABLE chunk(
+      fts_rowid INTEGER PRIMARY KEY, chunk_id TEXT, base_id TEXT, doc_id TEXT,
+      idx INTEGER, text TEXT, search_text TEXT, heading TEXT, context TEXT,
+      embedding BLOB, embedding_model TEXT, source_spans TEXT, processing_revision TEXT
+    );
+    CREATE VIRTUAL TABLE chunk_fts USING fts5(search_text, tokenize='trigram');
+    INSERT INTO chunk(fts_rowid,chunk_id,base_id,doc_id,idx,text,search_text) VALUES
+      (1,'hidden','private','a',0,'receipt','receipt'),
+      (2,'visible','public','b',0,'receipt details','receipt details');
+    INSERT INTO chunk_fts(rowid,search_text) SELECT fts_rowid,search_text FROM chunk;`)
+  writer.close()
+  await smokeWorkerBundle({
+    name: 'lexical-worker.mjs', file: 'lexical-worker.mjs', workerData: database,
+    probe: { type: 'search', baseIds: ['public'], query: 'receipt', limit: 1 },
+    expectReply: reply => reply?.type === 'result' && reply.result.total === 1 && reply.result.hits.length === 1
+      && reply.result.hits[0].id === 'visible' && reply.result.hits[0].text === 'receipt details',
+  })
   await smokeForkedBundle({
     name: 'embed-process.mjs',
     file: 'embed-process.mjs',
@@ -163,6 +240,12 @@ try {
     file: 'rerank-process.mjs',
     probe: { protocolVersion: PROTOCOL_VERSION, id: 1, operation: 'dispose', modelId: 'dsh-smoke/absent', cacheDir: tmp },
   })
+  await smokeGraphBundle(join(tmp, 'missing-models'), false)
+  const graphDir = process.argv.indexOf('--graph-dir')
+  if (graphDir >= 0) {
+    if (!process.argv[graphDir + 1]) throw new Error('Missing directory after --graph-dir')
+    await smokeGraphBundle(resolve(process.argv[graphDir + 1]), true)
+  }
   await smokeWorkerBundle({
     name: 'pdf-parse-worker.mjs',
     file: 'pdf-parse-worker.mjs',
@@ -189,5 +272,5 @@ if (failures.length > 0) {
   for (const line of failures) console.error(`  - ${line}`)
   process.exitCode = 1
 } else {
-  console.log(`\nworker protocol smoke passed for ${results.length} bundle(s)`)
+  console.log(`\nworker protocol smoke passed for ${new Set(results.map(line => line.split(':')[0])).size} bundle(s)`)
 }

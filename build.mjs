@@ -17,8 +17,32 @@ import { mkdirSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { brotliCompressSync, brotliDecompressSync, constants as zlib } from 'node:zlib'
 
 const PACKAGE_ID = 'dsh-knowledge'
+
+// These four JSON assets contain only ranking trees. Preserve the original
+// bytes (including full precision split thresholds) and keep decompression
+// inside the graph modules' lazy initializers. No filesystem reads at runtime.
+const graphWeights = {
+  name: 'graph-weights',
+  setup(build) {
+    build.onLoad({ filter: /[\\/]knowledge[\\/](?:source|agreement|graph|graph-small)-model\.json$/ }, async ({ path }) => {
+      const raw = await readFile(path)
+      const trees = JSON.parse(raw.toString('utf8'))
+      if (!Array.isArray(trees) || !trees.length || !trees.every(tree =>
+        Array.isArray(tree) && tree.length && tree.length % 3 === 0 && tree.every(Number.isFinite)
+      )) throw new Error('Invalid graph model')
+      const compressed = brotliCompressSync(raw, { params: { [zlib.BROTLI_PARAM_QUALITY]: 5 } })
+      if (!brotliDecompressSync(compressed).equals(raw)) throw new Error('Graph model round trip failed')
+      return {
+        loader: 'js',
+        contents: `import { brotliDecompressSync } from 'node:zlib'
+          export default JSON.parse(brotliDecompressSync(Buffer.from('${compressed.toString('base64')}', 'base64')).toString('utf8'))`,
+      }
+    })
+  },
+}
 // Keep production stack mappings without duplicating the entire source tree
 // in each entry. A development build retains embedded sources for debugging.
 const development = process.env.NODE_ENV === 'development'
@@ -82,6 +106,7 @@ const hostExternal = [
 const hostEntries = [
   ['src/index.ts', 'lib/index.js'],
   ['src/knowledge/index.ts', 'lib/knowledge/index.js'],
+  ['src/knowledge/lexical-worker.ts', 'lib/knowledge/lexical-worker.mjs'],
   // Managed MinerU deployment controller used by the local release smoke.
   // Kept as a bundled public runtime entry so smoke tests exercise production code.
   ['src/knowledge/mineru-deployment.ts', 'lib/knowledge/mineru-deployment.mjs'],
@@ -94,6 +119,7 @@ const hostEntries = [
   // worker, so a hard timeout can terminate it without blocking embeddings or
   // reloading onnxruntime in a replacement worker thread on Linux.
   ['src/knowledge/rerank-process.ts', 'lib/knowledge/rerank-process.mjs'],
+  ['src/knowledge/graph-process.ts', 'lib/knowledge/graph-process.mjs'],
   // OCR inference process: native ONNX/V8 fatals require process isolation.
   ['src/knowledge/ocr-process.ts', 'lib/knowledge/ocr-process.mjs'],
   // pdf-parse worker: pdf-parse v1 leaks an unhandled rejection when a document
@@ -111,6 +137,7 @@ for (const [entry, outfile] of hostEntries) {
     bundle: true,
     format: 'esm',
     platform: 'node',
+    plugins: development ? [] : [graphWeights],
     target: ['node20'],
     minifySyntax: !development,
     sourcesContent: development,

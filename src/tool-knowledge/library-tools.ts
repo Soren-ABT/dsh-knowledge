@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { KnowledgeService } from '../knowledge/index.js'
+import { inventoryLabel, inventoryOffset, inventoryPage, offsetParameter, outlineIndent } from './inventory.js'
 import { modelText } from './render.js'
 import { requireBaseEnabled, requireDocumentEnabled } from './tool-access.js'
 
@@ -19,11 +20,10 @@ export function registerLibraryTools(ctx: Context): void {
   const knowledge = ctx.knowledge
   ctx.tools.register(defineTool({
     name: 'knowledge_list_bases',
-    description: 'List knowledge bases, or outline one base. Omit baseId to list every base with its document and chunk counts. '
-      + 'Pass a baseId to outline that base instead: a flat top-down tree of its folders and documents (depth, title, type, status, docId), '
-      + 'so you can see how a base is organized and find a document id without searching.',
+    description: 'List enabled bases and counts. Pass baseId for a folder tree with document IDs and status.',
     parameters: {
-      baseId: { type: 'string', description: 'Optional base id to outline instead of listing bases.' },
+      baseId: { type: 'string' },
+      offset: offsetParameter,
     },
     output: {
       schema: {
@@ -62,15 +62,21 @@ export function registerLibraryTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value) => {
+      render: (args, value) => {
         if (value.nodes !== undefined) {
-          return modelText(value.nodes.map(n => `${'  '.repeat(n.depth)}${n.type === 'directory' ? '📁' : '📄'} ${n.title} [${n.status}] (${n.docId})`).join('\n'))
+          return modelText(inventoryPage(value.nodes, args.offset, 'no documents in this base', node => ({
+            id: node.docId,
+            label: `${outlineIndent(node.depth)}${node.type === 'directory' ? '📁' : '📄'} ${inventoryLabel(node.title)} [${inventoryLabel(node.status, 48)}]`,
+          })))
         }
-        if ((value.bases ?? []).length === 0) return [{ type: 'text', text: 'no knowledge bases yet' }]
-        return modelText((value.bases ?? []).map(b => `- ${b.name} (${b.documentCount} docs, ${b.chunkCount} chunks) [id: ${b.id}]`).join('\n'))
+        return modelText(inventoryPage(value.bases ?? [], args.offset, 'no knowledge bases yet', base => ({
+          id: base.id,
+          label: `- ${inventoryLabel(base.name)} (${base.documentCount} docs, ${base.chunkCount} chunks)`,
+        })))
       },
     },
     async execute(args) {
+      inventoryOffset(args.offset)
       if (args.baseId !== undefined) {
         requireBaseEnabled(knowledge, args.baseId)
         return knowledge.listBaseOutline(args.baseId)
@@ -90,10 +96,10 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_create_base',
-    description: 'Create a new, empty knowledge base.',
+    description: 'Create an empty knowledge base.',
     parameters: {
-      name: { type: 'string', required: true, description: 'Short name for the knowledge base.' },
-      description: { type: 'string', description: 'Optional description of what it holds.' },
+      name: { type: 'string', required: true },
+      description: { type: 'string' },
     },
     output: {
       schema: {
@@ -114,9 +120,9 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_delete_base',
-    description: 'Delete a knowledge base and every document and chunk it contains. This is irreversible.',
+    description: 'Delete a base, all its documents and chunks. Irreversible.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Knowledge base id to delete.' },
+      baseId: { type: 'string', required: true },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { deleted: { type: 'boolean', required: true } } },
@@ -131,12 +137,11 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_add_document',
-    description: 'Add a document to a knowledge base from raw text. '
-      + 'The text is chunked and embedded (when configured) automatically.',
+    description: 'Index a text document, including embeddings when configured.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Target knowledge base id.' },
-      title: { type: 'string', required: true, description: 'Document title.' },
-      content: { type: 'string', required: true, description: 'Full document text.' },
+      baseId: { type: 'string', required: true },
+      title: { type: 'string', required: true },
+      content: { type: 'string', required: true, description: 'Full text.' },
     },
     output: {
       schema: {
@@ -159,9 +164,10 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_list_documents',
-    description: 'List the documents inside one knowledge base.',
+    description: 'List document IDs, types, chunk counts and bound directory paths.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Knowledge base id.' },
+      baseId: { type: 'string', required: true },
+      offset: offsetParameter,
     },
     output: {
       schema: {
@@ -186,14 +192,14 @@ export function registerLibraryTools(ctx: Context): void {
           },
         },
       },
-      render: (_args, value: { documents: Array<{ id: string; title: string; chunkCount: number; sourceType: string; sourcePath?: string }> }) => {
-        if (value.documents.length === 0) return [{ type: 'text', text: 'no documents in this base' }]
-        // Expose the docId (knowledge_read_document needs it; without it the
-        // model loops between search and list trying to find an id).
-        return modelText(value.documents.map(d => `- ${d.title} (${d.sourceType}, ${d.chunkCount} chunks) [id=${d.id}]${d.sourceType === 'directory' && d.sourcePath !== undefined ? ` [source=${d.sourcePath}]` : ''}`).join('\n'))
-      },
+      render: (args, value) => modelText(inventoryPage(value.documents, args.offset, 'no documents in this base', doc => {
+        const source = doc.sourceType === 'directory' && doc.sourcePath !== undefined
+          ? ` [source=${inventoryLabel(doc.sourcePath, 320)}]` : ''
+        return { id: doc.id, label: `- ${inventoryLabel(doc.title)} (${doc.sourceType}, ${doc.chunkCount} chunks)${source}` }
+      })),
     },
     async execute(args) {
+      inventoryOffset(args.offset)
       requireBaseEnabled(knowledge, args.baseId)
       return {
         documents: knowledge.listDocuments(args.baseId).map(doc => ({
@@ -210,11 +216,11 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_delete_document',
-    description: 'Delete one document (and its chunks) from a knowledge base. Deleting a non-empty directory requires recursive=true.',
+    description: 'Delete a document and its chunks. Irreversible.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Knowledge base id (used for validation).' },
-      documentId: { type: 'string', required: true, description: 'Document id to delete.' },
-      recursive: { type: 'boolean', description: 'Required only when deleting a non-empty directory and all of its descendants.' },
+      baseId: { type: 'string', required: true },
+      documentId: { type: 'string', required: true },
+      recursive: { type: 'boolean', description: 'Required for non-empty directories. Deletes all descendants.' },
     },
     output: {
       schema: { type: 'object', additionalProperties: false, properties: { deleted: { type: 'boolean', required: true } } },
@@ -232,11 +238,11 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_import_url',
-    description: 'Import an HTML page or a raw Markdown URL into a knowledge base for search.',
+    description: 'Index HTML or raw Markdown from a URL.',
     parameters: {
-      baseId: { type: 'string', required: true, description: 'Target knowledge base id.' },
-      url: { type: 'string', required: true, description: 'The URL to fetch and import.' },
-      title: { type: 'string', description: 'Optional title (defaults to the page title or the URL).' },
+      baseId: { type: 'string', required: true },
+      url: { type: 'string', required: true },
+      title: { type: 'string', description: 'Defaults to page title or URL.' },
     },
     output: {
       schema: {
@@ -259,11 +265,9 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_refresh_url',
-    description: 'Re-fetch a URL document from its origin and update its snapshot in place. '
-      + 'Use when a page you imported earlier has changed and the knowledge base should reflect the new content. '
-      + 'Returns changed=false when the page is unchanged.',
+    description: 'Re-fetch an imported URL and update in place. Returns changed=false if unchanged.',
     parameters: {
-      documentId: { type: 'string', required: true, description: 'Id of the URL document to refresh.' },
+      documentId: { type: 'string', required: true },
     },
     output: {
       schema: {
@@ -287,10 +291,9 @@ export function registerLibraryTools(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'knowledge_stats',
-    description: 'Report aggregate statistics for one knowledge base (or all bases when baseId is omitted): '
-      + 'document, chunk, character, and token counts, and whether embeddings are present.',
+    description: 'Document, chunk, character and token counts plus embedding status for one base or all enabled bases.',
     parameters: {
-      baseId: { type: 'string', description: 'Optional base id; omit to aggregate every base.' },
+      baseId: { type: 'string' },
     },
     output: {
       schema: {

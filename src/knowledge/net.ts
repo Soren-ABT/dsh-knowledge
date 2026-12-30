@@ -9,9 +9,10 @@
  * @module dsh-knowledge/knowledge/net
  */
 
-import { EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
+import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 
 let proxyApplied = false
+let localAgent: Agent | undefined
 
 /**
  * Make every `fetch()` in the process honor HTTP_PROXY / HTTPS_PROXY /
@@ -31,6 +32,10 @@ export function applyGlobalProxy(): void {
 }
 
 export interface HttpFetchOptions {
+  /** Keep explicitly loopback embedding calls off global proxy dispatchers. */
+  loopback?: boolean
+  /** Override the process-wide proxy for explicitly local transports. */
+  dispatcher?: import('undici').Dispatcher
   method?: string
   headers?: Record<string, string>
   body?: string | Uint8Array
@@ -73,6 +78,8 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
     try {
       return await fetch(url, {
         method,
+        ...(options.dispatcher ? { dispatcher: options.dispatcher }
+          : options.loopback ? { dispatcher: localAgent ??= new Agent() } : {}),
         headers,
         body: body as BodyInit,
         signal: signal !== undefined

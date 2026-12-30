@@ -1,0 +1,17 @@
+{
+  "created": "2026-12-26T14:28:09.853Z",
+  "queries": "All 1000 per task. Prioritize Medical. No per-query output.",
+  "procedure": "Reproduce exact.py top 40, import full f32 into separate R3 frozen SQLite, verify all stored IDs, texts and raw vector SHA-256, query using vectorMany exact in batches of 24. Full 1000 top 1/10/40 ordered and set differences. Repeat 9 single-query searches and score fixed systems.",
+  "files": {
+    "strong-lock.json": "cb61fabc5d30ea6242344227f21e4e5d91f857812019ea74753de0e25536048f",
+    "plugin-check/freeze-plugin.mjs": "0fd9113ba842c7f9521148258ee8c857b65f1451f266be5989cde158aa8a7289",
+    "plugin-check/native-main.mjs": "7756e35917545238d0c3aee2834946b2238e6809c319a99b9ed03a2afcff3f1b",
+    "plugin-verified.mjs": "0db92e412108b568f7b95d3e1885398804cd372566bff05e51c9a6976a5ae2c6",
+    "result-med/summary.json": "26657e0f7de561d27612ae49e46a258aa3e85bca36cc4b18508b43575560873d",
+    "result-ecom/summary.json": "e4c6c8b1d0a03c81ecb56c31d5373cbd5b17249b1002ffdde2b1887e4e7fb949",
+    "MedicalRetrieval.corpus.json": "5861cec7ae1574123a493410ad1da23c0e972bb44d3306de1e0ef7a232482714",
+    "MedicalRetrieval.queries.json": "5b4f2de90a47bca3b4239e34a8c82fbf0afa019a04a693f68290d9b40d7cd2bd",
+    "EcomRetrieval.corpus.json": "67ae884ddf1c83639f23fa696e24c996a551d99d719ac9db20870743ae04ac57",
+    "EcomRetrieval.queries.json": "b399988688cb0cd483f8f8a853673dd50e6d9ce6282521288678ed78e6651533"
+  }
+}

@@ -1,3 +1,20 @@
+import { existsSync } from 'node:fs'
+import { dirname, join, resolve } from 'node:path'
+import { build } from 'esbuild'
+
+// Include the real companion in source benchmarks. A reference checkout
+// predating the worker must still run its original inline implementation.
+export async function buildLane(outfile, checkout = '.') {
+  const source = resolve(checkout, 'src/knowledge')
+  async function compile(name, output) {
+    await build({ entryPoints: [join(source, name)], platform: 'node', format: 'esm', bundle: true, outfile: output })
+  }
+  await compile('chunkdb.ts', outfile)
+  if (existsSync(join(source, 'lexical-worker.ts'))) {
+    await compile('lexical-worker.ts', join(dirname(outfile), 'lexical-worker.mjs'))
+  }
+}
+
 // Binary relevance. A single matched document contributes at most once.
 function measure(ranking, truth) {
   let found = 0, dcg = 0, ideal = 0

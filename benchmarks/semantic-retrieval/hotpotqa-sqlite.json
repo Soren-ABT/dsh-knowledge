@@ -1,0 +1,305 @@
+{
+  "dataset": "HotpotQA distractor validation, document retrieval only",
+  "design": "Non-blind transfer replication after the MemoryStore result. Frozen KnowledgeSearch with independent per-query SQLite :memory: ChunkDatabase retrievalLane. Metadata kept in MemoryStore.",
+  "frozen": "a0f659da95cdf1b1fe8beea90bd597ae5f0d0b2e2a0e41a0e01fb0940419406f",
+  "source": "https://huggingface.co/datasets/hotpotqa/hotpot_qa/resolve/1908d6afbbead072334abe2965f91bd2709910ab/distractor/validation-00000-of-00001.parquet",
+  "sha256": "c20b638ca82b21d04fe12e14ff417ad05153d4d215a65de54497fca4e972f7c6",
+  "node": "v24.16.0",
+  "sqlite": "3.53.0",
+  "pyarrow": "25.0.1",
+  "esbuild": "0.28.2",
+  "bundle": "809ef3883ef9688faf4c2c23d4c69ffb1f61f55a41190d118693a0d6f57f4b98",
+  "files": {
+    "PROTOCOL.md": "6c6c5e961dbd2345b97a1b59a91b67e731c64ea746bac90faa08f51d266af08f",
+    "build.mjs": "8a4643ddab7b9354f17fab89ff28d28284cfa5971cfc0dea0bd6087022bd5f9e",
+    "run.mjs": "bea6b8eabf44e084ec3b6dd0f0a2f362e262905757c4494750670c60d83370b7",
+    "../external-hop/PROTOCOL.md": "78b522eb16e8a942ebe89371dab101be8500528e2eeec804c6dedd699d89c02f",
+    "../external-hop/evaluation-lock.json": "b395447735488ab2a37c56e8e3addef6e023f177989f72bc04c1e7f1bba664a5",
+    "../external-hop/score.mjs": "89ee98e59bcee998bf4b8cbb84321dc1c526b02fd60b08aed824380d487025f0",
+    "../external-hop/read.py": "d136327aaf40741cf28fd25f315f7526a887f46b0d54b3b948989aafe92918c6",
+    "../external-hop/build.mjs": "f933cf9902f051c7aed6e2cfd3975c6e95f930f1d80a62b60de279fd1c70060e",
+    "../external-hop/run.mjs": "6d816c38f5eb08c452c401b7471f1c60f61e521880f6d329bd97047ab58b8837",
+    "../external-hop/report.json": "2e4f2cefcb5c77ba3ea9f7322bd5356ca04b09df8d492923fc72664a9c05e7be",
+    "../external-hop/engine.mjs": "466421743d9c2b663ea9c1c2a2b29dcb9fa0839145368ecc99ec7b3aa6ec2319"
+  },
+  "lockSha256": "2457b9785bb50213545c30340c3d3829e3efc59a89d1426df01e01176aee5f56",
+  "frozenAt": "2026-12-26T13:20:44.305Z",
+  "started": "2026-12-26T13:20:50.862Z",
+  "ended": "2026-12-26T13:21:41.242Z",
+  "queries": 7405,
+  "stats": {
+    "candidatesByCount": {
+      "2": 21,
+      "3": 7,
+      "4": 9,
+      "5": 6,
+      "6": 8,
+      "7": 2,
+      "8": 4,
+      "9": 3,
+      "10": 7345
+    },
+    "missingSupportQueries": 0,
+    "repeatedTitleQueries": 0,
+    "queriesWithHopHit": 2343,
+    "changedTop5Order": 1733,
+    "changedTop5Set": 1070,
+    "warnings": 0,
+    "sqlitePrimarySuccesses": 14810,
+    "sqliteQuestions": 7405
+  },
+  "results": {
+    "all2": {
+      "lexical": 0.3214044564483457,
+      "multiHop": 0.400270087778528,
+      "delta": 0.0788656313301823,
+      "ci95": [
+        0.07076299797434166,
+        0.087508440243079
+      ],
+      "improved": 815,
+      "tied": 6359,
+      "regressed": 231
+    },
+    "all5": {
+      "lexical": 0.6599594868332208,
+      "multiHop": 0.7255908170155301,
+      "delta": 0.06563133018230925,
+      "ci95": [
+        0.059689399054692775,
+        0.07170830519918973
+      ],
+      "improved": 524,
+      "tied": 6843,
+      "regressed": 38
+    },
+    "recall2": {
+      "lexical": 0.6257933828494261,
+      "multiHop": 0.662660364618501,
+      "delta": 0.03686698176907495,
+      "ci95": [
+        0.032545577312626604,
+        0.041323430114787306
+      ],
+      "improved": 846,
+      "tied": 6259,
+      "regressed": 300
+    },
+    "recall5": {
+      "lexical": 0.8217420661715057,
+      "multiHop": 0.8548278190411884,
+      "delta": 0.03308575286968265,
+      "ci95": [
+        0.030047265361242404,
+        0.03612424037812289
+      ],
+      "improved": 530,
+      "tied": 6835,
+      "regressed": 40
+    }
+  },
+  "contrast": "multiHop minus lexical, paired percentile 95% CI, xorshift32 seed 20261226, 10000 resamples",
+  "replicatedMemoryExactly": true,
+  "replicated": {
+    "all2": {
+      "lexical": 0.36191762322754895,
+      "multiHop": 0.4305199189736664,
+      "delta": 0.0686022957461175,
+      "ci95": [
+        0.06022957461174882,
+        0.07711006076975017
+      ],
+      "improved": 776,
+      "tied": 6361,
+      "regressed": 268
+    },
+    "all5": {
+      "lexical": 0.7205941931127616,
+      "multiHop": 0.7738014854827819,
+      "delta": 0.053207292370020254,
+      "ci95": [
+        0.047535449020931805,
+        0.05901417960837272
+      ],
+      "improved": 443,
+      "tied": 6913,
+      "regressed": 49
+    },
+    "recall2": {
+      "lexical": 0.6557731262660365,
+      "multiHop": 0.6882511816340311,
+      "delta": 0.0324780553679946,
+      "ci95": [
+        0.028156650911546253,
+        0.03686698176907495
+      ],
+      "improved": 803,
+      "tied": 6280,
+      "regressed": 322
+    },
+    "recall5": {
+      "lexical": 0.8556380823767724,
+      "multiHop": 0.8823092505064146,
+      "delta": 0.026671168129642132,
+      "ci95": [
+        0.023835246455097908,
+        0.02964213369345037
+      ],
+      "improved": 447,
+      "tied": 6906,
+      "regressed": 52
+    }
+  },
+  "sqliteMinusMemory": {
+    "lexical": {
+      "all2": {
+        "memory": 0.36191762322754895,
+        "sqlite": 0.3214044564483457,
+        "delta": -0.04051316677920324,
+        "ci95": [
+          -0.049696151249155975,
+          -0.031330182309250505
+        ],
+        "improved": 455,
+        "tied": 6195,
+        "regressed": 755
+      },
+      "all5": {
+        "memory": 0.7205941931127616,
+        "sqlite": 0.6599594868332208,
+        "delta": -0.06063470627954085,
+        "ci95": [
+          -0.06995273463875759,
+          -0.051181634031060096
+        ],
+        "improved": 416,
+        "tied": 6124,
+        "regressed": 865
+      },
+      "recall2": {
+        "memory": 0.6557731262660365,
+        "sqlite": 0.6257933828494261,
+        "delta": -0.0299797434166104,
+        "ci95": [
+          -0.03538149898717083,
+          -0.024713031735313976
+        ],
+        "improved": 573,
+        "tied": 5836,
+        "regressed": 996
+      },
+      "recall5": {
+        "memory": 0.8556380823767724,
+        "sqlite": 0.8217420661715057,
+        "delta": -0.033896016205266714,
+        "ci95": [
+          -0.038892640108035115,
+          -0.028831870357866305
+        ],
+        "improved": 438,
+        "tied": 6059,
+        "regressed": 908
+      }
+    },
+    "multiHop": {
+      "all2": {
+        "memory": 0.4305199189736664,
+        "sqlite": 0.400270087778528,
+        "delta": -0.03024983119513842,
+        "ci95": [
+          -0.03916272788656313,
+          -0.021336934503713708
+        ],
+        "improved": 443,
+        "tied": 6295,
+        "regressed": 667
+      },
+      "all5": {
+        "memory": 0.7738014854827819,
+        "sqlite": 0.7255908170155301,
+        "delta": -0.04821066846725185,
+        "ci95": [
+          -0.05685347738014855,
+          -0.03956785955435516
+        ],
+        "improved": 355,
+        "tied": 6338,
+        "regressed": 712
+      },
+      "recall2": {
+        "memory": 0.6882511816340311,
+        "sqlite": 0.662660364618501,
+        "delta": -0.025590817015530048,
+        "ci95": [
+          -0.030992572586090478,
+          -0.02012153950033761
+        ],
+        "improved": 561,
+        "tied": 5951,
+        "regressed": 893
+      },
+      "recall5": {
+        "memory": 0.8823092505064146,
+        "sqlite": 0.8548278190411884,
+        "delta": -0.0274814314652262,
+        "ci95": [
+          -0.03214213369345037,
+          -0.022888251181634057
+        ],
+        "improved": 377,
+        "tied": 6279,
+        "regressed": 749
+      }
+    },
+    "gain": {
+      "all2": {
+        "memory": 0.0686022957461175,
+        "sqlite": 0.0788656313301823,
+        "delta": 0.010263335584064821,
+        "ci95": [
+          0.0031060094530722484,
+          0.017150573936529374
+        ],
+        "improved": 376,
+        "tied": 6727,
+        "regressed": 302
+      },
+      "all5": {
+        "memory": 0.053207292370020254,
+        "sqlite": 0.06563133018230925,
+        "delta": 0.012424037812288994,
+        "ci95": [
+          0.00675219446320054,
+          0.018095881161377447
+        ],
+        "improved": 278,
+        "tied": 6942,
+        "regressed": 185
+      },
+      "recall2": {
+        "memory": 0.0324780553679946,
+        "sqlite": 0.03686698176907495,
+        "delta": 0.004388926401080351,
+        "ci95": [
+          0.0005401755570560432,
+          0.008170155300472654
+        ],
+        "improved": 421,
+        "tied": 6627,
+        "regressed": 357
+      },
+      "recall5": {
+        "memory": 0.026671168129642132,
+        "sqlite": 0.03308575286968265,
+        "delta": 0.006414584740040513,
+        "ci95": [
+          0.0035786630654962865,
+          0.00925050641458474
+        ],
+        "improved": 285,
+        "tied": 6931,
+        "regressed": 189
+      }
+    }
+  }
+}

@@ -74,6 +74,11 @@ export function containsStrictIdentifier(text: string, identifier: StrictIdentif
 }
 
 export function strictIdentifierOffset(text: string, identifier: StrictIdentifier): number {
+  return identifierOffsets(text, identifier).next().value ?? -1
+}
+
+/** Scan once when looking for a more informative occurrence of the same key. */
+export function* identifierOffsets(text: string, identifier: StrictIdentifier): Generator<number, undefined> {
   // Fold ASCII only. Unicode case conversion can change UTF-16 offsets.
   const haystack = text.replace(/[A-Z]+/g, token => token.toLowerCase())
   const needle = identifier.value.toLowerCase()
@@ -83,10 +88,9 @@ export function strictIdentifierOffset(text: string, identifier: StrictIdentifie
     const afterIndex = index + needle.length
     const after = afterIndex < haystack.length ? haystack[afterIndex] : undefined
     if (identifierBoundary(haystack, index - 1, before, identifier.kind, 'before')
-      && identifierBoundary(haystack, afterIndex, after, identifier.kind, 'after')) return index
+      && identifierBoundary(haystack, afterIndex, after, identifier.kind, 'after')) yield index
     index = haystack.indexOf(needle, index + 1)
   }
-  return -1
 }
 
 function identifierBoundary(

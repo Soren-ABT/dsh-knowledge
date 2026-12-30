@@ -1,0 +1,1026 @@
+{
+  "before": {
+    "auditTokenizer": {
+      "implementation": "@huggingface/tokenizers",
+      "modelType": "BPE",
+      "tokenizerClass": "LlamaTokenizerFast",
+      "addSpecialTokens": false,
+      "sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+      "configSha256": "841f8cf146e3f0ad1082594a31f68ecf7608c20467ef355081333d85bbaeb1cb"
+    },
+    "budgetTokenizer": null,
+    "aggregates": {
+      "256": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 68,
+        "shown": 98,
+        "expected": 104,
+        "over": 83,
+        "max": 465,
+        "tokensPositive": 23221,
+        "tokensNegative": 9513,
+        "negativeWithSources": 28
+      },
+      "640": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 73,
+        "shown": 103,
+        "expected": 104,
+        "over": 44,
+        "max": 983,
+        "tokensPositive": 40262,
+        "tokensNegative": 14865,
+        "negativeWithSources": 28
+      },
+      "1280": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 74,
+        "shown": 104,
+        "expected": 104,
+        "over": 0,
+        "max": 1150,
+        "tokensPositive": 43884,
+        "tokensNegative": 15922,
+        "negativeWithSources": 28
+      },
+      "manual": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 74,
+        "shown": 104,
+        "expected": 104,
+        "over": 0,
+        "max": 1150,
+        "tokensPositive": 43884,
+        "tokensNegative": 15922,
+        "negativeWithSources": 28
+      },
+      "automatic": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 69,
+        "shown": 99,
+        "expected": 104,
+        "over": 0,
+        "max": 640,
+        "tokensPositive": 23317,
+        "tokensNegative": 551,
+        "negativeWithSources": 2
+      }
+    },
+    "suites": [
+      {
+        "id": "development",
+        "sha256": "51de1178292135ca87f5e77650b787f04a67aa0a286b6e807bef71299a7354b6",
+        "measures": {
+          "256": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 19,
+            "max": 419,
+            "tokensPositive": 6584,
+            "tokensNegative": 1895,
+            "negativeWithSources": 6
+          },
+          "640": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 8,
+            "max": 876,
+            "tokensPositive": 10356,
+            "tokensNegative": 2649,
+            "negativeWithSources": 6
+          },
+          "1280": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 934,
+            "tokensPositive": 10849,
+            "tokensNegative": 2649,
+            "negativeWithSources": 6
+          },
+          "manual": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 934,
+            "tokensPositive": 10849,
+            "tokensNegative": 2649,
+            "negativeWithSources": 6
+          },
+          "automatic": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 546,
+            "tokensPositive": 5818,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "challenge",
+        "sha256": "57ac8f8589499c9758aabd5be5df03a25e4b8e6db0aa21fa28db06178c373683",
+        "measures": {
+          "256": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 18,
+            "max": 465,
+            "tokensPositive": 6019,
+            "tokensNegative": 2436,
+            "negativeWithSources": 7
+          },
+          "640": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 5,
+            "max": 983,
+            "tokensPositive": 8717,
+            "tokensNegative": 3074,
+            "negativeWithSources": 7
+          },
+          "1280": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 1096,
+            "tokensPositive": 9033,
+            "tokensNegative": 3074,
+            "negativeWithSources": 7
+          },
+          "manual": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 1096,
+            "tokensPositive": 9033,
+            "tokensNegative": 3074,
+            "negativeWithSources": 7
+          },
+          "automatic": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 344,
+            "tokensPositive": 4931,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "workplace",
+        "sha256": "afd69768ec94c8eb98ff023d214d98227b1bbdab079dc0e5f78942fc139d95d2",
+        "measures": {
+          "256": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 23,
+            "max": 401,
+            "tokensPositive": 5459,
+            "tokensNegative": 2500,
+            "negativeWithSources": 7
+          },
+          "640": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 9,
+            "max": 859,
+            "tokensPositive": 8927,
+            "tokensNegative": 3373,
+            "negativeWithSources": 7
+          },
+          "1280": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 1003,
+            "tokensPositive": 9170,
+            "tokensNegative": 3373,
+            "negativeWithSources": 7
+          },
+          "manual": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 1003,
+            "tokensPositive": 9170,
+            "tokensNegative": 3373,
+            "negativeWithSources": 7
+          },
+          "automatic": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 458,
+            "tokensPositive": 5309,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "transfer",
+        "sha256": "080437974bec122fabc6d4ddbb6cbbb8f7a83b08f0565341c9f8530c09d082a6",
+        "measures": {
+          "256": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 10,
+            "shown": 13,
+            "expected": 19,
+            "over": 23,
+            "max": 390,
+            "tokensPositive": 5159,
+            "tokensNegative": 2682,
+            "negativeWithSources": 8
+          },
+          "640": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 15,
+            "shown": 18,
+            "expected": 19,
+            "over": 22,
+            "max": 883,
+            "tokensPositive": 12262,
+            "tokensNegative": 5769,
+            "negativeWithSources": 8
+          },
+          "1280": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 16,
+            "shown": 19,
+            "expected": 19,
+            "over": 0,
+            "max": 1150,
+            "tokensPositive": 14832,
+            "tokensNegative": 6826,
+            "negativeWithSources": 8
+          },
+          "manual": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 16,
+            "shown": 19,
+            "expected": 19,
+            "over": 0,
+            "max": 1150,
+            "tokensPositive": 14832,
+            "tokensNegative": 6826,
+            "negativeWithSources": 8
+          },
+          "automatic": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 11,
+            "shown": 14,
+            "expected": 19,
+            "over": 0,
+            "max": 640,
+            "tokensPositive": 7259,
+            "tokensNegative": 551,
+            "negativeWithSources": 2
+          }
+        }
+      }
+    ]
+  },
+  "frozen": {
+    "auditTokenizer": {
+      "implementation": "@huggingface/tokenizers",
+      "modelType": "BPE",
+      "tokenizerClass": "LlamaTokenizerFast",
+      "addSpecialTokens": false,
+      "sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+      "configSha256": "841f8cf146e3f0ad1082594a31f68ecf7608c20467ef355081333d85bbaeb1cb"
+    },
+    "budgetTokenizer": null,
+    "aggregates": {
+      "256": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 68,
+        "shown": 98,
+        "expected": 104,
+        "over": 85,
+        "max": 478,
+        "tokensPositive": 23197,
+        "tokensNegative": 9525,
+        "negativeWithSources": 28
+      },
+      "640": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 73,
+        "shown": 103,
+        "expected": 104,
+        "over": 43,
+        "max": 994,
+        "tokensPositive": 40217,
+        "tokensNegative": 14905,
+        "negativeWithSources": 28
+      },
+      "1280": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 74,
+        "shown": 104,
+        "expected": 104,
+        "over": 0,
+        "max": 1159,
+        "tokensPositive": 43836,
+        "tokensNegative": 15961,
+        "negativeWithSources": 28
+      },
+      "manual": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 74,
+        "shown": 104,
+        "expected": 104,
+        "over": 0,
+        "max": 1159,
+        "tokensPositive": 43836,
+        "tokensNegative": 15961,
+        "negativeWithSources": 28
+      },
+      "automatic": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 69,
+        "shown": 99,
+        "expected": 104,
+        "over": 1,
+        "max": 644,
+        "tokensPositive": 23305,
+        "tokensNegative": 551,
+        "negativeWithSources": 2
+      }
+    },
+    "suites": [
+      {
+        "id": "development",
+        "sha256": "51de1178292135ca87f5e77650b787f04a67aa0a286b6e807bef71299a7354b6",
+        "measures": {
+          "256": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 21,
+            "max": 397,
+            "tokensPositive": 6564,
+            "tokensNegative": 1891,
+            "negativeWithSources": 6
+          },
+          "640": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 7,
+            "max": 871,
+            "tokensPositive": 10343,
+            "tokensNegative": 2657,
+            "negativeWithSources": 6
+          },
+          "1280": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 929,
+            "tokensPositive": 10833,
+            "tokensNegative": 2657,
+            "negativeWithSources": 6
+          },
+          "manual": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 929,
+            "tokensPositive": 10833,
+            "tokensNegative": 2657,
+            "negativeWithSources": 6
+          },
+          "automatic": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 549,
+            "tokensPositive": 5804,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "challenge",
+        "sha256": "57ac8f8589499c9758aabd5be5df03a25e4b8e6db0aa21fa28db06178c373683",
+        "measures": {
+          "256": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 18,
+            "max": 478,
+            "tokensPositive": 6024,
+            "tokensNegative": 2445,
+            "negativeWithSources": 7
+          },
+          "640": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 5,
+            "max": 994,
+            "tokensPositive": 8698,
+            "tokensNegative": 3078,
+            "negativeWithSources": 7
+          },
+          "1280": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 1107,
+            "tokensPositive": 9010,
+            "tokensNegative": 3078,
+            "negativeWithSources": 7
+          },
+          "manual": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 1107,
+            "tokensPositive": 9010,
+            "tokensNegative": 3078,
+            "negativeWithSources": 7
+          },
+          "automatic": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 350,
+            "tokensPositive": 4934,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "workplace",
+        "sha256": "afd69768ec94c8eb98ff023d214d98227b1bbdab079dc0e5f78942fc139d95d2",
+        "measures": {
+          "256": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 23,
+            "max": 405,
+            "tokensPositive": 5467,
+            "tokensNegative": 2499,
+            "negativeWithSources": 7
+          },
+          "640": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 9,
+            "max": 852,
+            "tokensPositive": 8981,
+            "tokensNegative": 3384,
+            "negativeWithSources": 7
+          },
+          "1280": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 996,
+            "tokensPositive": 9224,
+            "tokensNegative": 3384,
+            "negativeWithSources": 7
+          },
+          "manual": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 996,
+            "tokensPositive": 9224,
+            "tokensNegative": 3384,
+            "negativeWithSources": 7
+          },
+          "automatic": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 451,
+            "tokensPositive": 5333,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "transfer",
+        "sha256": "080437974bec122fabc6d4ddbb6cbbb8f7a83b08f0565341c9f8530c09d082a6",
+        "measures": {
+          "256": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 10,
+            "shown": 13,
+            "expected": 19,
+            "over": 23,
+            "max": 402,
+            "tokensPositive": 5142,
+            "tokensNegative": 2690,
+            "negativeWithSources": 8
+          },
+          "640": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 15,
+            "shown": 18,
+            "expected": 19,
+            "over": 22,
+            "max": 872,
+            "tokensPositive": 12195,
+            "tokensNegative": 5786,
+            "negativeWithSources": 8
+          },
+          "1280": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 16,
+            "shown": 19,
+            "expected": 19,
+            "over": 0,
+            "max": 1159,
+            "tokensPositive": 14769,
+            "tokensNegative": 6842,
+            "negativeWithSources": 8
+          },
+          "manual": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 16,
+            "shown": 19,
+            "expected": 19,
+            "over": 0,
+            "max": 1159,
+            "tokensPositive": 14769,
+            "tokensNegative": 6842,
+            "negativeWithSources": 8
+          },
+          "automatic": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 11,
+            "shown": 14,
+            "expected": 19,
+            "over": 1,
+            "max": 644,
+            "tokensPositive": 7234,
+            "tokensNegative": 551,
+            "negativeWithSources": 2
+          }
+        }
+      }
+    ]
+  },
+  "checked": {
+    "auditTokenizer": {
+      "implementation": "@huggingface/tokenizers",
+      "modelType": "BPE",
+      "tokenizerClass": "LlamaTokenizerFast",
+      "addSpecialTokens": false,
+      "sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+      "configSha256": "841f8cf146e3f0ad1082594a31f68ecf7608c20467ef355081333d85bbaeb1cb"
+    },
+    "budgetTokenizer": {
+      "implementation": "@huggingface/tokenizers",
+      "modelType": "BPE",
+      "tokenizerClass": "LlamaTokenizerFast",
+      "addSpecialTokens": false,
+      "sha256": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+      "configSha256": "841f8cf146e3f0ad1082594a31f68ecf7608c20467ef355081333d85bbaeb1cb"
+    },
+    "aggregates": {
+      "256": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 63,
+        "shown": 92,
+        "expected": 104,
+        "over": 0,
+        "max": 254,
+        "tokensPositive": 16690,
+        "tokensNegative": 6542,
+        "negativeWithSources": 28
+      },
+      "640": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 73,
+        "shown": 103,
+        "expected": 104,
+        "over": 0,
+        "max": 636,
+        "tokensPositive": 35289,
+        "tokensNegative": 13626,
+        "negativeWithSources": 28
+      },
+      "1280": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 74,
+        "shown": 104,
+        "expected": 104,
+        "over": 0,
+        "max": 1264,
+        "tokensPositive": 48313,
+        "tokensNegative": 16736,
+        "negativeWithSources": 28
+      },
+      "manual": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 74,
+        "shown": 104,
+        "expected": 104,
+        "over": 0,
+        "max": 2154,
+        "tokensPositive": 58646,
+        "tokensNegative": 18081,
+        "negativeWithSources": 28
+      },
+      "automatic": {
+        "positive": 74,
+        "negative": 29,
+        "complete": 64,
+        "shown": 93,
+        "expected": 104,
+        "over": 0,
+        "max": 549,
+        "tokensPositive": 22153,
+        "tokensNegative": 548,
+        "negativeWithSources": 2
+      }
+    },
+    "suites": [
+      {
+        "id": "development",
+        "sha256": "51de1178292135ca87f5e77650b787f04a67aa0a286b6e807bef71299a7354b6",
+        "measures": {
+          "256": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 254,
+            "tokensPositive": 5199,
+            "tokensNegative": 1435,
+            "negativeWithSources": 6
+          },
+          "640": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 635,
+            "tokensPositive": 9341,
+            "tokensNegative": 2603,
+            "negativeWithSources": 6
+          },
+          "1280": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 1264,
+            "tokensPositive": 13726,
+            "tokensNegative": 3407,
+            "negativeWithSources": 6
+          },
+          "manual": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 2154,
+            "tokensPositive": 19171,
+            "tokensNegative": 4173,
+            "negativeWithSources": 6
+          },
+          "automatic": {
+            "positive": 24,
+            "negative": 6,
+            "complete": 24,
+            "shown": 34,
+            "expected": 34,
+            "over": 0,
+            "max": 525,
+            "tokensPositive": 5744,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "challenge",
+        "sha256": "57ac8f8589499c9758aabd5be5df03a25e4b8e6db0aa21fa28db06178c373683",
+        "measures": {
+          "256": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 16,
+            "shown": 22,
+            "expected": 24,
+            "over": 0,
+            "max": 254,
+            "tokensPositive": 4100,
+            "tokensNegative": 1591,
+            "negativeWithSources": 7
+          },
+          "640": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 636,
+            "tokensPositive": 7822,
+            "tokensNegative": 2976,
+            "negativeWithSources": 7
+          },
+          "1280": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 1096,
+            "tokensPositive": 9055,
+            "tokensNegative": 2945,
+            "negativeWithSources": 7
+          },
+          "manual": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 1496,
+            "tokensPositive": 12370,
+            "tokensNegative": 2945,
+            "negativeWithSources": 7
+          },
+          "automatic": {
+            "positive": 18,
+            "negative": 8,
+            "complete": 18,
+            "shown": 24,
+            "expected": 24,
+            "over": 0,
+            "max": 355,
+            "tokensPositive": 4496,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "workplace",
+        "sha256": "afd69768ec94c8eb98ff023d214d98227b1bbdab079dc0e5f78942fc139d95d2",
+        "measures": {
+          "256": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 254,
+            "tokensPositive": 3773,
+            "tokensNegative": 1714,
+            "negativeWithSources": 7
+          },
+          "640": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 635,
+            "tokensPositive": 8250,
+            "tokensNegative": 3250,
+            "negativeWithSources": 7
+          },
+          "1280": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 1264,
+            "tokensPositive": 10786,
+            "tokensNegative": 3380,
+            "negativeWithSources": 7
+          },
+          "manual": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 1412,
+            "tokensPositive": 12359,
+            "tokensNegative": 3959,
+            "negativeWithSources": 7
+          },
+          "automatic": {
+            "positive": 16,
+            "negative": 7,
+            "complete": 16,
+            "shown": 27,
+            "expected": 27,
+            "over": 0,
+            "max": 445,
+            "tokensPositive": 5200,
+            "tokensNegative": 0,
+            "negativeWithSources": 0
+          }
+        }
+      },
+      {
+        "id": "transfer",
+        "sha256": "080437974bec122fabc6d4ddbb6cbbb8f7a83b08f0565341c9f8530c09d082a6",
+        "measures": {
+          "256": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 7,
+            "shown": 9,
+            "expected": 19,
+            "over": 0,
+            "max": 254,
+            "tokensPositive": 3618,
+            "tokensNegative": 1802,
+            "negativeWithSources": 8
+          },
+          "640": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 15,
+            "shown": 18,
+            "expected": 19,
+            "over": 0,
+            "max": 636,
+            "tokensPositive": 9876,
+            "tokensNegative": 4797,
+            "negativeWithSources": 8
+          },
+          "1280": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 16,
+            "shown": 19,
+            "expected": 19,
+            "over": 0,
+            "max": 1158,
+            "tokensPositive": 14746,
+            "tokensNegative": 7004,
+            "negativeWithSources": 8
+          },
+          "manual": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 16,
+            "shown": 19,
+            "expected": 19,
+            "over": 0,
+            "max": 1158,
+            "tokensPositive": 14746,
+            "tokensNegative": 7004,
+            "negativeWithSources": 8
+          },
+          "automatic": {
+            "positive": 16,
+            "negative": 8,
+            "complete": 6,
+            "shown": 8,
+            "expected": 19,
+            "over": 0,
+            "max": 549,
+            "tokensPositive": 6713,
+            "tokensNegative": 548,
+            "negativeWithSources": 2
+          }
+        }
+      }
+    ]
+  }
+}

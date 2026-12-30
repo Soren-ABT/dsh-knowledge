@@ -1,0 +1,14 @@
+{
+  "created": "2026-12-26T14:13:55.070Z",
+  "node": "v24.16.0",
+  "files": {
+    "../../semantic-r3/frozen.hashes.json": "4ef0801535da5d3024b2a917031434406d8afc7d72ec9e3e9e0733624d2f308a",
+    "../../semantic-r3/frozen/scripts/benchmark-ranking.mjs": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7",
+    "../../semantic-r3/rank/metrics.mjs": "25f23ea60da89c54da21badb94ea2465e4a4d25eabf6e99ddbec532ad4a31056",
+    "../../semantic-r3/rank/public-data.mjs": "ccfdb2981cf01f5094d946da0259c2cfaf8973904e3d66e7e779303f5d7eb3cd",
+    "protocol.json": "2ba12766c0b23d86606b745d1377f02dd6312a6dca6432d05206ac5765ab0aba",
+    "evaluate.mjs": "1db27231bc040b004179394539be8da3c8574717b5587d4dbba18fa856bcb35e",
+    "exact.py": "2bb52ac8569cf52fd49211a8af84289afd8c24e20b2508d590e0d7023b061d24",
+    "freeze.mjs": "9cca02cc6ff3a97ffeb37bdd1d141d0182fef5c471126fc2b7bcf1d29212506e"
+  }
+}

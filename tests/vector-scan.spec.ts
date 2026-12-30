@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { ChunkDatabase, hashEmbeddingText } from '../src/knowledge/chunkdb.js'
 import type { KnowledgeChunk } from '../src/knowledge/types.js'
+import { VectorScores } from '../src/knowledge/vector-score.js'
 
 function row(i: number, embedding: number[] = [1, 0]): KnowledgeChunk {
   return { id: 'id-' + i, docId: 'doc', baseId: 'b', index: i, text: 'invoice ' + i, embedding, embeddingModel: 'test' }
@@ -31,6 +32,23 @@ async function diskStore() {
 }
 
 describe('SQLite vector snapshot', () => {
+  it('shares only a waiting, compatible exact scan and isolates overlapping winners', async () => {
+    const { db } = await diskStore()
+    const batches = vi.spyOn(VectorScores.prototype, 'acceptBatch')
+    const active = db.vector([1, 0], ['b'], 1)
+    const waiting = [[0, 1], [1, 0], [1, 0], [1, 1], [0, 1]].map(q => db.vector(q, ['b'], 1))
+    const hidden = db.vector([1, 0], ['b'], 1, { embeddingModel: 'different' })
+    const narrow = db.vector([1, 0], ['b'], 1, { includeEmbeddings: false })
+    db.putChunkBatch([row(0, [0, 1])])
+    const [before, a, b, c, d, e, miss, projected] = await Promise.all([active, ...waiting, hidden, narrow])
+    expect([before, a, b, c, d, e].map(r => r.hits[0].id)).toEqual(['id-0', 'id-0', 'id-1', 'id-1', 'id-0', 'id-0'])
+    expect(miss.hits).toEqual([])
+    expect(projected.hits[0].embedding).toBeUndefined()
+    expect(b.hits[0].embedding).not.toBe(c.hits[0].embedding)
+    const passes = [...new Set(batches.mock.contexts)]
+    expect(passes.map(s => (s as VectorScores).queries.length)).toEqual([1, 4, 1, 1])
+  })
+
   it.each(['UTF-8', 'UTF-16le'])('matches direct document seeks across sparse binary batches in %s', async encoding => {
     const dir = await mkdtemp(join(tmpdir(), 'knowledge-binary-batch-'))
     const path = join(dir, 'chunks.sqlite')
@@ -60,14 +78,16 @@ describe('SQLite vector snapshot', () => {
     `)
     for (const embeddingModel of [undefined, 'test', 'not-present']) {
       const args = { embeddingModel, includeEmbeddings: false }
-      const queries = [vector, vector.map(v => -v), vector.slice().reverse()]
-      const direct = await db.vectorMany(queries, ['a', 'b'], 700, { ...args, docIds: ['doc'] })
-      const batches = await db.vectorMany(queries, ['a', 'b'], 700, args)
-      expect(batches).toEqual(direct)
-      if (!embeddingModel) {
-        expect(batches[0].total).toBe(647)
-        const ids = batches[0].hits.map(hit => hit.id)
-        expect(ids).toEqual(expect.arrayContaining(['id-233', 'id-239', 'id-300']))
+      const uniform = [vector, vector.map(v => -v), vector.slice().reverse()]
+      for (const queries of [uniform, [...uniform, [1, 2]]]) {
+        const direct = await db.vectorMany(queries, ['a', 'b'], 700, { ...args, docIds: ['doc'] })
+        const batches = await db.vectorMany(queries, ['a', 'b'], 700, args)
+        expect(batches).toEqual(direct)
+        if (!embeddingModel) {
+          expect(batches[0].total).toBe(647)
+          const ids = batches[0].hits.map(hit => hit.id)
+          expect(ids).toEqual(expect.arrayContaining(['id-233', 'id-239', 'id-300']))
+        }
       }
     }
   })

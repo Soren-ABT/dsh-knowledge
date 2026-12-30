@@ -1,0 +1,298 @@
+{
+  "meta": {
+    "name": "MedicalRetrieval",
+    "manifest": {
+      "0": {
+        "source": "7c1ea34d6ed9b85c9a56eb22107a5f4dbf6cc7b1842019a240e0d4e21e99f5e4",
+        "checkout": "before",
+        "lane": "38749c69ce27474d27a3819beab604125528c708067c2aa6e576fc6c34ae8a26",
+        "worker": "36c32ef26aadeaac4b1204cd7efcda192dde1e089167ace37b74888c88791426",
+        "fusion": "b4ae7563aa2c87d2dc3eb31d16304101c7fe0d64576197e444d057f15ecae7e1"
+      },
+      "1": {
+        "source": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+        "checkout": "frozen",
+        "lane": "efdbdce1c1bb49b9669c8ec76522d7be83b0c2f0645ce6ae36750e6f26bd65ed",
+        "worker": "635439fe45b9950d0f19c6178c53f85dca2b74003c00a666e18164ed267a8333",
+        "fusion": "4c84dd13b8b2a377a89fa4724dbaab321a0929b8e2daa356247744c086d88f3f"
+      }
+    },
+    "node": "v24.16.0",
+    "files": [
+      [
+        "MedicalRetrieval-corpus-00000-of-00001-ee9a640f70deeff5",
+        "12396859662981d743670222d6805c5cadfd0e54d13dcb60afe3fe99e6fa836d"
+      ],
+      [
+        "MedicalRetrieval-queries-00000-of-00001-eeb3bbcd890c48b3",
+        "902c339479228740210e96db9c119ebc82cb19b18942e5352e8c9a58431ee8a0"
+      ],
+      [
+        "MedicalRetrieval-qrels-dev-00000-of-00001-e80499fb7880bec9",
+        "e240f2ce1be409b5e0ab5efae8af9a8387d0fdca7abe37a3bb499b081be8c544"
+      ]
+    ],
+    "scripts": {
+      "public-verified.mjs": "3da4933f09c36e631873744aee165259059c96b985843313bb46fe37475c315c",
+      "public-data.mjs": "ccfdb2981cf01f5094d946da0259c2cfaf8973904e3d66e7e779303f5d7eb3cd",
+      "metrics.mjs": "25f23ea60da89c54da21badb94ea2465e4a4d25eabf6e99ddbec532ad4a31056",
+      "../before/scripts/benchmark-ranking.mjs": "892f1a9a4242e61cbe65499ace1ab45bfa0e579d8938f14a2cdfbbf916aa41f7"
+    },
+    "memory": {
+      "start": {
+        "rssMiB": 69.13,
+        "maxRssMiB": 73.19
+      },
+      "afterCorpus": {
+        "rssMiB": 201.1,
+        "maxRssMiB": 831.21
+      },
+      "afterQueries": {
+        "rssMiB": 204.55,
+        "maxRssMiB": 831.21
+      },
+      "afterRanking": {
+        "rssMiB": 331.27,
+        "maxRssMiB": 831.21
+      }
+    },
+    "documents": 100999,
+    "queries": 1000,
+    "labels": 1000,
+    "corpus": {
+      "model": "Xenova/bge-small-zh-v1.5",
+      "modelHashes": {
+        "config.json": "d4193ead3a810fd694fa8a31d7fc72fbaebc0668b603e398734bf2f6538ff42f",
+        "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+        "tokenizer_config.json": "e6f3b96db926a37d4039995fbf5ad17de158dfb8f6343d607e4dbaad18d75f5a",
+        "onnx/model_quantized.onnx": "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+      },
+      "checked": 100999,
+      "vectors": "a4cb838c99679386daa8f16e33cd6b599baa04acb76b6269e4a3948ce042ea9c",
+      "corpusBatch": 24,
+      "reused": false,
+      "ms": 2497479
+    },
+    "queryVectors": "712f0b7902b45d4eb3ac2a66789a50c0d80d130bb4656b8cc02ae84d2376f32f",
+    "queryEncodingMs": {
+      "mean": 1.55307,
+      "p50": 1.4503,
+      "p95": 2.2976,
+      "p99": 4.1599
+    },
+    "scan": {
+      "batch": 24,
+      "verifiedEqualQueries": 1000,
+      "verifyMs": 76042.12460000115,
+      "ms": 74872.80369999958,
+      "singleMs": {
+        "mean": 540.94786,
+        "p50": 569.5182,
+        "p95": 659.9625,
+        "p99": 659.9625
+      },
+      "checked": 9,
+      "limit": 40
+    },
+    "elapsedMs": 2704386
+  },
+  "all": {
+    "n": 1000,
+    "lexBefore": {
+      "ndcg10": 0.36863,
+      "hit1": 0.309,
+      "recall10": 0.434,
+      "recall40": 0.484
+    },
+    "lexAfter": {
+      "ndcg10": 0.36839,
+      "hit1": 0.31,
+      "recall10": 0.433,
+      "recall40": 0.484
+    },
+    "vector": {
+      "ndcg10": 0.48992,
+      "hit1": 0.41,
+      "recall10": 0.576,
+      "recall40": 0.656
+    },
+    "hybridBefore": {
+      "ndcg10": 0.48666,
+      "hit1": 0.404,
+      "recall10": 0.575,
+      "recall40": 0.651
+    },
+    "hybridAfter": {
+      "ndcg10": 0.48675,
+      "hit1": 0.404,
+      "recall10": 0.575,
+      "recall40": 0.651
+    },
+    "deltaLex": {
+      "ndcg10": {
+        "delta": -0.00024,
+        "ci95": [
+          -0.00133,
+          0.00085
+        ],
+        "gain": 1,
+        "loss": 3
+      },
+      "hit1": {
+        "delta": 0.001,
+        "ci95": [
+          0,
+          0.003
+        ],
+        "gain": 1,
+        "loss": 0
+      },
+      "recall10": {
+        "delta": -0.001,
+        "ci95": [
+          -0.003,
+          0
+        ],
+        "gain": 0,
+        "loss": 1
+      },
+      "recall40": {
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "gain": 0,
+        "loss": 0
+      }
+    },
+    "deltaHybrid": {
+      "ndcg10": {
+        "delta": 0.00009,
+        "ci95": [
+          -0.00016,
+          0.00042
+        ],
+        "gain": 2,
+        "loss": 1
+      },
+      "hit1": {
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "gain": 0,
+        "loss": 0
+      },
+      "recall10": {
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "gain": 0,
+        "loss": 0
+      },
+      "recall40": {
+        "delta": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "gain": 0,
+        "loss": 0
+      }
+    },
+    "hybridMinusVector": {
+      "ndcg10": {
+        "delta": -0.00317,
+        "ci95": [
+          -0.0125,
+          0.00608
+        ],
+        "gain": 67,
+        "loss": 135
+      },
+      "hit1": {
+        "delta": -0.006,
+        "ci95": [
+          -0.021,
+          0.009
+        ],
+        "gain": 26,
+        "loss": 32
+      },
+      "recall10": {
+        "delta": -0.001,
+        "ci95": [
+          -0.016,
+          0.013
+        ],
+        "gain": 27,
+        "loss": 28
+      },
+      "recall40": {
+        "delta": -0.005,
+        "ci95": [
+          -0.019,
+          0.009
+        ],
+        "gain": 22,
+        "loss": 27
+      }
+    },
+    "hybridMinusLex": {
+      "ndcg10": {
+        "delta": 0.11836,
+        "ci95": [
+          0.10216,
+          0.13567
+        ],
+        "gain": 236,
+        "loss": 35
+      },
+      "hit1": {
+        "delta": 0.094,
+        "ci95": [
+          0.074,
+          0.115
+        ],
+        "gain": 107,
+        "loss": 13
+      },
+      "recall10": {
+        "delta": 0.142,
+        "ci95": [
+          0.12,
+          0.165
+        ],
+        "gain": 147,
+        "loss": 5
+      },
+      "recall40": {
+        "delta": 0.167,
+        "ci95": [
+          0.143,
+          0.192
+        ],
+        "gain": 175,
+        "loss": 8
+      }
+    },
+    "lexicalMs": {
+      "before": {
+        "mean": 23.29149,
+        "p50": 16.2467,
+        "p95": 66.0288,
+        "p99": 109.1793
+      },
+      "after": {
+        "mean": 24.07442,
+        "p50": 16.7111,
+        "p95": 68.7205,
+        "p99": 112.1923
+      }
+    }
+  }
+}

@@ -1,0 +1,1146 @@
+{
+  "meta": {
+    "name": "EcomRetrieval",
+    "source": "f3aaa3376558b33341dadb7779f7784eede48b68c1110b21d920d2431bff2cbd",
+    "binaries": {
+      "lane": "d782e16e84348620c86af87b92d08506483874ade3eecdb5fa77e7763145adcd",
+      "worker": "635439fe45b9950d0f19c6178c53f85dca2b74003c00a666e18164ed267a8333",
+      "fusion": "4c84dd13b8b2a377a89fa4724dbaab321a0929b8e2daa356247744c086d88f3f"
+    },
+    "originLock": "cb61fabc5d30ea6242344227f21e4e5d91f857812019ea74753de0e25536048f",
+    "pluginLock": "8886e61df9f066c3b8dd73adeab00c577b2c73c919d251b622c8bd4d5493dcca",
+    "cards": {
+      "corpus": {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+        "encoder": "64cbebd41374445e1f55c6a593e3245c084ebb8b4f9b16b65253734cda0ed0f3",
+        "script": "a34ab4a0edd817fbd6a4b7fd236b7b9e33ee1ba08603e9312f72b7cbedcec334",
+        "sha256": "d1f1b2a3c21264c07bab802d92b09710fe1897093a79f2df11faf1d5e699ac54",
+        "seconds": 85.42199999999139,
+        "tokens": 3174596,
+        "documents": 100902,
+        "dims": 1792,
+        "dtype": "<f4",
+        "text_sha256": "3465cc36012744c508805fb9e44158b583dae2d134f2139964577b2ea54b821d",
+        "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "peak": 818664960,
+        "pytorch": "2.11.0+cu128",
+        "metadataHash": "67ae884ddf1c83639f23fa696e24c996a551d99d719ac9db20870743ae04ac57"
+      },
+      "queries": {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "revision": "fb4ab1ed9d3447b64c79e305c8913340327668b5",
+        "encoder": "64cbebd41374445e1f55c6a593e3245c084ebb8b4f9b16b65253734cda0ed0f3",
+        "script": "a34ab4a0edd817fbd6a4b7fd236b7b9e33ee1ba08603e9312f72b7cbedcec334",
+        "sha256": "00108196b4c818615bc4cd60515b6d08c339a9ff593451e425e6f37332366e4e",
+        "seconds": 0.39100000000325963,
+        "tokens": 8284,
+        "documents": 1000,
+        "dims": 1792,
+        "dtype": "<f4",
+        "text_sha256": "6473cac052f02d0b336918e148d592ce704e318a69a09f2825073191977cce57",
+        "device": "NVIDIA GeForce RTX 5070 Laptop GPU",
+        "peak": 702852096,
+        "pytorch": "2.11.0+cu128",
+        "metadataHash": "b399988688cb0cd483f8f8a853673dd50e6d9ce6282521288678ed78e6651533"
+      }
+    },
+    "datasetHashes": [
+      [
+        "corpus",
+        "ad50bc86e74f45ac57ad5b2f475e564a6baef4b286d0af803ac673e26ba0e059"
+      ],
+      [
+        "queries",
+        "ddf99eba426a21182755979e5c8f3b0afe93808096437779a7ab2d6a316df686"
+      ],
+      [
+        "qrels",
+        "189c199c2a3c615f8ec476549039e00f8e49f18905ede786d4003237d71d2933"
+      ]
+    ],
+    "dimensions": 1792,
+    "documents": 100902,
+    "queries": 1000,
+    "reference": {
+      "numpy": "2.2.6",
+      "python": "3.10.20",
+      "maxNormErrorCorpus": 1.3197597059644295e-7,
+      "maxNormErrorQueries": 1.1170697056250845e-7,
+      "scanSeconds": 3.1291055000037886,
+      "minimumTop40": 0.5785176753997803,
+      "maximumTop1": 0.9505655169487,
+      "comparisons": 100902000,
+      "dimensions": 1792,
+      "threads": 3
+    },
+    "checksums": {
+      "lexical": "e30f8c05794ac1bcb17e7916d6eb23e8ec979226e7b6f6c345952759dba08c7a",
+      "vector": "e480f4339492c5614532bccbaaeac7bb8483e74bf822fa8af20906fb551b4e03",
+      "reference": "05b3ecce5bf47e0b058d6e9ea4baacaf0f8e5303f4273e23d83d5760e36eaed0"
+    },
+    "compare": {
+      "commonHits": 40000,
+      "absoluteErrorSum": 0.004060915172132473,
+      "maxAbsoluteError": 6.224686676103985e-7,
+      "singleScans": 9,
+      "top1": {
+        "identicalOrder": 1000,
+        "sameSet": 1000,
+        "changedMembers": 0,
+        "changedPositions": 0
+      },
+      "top10": {
+        "identicalOrder": 1000,
+        "sameSet": 1000,
+        "changedMembers": 0,
+        "changedPositions": 0
+      },
+      "top40": {
+        "identicalOrder": 1000,
+        "sameSet": 1000,
+        "changedMembers": 0,
+        "changedPositions": 0
+      },
+      "storedEmbeddingSha256": "d1f1b2a3c21264c07bab802d92b09710fe1897093a79f2df11faf1d5e699ac54",
+      "queryEmbeddingSha256": "00108196b4c818615bc4cd60515b6d08c339a9ff593451e425e6f37332366e4e",
+      "meanAbsoluteError": 1.0152287930331183e-7,
+      "referenceRankingHashEqual": true,
+      "lexicalRankingHashEqual": true
+    },
+    "timingsByStep": {
+      "batchScanMs": 250499.46430000002,
+      "readyMs": 64767.887599999995
+    },
+    "elapsedMs": 339635,
+    "node": "v24.16.0",
+    "sqlite": "3.53.0",
+    "peakRssMiB": 215.99609375
+  },
+  "all": {
+    "n": 1000,
+    "aggregates": {
+      "lexical": {
+        "ndcg10": 0.56259,
+        "hit1": 0.435,
+        "recall10": 0.7,
+        "recall40": 0.795
+      },
+      "vector": {
+        "ndcg10": 0.76077,
+        "hit1": 0.593,
+        "recall10": 0.921,
+        "recall40": 0.974
+      },
+      "fixed1": {
+        "ndcg10": 0.73354,
+        "hit1": 0.569,
+        "recall10": 0.902,
+        "recall40": 0.965
+      },
+      "withQuery1": {
+        "ndcg10": 0.71786,
+        "hit1": 0.546,
+        "recall10": 0.895,
+        "recall40": 0.963
+      },
+      "withQuery2": {
+        "ndcg10": 0.75476,
+        "hit1": 0.586,
+        "recall10": 0.917,
+        "recall40": 0.97
+      }
+    },
+    "paired": {
+      "fixed1-vector": {
+        "ndcg10": {
+          "delta": -0.02723,
+          "ci95": [
+            -0.03722,
+            -0.01696
+          ],
+          "gain": 77,
+          "loss": 251
+        },
+        "hit1": {
+          "delta": -0.024,
+          "ci95": [
+            -0.045,
+            -0.003
+          ],
+          "gain": 45,
+          "loss": 69
+        },
+        "recall10": {
+          "delta": -0.019,
+          "ci95": [
+            -0.032,
+            -0.007
+          ],
+          "gain": 10,
+          "loss": 29
+        },
+        "recall40": {
+          "delta": -0.009,
+          "ci95": [
+            -0.015,
+            -0.004
+          ],
+          "gain": 0,
+          "loss": 9
+        }
+      },
+      "withQuery1-vector": {
+        "ndcg10": {
+          "delta": -0.04291,
+          "ci95": [
+            -0.05471,
+            -0.03092
+          ],
+          "gain": 83,
+          "loss": 291
+        },
+        "hit1": {
+          "delta": -0.047,
+          "ci95": [
+            -0.071,
+            -0.023
+          ],
+          "gain": 54,
+          "loss": 101
+        },
+        "recall10": {
+          "delta": -0.026,
+          "ci95": [
+            -0.039,
+            -0.013
+          ],
+          "gain": 10,
+          "loss": 36
+        },
+        "recall40": {
+          "delta": -0.011,
+          "ci95": [
+            -0.018,
+            -0.005
+          ],
+          "gain": 0,
+          "loss": 11
+        }
+      },
+      "withQuery2-vector": {
+        "ndcg10": {
+          "delta": -0.00601,
+          "ci95": [
+            -0.01191,
+            -0.00003
+          ],
+          "gain": 63,
+          "loss": 136
+        },
+        "hit1": {
+          "delta": -0.007,
+          "ci95": [
+            -0.018,
+            0.004
+          ],
+          "gain": 13,
+          "loss": 20
+        },
+        "recall10": {
+          "delta": -0.004,
+          "ci95": [
+            -0.014,
+            0.006
+          ],
+          "gain": 10,
+          "loss": 14
+        },
+        "recall40": {
+          "delta": -0.004,
+          "ci95": [
+            -0.008,
+            -0.001
+          ],
+          "gain": 0,
+          "loss": 4
+        }
+      },
+      "withQuery1-fixed1": {
+        "ndcg10": {
+          "delta": -0.01568,
+          "ci95": [
+            -0.02175,
+            -0.00969
+          ],
+          "gain": 34,
+          "loss": 115
+        },
+        "hit1": {
+          "delta": -0.023,
+          "ci95": [
+            -0.037,
+            -0.009
+          ],
+          "gain": 15,
+          "loss": 38
+        },
+        "recall10": {
+          "delta": -0.007,
+          "ci95": [
+            -0.013,
+            -0.002
+          ],
+          "gain": 0,
+          "loss": 7
+        },
+        "recall40": {
+          "delta": -0.002,
+          "ci95": [
+            -0.005,
+            0
+          ],
+          "gain": 0,
+          "loss": 2
+        }
+      },
+      "withQuery2-fixed1": {
+        "ndcg10": {
+          "delta": 0.02122,
+          "ci95": [
+            0.0139,
+            0.02862
+          ],
+          "gain": 197,
+          "loss": 53
+        },
+        "hit1": {
+          "delta": 0.017,
+          "ci95": [
+            0,
+            0.035
+          ],
+          "gain": 49,
+          "loss": 32
+        },
+        "recall10": {
+          "delta": 0.015,
+          "ci95": [
+            0.008,
+            0.023
+          ],
+          "gain": 15,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.005,
+          "ci95": [
+            0.001,
+            0.01
+          ],
+          "gain": 5,
+          "loss": 0
+        }
+      },
+      "withQuery2-withQuery1": {
+        "ndcg10": {
+          "delta": 0.0369,
+          "ci95": [
+            0.02768,
+            0.04627
+          ],
+          "gain": 244,
+          "loss": 62
+        },
+        "hit1": {
+          "delta": 0.04,
+          "ci95": [
+            0.019,
+            0.062
+          ],
+          "gain": 81,
+          "loss": 41
+        },
+        "recall10": {
+          "delta": 0.022,
+          "ci95": [
+            0.013,
+            0.031
+          ],
+          "gain": 22,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.007,
+          "ci95": [
+            0.002,
+            0.013
+          ],
+          "gain": 7,
+          "loss": 0
+        }
+      }
+    },
+    "lexicalMs": {
+      "mean": 11.17406,
+      "p50": 4.9725,
+      "p95": 14.3652,
+      "p99": 359.6473
+    },
+    "pluginMinusFloat32Rounded": {
+      "lexical": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "vector": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "fixed1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery2": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      }
+    }
+  },
+  "dev": {
+    "n": 500,
+    "aggregates": {
+      "lexical": {
+        "ndcg10": 0.58218,
+        "hit1": 0.454,
+        "recall10": 0.73,
+        "recall40": 0.818
+      },
+      "vector": {
+        "ndcg10": 0.77611,
+        "hit1": 0.62,
+        "recall10": 0.926,
+        "recall40": 0.98
+      },
+      "fixed1": {
+        "ndcg10": 0.74558,
+        "hit1": 0.584,
+        "recall10": 0.904,
+        "recall40": 0.97
+      },
+      "withQuery1": {
+        "ndcg10": 0.72804,
+        "hit1": 0.556,
+        "recall10": 0.9,
+        "recall40": 0.968
+      },
+      "withQuery2": {
+        "ndcg10": 0.76804,
+        "hit1": 0.602,
+        "recall10": 0.924,
+        "recall40": 0.976
+      }
+    },
+    "paired": {
+      "fixed1-vector": {
+        "ndcg10": {
+          "delta": -0.03052,
+          "ci95": [
+            -0.04478,
+            -0.01551
+          ],
+          "gain": 41,
+          "loss": 125
+        },
+        "hit1": {
+          "delta": -0.036,
+          "ci95": [
+            -0.066,
+            -0.006
+          ],
+          "gain": 21,
+          "loss": 39
+        },
+        "recall10": {
+          "delta": -0.022,
+          "ci95": [
+            -0.04,
+            -0.004
+          ],
+          "gain": 6,
+          "loss": 17
+        },
+        "recall40": {
+          "delta": -0.01,
+          "ci95": [
+            -0.02,
+            -0.002
+          ],
+          "gain": 0,
+          "loss": 5
+        }
+      },
+      "withQuery1-vector": {
+        "ndcg10": {
+          "delta": -0.04807,
+          "ci95": [
+            -0.06479,
+            -0.03073
+          ],
+          "gain": 41,
+          "loss": 148
+        },
+        "hit1": {
+          "delta": -0.064,
+          "ci95": [
+            -0.098,
+            -0.03
+          ],
+          "gain": 26,
+          "loss": 58
+        },
+        "recall10": {
+          "delta": -0.026,
+          "ci95": [
+            -0.046,
+            -0.008
+          ],
+          "gain": 6,
+          "loss": 19
+        },
+        "recall40": {
+          "delta": -0.012,
+          "ci95": [
+            -0.022,
+            -0.004
+          ],
+          "gain": 0,
+          "loss": 6
+        }
+      },
+      "withQuery2-vector": {
+        "ndcg10": {
+          "delta": -0.00806,
+          "ci95": [
+            -0.01673,
+            0.00071
+          ],
+          "gain": 33,
+          "loss": 69
+        },
+        "hit1": {
+          "delta": -0.018,
+          "ci95": [
+            -0.036,
+            -0.002
+          ],
+          "gain": 5,
+          "loss": 14
+        },
+        "recall10": {
+          "delta": -0.002,
+          "ci95": [
+            -0.016,
+            0.012
+          ],
+          "gain": 6,
+          "loss": 7
+        },
+        "recall40": {
+          "delta": -0.004,
+          "ci95": [
+            -0.01,
+            0
+          ],
+          "gain": 0,
+          "loss": 2
+        }
+      },
+      "withQuery1-fixed1": {
+        "ndcg10": {
+          "delta": -0.01754,
+          "ci95": [
+            -0.02689,
+            -0.00882
+          ],
+          "gain": 14,
+          "loss": 55
+        },
+        "hit1": {
+          "delta": -0.028,
+          "ci95": [
+            -0.05,
+            -0.008
+          ],
+          "gain": 7,
+          "loss": 21
+        },
+        "recall10": {
+          "delta": -0.004,
+          "ci95": [
+            -0.01,
+            0
+          ],
+          "gain": 0,
+          "loss": 2
+        },
+        "recall40": {
+          "delta": -0.002,
+          "ci95": [
+            -0.006,
+            0
+          ],
+          "gain": 0,
+          "loss": 1
+        }
+      },
+      "withQuery2-fixed1": {
+        "ndcg10": {
+          "delta": 0.02246,
+          "ci95": [
+            0.01187,
+            0.03301
+          ],
+          "gain": 91,
+          "loss": 27
+        },
+        "hit1": {
+          "delta": 0.018,
+          "ci95": [
+            -0.006,
+            0.042
+          ],
+          "gain": 25,
+          "loss": 16
+        },
+        "recall10": {
+          "delta": 0.02,
+          "ci95": [
+            0.008,
+            0.034
+          ],
+          "gain": 10,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.006,
+          "ci95": [
+            0,
+            0.014
+          ],
+          "gain": 3,
+          "loss": 0
+        }
+      },
+      "withQuery2-withQuery1": {
+        "ndcg10": {
+          "delta": 0.04,
+          "ci95": [
+            0.02665,
+            0.05325
+          ],
+          "gain": 123,
+          "loss": 31
+        },
+        "hit1": {
+          "delta": 0.046,
+          "ci95": [
+            0.016,
+            0.076
+          ],
+          "gain": 44,
+          "loss": 21
+        },
+        "recall10": {
+          "delta": 0.024,
+          "ci95": [
+            0.012,
+            0.038
+          ],
+          "gain": 12,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.008,
+          "ci95": [
+            0.002,
+            0.016
+          ],
+          "gain": 4,
+          "loss": 0
+        }
+      }
+    },
+    "lexicalMs": {
+      "mean": 13.13263,
+      "p50": 5.5147,
+      "p95": 15.2037,
+      "p99": 530.0507
+    },
+    "pluginMinusFloat32Rounded": {
+      "lexical": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "vector": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "fixed1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery2": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      }
+    }
+  },
+  "evaluation": {
+    "n": 500,
+    "aggregates": {
+      "lexical": {
+        "ndcg10": 0.543,
+        "hit1": 0.416,
+        "recall10": 0.67,
+        "recall40": 0.772
+      },
+      "vector": {
+        "ndcg10": 0.74544,
+        "hit1": 0.566,
+        "recall10": 0.916,
+        "recall40": 0.968
+      },
+      "fixed1": {
+        "ndcg10": 0.72149,
+        "hit1": 0.554,
+        "recall10": 0.9,
+        "recall40": 0.96
+      },
+      "withQuery1": {
+        "ndcg10": 0.70767,
+        "hit1": 0.536,
+        "recall10": 0.89,
+        "recall40": 0.958
+      },
+      "withQuery2": {
+        "ndcg10": 0.74147,
+        "hit1": 0.57,
+        "recall10": 0.91,
+        "recall40": 0.964
+      }
+    },
+    "paired": {
+      "fixed1-vector": {
+        "ndcg10": {
+          "delta": -0.02394,
+          "ci95": [
+            -0.03769,
+            -0.0098
+          ],
+          "gain": 36,
+          "loss": 126
+        },
+        "hit1": {
+          "delta": -0.012,
+          "ci95": [
+            -0.04,
+            0.016
+          ],
+          "gain": 24,
+          "loss": 30
+        },
+        "recall10": {
+          "delta": -0.016,
+          "ci95": [
+            -0.032,
+            0
+          ],
+          "gain": 4,
+          "loss": 12
+        },
+        "recall40": {
+          "delta": -0.008,
+          "ci95": [
+            -0.016,
+            -0.002
+          ],
+          "gain": 0,
+          "loss": 4
+        }
+      },
+      "withQuery1-vector": {
+        "ndcg10": {
+          "delta": -0.03776,
+          "ci95": [
+            -0.05359,
+            -0.02149
+          ],
+          "gain": 42,
+          "loss": 143
+        },
+        "hit1": {
+          "delta": -0.03,
+          "ci95": [
+            -0.062,
+            0.002
+          ],
+          "gain": 28,
+          "loss": 43
+        },
+        "recall10": {
+          "delta": -0.026,
+          "ci95": [
+            -0.044,
+            -0.008
+          ],
+          "gain": 4,
+          "loss": 17
+        },
+        "recall40": {
+          "delta": -0.01,
+          "ci95": [
+            -0.02,
+            -0.002
+          ],
+          "gain": 0,
+          "loss": 5
+        }
+      },
+      "withQuery2-vector": {
+        "ndcg10": {
+          "delta": -0.00396,
+          "ci95": [
+            -0.01211,
+            0.00476
+          ],
+          "gain": 30,
+          "loss": 67
+        },
+        "hit1": {
+          "delta": 0.004,
+          "ci95": [
+            -0.01,
+            0.018
+          ],
+          "gain": 8,
+          "loss": 6
+        },
+        "recall10": {
+          "delta": -0.006,
+          "ci95": [
+            -0.02,
+            0.006
+          ],
+          "gain": 4,
+          "loss": 7
+        },
+        "recall40": {
+          "delta": -0.004,
+          "ci95": [
+            -0.01,
+            0
+          ],
+          "gain": 0,
+          "loss": 2
+        }
+      },
+      "withQuery1-fixed1": {
+        "ndcg10": {
+          "delta": -0.01382,
+          "ci95": [
+            -0.02235,
+            -0.00588
+          ],
+          "gain": 20,
+          "loss": 60
+        },
+        "hit1": {
+          "delta": -0.018,
+          "ci95": [
+            -0.038,
+            0.002
+          ],
+          "gain": 8,
+          "loss": 17
+        },
+        "recall10": {
+          "delta": -0.01,
+          "ci95": [
+            -0.02,
+            -0.002
+          ],
+          "gain": 0,
+          "loss": 5
+        },
+        "recall40": {
+          "delta": -0.002,
+          "ci95": [
+            -0.006,
+            0
+          ],
+          "gain": 0,
+          "loss": 1
+        }
+      },
+      "withQuery2-fixed1": {
+        "ndcg10": {
+          "delta": 0.01998,
+          "ci95": [
+            0.00954,
+            0.0304
+          ],
+          "gain": 106,
+          "loss": 26
+        },
+        "hit1": {
+          "delta": 0.016,
+          "ci95": [
+            -0.008,
+            0.042
+          ],
+          "gain": 24,
+          "loss": 16
+        },
+        "recall10": {
+          "delta": 0.01,
+          "ci95": [
+            0.002,
+            0.02
+          ],
+          "gain": 5,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.004,
+          "ci95": [
+            0,
+            0.01
+          ],
+          "gain": 2,
+          "loss": 0
+        }
+      },
+      "withQuery2-withQuery1": {
+        "ndcg10": {
+          "delta": 0.0338,
+          "ci95": [
+            0.02121,
+            0.04648
+          ],
+          "gain": 121,
+          "loss": 31
+        },
+        "hit1": {
+          "delta": 0.034,
+          "ci95": [
+            0.006,
+            0.064
+          ],
+          "gain": 37,
+          "loss": 20
+        },
+        "recall10": {
+          "delta": 0.02,
+          "ci95": [
+            0.008,
+            0.034
+          ],
+          "gain": 10,
+          "loss": 0
+        },
+        "recall40": {
+          "delta": 0.006,
+          "ci95": [
+            0,
+            0.014
+          ],
+          "gain": 3,
+          "loss": 0
+        }
+      }
+    },
+    "lexicalMs": {
+      "mean": 9.2155,
+      "p50": 4.4107,
+      "p95": 13.704,
+      "p99": 27.2847
+    },
+    "pluginMinusFloat32Rounded": {
+      "lexical": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "vector": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "fixed1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery1": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      },
+      "withQuery2": {
+        "ndcg10": 0,
+        "hit1": 0,
+        "recall10": 0,
+        "recall40": 0
+      }
+    }
+  },
+  "r3Comparison": {
+    "r3PluginLock": "5e47b7267182fdff128df6de389ff7d06bc9b560762ad43b1ca4e7dcf658e6ae",
+    "r3Source": "bcd3d0ff199e4bc34e9be7036154d8df4176ff9ec5f278f545030234b0eaecb8",
+    "r3Binaries": {
+      "lane": "368acc010bf01094e7021df7cb50ed5e718b5b7bca283702e258e4d13fe8e7d0",
+      "worker": "9e14e283714dda9d61ba000ac44813b589957bb7728626236fcaef16cb698cd8",
+      "fusion": "621eafa057ee9b18df6b8688ac4036c31cd07d9ad2bad1089e1c32ba9518f405"
+    },
+    "r3Checksums": {
+      "lexical": "e30f8c05794ac1bcb17e7916d6eb23e8ec979226e7b6f6c345952759dba08c7a",
+      "vector": "e480f4339492c5614532bccbaaeac7bb8483e74bf822fa8af20906fb551b4e03",
+      "reference": "05b3ecce5bf47e0b058d6e9ea4baacaf0f8e5303f4273e23d83d5760e36eaed0"
+    },
+    "matchingStreams": {
+      "lexical": true,
+      "vector": true,
+      "reference": true
+    },
+    "changesVsR3": {
+      "all": {
+        "lexical": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "vector": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "fixed1": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "withQuery1": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "withQuery2": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        }
+      },
+      "dev": {
+        "lexical": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "vector": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "fixed1": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "withQuery1": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "withQuery2": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        }
+      },
+      "evaluation": {
+        "lexical": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "vector": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "fixed1": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "withQuery1": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        },
+        "withQuery2": {
+          "ndcg10": 0,
+          "hit1": 0,
+          "recall10": 0,
+          "recall40": 0
+        }
+      }
+    }
+  }
+}

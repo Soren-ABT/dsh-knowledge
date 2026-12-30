@@ -52,6 +52,7 @@ import type { LocalModelStatus } from './embed.js'
 import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
 import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
+import { disposeGraphProcess } from './graph-inference.js'
 import { downloadOcrModels, disposeOcrWorker, getOcrModelStatus, removeOcrModels, setOcrWorkerIdleTimeoutMs, type OcrModelStatus } from './ocr.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
@@ -61,6 +62,9 @@ import { hashEmbeddingText, resolveChunkStorePath } from './chunkdb.js'
 import { completedChunkState, hasCompletedEmptyIndex, openStore, StorageUnavailableError } from './store.js'
 import { restoreOrder } from './restore.js'
 import type { StorageDomainFacility, Store } from './store.js'
+import { AUTO_RERANKER, currentEvidence, scoreResidentEvidence, type AutoEvidenceInput } from './auto-evidence.js'
+import { createEvidenceVerifier, bridgeCandidates, type EvidenceReview, type EvidenceVerifierOptions } from './verification.js'
+export type { EvidenceVerifierOptions } from './verification.js'
 import { isMetadataWriteFailure } from './metadata-write.js'
 import {
   activeOllamaPulls as activeOllamaPullsHelper,
@@ -246,6 +250,8 @@ export class KnowledgeService extends Service {
   private readonly progressLinger = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; expireAt: number }>()
   private readonly indexingFailures = new Map<string, IndexingFailure>()
   private readonly shutdown = new AbortController()
+  private verifier?: ReturnType<typeof createEvidenceVerifier>
+  private reviewScope = new AbortController()
   private readonly ingest = new IngestQueue(error => this.reportBackgroundError('ingest task', error))
   private readonly background = new BackgroundWork((label, error) => this.reportBackgroundError(label, error))
   private readonly renaming = new Set<string>()
@@ -256,6 +262,7 @@ export class KnowledgeService extends Service {
   private readonly directorySyncs = new KeyedSerial(this.shutdown.signal)
   private readonly localEmbeddingBatchLimits = new Map<string, number>()
   private readonly directoryScans = new Map<string, DirectoryScan>()
+  private browsingUntil = 0
   /** Manual and scheduled refreshes of the same snapshot share one writer. */
   private readonly urlTasks = new Map<string, Promise<UrlTaskResult>>()
   private readonly directorySyncScheduler = new DirectorySyncScheduler(
@@ -276,6 +283,15 @@ export class KnowledgeService extends Service {
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
     this.baseConfig = config
+    if (config.evidenceVerifierBaseIds?.trim()) {
+      this.registerEvidenceVerifier({
+        baseIds: config.evidenceVerifierBaseIds.split(','),
+        baseUrl: config.evidenceVerifierBaseUrl ?? '', model: config.evidenceVerifierModel ?? '',
+        apiKey: config.evidenceVerifierApiKey,
+        reasoning: config.evidenceVerifierReasoning,
+        reviewMissing: config.evidenceVerifierReviewMissing,
+      })
+    }
     this.storeReady = new Promise<void>(resolve => { this.resolveStore = resolve })
     ctx.effect(() => ctx.webServer.register(knowledgeRoute(this)), 'knowledge: /knowledge route')
   }
@@ -311,13 +327,14 @@ export class KnowledgeService extends Service {
       } while (this.background.busy || this.ingest.busy)
       // A processor may have reached a worker between its first disposal and
       // the cancellation checkpoint. Close any such late worker as well.
-      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposePdfParseWorker(), disposeOcrWorker()])
+      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeGraphProcess(), disposePdfParseWorker(), disposeOcrWorker()])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
     // ~600MB model can never outlive the plugin (Cherry: lifecycle-managed worker).
     this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
     this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
+    this.ctx.effect(() => () => disposeGraphProcess(), 'knowledge: dispose local graph process')
     this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
@@ -468,6 +485,18 @@ export class KnowledgeService extends Service {
    */
   private async resumeInterruptedDocuments(ids: readonly string[]): Promise<void> {
     for (const id of ids) {
+      // Recovery can rewrite a large metadata file per item. Give interactive
+      // browsing a short turn between jobs, with a hard cap against starvation.
+      const deadline = performance.now() + 5000
+      let wait = Math.min(this.browsingUntil, deadline) - performance.now()
+      while (wait > 0) {
+        try { await sleep(wait, undefined, { signal: this.shutdown.signal }) }
+        catch (error) {
+          if (this.shutdown.signal.aborted) return
+          throw error
+        }
+        wait = Math.min(this.browsingUntil, deadline) - performance.now()
+      }
       if (this.shutdown.signal.aborted) return
       try {
         const store = this.requireStore()
@@ -604,6 +633,7 @@ export class KnowledgeService extends Service {
 
   private cancelProcessors(): void {
     this.shutdown.abort()
+    this.verifier?.dispose()
     this.directorySyncScheduler.dispose()
     for (const job of this.jobs.values()) if (!job.done) job.cancelled = true
     for (const controller of this.processingControllers.values()) controller.abort()
@@ -693,9 +723,112 @@ export class KnowledgeService extends Service {
     return common
   }
 
+  /** Trusted host API only. Replacement/revocation aborts existing reviews. */
+  registerEvidenceVerifier(options: EvidenceVerifierOptions): () => void {
+    const next = createEvidenceVerifier(options)
+    this.verifier?.dispose()
+    this.verifier = next
+    return () => {
+      if (this.verifier === next) this.verifier = undefined
+      next.dispose()
+    }
+  }
+
+  private invalidateReviews(): void {
+    const old = this.reviewScope
+    this.reviewScope = new AbortController()
+    old.abort()
+  }
+
+  evidenceVerifierFor(baseIds: readonly string[]): EvidenceReview | undefined {
+    const verifier = this.verifier
+    if (!verifier || !baseIds.length || !baseIds.every(verifier.includes)) return
+    const bases = new Set(baseIds)
+    const generation = this.reviewScope.signal
+    const weights = new Map(baseIds.map(id => [id, this.getConfigFor(id).autoRetrieveWeight]))
+    return async (query, candidates, active, signal) => {
+      if (candidates.some(hit => !bases.has(hit.baseId))) return
+      let budget = 24000
+      const hits = candidates.filter(hit => {
+        if (!hit.text.trim() || hit.text.length > budget) return false
+        budget -= hit.text.length
+        return true
+      }).map(hit => ({ ...hit, contextWindow: undefined }))
+      const inputs = hits.map(hit => ({ hit, text: hit.text }))
+      const seen = new Set(hits.map(hit => hit.chunkId))
+      const stop = this.shutdown.signal
+      const current = () => {
+        if (generation.aborted || !active() || this.verifier !== verifier || !this.isEnabled() || !this.getConfig().autoRetrieve) return false
+        const selected = new Set(this.resolveInvocationScope().enabled.map(b => b.id))
+        return [...bases].every(id => {
+          if (!selected.has(id)) return false
+          const config = this.getConfigFor(id)
+          return config.autoRetrieve && config.autoRetrieveWeight > 0 && config.autoRetrieveWeight === weights.get(id)
+        }) && currentEvidence(this.requireStore(), inputs)
+      }
+      try {
+        const caller = AbortSignal.any(signal ? [stop, generation, signal] : [stop, generation])
+        return await verifier.review(query, hits, current, caller,
+          async (questions, reviewSignal) => {
+            // Per-fact recovery can only read the original libraries. Model
+            // suggestions cannot change the mode, budget, scope or provider.
+            const deadlineAt = Date.now() + 4000
+            // A rule may mention only the intermediate object. Probe locally
+            // with short anchor text, without sending it to another embedder.
+            // Keep the same per-review ceiling of four additional passages.
+            const anchors = hits.slice(0, 3).filter(hit => hit.text.length <= 512)
+            const probes = [
+              ...anchors.map(hit => ({ query: hit.text, baseIds: [hit.baseId], anchor: true })),
+              ...questions.map(query => ({ query, baseIds: [...bases], anchor: false })),
+            ]
+            let remaining = 4
+            for (const { anchor, ...probe } of probes) {
+              if (hits.length >= 24 || !budget || !current()) return
+              const result = await this.search({ ...probe, mode: 'lexical', topK: anchor ? 12 : 5 },
+                { invocation: true, rerank: 'skip', signal: reviewSignal, deadlineAt })
+              const candidates = anchor ? bridgeCandidates(result.hits, anchors, query, seen) : result.hits
+              for (const candidate of candidates) {
+                if (seen.has(candidate.chunkId) || !bases.has(candidate.baseId) || !candidate.text.trim()
+                  || candidate.text.length > budget) continue
+                const hit = { ...candidate, contextWindow: undefined }
+                seen.add(hit.chunkId)
+                hits.push(hit)
+                inputs.push({ hit, text: hit.text })
+                budget -= hit.text.length
+                if (--remaining === 0) return
+                break
+              }
+            }
+          }, id => {
+            const doc = this.requireStore().getDocument(id)
+            return doc?.sourceType === 'text' && !doc.fileName && !doc.url && !doc.sourcePath
+          })
+      } catch {
+        // Never propagate raw provider responses, URLs, excerpts or secrets.
+        if (!stop.aborted && !generation.aborted && !signal?.aborted && this.verifier === verifier) throw new Error('Evidence verification failed')
+        return undefined
+      }
+    }
+  }
+
+  /** Internal automatic evidence pass. This is deliberately not an HTTP endpoint. */
+  async scoreAutoEvidence(query: string, inputs: readonly AutoEvidenceInput[], deadlineAt: number, signal: AbortSignal) {
+    const ids = new Set(inputs.map(({ hit }) => hit.baseId))
+    const embedding = this.getConfig().embeddingModel
+    const matches = (config: KnowledgeConfig) => config.autoRetrieve && config.searchMode === 'hybrid'
+      && config.embeddingProvider === 'local' && !!embedding.trim() && config.embeddingModel === embedding
+      && config.rerankModel.trim() === 'local:' + AUTO_RERANKER
+    return scoreResidentEvidence(this.requireStore(), query, inputs, () => {
+      if (this.shutdown.signal.aborted || !this.isEnabled() || !matches(this.getConfig())) return false
+      const selected = new Set(this.resolveInvocationScope().enabled.map(b => b.id))
+      return [...ids].every(id => selected.has(id) && matches(this.getConfigFor(id)) && this.getConfigFor(id).autoRetrieveWeight > 0)
+    }, deadlineAt, signal)
+  }
+
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
     const store = this.requireStore()
     const current = store.getConfigOverrides()
+    const previousIndex = resolveConfig(this.baseConfig, current).vectorIndex
     const next = { ...current, ...overrides }
     const backfill: string[] = []
     for (const base of store.listBases()) {
@@ -703,9 +836,12 @@ export class KnowledgeService extends Service {
       const after = resolveConfigFor(this.baseConfig, next, base.config)
       if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
     }
+    this.invalidateReviews()
     await store.setConfigOverrides(overrides)
+    this.invalidateReviews()
     const resolved = this.getConfig()
-    if (overrides.vectorIndex === 'exact' && resolved.vectorIndex === 'exact') {
+    if (overrides.vectorIndex !== undefined && overrides.vectorIndex === resolved.vectorIndex
+      && resolved.vectorIndex !== previousIndex && (resolved.vectorIndex !== 'int8' || previousIndex === 'compact')) {
       // Only derived pages are removed. Leave VACUUM to ordinary maintenance.
       try { store.retrievalLane?.dropVectorIndex?.() }
       catch (error) { this.reportBackgroundError('remove optional vector index', error) }
@@ -759,12 +895,14 @@ export class KnowledgeService extends Service {
 
   async setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: readonly string[] | null }): Promise<void> {
     if (patch.enabled === undefined && patch.enabledBaseIds === undefined) return
+    this.invalidateReviews()
     await this.requireStore().setInvocationSettings({
       ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
       ...(patch.enabledBaseIds !== undefined
         ? { enabledBaseIds: patch.enabledBaseIds === null ? null : [...new Set(patch.enabledBaseIds)] }
         : {}),
     })
+    this.invalidateReviews()
   }
 
   /**
@@ -960,7 +1098,9 @@ export class KnowledgeService extends Service {
     }
     // Only reclaim bytes after the authoritative delete succeeds. A failed
     // metadata write must leave a live library searchable and rebuildable.
+    this.invalidateReviews()
     await store.deleteBase(id)
+    this.invalidateReviews()
     for (const doc of documents) this.clearDocumentStatus(doc.id)
     // The base is already gone. Retry cleanup independently so a locked
     // source cannot suppress removal of chunks or processed evidence.
@@ -1021,7 +1161,9 @@ export class KnowledgeService extends Service {
     if (group && !store.getGroups().includes(group)) {
       await store.setGroups([...store.getGroups(), group])
     }
+    this.invalidateReviews()
     await store.putBase(next)
+    this.invalidateReviews()
     if (backfill) this.background.run('in-place embedding backfill', this.reindexBase(id))
     return next
   }
@@ -3129,6 +3271,19 @@ export class KnowledgeService extends Service {
     })
   }
 
+  documentPage(baseId: string, request: { parent?: string; query: string; page: number; size: number }) {
+    this.browsingUntil = performance.now() + 1000
+    const store = this.requireStore()
+    const result = store.catalog.page(baseId, request, ids => store.docChunkStatus(baseId, ids),
+      this.indexing, this.directoryScans.keys(), (id, title) => this.activeDirectoryScan(id, title))
+    // Match the poller's scope, even for jobs outside the visible directory.
+    const failed: string[] = []
+    for (const [id, entry] of this.indexingFailures) {
+      if (entry.baseId === baseId && !this.indexing.has(id)) failed.push(id)
+    }
+    return { ...result, failed }
+  }
+
   listDocuments(baseId: string): DocumentSummary[] {
     const store = this.requireStore()
     return store.catalog.summaries(
@@ -3136,6 +3291,18 @@ export class KnowledgeService extends Service {
       { ...store.docChunkStatus(baseId), indexing: this.indexing },
       this.directoryScans.size ? (id, title) => this.activeDirectoryScan(id, title) : undefined,
     )
+  }
+
+  /** Only an idle, durable inventory can reuse a previous revision. Live
+   * progress and directory scans also change outside the storage snapshot. */
+  documentListing(baseId: string, previous?: ReadonlySet<string>): { revision?: string; documents?: DocumentSummary[] } {
+    const store = this.requireStore()
+    if (this.indexing.size || this.directoryScans.size || !store.docChunkSnapshot) {
+      return { documents: this.listDocuments(baseId) }
+    }
+    const { revision, coverage } = store.docChunkSnapshot(baseId, previous)
+    if (!coverage) return { revision }
+    return { revision, documents: store.catalog.summaries(baseId, { ...coverage, indexing: this.indexing }) }
   }
 
   /** Pre-order DFS outline of one base's directory tree (kb_list outline mode). */
@@ -3446,6 +3613,23 @@ export class KnowledgeService extends Service {
 
   listChunks(documentId: string, limit?: number, offset?: number, includeEmbeddings = true) {
     return this.documents.listChunks(documentId, limit, offset, includeEmbeddings)
+  }
+
+  /** Resolve a visible search anchor against the current invocation scope.
+   * Unavailable, stale and out-of-scope chunks all yield the same result.
+   * A legacy document whose literal ID is the supplied reference would
+   * make this lookup ambiguous. Never silently pick either document. */
+  resolveChunkDocumentId(chunkId: string, reference?: string): string | undefined {
+    if (!this.isEnabled()) return
+    const store = this.requireStore()
+    if (reference !== undefined && store.getDocument(reference)) return
+    const chunk = store.getChunk(chunkId, false)
+    if (!chunk || chunk.id !== chunkId || !this.resolveInvocationScope().enabled.some(base => base.id === chunk.baseId)) return
+    const doc = store.getDocument(chunk.docId)
+    if (!doc || doc.baseId !== chunk.baseId || doc.id !== chunk.docId) return
+    const revision = chunk.processingRevision ?? chunk.sourceSpans?.[0]?.revision
+    if (revision !== doc.processing?.revision || chunk.sourceSpans?.some(span => span.revision !== revision)) return
+    return doc.id
   }
 
   getDocumentContext(documentId: string, options: Parameters<DocumentQueries['getDocumentContext']>[1]) {

@@ -34,7 +34,8 @@ try {
   run('npm', ['run', 'build'])
   // Use the same production build for every smoke and the artifact check.
   run('node', ['scripts/benchmark-retrieval.mjs'])
-  run('node', ['scripts/benchmark-zh-evidence.mjs', 'pilot', '--check'])
+  run('node', ['scripts/benchmark-zh-evidence.mjs', 'pilot', '--auto', '--check'])
+  run('npm', ['run', 'benchmark:budget'])
   run('node', ['scripts/benchmark-vector-memory.mjs'])
   run('node', ['scripts/benchmark-vector-scale.mjs', '--rows', '10000', '--dimensions', '64', '--queries', '6', '--check'])
   run('node', ['--expose-gc', 'scripts/benchmark-service.mjs', '--check'])

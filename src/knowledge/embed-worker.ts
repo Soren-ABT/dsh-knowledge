@@ -142,7 +142,15 @@ function handleMessage(message: unknown): void {
     // `download` intentionally follows the same load path: transformers.js
     // downloads missing artifacts and then verifies that the local pipeline
     // can actually be opened before the manager marks it ready.
-    const runner = await getRunner(modelId, cacheDir, hfEndpoint, operation === 'download')
+    // Never pass a proactive request to the loader, even after an idle
+    // release, a cache directory change, or a queued model switch.
+    const runner = message.warmOnly
+      ? (active?.modelId === modelId && active.cacheDir === cacheDir ? active : undefined)
+      : await getRunner(modelId, cacheDir, hfEndpoint, operation === 'download')
+    if (!runner) {
+      return { protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION, id, operation, ok: false as const,
+        error: { code: 'not_loaded' as const, message: 'local model is no longer loaded', retryable: false } }
+    }
     if (operation === 'download' || operation === 'load') {
       return { protocolVersion: LOCAL_EMBED_PROTOCOL_VERSION, id, operation, ok: true as const }
     }

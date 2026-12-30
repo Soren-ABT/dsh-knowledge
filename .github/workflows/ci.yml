@@ -87,7 +87,10 @@ jobs:
       - run: npm test
       - run: npm run build
       - run: node scripts/benchmark-retrieval.mjs
-      - run: node scripts/benchmark-zh-evidence.mjs pilot --check
+      - run: node scripts/benchmark-zh-evidence.mjs pilot --auto --check
+      - name: Check visible evidence and context budgets
+        if: matrix.node == '24.x'
+        run: npm run benchmark:budget
       - run: node scripts/benchmark-vector-memory.mjs
       - run: node scripts/benchmark-vector-scale.mjs --rows 10000 --dimensions 64 --queries 6 --check
       - name: Check catalog scans and mounted panel size
@@ -96,9 +99,7 @@ jobs:
           node --expose-gc scripts/benchmark-service.mjs --check
           node --expose-gc scripts/benchmark-panel.mjs --bundle
       - run: npm run verify:package
-      # Prove every emitted companion bundle loads, speaks its protocol and shuts
-      # down cleanly. vitest runs src/, where three of the four exist only as .ts,
-      # so this is the only gate that executes those child implementations at all.
+      # Exercise each emitted companion with the production wire protocol.
       - run: node scripts/smoke-worker-protocol.mjs
 
   native-platform:

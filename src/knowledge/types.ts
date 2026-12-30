@@ -15,7 +15,7 @@ export type * from './processing-types.js'
 export type SearchMode = 'auto' | 'hybrid' | 'vector' | 'lexical'
 
 /** Meaning of the normalized `SearchResult` / `SearchHit` score. */
-export type SearchScoreKind = 'lexical_relevance' | 'vector_similarity' | 'rrf' | 'rerank'
+export type SearchScoreKind = 'lexical_relevance' | 'vector_similarity' | 'rrf' | 'adaptive_fusion' | 'graph_fusion' | 'rerank'
 
 /** Execution report for one retrieval lane.  This describes the work that
  * actually happened; it is deliberately independent of which hits survived
@@ -339,8 +339,8 @@ export interface KnowledgeConfig {
   readonly chunkOverlap: number
   readonly topK: number
   readonly searchMode: SearchMode
-  /** Global, opt-in derived SQLite index. Defaults to exact scans. */
-  readonly vectorIndex?: 'exact' | 'int8'
+  /** Global scan policy. Compact is process-only, int8 uses derived SQLite pages. */
+  readonly vectorIndex?: 'exact' | 'int8' | 'compact'
   readonly similarityThreshold: number
   readonly mmrDiversity: number
   /** Relative weight of the vector lane in RRF hybrid fusion (0.1–5, 1 = balanced). */
@@ -450,6 +450,18 @@ export interface ContextWindow {
 
 /** One ranked search result. */
 export interface SearchHit {
+  /** UTF-16 offset in the indicated window chunk, chosen by a local sentence pass or reader. */
+  readonly semanticFocus?: number
+  /** Exclusive UTF-16 end of a reader hint verified against source words. */
+  readonly semanticFocusEnd?: number
+  readonly semanticChunkId?: string
+  /** A verified second pass. Its score belongs to the lexical probe, not the first pass. */
+  readonly hop?: {
+    readonly viaChunkId: string
+    readonly kind: 'identifier' | 'quote' | 'name' | 'terms'
+    readonly scoreKind: 'lexical_relevance'
+    readonly focus: string
+  }
   readonly sourceSpans?: readonly DocumentSourceSpan[]
   readonly processingRevision?: string
   readonly chunkId: string
@@ -680,6 +692,16 @@ export interface SearchRequest {
    *  paraphrased/translated rephrasings widen recall without comparing
    *  incompatible raw score scales. */
   readonly queries?: readonly string[]
+  /** Use model-specific query encoding and semantic fusion. Leaves the lexical query intact. */
+  readonly semantic?: boolean
+  /** Adapt deep hybrid rankings locally and selectively focus long anchors.
+   * Takes precedence over the forced semantic encoding above. */
+  readonly adaptive?: boolean
+  /** Withhold unsupported hits. An explicit abstention is not proof of absence. */
+  readonly requireEvidence?: boolean
+  /** Follow references within the original base, with at most two local
+   * probes. Adaptive mode may chain them through a verified continuation. */
+  readonly multiHop?: boolean
   readonly baseId?: string
   /** Search only these bases. Omitted baseId + absent baseIds = every base;
    *  an explicitly empty baseIds array searches no bases. */
@@ -698,6 +720,20 @@ export interface SearchRequest {
 
 /** Result of a search. */
 export interface SearchResult {
+  readonly semanticRoute?: 'base' | 'focus' | 'forced'
+  /** Joint order, individual scores retain primary retrieval semantics. */
+  readonly pairRanked?: boolean
+  /** A bounded local title graph ordered the sources, without asserting
+   * that a textual mention is a verified citation. */
+  readonly graphRanked?: boolean
+  /** A host-configured local passage reader participated in ranking.
+   * False means the optional pack was requested but did not run to completion. */
+  readonly graphReader?: boolean
+  /** An explicitly requested contextual graph encoder ran successfully. */
+  readonly graphContextual?: boolean
+  /** Host-configured local null-answer check evaluated the returned page. */
+  readonly evidenceReader?: boolean
+  readonly evidenceStatus?: 'candidate' | 'insufficient' | 'unavailable'
   readonly query: string
   readonly mode: SearchMode
   /** Always emitted by current services; optional for source compatibility

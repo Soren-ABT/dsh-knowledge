@@ -1,9 +1,9 @@
-import { extractStrictIdentifiers } from '../knowledge/identifier.js'
-import { passageFocus } from '../knowledge/passage-focus.js'
+import { extractStrictIdentifiers, identifierFragments, strictIdentifierOffset, type StrictIdentifier } from '../knowledge/identifier.js'
+import { foldForOffsets, passageFocus } from '../knowledge/passage-focus.js'
 export { containsStrictIdentifier, type StrictIdentifier } from '../knowledge/identifier.js'
 import { snapSliceEnd, snapSliceStart } from '../knowledge/text-safety.js'
 import { isShortCode } from '../knowledge/lexical-query.js'
-import { quantityConstraint } from './quantity-evidence.js'
+import { quantityChecks, quantityConstraint } from './quantity-evidence.js'
 
 /** How many prior user messages the short-follow-up query planner may consult. */
 export const AUTO_RETRIEVE_CONTEXT_TURNS = 2
@@ -172,8 +172,10 @@ export function cleanRetrieveQuery(text: string): string {
       parts.push(segment)
     }
   }
-  for (const identifier of extractStrictIdentifiers(text)) {
-    if (!parts.some(part => part.toLowerCase() === identifier.value.toLowerCase())) parts.push(identifier.value)
+  const identifiers = extractStrictIdentifiers(text)
+  if (identifiers.length) {
+    const present = new Set(parts.map(part => part.toLowerCase()))
+    for (const id of identifiers) if (!present.has(id.value.toLowerCase())) parts.push(id.value)
   }
   return boundQueryChars(parts.join(' '), 200)
 }
@@ -203,18 +205,39 @@ function requestedAttribute(query: string, measured: boolean): string[] {
   if (query.length < 10) return []
   const text = query.replace(/[？?。！!\s]+$/u, '')
   const tail = text.match(/(?:什么|哪种|哪一种)(\p{Script=Han}{2,6}?)的\p{Script=Han}/u)?.[1]
+    ?? text.match(/(?:哪里|哪儿|何处)(?:可以|能够|能)(\p{Script=Han}{4,9})$/u)?.[1]
+    ?? text.match(/(?:有没有|是否|能否).{2,20}(?:专用|配套|专属|专门)的?(\p{Script=Han}{2,6})$/u)?.[1]
     ?? text.match(/(?:哪几种|哪些|是否支持|能否|有没有)(\p{Script=Han}{2,10})$/u)?.[1]
     // A unit and the verb after it need not occur literally in the answer.
     ?? (measured ? undefined : text.match(/多少(\p{Script=Han}{2,10})$/u)?.[1])
     ?? text.match(/(?:能申请|可以申请|支持|有)(\p{Script=Han}{3,10})吗$/u)?.[1]
   if (!tail || /^(?:钱|个|元|次|天|年|种|斤|度|米|小时|分钟)|就|才能|以后|之前|之后|还要|还得/u.test(tail)) return []
   const feature = tail.replace(/^(?:申请|办理|提供|使用|支持)/u, '').replace(/[吗呢啊]$/u, '')
+  // Separate specifications can answer "有哪些区别" without stating that
+  // they are different. Keep concrete feature names as constraints.
+  if (/^(?:主要|明显|具体)?(?:区别|差异|不同(?:之处)?)$/u.test(feature)) return []
   if (/^(?:个)?(?:工作|自然)?(?:年|天|日|月|周|分钟|小时|毫秒|秒|元|钱|次|人|个|种|度)(?:内|后|前)?$/u.test(feature)) return []
   return topicKeywords(retrieveKeywords(feature)).filter(key => !GENERIC_ACTIONS.has(key))
 }
 
-export function evidenceConstraint(query: string): (evidence: string, title?: string) => boolean {
-  const supportsQuantity = quantityConstraint(query)
+/** Only coordinated comparison subjects can be evidenced by separate
+ * passages. A diagnostic code and its surrounding version, for example,
+ * must still co-occur even when the question mentions a difference. */
+export function comparesIdentifiers(text: string, ids: readonly StrictIdentifier[]): boolean {
+  if (ids.length < 2 || ids.length > 3
+    || !/分别|各自|对比|比较|不同之处|区别|差异|各是多少|\b(?:compare|comparison|differences?|differ|versus|vs)\b/iu.test(text)) return false
+  const spans = ids.map(id => {
+    const start = strictIdentifierOffset(text, id)
+    return { start, end: start + id.value.length }
+  }).sort((a, b) => a.start - b.start)
+  const joiner = /^(?:以及|和|与|及|、|[，,](?:\s*and)?|对比|and|versus|vs\.?)$/iu
+  return spans.every(({ start }, i) => start >= 0 && (i === 0 || joiner.test(
+    text.slice(spans[i - 1].end, start).replace(/[`"'“”‘’]/gu, '').trim().replace(/\/$/u, '').trim(),
+  )))
+}
+
+export function evidenceConstraint(query: string, quantities = quantityChecks(query)): (evidence: string, title?: string, linked?: boolean) => boolean {
+  const supportsQuantity = quantityConstraint(query, quantities)
   const terms = requestedAttribute(query, supportsQuantity !== undefined)
   const anchors = topicKeywords(retrieveKeywords(query)).filter(term =>
     /^\p{Script=Han}{2}$/u.test(term) && !GENERIC_ACTIONS.has(term))
@@ -224,10 +247,12 @@ export function evidenceConstraint(query: string): (evidence: string, title?: st
   // to push context. Exact keys and concise follow-ups have their own gates.
   const longQuestion = (query.match(/\p{Script=Han}/gu)?.length ?? 0) >= 20
   const minimum = longQuestion && !extractStrictIdentifiers(query).length ? Math.min(3, Math.floor(anchors.length / 6)) : 0
-  return (evidence, title) => {
+  return (evidence, title, linked) => {
     if (subject.length && !subject.some(term => evidence.includes(term))) return false
     if (supportsQuantity && !supportsQuantity(evidence)) return false
-    if (minimum > 1) {
+    // An explicit name in another visible source can establish the subject
+    // of a follow-up clause. Its attribute and unit must still be supported.
+    if (!linked && minimum > 1) {
       let strength = 0
       for (const term of anchors) {
         if (!evidence.includes(term)) continue
@@ -242,42 +267,49 @@ export function evidenceConstraint(query: string): (evidence: string, title?: st
   }
 }
 
-/** Require a shared topic before automatic delivery. Keep the stricter
- * identifier checks separate from the signal that starts a search. */
-export function sharesKeywords(query: string, hitText: string, namedBase?: string): boolean {
+/** Compile once for the candidate pool. Keep the stricter identifier
+ * checks separate from the signal that starts a search. */
+export function keywordConstraint(query: string, namedBase?: string, compared: readonly StrictIdentifier[] = []) {
   const keywords = topicKeywords(retrieveKeywords(query))
-  if (keywords.length === 0) return true
-  const lowerHit = hitText.toLowerCase()
+  if (keywords.length === 0) return () => true
   // For a short, explicit Chinese possessive question, also require
   // evidence of the named subject. An attribute such as "rate" or a
   // general action can occur in unrelated documents.
   const subject = query.match(/^([\p{Script=Han}]{3,10})的[\p{Script=Han}]{2,8}(?:如何|怎么|是否|多少)/u)?.[1]
-  if (subject) {
-    const anchors = topicKeywords(retrieveKeywords(subject)).filter(term => !GENERIC_ACTIONS.has(term))
+  const anchors = subject ? topicKeywords(retrieveKeywords(subject)).filter(term => !GENERIC_ACTIONS.has(term)) : []
+  // In an explicit comparison, v1/v2 inside distinct API paths are not
+  // standalone constraints. An unrelated short code is still mandatory.
+  const fragments = compared.length ? identifierFragments(compared) : undefined
+  const shortCodes = keywords
+    .filter(term => isShortCode(term) && !fragments?.has(term) && !(namedBase && containsBaseName(namedBase, term)))
+    .map(term => new RegExp(`(?:^|[^a-z0-9_])${term}(?![a-z0-9_])`))
+  const topics = keywords.filter(keyword => keywords.length < 3 || !GENERIC_ACTIONS.has(keyword))
+  // A-1 and B-2 have no individual two-character token. The subsequent
+  // identifier gate still requires each complete, boundary-checked key.
+  for (const id of compared) topics.push(id.value.toLowerCase())
+  return (hitText: string) => {
+    const lowerHit = hitText.toLowerCase()
     if (anchors.length >= 2 && !anchors.some(term => lowerHit.includes(term))) return false
+    if (shortCodes.some(check => !check.test(lowerHit))) return false
+    return topics.some(keyword => lowerHit.includes(keyword))
   }
-  const shortCodes = keywords.filter(term => isShortCode(term) && !(namedBase && containsBaseName(namedBase, term)))
-  if (shortCodes.some(term => !new RegExp(`(?:^|[^a-z0-9_])${term}(?![a-z0-9_])`).test(lowerHit))) return false
-  return keywords.some(keyword =>
-    (keywords.length < 3 || !GENERIC_ACTIONS.has(keyword)) && lowerHit.includes(keyword))
+}
+
+export function sharesKeywords(query: string, hitText: string, namedBase?: string): boolean {
+  return keywordConstraint(query, namedBase)(hitText)
 }
 
 export function queryFocusRange(text: string, query: string): { start: number; end: number } | undefined {
-  const haystack = text.toLowerCase()
-  const exact = query.trim().toLowerCase()
-  if (exact.length > 0) {
-    const index = haystack.indexOf(exact)
-    if (index >= 0) return { start: index, end: index + exact.length }
-  }
   const passage = passageFocus(text, query)
   if (passage) return passage
+  const haystack = foldForOffsets(text)
   const terms = [
     ...extractStrictIdentifiers(query).map(identifier => identifier.value),
     ...topicKeywords(retrieveKeywords(query)),
     ...(query.match(/[\p{L}\p{N}_./:-]{2,}/gu) ?? []),
   ].sort((a, b) => b.length - a.length)
   for (const term of terms) {
-    const index = haystack.indexOf(term.toLowerCase())
+    const index = haystack.indexOf(foldForOffsets(term))
     if (index >= 0) return { start: index, end: index + term.length }
   }
   return undefined

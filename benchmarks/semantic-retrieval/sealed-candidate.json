@@ -1,0 +1,821 @@
+{
+  "hash": "7d4b031796e58f7f8e0dedb32db824027b1cc3ed9a15ce33a7ad598b342da8ec",
+  "node": "v24.16.0",
+  "documents": 66,
+  "chunks": 110,
+  "model": "Xenova/bge-small-zh-v1.5",
+  "files": {
+    "config.json": "d4193ead3a810fd694fa8a31d7fc72fbaebc0668b603e398734bf2f6538ff42f",
+    "tokenizer.json": "48cea5d44424912a6fd1ea647bf4fe50b55ab8b1e5879c3275f80e339e8fae26",
+    "tokenizer_config.json": "e6f3b96db926a37d4039995fbf5ad17de158dfb8f6343d607e4dbaad18d75f5a",
+    "onnx/model_quantized.onnx": "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454aa06972366cd19bcc"
+  },
+  "tokenizer": "89085f12ef79460ac5f66d1119325ddfc694b4ab209d80bbd81d35f081dc9614",
+  "tokenizerConfig": "841f8cf146e3f0ad1082594a31f68ecf7608c20467ef355081333d85bbaeb1cb",
+  "displays": 576,
+  "reference": false,
+  "arms": {
+    "lexical": {
+      "all": {
+        "256": {
+          "visible": 30,
+          "complete": 18,
+          "compliantComplete": 18,
+          "over": 0,
+          "max": 255,
+          "tokens": 11326,
+          "negativeShown": 12
+        },
+        "640": {
+          "visible": 37,
+          "complete": 24,
+          "compliantComplete": 24,
+          "over": 0,
+          "max": 636,
+          "tokens": 27839,
+          "negativeShown": 12
+        },
+        "1280": {
+          "visible": 45,
+          "complete": 30,
+          "compliantComplete": 30,
+          "over": 0,
+          "max": 1231,
+          "tokens": 44854,
+          "negativeShown": 12
+        },
+        "n": 48,
+        "positives": 36,
+        "required": 52,
+        "retrieved": 45,
+        "first": 27,
+        "allDocs": 30,
+        "linked": 0,
+        "focused": 0,
+        "medianMs": 1.94,
+        "p95Ms": 2.92
+      },
+      "groups": {
+        "semantic": {
+          "256": {
+            "visible": 6,
+            "complete": 6,
+            "compliantComplete": 6,
+            "over": 0,
+            "max": 254,
+            "tokens": 2642,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 8,
+            "complete": 8,
+            "compliantComplete": 8,
+            "over": 0,
+            "max": 636,
+            "tokens": 6955,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 9,
+            "complete": 9,
+            "compliantComplete": 9,
+            "over": 0,
+            "max": 1231,
+            "tokens": 11332,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 9,
+          "first": 6,
+          "allDocs": 9,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 2.48,
+          "p95Ms": 9.42
+        },
+        "multi": {
+          "256": {
+            "visible": 12,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 254,
+            "tokens": 2913,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 17,
+            "complete": 4,
+            "compliantComplete": 4,
+            "over": 0,
+            "max": 636,
+            "tokens": 7403,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 24,
+            "complete": 9,
+            "compliantComplete": 9,
+            "over": 0,
+            "max": 1199,
+            "tokens": 12872,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 28,
+          "retrieved": 24,
+          "first": 9,
+          "allDocs": 9,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 2.45,
+          "p95Ms": 3.31
+        },
+        "single": {
+          "256": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 254,
+            "tokens": 2896,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 636,
+            "tokens": 7009,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1119,
+            "tokens": 10649,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 12,
+          "allDocs": 12,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 1.62,
+          "p95Ms": 2.08
+        },
+        "absent": {
+          "256": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 255,
+            "tokens": 2875,
+            "negativeShown": 12
+          },
+          "640": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 636,
+            "tokens": 6472,
+            "negativeShown": 12
+          },
+          "1280": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 1151,
+            "tokens": 10001,
+            "negativeShown": 12
+          },
+          "n": 12,
+          "positives": 0,
+          "required": 0,
+          "retrieved": 0,
+          "first": 0,
+          "allDocs": 0,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 1.63,
+          "p95Ms": 2.07
+        }
+      }
+    },
+    "hybrid": {
+      "all": {
+        "256": {
+          "visible": 30,
+          "complete": 20,
+          "compliantComplete": 20,
+          "over": 0,
+          "max": 254,
+          "tokens": 11477,
+          "negativeShown": 12
+        },
+        "640": {
+          "visible": 42,
+          "complete": 28,
+          "compliantComplete": 28,
+          "over": 0,
+          "max": 637,
+          "tokens": 30089,
+          "negativeShown": 12
+        },
+        "1280": {
+          "visible": 49,
+          "complete": 33,
+          "compliantComplete": 33,
+          "over": 0,
+          "max": 1275,
+          "tokens": 51831,
+          "negativeShown": 12
+        },
+        "n": 48,
+        "positives": 36,
+        "required": 52,
+        "retrieved": 49,
+        "first": 25,
+        "allDocs": 33,
+        "linked": 0,
+        "focused": 0,
+        "medianMs": 6.85,
+        "p95Ms": 9.57
+      },
+      "groups": {
+        "semantic": {
+          "256": {
+            "visible": 7,
+            "complete": 7,
+            "compliantComplete": 7,
+            "over": 0,
+            "max": 254,
+            "tokens": 2812,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 11,
+            "complete": 11,
+            "compliantComplete": 11,
+            "over": 0,
+            "max": 637,
+            "tokens": 7512,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1227,
+            "tokens": 12792,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 7,
+          "allDocs": 12,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 7.54,
+          "p95Ms": 11.52
+        },
+        "multi": {
+          "256": {
+            "visible": 11,
+            "complete": 1,
+            "compliantComplete": 1,
+            "over": 0,
+            "max": 254,
+            "tokens": 2940,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 19,
+            "complete": 5,
+            "compliantComplete": 5,
+            "over": 0,
+            "max": 636,
+            "tokens": 7470,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 25,
+            "complete": 9,
+            "compliantComplete": 9,
+            "over": 0,
+            "max": 1275,
+            "tokens": 13294,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 28,
+          "retrieved": 25,
+          "first": 6,
+          "allDocs": 9,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 7.61,
+          "p95Ms": 9.57
+        },
+        "single": {
+          "256": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 254,
+            "tokens": 2957,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 636,
+            "tokens": 7543,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1208,
+            "tokens": 12577,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 12,
+          "allDocs": 12,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 6.56,
+          "p95Ms": 7.73
+        },
+        "absent": {
+          "256": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 254,
+            "tokens": 2768,
+            "negativeShown": 12
+          },
+          "640": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 637,
+            "tokens": 7564,
+            "negativeShown": 12
+          },
+          "1280": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 1275,
+            "tokens": 13168,
+            "negativeShown": 12
+          },
+          "n": 12,
+          "positives": 0,
+          "required": 0,
+          "retrieved": 0,
+          "first": 0,
+          "allDocs": 0,
+          "linked": 0,
+          "focused": 0,
+          "medianMs": 6.51,
+          "p95Ms": 7.72
+        }
+      }
+    },
+    "semantic": {
+      "all": {
+        "256": {
+          "visible": 30,
+          "complete": 20,
+          "compliantComplete": 20,
+          "over": 0,
+          "max": 254,
+          "tokens": 11407,
+          "negativeShown": 12
+        },
+        "640": {
+          "visible": 40,
+          "complete": 25,
+          "compliantComplete": 25,
+          "over": 0,
+          "max": 637,
+          "tokens": 30022,
+          "negativeShown": 12
+        },
+        "1280": {
+          "visible": 47,
+          "complete": 31,
+          "compliantComplete": 31,
+          "over": 0,
+          "max": 1222,
+          "tokens": 51310,
+          "negativeShown": 12
+        },
+        "n": 48,
+        "positives": 36,
+        "required": 52,
+        "retrieved": 47,
+        "first": 26,
+        "allDocs": 31,
+        "linked": 0,
+        "focused": 48,
+        "medianMs": 59.78,
+        "p95Ms": 68.96
+      },
+      "groups": {
+        "semantic": {
+          "256": {
+            "visible": 7,
+            "complete": 7,
+            "compliantComplete": 7,
+            "over": 0,
+            "max": 254,
+            "tokens": 2818,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 9,
+            "complete": 9,
+            "compliantComplete": 9,
+            "over": 0,
+            "max": 637,
+            "tokens": 7513,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1222,
+            "tokens": 12628,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 7,
+          "allDocs": 12,
+          "linked": 0,
+          "focused": 12,
+          "medianMs": 63.17,
+          "p95Ms": 74.61
+        },
+        "multi": {
+          "256": {
+            "visible": 11,
+            "complete": 1,
+            "compliantComplete": 1,
+            "over": 0,
+            "max": 254,
+            "tokens": 2911,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 19,
+            "complete": 4,
+            "compliantComplete": 4,
+            "over": 0,
+            "max": 635,
+            "tokens": 7497,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 23,
+            "complete": 7,
+            "compliantComplete": 7,
+            "over": 0,
+            "max": 1190,
+            "tokens": 13091,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 28,
+          "retrieved": 23,
+          "first": 7,
+          "allDocs": 7,
+          "linked": 0,
+          "focused": 12,
+          "medianMs": 60.65,
+          "p95Ms": 67.81
+        },
+        "single": {
+          "256": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 254,
+            "tokens": 2946,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 636,
+            "tokens": 7533,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1199,
+            "tokens": 12418,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 12,
+          "allDocs": 12,
+          "linked": 0,
+          "focused": 12,
+          "medianMs": 55.68,
+          "p95Ms": 60.43
+        },
+        "absent": {
+          "256": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 254,
+            "tokens": 2732,
+            "negativeShown": 12
+          },
+          "640": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 636,
+            "tokens": 7479,
+            "negativeShown": 12
+          },
+          "1280": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 1201,
+            "tokens": 13173,
+            "negativeShown": 12
+          },
+          "n": 12,
+          "positives": 0,
+          "required": 0,
+          "retrieved": 0,
+          "first": 0,
+          "allDocs": 0,
+          "linked": 0,
+          "focused": 12,
+          "medianMs": 60.49,
+          "p95Ms": 64.68
+        }
+      }
+    },
+    "linked": {
+      "all": {
+        "256": {
+          "visible": 35,
+          "complete": 23,
+          "compliantComplete": 23,
+          "over": 0,
+          "max": 255,
+          "tokens": 11528,
+          "negativeShown": 12
+        },
+        "640": {
+          "visible": 45,
+          "complete": 29,
+          "compliantComplete": 29,
+          "over": 0,
+          "max": 637,
+          "tokens": 29968,
+          "negativeShown": 12
+        },
+        "1280": {
+          "visible": 49,
+          "complete": 33,
+          "compliantComplete": 33,
+          "over": 0,
+          "max": 1275,
+          "tokens": 52333,
+          "negativeShown": 12
+        },
+        "n": 48,
+        "positives": 36,
+        "required": 52,
+        "retrieved": 49,
+        "first": 26,
+        "allDocs": 33,
+        "linked": 29,
+        "focused": 48,
+        "medianMs": 62.75,
+        "p95Ms": 70.5
+      },
+      "groups": {
+        "semantic": {
+          "256": {
+            "visible": 7,
+            "complete": 7,
+            "compliantComplete": 7,
+            "over": 0,
+            "max": 254,
+            "tokens": 2824,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 10,
+            "complete": 10,
+            "compliantComplete": 10,
+            "over": 0,
+            "max": 637,
+            "tokens": 7478,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1269,
+            "tokens": 13020,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 7,
+          "allDocs": 12,
+          "linked": 5,
+          "focused": 12,
+          "medianMs": 65.19,
+          "p95Ms": 75.71
+        },
+        "multi": {
+          "256": {
+            "visible": 16,
+            "complete": 4,
+            "compliantComplete": 4,
+            "over": 0,
+            "max": 255,
+            "tokens": 2991,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 23,
+            "complete": 7,
+            "compliantComplete": 7,
+            "over": 0,
+            "max": 637,
+            "tokens": 7483,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 25,
+            "complete": 9,
+            "compliantComplete": 9,
+            "over": 0,
+            "max": 1275,
+            "tokens": 13962,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 28,
+          "retrieved": 25,
+          "first": 7,
+          "allDocs": 9,
+          "linked": 11,
+          "focused": 12,
+          "medianMs": 65.89,
+          "p95Ms": 72.28
+        },
+        "single": {
+          "256": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 254,
+            "tokens": 2939,
+            "negativeShown": 0
+          },
+          "640": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 636,
+            "tokens": 7558,
+            "negativeShown": 0
+          },
+          "1280": {
+            "visible": 12,
+            "complete": 12,
+            "compliantComplete": 12,
+            "over": 0,
+            "max": 1275,
+            "tokens": 12691,
+            "negativeShown": 0
+          },
+          "n": 12,
+          "positives": 12,
+          "required": 12,
+          "retrieved": 12,
+          "first": 12,
+          "allDocs": 12,
+          "linked": 5,
+          "focused": 12,
+          "medianMs": 57.33,
+          "p95Ms": 65.28
+        },
+        "absent": {
+          "256": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 254,
+            "tokens": 2774,
+            "negativeShown": 12
+          },
+          "640": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 636,
+            "tokens": 7449,
+            "negativeShown": 12
+          },
+          "1280": {
+            "visible": 0,
+            "complete": 0,
+            "compliantComplete": 0,
+            "over": 0,
+            "max": 1263,
+            "tokens": 12660,
+            "negativeShown": 12
+          },
+          "n": 12,
+          "positives": 0,
+          "required": 0,
+          "retrieved": 0,
+          "first": 0,
+          "allDocs": 0,
+          "linked": 8,
+          "focused": 12,
+          "medianMs": 62.33,
+          "p95Ms": 68.69
+        }
+      }
+    }
+  },
+  "recount": {
+    "version": "0.20.3",
+    "mismatches": 0,
+    "minDelta": 0,
+    "maxDelta": 0
+  }
+}

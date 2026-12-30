@@ -1,0 +1,23 @@
+groups 86351 4096 rows 3857344 183055
+[LightGBM] [Info] Total Bins 5123
+[LightGBM] [Info] Number of data points in the train set: 3857344, number of used features: 194
+D:\Miniconda3\envs\amc\lib\site-packages\lightgbm\basic.py:743: UserWarning: Usage of np.ndarray subset (sliced data) is not recommended due to it will double the peak memory cost in LightGBM.
+  _log_warning(
+Training until validation scores don't improve for 40 rounds
+[20]	valid_0's ndcg@1: 0.925293	valid_0's ndcg@3: 0.958481
+[40]	valid_0's ndcg@1: 0.935059	valid_0's ndcg@3: 0.965241
+[60]	valid_0's ndcg@1: 0.94458	valid_0's ndcg@3: 0.97088
+[80]	valid_0's ndcg@1: 0.948242	valid_0's ndcg@3: 0.972385
+[100]	valid_0's ndcg@1: 0.950684	valid_0's ndcg@3: 0.974094
+[120]	valid_0's ndcg@1: 0.951904	valid_0's ndcg@3: 0.974827
+[140]	valid_0's ndcg@1: 0.952881	valid_0's ndcg@3: 0.975341
+[160]	valid_0's ndcg@1: 0.953613	valid_0's ndcg@3: 0.976164
+[180]	valid_0's ndcg@1: 0.954102	valid_0's ndcg@3: 0.97662
+[200]	valid_0's ndcg@1: 0.955322	valid_0's ndcg@3: 0.977102
+[220]	valid_0's ndcg@1: 0.954834	valid_0's ndcg@3: 0.977108
+[240]	valid_0's ndcg@1: 0.955566	valid_0's ndcg@3: 0.977256
+[260]	valid_0's ndcg@1: 0.955566	valid_0's ndcg@3: 0.977315
+Did not meet early stopping. Best iteration is:
+[244]	valid_0's ndcg@1: 0.956299	valid_0's ndcg@3: 0.977893
+Evaluated only: ndcg@1
+validation pair EM 3917 4096 0.956298828125 trees 244

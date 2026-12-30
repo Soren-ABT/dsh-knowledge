@@ -7,7 +7,7 @@ const grammatical = /[有的了是吗么我怎为什在能和及或问就不很�
 
 /** Local inverse frequency over an already scoped, bounded candidate set.
  * No posting list for a single character, no corpus cache, no extra queries. */
-function coverage(bodies: string[], chars: string[]) {
+function coverage(bodies: string[], chars: string[], compact = false) {
   const terms = chars.filter(point => !grammatical.test(point))
   const use = terms.length ? terms : chars
   const frequency = new Uint32Array(use.length)
@@ -21,6 +21,8 @@ function coverage(bodies: string[], chars: string[]) {
     return matches
   })
   const idf = use.map((_, i) => Math.log((bodies.length + 1) / (frequency[i] + 1)))
+  const changes = compact ? new Int16Array(bodies.reduce((n, s) => Math.max(n, s.length), 0)) : undefined
+  const width = Math.max(6, 2 * use.length)
   return counts.map((matches, index) => {
     const body = bodies[index]
     let rare = 0
@@ -37,20 +39,94 @@ function coverage(bodies: string[], chars: string[]) {
         if (found > nearby) nearby = found
       }
     }
-    return { count: matches.length, nearby, rare }
+    let local = 0, repeated = 0
+    if (changes && matches.length > 1) {
+      // Count complete character occurrences in windows of this width.
+      // Union overlapping intervals of the same character before summing.
+      // One reusable difference array avoids slicing a window per position.
+      changes.fill(0, 0, body.length)
+      for (const i of matches) {
+        const term = use[i]
+        let end = 0, hits = 0
+        for (let at = body.indexOf(term); at >= 0; at = body.indexOf(term, at + term.length)) {
+          if (++hits === 2) repeated += idf[i]
+          if (end >= body.length) break
+          changes[Math.max(at + term.length - 1, end)]++
+          end = at + width
+          if (end < body.length) changes[end]--
+        }
+      }
+      for (let p = 0, count = 0; p < body.length; p++) {
+        count += changes[p]
+        if (count > local) local = count
+        if (local === matches.length) break
+      }
+    }
+    return { count: matches.length, nearby, rare, local, repeated }
   })
 }
 
-interface IndexedPassage {
+export interface IndexedPassage {
   seq: number
   bm: number
   body: string
   heading: string | null
 }
 
+/** Short passages about the same topic can use different words. Estimate
+ * each missing query term from the other scoped matches for that term.
+ * Ignore query characters themselves, so a literal never votes twice. */
+function topicSupport(rows: IndexedPassage[], chars: string[], query: string, scores: number[]) {
+  // At most 32 query terms, 16 Ki UTF-16 units, no corpus scan or cache.
+  if (rows.length < 16 || rows.length > 320 || !chars.length || chars.length > 16 || query.length > 64
+      || rows.reduce((sum, row) => sum + row.body.length, 0) > 16_384) return
+  const terms = [...chars, ...compileLexicalQuery(query).pairs]
+  const totals = new Float64Array(terms.length)
+  const background = new Map<string, { last: number; df: number; idf: number; counts: Float64Array }>()
+  const best = Math.max(...scores)
+  if (best <= 0) return
+  const docs = rows.map(({ body }, index) => {
+    const present: number[] = [], absent: number[] = []
+    const weight = Math.sqrt(scores[index] / best)
+    for (let i = 0; i < terms.length; i++) {
+      if (!body.includes(terms[i])) { absent.push(i); continue }
+      present.push(i)
+      totals[i] += weight
+    }
+    const context = []
+    for (const point of body) {
+      if (query.includes(point) || !/\p{Script=Han}/u.test(point)) continue
+      let entry = background.get(point)
+      if (!entry) {
+        entry = { last: -1, df: 0, idf: 0, counts: new Float64Array(terms.length) }
+        background.set(point, entry)
+      }
+      if (entry.last === index) continue
+      entry.last = index
+      entry.df++
+      for (const i of present) entry.counts[i] += weight
+      context.push(entry)
+    }
+    return { absent, context }
+  })
+  for (const entry of background.values()) entry.idf = Math.log((rows.length + 1) / entry.df)
+  for (const [index, { absent, context }] of docs.entries()) {
+    let support = 0
+    for (const j of absent) {
+      // Require the equivalent of one strong match. Because j is absent
+      // from this row, its context counts come entirely from other rows.
+      if (totals[j] < 1) continue
+      let overlap = 0
+      for (const entry of context) overlap += entry.counts[j] * entry.idf
+      support += overlap / totals[j]
+    }
+    scores[index] += 48 * support / (terms.length * Math.sqrt(6 + context.length))
+  }
+}
+
 /** FTS5 bm25 is negative. Preserve it as a signal alongside character
  * coverage, co-occurrence and agreement with the source heading. */
-export function rankHanPassages(rows: IndexedPassage[], chars: string[], limit: number, query: string) {
+export function rankHanPassages(rows: IndexedPassage[], chars: string[], limit: number, query: string, compact = false, word?: string) {
   // Titles repeat across many passages of one document. In that setting
   // local character rarity is biased against the longest sources. Use the
   // same title-aware evidence as cold search, with BM25 as the prior.
@@ -61,12 +137,21 @@ export function rankHanPassages(rows: IndexedPassage[], chars: string[], limit: 
     }))
     return refinePassages(query, hits, limit).map(({ seq, score }) => ({ seq, score }))
   }
-  const weights = coverage(rows.map(row => row.body), chars)
-  return rows.map(({ seq, body, bm }, i) => {
-    const { count, nearby, rare } = weights[i]
-    const evidence = 2 * (count + nearby) + 9 * rare
-    const score = -bm + evidence / (0.8 + 0.2 * Math.sqrt(body.length / 30))
-    return { seq, score: score / (score + 6 * chars.length) }
+  const weights = coverage(rows.map(row => row.body), chars, compact)
+  const scores = rows.map(({ body, bm }, i) => {
+    const { count, nearby, rare, local, repeated } = weights[i]
+    // A second occurrence adds just one sixth of its original rarity.
+    // Further repetitions never buy additional term-frequency credit.
+    const evidence = 2 * (count + nearby) + 9 * rare + 3 * local + 1.5 * repeated
+    // A Latin name is a single unit, including when attached to a longer
+    // token. Give it the weight of two informative Han characters.
+    const latin = word && body.toLowerCase().includes(word) ? 36 : 0
+    return -bm + latin + evidence / (0.8 + 0.2 * Math.sqrt(body.length / 30))
+  })
+  if (compact && !word) topicSupport(rows, chars, query, scores)
+  return rows.map(({ seq }, i) => {
+    const score = scores[i]
+    return { seq, score: score / (score + 6 * (chars.length + (word ? 2 : 0))) }
   }).sort((a, b) => b.score - a.score || a.seq - b.seq).slice(0, limit)
 }
 

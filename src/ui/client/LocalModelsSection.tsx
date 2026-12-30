@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import { KnowledgeApi } from './api.js'
 import type { LocalModelSummary } from './api.js'
-import { C, style } from './theme.js'
+import { C, progressFill, style } from './theme.js'
 import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFolderSearch, IconRefresh, IconScanText, IconTrash, IconX } from './icons.js'
 import type { Translate } from './locales.js'
 import { MineruDeploymentSection } from './MineruDeploymentSection.js'
@@ -576,7 +576,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         {ocrStatus.status === 'downloading' && (
           <div style={{ marginTop: 12 }}>
             <div style={{ height: 6, width: '100%', borderRadius: 999, background: C.surface2, overflow: 'hidden' }}>
-              <div style={{ height: '100%', width: `${ocrStatus.progress}%`, borderRadius: 999, background: C.accent, transition: 'width 0.2s' }} />
+              <div className="kb-progress-fill" style={progressFill(ocrStatus.progress)} />
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 12, color: C.muted }}>
               <span>{t('localModelDownloading')}</span>
@@ -719,7 +719,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
             {pull.status !== 'error' ? (
               <>
                 <div style={{ height: 6, width: '100%', borderRadius: 999, background: C.surface, overflow: 'hidden', marginTop: 8 }}>
-                  <div style={{ height: '100%', width: `${pull.progress}%`, borderRadius: 999, background: C.accent, transition: 'width 0.2s' }} />
+                  <div className="kb-progress-fill" style={progressFill(pull.progress)} />
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 5, fontSize: 11, color: C.muted }}>
                   <span>{t('localModelDownloading')}{pull.message !== '' ? ` · ${pull.message}` : ''}</span>
@@ -799,7 +799,7 @@ function ModelCard(props: {
       {inProgress && (
         <div style={{ marginTop: 12 }}>
           {downloading && <div style={{ height: 6, width: '100%', borderRadius: 999, background: C.surface2, overflow: 'hidden' }}>
-            <div style={{ height: '100%', width: `${model.progress}%`, borderRadius: 999, background: C.accent, transition: 'width 0.2s' }} />
+            <div className="kb-progress-fill" style={progressFill(model.progress)} />
           </div>}
           <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: 6, fontSize: 12, color: C.muted }}>
             <span>{model.status === 'validating' ? t(model.kind === 'embedding' ? 'modelFilesValidating' : 'rerankValidating') : t('localModelDownloading')}</span>

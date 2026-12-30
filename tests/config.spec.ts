@@ -65,6 +65,8 @@ describe('resolveConfig', () => {
   })
   it('opts into a global vector index only on an explicit, valid setting', () => {
     expect(resolveConfig({ ...base, vectorIndex: 'int8' }, {}).vectorIndex).toBe('int8')
+    expect(resolveConfig(base, configOverridesSchema.parse({ vectorIndex: 'compact' })).vectorIndex).toBe('compact')
+    expect(resolveConfig({ ...base, vectorIndex: 'compact' }, { vectorIndex: 'exact' }).vectorIndex).toBe('exact')
     expect(resolveConfig({ ...base, vectorIndex: 'int8' }, { vectorIndex: 'exact' }).vectorIndex).toBe('exact')
     expect(resolveConfig(base, configOverridesSchema.parse({ vectorIndex: 'int8' })).vectorIndex).toBe('int8')
     expect(() => configOverridesSchema.parse({ vectorIndex: 'unknown' })).toThrow()

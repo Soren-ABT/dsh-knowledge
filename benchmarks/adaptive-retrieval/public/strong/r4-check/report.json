@@ -1,0 +1,124 @@
+{
+  "hashes": {
+    "strong-lock.json": "cb61fabc5d30ea6242344227f21e4e5d91f857812019ea74753de0e25536048f",
+    "plugin-check/plugin-lock.json": "5e47b7267182fdff128df6de389ff7d06bc9b560762ad43b1ca4e7dcf658e6ae",
+    "r4-check/lock.json": "8886e61df9f066c3b8dd73adeab00c577b2c73c919d251b622c8bd4d5493dcca",
+    "r4-check/check.mjs": "9a4a35ec0abeb60505bf271eeca1dbd843129ca317072de4c864073af1c8dff3",
+    "r4-check/report.mjs": "881e9deedae75af2cd15764d12491789f2396b46f8ca4e14f4a5f980da357f0a",
+    "revision-check/verified-references.json": "78af88b2b1d49b3cd6d79f06a16e4ea41c5010396b442f62a50dd55b90f3e4bf",
+    "revision-check/report.json": "eca58ac21b664bc7319d62597c48d85fbef242d23313f22fa29ab07e25ed2953",
+    "revision-check/model-report.json": "16a320f77ef23e16efa590399d96438c4cfb11376ecb652a58727baa285e4955",
+    "plugin-check/ecom/summary.json": "e3bd5cd05ed64a753a41d5c9711b661a76227d2023e72527a442b90974c52819",
+    "plugin-check/med/summary.json": "5bf0c5f6df0f749f65e8393b9278c4656df995daf5b5f96352fa93c99f1fb2b6",
+    "r4-check/ecom/summary.json": "12b342201b8afeb3c2df2fadc455406b1a786e032ba1b3ab3ab78899bed87d04",
+    "r4-check/med/summary.json": "2f9b030f9cbb2b1c3c089eaaac5178febfa40dff9eff50fbb9d0b172daa437aa",
+    "result-ecom/summary.json": "e4c6c8b1d0a03c81ecb56c31d5373cbd5b17249b1002ffdde2b1887e4e7fb949",
+    "../../semantic-r3/rank/verified-ecom/summary.json": "4d957dd4d046e7e434ea4eea4ee4b0a4c37e81ebe7bddd2a5bac8fc4d5674ce8",
+    "result-med/summary.json": "26657e0f7de561d27612ae49e46a258aa3e85bca36cc4b18508b43575560873d",
+    "../../semantic-r3/rank/verified-med/summary.json": "b33e55b7070525530e338715d6b24c7217787ce56102d2eaa8612f0567aacd54"
+  },
+  "tasks": {
+    "ecom": {
+      "name": "EcomRetrieval",
+      "subsets": {
+        "all": {
+          "lexicalEqualsPrevious": true,
+          "matrixAndR3AggregatesEqual": true,
+          "matrixAndR4AggregatesEqual": true,
+          "matrixAndR3PairedEqual": true,
+          "matrixAndR4PairedEqual": true
+        },
+        "dev": {
+          "lexicalEqualsPrevious": true,
+          "matrixAndR3AggregatesEqual": true,
+          "matrixAndR4AggregatesEqual": true,
+          "matrixAndR3PairedEqual": true,
+          "matrixAndR4PairedEqual": true
+        },
+        "evaluation": {
+          "lexicalEqualsPrevious": true,
+          "matrixAndR3AggregatesEqual": true,
+          "matrixAndR4AggregatesEqual": true,
+          "matrixAndR3PairedEqual": true,
+          "matrixAndR4PairedEqual": true
+        }
+      },
+      "sameSource": false,
+      "sameVectorByteStream": true,
+      "sameQueryByteStream": true,
+      "orderedStreams": {
+        "lexical": true,
+        "vector": true,
+        "reference": true
+      },
+      "scoresAgainstNumpy": {
+        "top10": {
+          "identicalOrder": 1000,
+          "sameSet": 1000,
+          "changedMembers": 0,
+          "changedPositions": 0
+        },
+        "top40": {
+          "identicalOrder": 1000,
+          "sameSet": 1000,
+          "changedMembers": 0,
+          "changedPositions": 0
+        },
+        "maxAbsoluteError": 6.224686676103985e-7
+      },
+      "vector": {
+        "ndcg10": 0.76077,
+        "hit1": 0.593,
+        "recall10": 0.921,
+        "recall40": 0.974
+      },
+      "nodePeakRssMiB": 215.99609375,
+      "elapsedMs": 339635,
+      "batchScanMs": 250499.46430000002
+    },
+    "med": {
+      "name": "MedicalRetrieval",
+      "subsets": {
+        "all": {
+          "lexicalEqualsPrevious": true,
+          "matrixAndR3AggregatesEqual": true,
+          "matrixAndR4AggregatesEqual": true,
+          "matrixAndR3PairedEqual": true,
+          "matrixAndR4PairedEqual": true
+        }
+      },
+      "sameSource": false,
+      "sameVectorByteStream": true,
+      "sameQueryByteStream": true,
+      "orderedStreams": {
+        "lexical": true,
+        "vector": true,
+        "reference": true
+      },
+      "scoresAgainstNumpy": {
+        "top10": {
+          "identicalOrder": 1000,
+          "sameSet": 1000,
+          "changedMembers": 0,
+          "changedPositions": 0
+        },
+        "top40": {
+          "identicalOrder": 998,
+          "sameSet": 1000,
+          "changedMembers": 0,
+          "changedPositions": 4
+        },
+        "maxAbsoluteError": 5.313542849050279e-7
+      },
+      "vector": {
+        "ndcg10": 0.76588,
+        "hit1": 0.647,
+        "recall10": 0.887,
+        "recall40": 0.957
+      },
+      "nodePeakRssMiB": 275.15625,
+      "elapsedMs": 368277,
+      "batchScanMs": 242990.2593
+    }
+  }
+}

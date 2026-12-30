@@ -1,13 +1,16 @@
 /** Dedicated local cross-encoder process. Never imported by the host. */
 
 import { readdir, rm, stat } from 'node:fs/promises'
+import { availableParallelism } from 'node:os'
 import { basename, join } from 'node:path'
 import { isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { applyGlobalProxy, NETWORK_HINT } from './net.js'
 import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
-import { CrossEncoderResponseError, scoreCrossEncoder } from './rerank-adapter.js'
+import { CrossEncoderResponseError } from './rerank-adapter.js'
+import { LocalRerankScorer } from './local-rerank-scorer.js'
 import {
   LOCAL_RERANK_PROTOCOL_VERSION,
+  WARM_RERANK_MODEL,
   type LocalRerankFailureResponse,
   type LocalRerankProgressEvent,
   type LocalRerankRequest,
@@ -34,9 +37,9 @@ interface TransformersModule {
 interface Runner {
   modelId: string
   cacheDir: string
-  rerank(query: string, texts: readonly string[]): Promise<number[]>
+  warm: boolean
+  scorer: LocalRerankScorer
   dispose(): Promise<void>
-  batchSize(): number
 }
 
 let defaultEndpoint: string | undefined
@@ -142,7 +145,13 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
   let loaded: Awaited<ReturnType<TransformersModule['AutoModel']['from_pretrained']>> | undefined
   let tokenizer: Awaited<ReturnType<TransformersModule['AutoTokenizer']['from_pretrained']>>
   try {
-    loaded = await tf.AutoModel.from_pretrained(source, { ...options, dtype: 'q8', session_options: LOCAL_SESSION_OPTIONS })
+    // Bound thread fan-out for the bundled BGE model's short CPU batches.
+    // Leave smaller machines and custom models on the runtime's default.
+    const threads = request.modelId === WARM_RERANK_MODEL && availableParallelism() > 6
+      ? { intraOpNumThreads: 6 } : {}
+    loaded = await tf.AutoModel.from_pretrained(source, {
+      ...options, dtype: 'q8', session_options: { ...LOCAL_SESSION_OPTIONS, ...threads },
+    })
     tokenizer = await tf.AutoTokenizer.from_pretrained(source, options)
     if (!cached && !(await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes))) {
       throw new Error('local rerank weights are incomplete after download (the transfer was truncated)')
@@ -166,17 +175,16 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
     tf.env.allowRemoteModels = false
   }
   const model = loaded
-  let safeBatchSize = 16
+  const scorer = new LocalRerankScorer(request.modelId, tokenizer, model)
   return {
     modelId: request.modelId,
     cacheDir: request.cacheDir,
-    async rerank(query, texts) {
-      const result = await scoreCrossEncoder(tokenizer, model, query, texts, safeBatchSize)
-      safeBatchSize = result.batchSize
-      return result.scores
+    warm: false,
+    scorer,
+    async dispose() {
+      scorer.dispose()
+      await model.dispose?.()
     },
-    async dispose() { await model.dispose?.() },
-    batchSize: () => safeBatchSize,
   }
 }
 
@@ -189,24 +197,29 @@ async function ensureRunner(request: LocalRerankRequest): Promise<Runner> {
 
 async function selfTest(request: LocalRerankRequest): Promise<{ healthy: true; latencyMs: number; scores: number[]; batchSize: number }> {
   const runner = await ensureRunner(request)
+  runner.warm = false
   const startedAt = Date.now()
-  const scores = await runner.rerank('如何申请费用报销？', [
+  const scores = await runner.scorer.score('如何申请费用报销？', [
     '费用报销需要提交发票并经过负责人审批。',
     '今天的天气晴朗，适合户外散步。',
-  ])
+  ], 'self_test')
   if (scores.length !== 2 || scores.some(score => !Number.isFinite(score))) {
     throw new CrossEncoderResponseError('rerank self-test returned invalid scores')
   }
   if (!(scores[0]! > scores[1]!) || Math.abs(scores[0]! - scores[1]!) < 1e-6) {
     throw new CrossEncoderResponseError('rerank self-test did not distinguish relevant and irrelevant text')
   }
-  const health = { healthy: true as const, latencyMs: Date.now() - startedAt, scores, batchSize: runner.batchSize() }
+  const health = { healthy: true as const, latencyMs: Date.now() - startedAt, scores, batchSize: runner.scorer.batchSize }
+  runner.warm = true
   progress(request.modelId, 'ready', 100)
   return health
 }
 
-async function handle(request: LocalRerankRequest): Promise<LocalRerankSuccessResponse> {
+async function handle(request: LocalRerankRequest): Promise<LocalRerankSuccessResponse | LocalRerankFailureResponse> {
   if (request.protocolVersion !== LOCAL_RERANK_PROTOCOL_VERSION) throw new CrossEncoderResponseError('unsupported local rerank protocol version')
+  if ('warmOnly' in request && (request.operation !== 'rerank' || request.warmOnly !== true)) {
+    throw new CrossEncoderResponseError('invalid warm-only rerank request')
+  }
   if (request.operation === 'shutdown') {
     await disposeRunner()
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'shutdown', ok: true }
@@ -223,12 +236,23 @@ async function handle(request: LocalRerankRequest): Promise<LocalRerankSuccessRe
   if (request.operation === 'self_test') {
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'self_test', ok: true, health: await selfTest(request) }
   }
-  const runner = await ensureRunner(request)
-  const scores = await runner.rerank(request.query, request.texts)
+  // Check in the serialized operation, after any preceding disposal or
+  // switch. A proactive request cannot enter the session loading path.
+  const runner = request.warmOnly ? activeRunner : await ensureRunner(request)
+  if (!runner || (request.warmOnly && (!runner.warm || request.modelId !== WARM_RERANK_MODEL
+    || runner.modelId !== request.modelId || runner.cacheDir !== request.cacheDir))) {
+    return {
+      protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'rerank', ok: false,
+      error: { code: 'not_loaded', message: 'local reranker is not resident', retryable: false },
+    }
+  }
+  runner.warm = false
+  const scores = await runner.scorer.score(request.query, request.texts, 'rerank')
+  runner.warm = scores.length > 0
   // A rerank can be the first operation after an idle child restart. Mark it
   // ready only after scoring completed, so readiness reflects a usable model
   // rather than a merely spawned process.
-  progress(request.modelId, 'ready', 100)
+  if (!request.warmOnly) progress(request.modelId, 'ready', 100)
   return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'rerank', ok: true, scores }
 }
 

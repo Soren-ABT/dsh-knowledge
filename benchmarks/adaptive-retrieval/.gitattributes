@@ -1,0 +1,9 @@
+# Preserve the bytes checked by the archived seals, including on Windows.
+*.md text eol=lf
+*.py text eol=lf
+*.mjs text eol=lf
+r3/** -text whitespace=cr-at-eol
+r4/** -text whitespace=cr-at-eol
+public/** -text whitespace=cr-at-eol
+# The frozen harness ends with an empty line included in r4/lock.json.
+r4/freeze.cjs -text whitespace=cr-at-eol,-blank-at-eof

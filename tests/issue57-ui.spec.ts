@@ -93,7 +93,7 @@ describe('issue #57 management controls', () => {
     const onBind = vi.fn(), onScan = vi.fn(), onInterval = vi.fn()
     const props = { source: { sourceId: 's', kind: 'directory', text: 'published' }, busy: false, t, onBind, onScan, onInterval }
     const uploaded = renderer('DirectorySyncControls', 'DirectorySyncControls', props).render()
-    expect(elements(uploaded).find(element => element.type === 'button' && text(element) === 'directoryRescan')?.props.disabled).toBe(true)
+    expect(elements(uploaded).some(element => element.type === 'button' && text(element) === 'directoryRescan')).toBe(false)
     expect(elements(uploaded).some(element => element.type === 'select')).toBe(false)
     const bind = elements(uploaded).find(element => element.type === 'button' && text(element) === 'directoryBind')!
     ;(bind.props.onClick as () => void)()

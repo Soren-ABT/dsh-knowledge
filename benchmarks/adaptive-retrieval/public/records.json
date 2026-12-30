@@ -1,0 +1,1920 @@
+{
+  "EcomRetrieval": {
+    "revision": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+    "qrels": "39c90699b034ec22ac45b3abf5b0bbb5ffd421f9",
+    "hashes": [
+      "ad50bc86e74f45ac57ad5b2f475e564a6baef4b286d0af803ac673e26ba0e059",
+      "ddf99eba426a21182755979e5c8f3b0afe93808096437779a7ab2d6a316df686",
+      "189c199c2a3c615f8ec476549039e00f8e49f18905ede786d4003237d71d2933"
+    ],
+    "matchedCount": 44,
+    "matchedTop": [
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding-Zh",
+        "ndcg10": 0.78806,
+        "r10": 0.933,
+        "ndcg1": 0.639,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding-Zh/0321ccb126413d1e49c5ce908e802b63d35f18e2/EcomRetrieval.json"
+      },
+      {
+        "model": "TencentBAC/Conan-embedding-v2",
+        "ndcg10": 0.77639,
+        "r10": 0.872,
+        "ndcg1": 0.678,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.38",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/TencentBAC__Conan-embedding-v2/66637545db7fefd75b5982c2ce1a503de088c6e7/EcomRetrieval.json"
+      },
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding",
+        "ndcg10": 0.76967,
+        "r10": 0.925,
+        "ndcg1": 0.62,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding/f1e6c03ee3882e7b9fa5cec91217715272e433b8/EcomRetrieval.json"
+      },
+      {
+        "model": "tencent/Youtu-Embedding",
+        "ndcg10": 0.74465,
+        "r10": 0.894,
+        "ndcg1": 0.59,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/tencent__Youtu-Embedding/32e04afc24817c187a8422e7bdbb493b19796d47/EcomRetrieval.json"
+      },
+      {
+        "model": "Bytedance/Seed1.6-embedding",
+        "ndcg10": 0.73845,
+        "r10": 0.893,
+        "ndcg1": 0.588,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.29",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Bytedance__Seed1.6-embedding/1/EcomRetrieval.json"
+      }
+    ],
+    "allScored": [
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding-Zh",
+        "ndcg10": 0.78806,
+        "r10": 0.933,
+        "ndcg1": 0.639,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding-Zh/0321ccb126413d1e49c5ce908e802b63d35f18e2/EcomRetrieval.json"
+      },
+      {
+        "model": "TencentBAC/Conan-embedding-v2",
+        "ndcg10": 0.77639,
+        "r10": 0.872,
+        "ndcg1": 0.678,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.38",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/TencentBAC__Conan-embedding-v2/66637545db7fefd75b5982c2ce1a503de088c6e7/EcomRetrieval.json"
+      },
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding",
+        "ndcg10": 0.76967,
+        "r10": 0.925,
+        "ndcg1": 0.62,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding/f1e6c03ee3882e7b9fa5cec91217715272e433b8/EcomRetrieval.json"
+      },
+      {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "ndcg10": 0.75851,
+        "r10": 0.922,
+        "ndcg1": 0.588,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.1.17",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/IEITYuan__Yuan-embedding-2.0-zh/b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee/EcomRetrieval.json"
+      },
+      {
+        "model": "tencent/Youtu-Embedding",
+        "ndcg10": 0.74465,
+        "r10": 0.894,
+        "ndcg1": 0.59,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/tencent__Youtu-Embedding/32e04afc24817c187a8422e7bdbb493b19796d47/EcomRetrieval.json"
+      },
+      {
+        "model": "Bytedance/Seed1.6-embedding",
+        "ndcg10": 0.73845,
+        "r10": 0.893,
+        "ndcg1": 0.588,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.29",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Bytedance__Seed1.6-embedding/1/EcomRetrieval.json"
+      },
+      {
+        "model": "Qwen/Qwen3-Embedding-8B",
+        "ndcg10": 0.72979,
+        "r10": 0.891,
+        "ndcg1": 0.57,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.9",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Qwen__Qwen3-Embedding-8B/4e423935c619ae4df87b646a3ce949610c66241c/EcomRetrieval.json"
+      },
+      {
+        "model": "funkandlove/campbell-embed-v1",
+        "ndcg10": 0.72979,
+        "r10": 0.905,
+        "ndcg1": 0.557,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.27.22",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/funkandlove__campbell-embed-v1/c2c47330cec47e716597e8cf8876de187294b602/EcomRetrieval.json"
+      },
+      {
+        "model": "ByteDance-Seed/Seed1.5-Embedding",
+        "ndcg10": 0.72687,
+        "r10": 0.885,
+        "ndcg1": 0.573,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.5",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/ByteDance-Seed__Seed1.5-Embedding/4/EcomRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-Qwen2-7B-instruct",
+        "ndcg10": 0.71146,
+        "r10": 0.868,
+        "ndcg1": 0.561,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-Qwen2-7B-instruct/external/EcomRetrieval.json"
+      },
+      {
+        "model": "Qwen/Qwen3-Embedding-4B",
+        "ndcg10": 0.7112,
+        "r10": 0.874,
+        "ndcg1": 0.553,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.9",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Qwen__Qwen3-Embedding-4B/636cd9bf47d976946cdbb2b0c3ca0cb2f8eea5ff/EcomRetrieval.json"
+      },
+      {
+        "model": "OpenSearch-AI/Ops-MoA-Yuan-embedding-1.0",
+        "ndcg10": 0.71084,
+        "r10": 0.869,
+        "ndcg1": 0.559,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.32",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/OpenSearch-AI__Ops-MoA-Yuan-embedding-1.0/23712d0766417b0eb88a2513c6e212a58b543268/EcomRetrieval.json"
+      },
+      {
+        "model": "richinfoai/ritrieve_zh_v1",
+        "ndcg10": 0.71083,
+        "r10": 0.884,
+        "ndcg1": 0.55,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.22",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/richinfoai__ritrieve_zh_v1/f8d5a707656c55705027678e311f9202c8ced12c/EcomRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gme-Qwen2-VL-7B-Instruct",
+        "ndcg10": 0.71008,
+        "r10": 0.8690000000000001,
+        "ndcg1": 0.558,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gme-Qwen2-VL-7B-Instruct/external/EcomRetrieval.json"
+      },
+      {
+        "model": "TencentBAC/Conan-embedding-v1",
+        "ndcg10": 0.70991,
+        "r10": 0.879,
+        "ndcg1": 0.548,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/TencentBAC__Conan-embedding-v1/external/EcomRetrieval.json"
+      },
+      {
+        "model": "OpenSearch-AI/Ops-MoA-Conan-embedding-v1",
+        "ndcg10": 0.7093,
+        "r10": 0.879,
+        "ndcg1": 0.549,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.32",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/OpenSearch-AI__Ops-MoA-Conan-embedding-v1/46dcd58753f3daa920c66f89e47086a534089350/EcomRetrieval.json"
+      },
+      {
+        "model": "iampanda/zpoint_large_embedding_zh",
+        "ndcg10": 0.7074000000000001,
+        "r10": 0.87,
+        "ndcg1": 0.55,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/iampanda__zpoint_large_embedding_zh/external/EcomRetrieval.json"
+      },
+      {
+        "model": "infly/inf-retriever-v1",
+        "ndcg10": 0.70678,
+        "r10": 0.859,
+        "ndcg1": 0.559,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.29.10",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infly__inf-retriever-v1/cb70ca7c31dfa866b2eff2dad229c144d8ddfd91/EcomRetrieval.json"
+      },
+      {
+        "model": "lier007/xiaobu-embedding-v2",
+        "ndcg10": 0.70498,
+        "r10": 0.8690000000000001,
+        "ndcg1": 0.548,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/lier007__xiaobu-embedding-v2/external/EcomRetrieval.json"
+      },
+      {
+        "model": "fangxq/XYZ-embedding",
+        "ndcg10": 0.70294,
+        "r10": 0.864,
+        "ndcg1": 0.545,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.21",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/fangxq__XYZ-embedding/4004120220b99baea764a1d3508427248ac3bccf/EcomRetrieval.json"
+      },
+      {
+        "model": "openbmb/MiniCPM-Embedding",
+        "ndcg10": 0.7021,
+        "r10": null,
+        "ndcg1": null,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/openbmb__MiniCPM-Embedding/external/EcomRetrieval.json"
+      },
+      {
+        "model": "thenlper/gte-base-zh",
+        "ndcg10": 0.69564,
+        "r10": 0.856,
+        "ndcg1": 0.54,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/thenlper__gte-base-zh/external/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-multilingual-gemma2",
+        "ndcg10": 0.69298,
+        "r10": 0.841,
+        "ndcg1": 0.547,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-multilingual-gemma2/external/EcomRetrieval.json"
+      },
+      {
+        "model": "infgrad/Jasper-Token-Compression-600M",
+        "ndcg10": 0.68929,
+        "r10": 0.849,
+        "ndcg1": 0.531,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.1.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infgrad__Jasper-Token-Compression-600M/06a100f753a5a96d9e583b3af79c6fcdfacc4719/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-8B",
+        "ndcg10": 0.6863,
+        "r10": 0.844,
+        "ndcg1": 0.531,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-8B/5ac7d57351026337281e8e6a23e05cce16e79415/EcomRetrieval.json"
+      },
+      {
+        "model": "dunzhang/stella-large-zh-v3-1792d",
+        "ndcg10": 0.68617,
+        "r10": 0.845,
+        "ndcg1": 0.532,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dunzhang__stella-large-zh-v3-1792d/external/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-14B",
+        "ndcg10": 0.6826,
+        "r10": 0.844,
+        "ndcg1": 0.524,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-14B/e42037a37e12999db44ce8e1a0e63c366c273f6a/EcomRetrieval.json"
+      },
+      {
+        "model": "dunzhang/stella-mrl-large-zh-v3.5-1792d",
+        "ndcg10": 0.68099,
+        "r10": 0.839,
+        "ndcg1": 0.525,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dunzhang__stella-mrl-large-zh-v3.5-1792d/external/EcomRetrieval.json"
+      },
+      {
+        "model": "lier007/xiaobu-embedding",
+        "ndcg10": 0.68042,
+        "r10": 0.834,
+        "ndcg1": 0.529,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/lier007__xiaobu-embedding/external/EcomRetrieval.json"
+      },
+      {
+        "model": "Classical/Yinka",
+        "ndcg10": 0.6792200000000002,
+        "r10": 0.831,
+        "ndcg1": 0.535,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Classical__Yinka/external/EcomRetrieval.json"
+      },
+      {
+        "model": "infgrad/stella-base-zh-v3-1792d",
+        "ndcg10": 0.67876,
+        "r10": 0.8320000000000001,
+        "ndcg1": 0.533,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infgrad__stella-base-zh-v3-1792d/external/EcomRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gme-Qwen2-VL-2B-Instruct",
+        "ndcg10": 0.6775999999999999,
+        "r10": 0.843,
+        "ndcg1": 0.521,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gme-Qwen2-VL-2B-Instruct/external/EcomRetrieval.json"
+      },
+      {
+        "model": "sensenova/piccolo-large-zh-v2",
+        "ndcg10": 0.67755,
+        "r10": 0.828,
+        "ndcg1": 0.536,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sensenova__piccolo-large-zh-v2/external/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-4B",
+        "ndcg10": 0.67402,
+        "r10": 0.832,
+        "ndcg1": 0.523,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-4B/e04d1a04f4a0e154bf43969d3dcc596bbd92b1f8/EcomRetrieval.json"
+      },
+      {
+        "model": "infly/inf-retriever-v1-1.5b",
+        "ndcg10": 0.67249,
+        "r10": 0.833,
+        "ndcg1": 0.525,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.34.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infly__inf-retriever-v1-1.5b/c9c05c2dd50707a486966ba81703021ae2094a06/EcomRetrieval.json"
+      },
+      {
+        "model": "thenlper/gte-large-zh",
+        "ndcg10": 0.67246,
+        "r10": 0.8320000000000001,
+        "ndcg1": 0.518,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/thenlper__gte-large-zh/external/EcomRetrieval.json"
+      },
+      {
+        "model": "malenia1/ternary-weight-embedding",
+        "ndcg10": 0.67161,
+        "r10": 0.829,
+        "ndcg1": 0.523,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/malenia1__ternary-weight-embedding/external/EcomRetrieval.json"
+      },
+      {
+        "model": "KaLM-Embedding/KaLM-embedding-multilingual-mini-instruct-v2.5",
+        "ndcg10": 0.66681,
+        "r10": 0.82,
+        "ndcg1": 0.524,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.14.5",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/KaLM-Embedding__KaLM-embedding-multilingual-mini-instruct-v2.5/6a4cfc1084cb459ebd4729b53a8656a61448c720/EcomRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-Qwen1.5-7B-instruct",
+        "ndcg10": 0.66458,
+        "r10": 0.826,
+        "ndcg1": 0.507,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.2.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-Qwen1.5-7B-instruct/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-large-zh",
+        "ndcg10": 0.66122,
+        "r10": 0.813,
+        "ndcg1": 0.515,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-large-zh/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-large-zh-v1.5",
+        "ndcg10": 0.65329,
+        "r10": 0.815,
+        "ndcg1": 0.498,
+        "rev": null,
+        "mteb": "1.1.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-large-zh-v1.5/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-1.7B",
+        "ndcg10": 0.65305,
+        "r10": 0.808,
+        "ndcg1": 0.501,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-1.7B/3766d46e7a68545ed6190c15330983f9b39ab718/EcomRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-instruct-v2",
+        "ndcg10": 0.65104,
+        "r10": 0.809,
+        "ndcg1": 0.508,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.14.5",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-instruct-v2/d2a21c232dc712ae8230af56d1027cf21b7864bf/EcomRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-multilingual-base",
+        "ndcg10": 0.6485,
+        "r10": null,
+        "ndcg1": null,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-multilingual-base/external/EcomRetrieval.json"
+      },
+      {
+        "model": "DMetaSoul/Dmeta-embedding-zh-small",
+        "ndcg10": 0.6448,
+        "r10": 0.804,
+        "ndcg1": 0.498,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/DMetaSoul__Dmeta-embedding-zh-small/external/EcomRetrieval.json"
+      },
+      {
+        "model": "Qwen/Qwen3-Embedding-0.6B",
+        "ndcg10": 0.64316,
+        "r10": 0.819,
+        "ndcg1": 0.484,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.38.9",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Qwen__Qwen3-Embedding-0.6B/b22da495047858cce924d27d76261e96be6febc0/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-base-zh-v1.5",
+        "ndcg10": 0.64247,
+        "r10": 0.802,
+        "ndcg1": 0.497,
+        "rev": null,
+        "mteb": "1.1.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-base-zh-v1.5/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "microsoft/harrier-oss-v1-0.6b",
+        "ndcg10": 0.64155,
+        "r10": 0.791,
+        "ndcg1": 0.498,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/microsoft__harrier-oss-v1-0.6b/f9b9dc8d367d443f2479d27aa5d8d2850c0774ee/EcomRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-instruct-v1",
+        "ndcg10": 0.63713,
+        "r10": 0.799,
+        "ndcg1": 0.49,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-instruct-v1/external/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-base-zh",
+        "ndcg10": 0.63526,
+        "r10": 0.802,
+        "ndcg1": 0.48,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-base-zh/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "jinaai/jina-embeddings-v5-text-small",
+        "ndcg10": 0.63277,
+        "r10": 0.788,
+        "ndcg1": 0.486,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.14",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/jinaai__jina-embeddings-v5-text-small/dd76d535f5447ca3897a9c893fb1e612ead98192/EcomRetrieval.json"
+      },
+      {
+        "model": "jinaai/jina-embeddings-v5-omni-small",
+        "ndcg10": 0.63254,
+        "r10": 0.788,
+        "ndcg1": 0.486,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.14",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/jinaai__jina-embeddings-v5-omni-small/dfdcc361ec47c69a5afcd81e4bd148abb9d0568e/EcomRetrieval.json"
+      },
+      {
+        "model": "sensenova/piccolo-base-zh",
+        "ndcg10": 0.62876,
+        "r10": 0.787,
+        "ndcg1": 0.485,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sensenova__piccolo-base-zh/external/EcomRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-instruct-v1.5",
+        "ndcg10": 0.62629,
+        "r10": 0.794,
+        "ndcg1": 0.468,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-instruct-v1.5/external/EcomRetrieval.json"
+      },
+      {
+        "model": "jinaai/jina-embeddings-v5-omni-nano",
+        "ndcg10": 0.62586,
+        "r10": 0.785,
+        "ndcg1": 0.477,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/jinaai__jina-embeddings-v5-omni-nano/2b230c93c996e091a45b95af4e3315dd07605ee3/EcomRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-v1",
+        "ndcg10": 0.62514,
+        "r10": 0.796,
+        "ndcg1": 0.468,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-v1/external/EcomRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        "ndcg10": 0.62505,
+        "r10": 0.78,
+        "ndcg1": 0.477,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-Qwen2-1.5B-instruct/external/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-0.6B",
+        "ndcg10": 0.62379,
+        "r10": 0.78,
+        "ndcg1": 0.476,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-0.6B/54b4e2dc74e01be7126d4cf5f016af6b21edc563/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-330M",
+        "ndcg10": 0.61107,
+        "r10": 0.759,
+        "ndcg1": 0.467,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-330M/b0e8e19bdf603b9826422852572c0d18d482c414/EcomRetrieval.json"
+      },
+      {
+        "model": "jinaai/jina-embeddings-v3",
+        "ndcg10": 0.60887,
+        "r10": 0.763,
+        "ndcg1": 0.466,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/jinaai__jina-embeddings-v3/external/EcomRetrieval.json"
+      },
+      {
+        "model": "microsoft/harrier-oss-v1-270m",
+        "ndcg10": 0.60873,
+        "r10": 0.767,
+        "ndcg1": 0.456,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/microsoft__harrier-oss-v1-270m/31de22b673913c7d658c0f03f792d77c2dcf8ebd/EcomRetrieval.json"
+      },
+      {
+        "model": "qihoo360/Zhinao-ChineseModernBert-Embedding",
+        "ndcg10": 0.59858,
+        "r10": 0.757,
+        "ndcg1": 0.451,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.10.14",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/qihoo360__Zhinao-ChineseModernBert-Embedding/a476584b3d44d0af3d998c948f38bfc6b97e40a7/EcomRetrieval.json"
+      },
+      {
+        "model": "dynasty-ai/tiny-embed-61m",
+        "ndcg10": 0.58403,
+        "r10": 0.738,
+        "ndcg1": 0.437,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.27.18",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dynasty-ai__tiny-embed-61m/1209a7bac8d676b6291d84ee7bec32193ae72d06/EcomRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-7b1",
+        "ndcg10": 0.58341,
+        "r10": 0.74,
+        "ndcg1": 0.439,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-7b1/external/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-small-zh",
+        "ndcg10": 0.58169,
+        "r10": 0.733,
+        "ndcg1": 0.442,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-small-zh/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "thenlper/gte-small-zh",
+        "ndcg10": 0.57907,
+        "r10": 0.738,
+        "ndcg1": 0.431,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/thenlper__gte-small-zh/external/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-160M",
+        "ndcg10": 0.55992,
+        "r10": 0.715,
+        "ndcg1": 0.413,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-160M/9eb35007d12e8624e6bf3e9e35d2255b5269597f/EcomRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "ndcg10": 0.5571,
+        "r10": 0.722,
+        "ndcg1": 0.406,
+        "rev": null,
+        "mteb": "1.1.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-small-zh-v1.5/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "dynasty-ai/tiny-embed-27m",
+        "ndcg10": 0.55652,
+        "r10": 0.715,
+        "ndcg1": 0.405,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.27.18",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dynasty-ai__tiny-embed-27m/6eaaa7eac273a248748fef7276553cc09cc25b6e/EcomRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-large",
+        "ndcg10": 0.54675,
+        "r10": 0.702,
+        "ndcg1": 0.405,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-large/4dc6d853a804b9c8886ede6dda8a073b7dc08a81/EcomRetrieval.json"
+      },
+      {
+        "model": "GritLM/GritLM-7B",
+        "ndcg10": 0.54326,
+        "r10": 0.714,
+        "ndcg1": 0.393,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/GritLM__GritLM-7B/13f00a0e36500c80ce12870ea513846a066004af/EcomRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-base",
+        "ndcg10": 0.54008,
+        "r10": 0.683,
+        "ndcg1": 0.405,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-base/d13f1b27baf31030b7fd040960d60d909913633f/EcomRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-large-instruct",
+        "ndcg10": 0.53924,
+        "r10": 0.699,
+        "ndcg1": 0.392,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-large-instruct/baa7be480a7de1539afce709c8f13f833a510e0a/EcomRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-80M",
+        "ndcg10": 0.53656,
+        "r10": 0.689,
+        "ndcg1": 0.4,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-80M/35baae5091e26211dbe628f1723448c146fafdf2/EcomRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-small",
+        "ndcg10": 0.53527,
+        "r10": 0.689,
+        "ndcg1": 0.394,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-small/e4ce9877abf3edfe10b0d82785e83bdcb973e22e/EcomRetrieval.json"
+      },
+      {
+        "model": "funkandlove/scooby-embed-v1",
+        "ndcg10": 0.52291,
+        "r10": 0.691,
+        "ndcg1": 0.371,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.27.22",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/funkandlove__scooby-embed-v1/cc068b8f98f1b283c1bb6c839f9e2508058e00ea/EcomRetrieval.json"
+      },
+      {
+        "model": "hotchpotch/bekko-embedding-v1-a25m",
+        "ndcg10": 0.52102,
+        "r10": 0.672,
+        "ndcg1": 0.389,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.18.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/hotchpotch__bekko-embedding-v1-a25m/aede922b27c1751d091b1e26c86dc82446a46cb4/EcomRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-1b1",
+        "ndcg10": 0.52025,
+        "r10": 0.675,
+        "ndcg1": 0.37799999999999995,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-1b1/external/EcomRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-3b",
+        "ndcg10": 0.51282,
+        "r10": 0.655,
+        "ndcg1": 0.382,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-3b/external/EcomRetrieval.json"
+      },
+      {
+        "model": "hotchpotch/bekko-embedding-v1-a8m",
+        "ndcg10": 0.50743,
+        "r10": 0.662,
+        "ndcg1": 0.369,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.18.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/hotchpotch__bekko-embedding-v1-a8m/a8cedb6b46fad5df6f10e1c94750ff62e298fbd2/EcomRetrieval.json"
+      },
+      {
+        "model": "moka-ai/m3e-base",
+        "ndcg10": 0.50273,
+        "r10": 0.665,
+        "ndcg1": 0.356,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/moka-ai__m3e-base/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "ibm-granite/granite-embedding-311m-multilingual-r2",
+        "ndcg10": 0.50114,
+        "r10": 0.66,
+        "ndcg1": 0.354,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.14.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/ibm-granite__granite-embedding-311m-multilingual-r2/dba7b0ee9d789f330fecfb85df57699f9e7d9c42/EcomRetrieval.json"
+      },
+      {
+        "model": "Rebine/Etsu-Embedding-0.8B-Memory",
+        "ndcg10": 0.47473,
+        "r10": 0.647,
+        "ndcg1": 0.324,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.21",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Rebine__Etsu-Embedding-0.8B-Memory/deaac7b1d4e62c12ecff3d3dbb2caa79b966c10b/EcomRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-560m",
+        "ndcg10": 0.46996000000000004,
+        "r10": 0.619,
+        "ndcg1": 0.337,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-560m/external/EcomRetrieval.json"
+      },
+      {
+        "model": "intfloat/e5-mistral-7b-instruct",
+        "ndcg10": 0.45945,
+        "r10": 0.635,
+        "ndcg1": 0.309,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__e5-mistral-7b-instruct/07163b72af1488142a360786df853f237b1a3ca1/EcomRetrieval.json"
+      },
+      {
+        "model": "moka-ai/m3e-large",
+        "ndcg10": 0.45176,
+        "r10": 0.614,
+        "ndcg1": 0.302,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/moka-ai__m3e-large/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "openai/text-embedding-ada-002",
+        "ndcg10": 0.44489,
+        "r10": 0.614,
+        "ndcg1": 0.298,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/openai__text-embedding-ada-002/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "ibm-granite/granite-embedding-97m-multilingual-r2",
+        "ndcg10": 0.44404,
+        "r10": 0.602,
+        "ndcg1": 0.306,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.14.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/ibm-granite__granite-embedding-97m-multilingual-r2/c61e626a6255c490879d0af885078b61929d51f6/EcomRetrieval.json"
+      },
+      {
+        "model": "hotchpotch/bekko-static-embedding-v1",
+        "ndcg10": 0.41122,
+        "r10": 0.571,
+        "ndcg1": 0.274,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.26.20",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/hotchpotch__bekko-static-embedding-v1/c18167b8f244c1bc6de21ce9b710bac8a29c4615/EcomRetrieval.json"
+      },
+      {
+        "model": "shibing624/text2vec-base-chinese",
+        "ndcg10": 0.34595,
+        "r10": 0.484,
+        "ndcg1": 0.23,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/shibing624__text2vec-base-chinese/no_revision_available/EcomRetrieval.json"
+      },
+      {
+        "model": "minishlab/potion-multilingual-128M",
+        "ndcg10": 0.34039,
+        "r10": 0.491,
+        "ndcg1": 0.214,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.10.8",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/minishlab__potion-multilingual-128M/38ebd7f10f71e67fa8db898290f92b82e9cfff2a/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/static-similarity-mrl-multilingual-v1",
+        "ndcg10": 0.33896,
+        "r10": 0.473,
+        "ndcg1": 0.225,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.36.26",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__static-similarity-mrl-multilingual-v1/7264ea07c5365a11d7e6d87dbb6195889a13054f/EcomRetrieval.json"
+      },
+      {
+        "model": "DMetaSoul/sbert-chinese-general-v1",
+        "ndcg10": 0.32708,
+        "r10": 0.466,
+        "ndcg1": 0.21,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/DMetaSoul__sbert-chinese-general-v1/external/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/LaBSE",
+        "ndcg10": 0.25425,
+        "r10": 0.39,
+        "ndcg1": 0.143,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__LaBSE/e34fab64a3011d2176c99545a93d5cbddc9a91b7/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        "ndcg10": 0.13318,
+        "r10": 0.215,
+        "ndcg1": 0.07,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__paraphrase-multilingual-MiniLM-L12-v2/bf3bf13ab40c3157080a7ab344c831b9ad18b5eb/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/paraphrase-multilingual-mpnet-base-v2",
+        "ndcg10": 0.0969,
+        "r10": 0.164,
+        "ndcg1": 0.043,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__paraphrase-multilingual-mpnet-base-v2/79f2382ceacceacdf38563d7c5d16b9ff8d725d6/EcomRetrieval.json"
+      },
+      {
+        "model": "facebook/SONAR",
+        "ndcg10": 0.04684,
+        "r10": 0.069,
+        "ndcg1": 0.031,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/facebook__SONAR/external/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/all-MiniLM-L12-v2",
+        "ndcg10": 0.04009,
+        "r10": 0.063,
+        "ndcg1": 0.024,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__all-MiniLM-L12-v2/a05860a77cef7b37e0048a7864658139bc18a854/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/all-mpnet-base-v2",
+        "ndcg10": 0.03941,
+        "r10": 0.066,
+        "ndcg1": 0.02,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__all-mpnet-base-v2/84f2bcc00d77236f9e89c8a360a00fb1139bf47d/EcomRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/all-MiniLM-L6-v2",
+        "ndcg10": 0.03699,
+        "r10": 0.063,
+        "ndcg1": 0.016,
+        "rev": "687de13dc7294d6fd9be10c6945f9e8fec8166b9",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__all-MiniLM-L6-v2/8b3219a92973c328a8e22fadcfa821b5dc75636a/EcomRetrieval.json"
+      },
+      {
+        "model": "mteb/baseline-bm25s",
+        "ndcg10": 0.00639,
+        "r10": 0.007,
+        "ndcg1": 0.006,
+        "rev": "fa705ce5418e91636b1eaeaf43f34c15aa3f5a8a",
+        "mteb": "2.10.8",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/mteb__baseline-bm25s/0_1_10/EcomRetrieval.json"
+      }
+    ]
+  },
+  "MedicalRetrieval": {
+    "revision": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+    "qrels": "37b8efec53c54c3d9c6af212f6710b62ccdf895c",
+    "hashes": [
+      "12396859662981d743670222d6805c5cadfd0e54d13dcb60afe3fe99e6fa836d",
+      "902c339479228740210e96db9c119ebc82cb19b18942e5352e8c9a58431ee8a0",
+      "e240f2ce1be409b5e0ab5efae8af9a8387d0fdca7abe37a3bb499b081be8c544"
+    ],
+    "matchedCount": 43,
+    "matchedTop": [
+      {
+        "model": "OpenSearch-AI/Ops-MoA-Yuan-embedding-1.0",
+        "ndcg10": 0.74848,
+        "r10": 0.872,
+        "ndcg1": 0.632,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.32",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/OpenSearch-AI__Ops-MoA-Yuan-embedding-1.0/23712d0766417b0eb88a2513c6e212a58b543268/MedicalRetrieval.json"
+      },
+      {
+        "model": "tencent/Youtu-Embedding",
+        "ndcg10": 0.73787,
+        "r10": 0.851,
+        "ndcg1": 0.622,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/tencent__Youtu-Embedding/32e04afc24817c187a8422e7bdbb493b19796d47/MedicalRetrieval.json"
+      },
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding-Zh",
+        "ndcg10": 0.728,
+        "r10": 0.831,
+        "ndcg1": 0.624,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding-Zh/0321ccb126413d1e49c5ce908e802b63d35f18e2/MedicalRetrieval.json"
+      },
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding",
+        "ndcg10": 0.72798,
+        "r10": 0.858,
+        "ndcg1": 0.609,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding/f1e6c03ee3882e7b9fa5cec91217715272e433b8/MedicalRetrieval.json"
+      },
+      {
+        "model": "Bytedance/Seed1.6-embedding",
+        "ndcg10": 0.71652,
+        "r10": 0.815,
+        "ndcg1": 0.62,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.29",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Bytedance__Seed1.6-embedding/1/MedicalRetrieval.json"
+      }
+    ],
+    "allScored": [
+      {
+        "model": "IEITYuan/Yuan-embedding-2.0-zh",
+        "ndcg10": 0.76268,
+        "r10": 0.887,
+        "ndcg1": 0.639,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.1.17",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/IEITYuan__Yuan-embedding-2.0-zh/b5ebcace6f4fc6e5a4d1852557eb2dc2d1040cee/MedicalRetrieval.json"
+      },
+      {
+        "model": "OpenSearch-AI/Ops-MoA-Yuan-embedding-1.0",
+        "ndcg10": 0.74848,
+        "r10": 0.872,
+        "ndcg1": 0.632,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.32",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/OpenSearch-AI__Ops-MoA-Yuan-embedding-1.0/23712d0766417b0eb88a2513c6e212a58b543268/MedicalRetrieval.json"
+      },
+      {
+        "model": "tencent/Youtu-Embedding",
+        "ndcg10": 0.73787,
+        "r10": 0.851,
+        "ndcg1": 0.622,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/tencent__Youtu-Embedding/32e04afc24817c187a8422e7bdbb493b19796d47/MedicalRetrieval.json"
+      },
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding-Zh",
+        "ndcg10": 0.728,
+        "r10": 0.831,
+        "ndcg1": 0.624,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding-Zh/0321ccb126413d1e49c5ce908e802b63d35f18e2/MedicalRetrieval.json"
+      },
+      {
+        "model": "Kingsoft-LLM/QZhou-Embedding",
+        "ndcg10": 0.72798,
+        "r10": 0.858,
+        "ndcg1": 0.609,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.30",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Kingsoft-LLM__QZhou-Embedding/f1e6c03ee3882e7b9fa5cec91217715272e433b8/MedicalRetrieval.json"
+      },
+      {
+        "model": "funkandlove/campbell-embed-v1",
+        "ndcg10": 0.72408,
+        "r10": 0.848,
+        "ndcg1": 0.608,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.27.22",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/funkandlove__campbell-embed-v1/c2c47330cec47e716597e8cf8876de187294b602/MedicalRetrieval.json"
+      },
+      {
+        "model": "TencentBAC/Conan-embedding-v2",
+        "ndcg10": 0.71715,
+        "r10": 0.817,
+        "ndcg1": 0.624,
+        "rev": "2037168fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.38",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/TencentBAC__Conan-embedding-v2/66637545db7fefd75b5982c2ce1a503de088c6e7/MedicalRetrieval.json"
+      },
+      {
+        "model": "Bytedance/Seed1.6-embedding",
+        "ndcg10": 0.71652,
+        "r10": 0.815,
+        "ndcg1": 0.62,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.29",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Bytedance__Seed1.6-embedding/1/MedicalRetrieval.json"
+      },
+      {
+        "model": "ByteDance-Seed/Seed1.5-Embedding",
+        "ndcg10": 0.7034,
+        "r10": 0.788,
+        "ndcg1": 0.622,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.5",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/ByteDance-Seed__Seed1.5-Embedding/4/MedicalRetrieval.json"
+      },
+      {
+        "model": "OpenSearch-AI/Ops-MoA-Conan-embedding-v1",
+        "ndcg10": 0.68276,
+        "r10": 0.801,
+        "ndcg1": 0.569,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.32",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/OpenSearch-AI__Ops-MoA-Conan-embedding-v1/46dcd58753f3daa920c66f89e47086a534089350/MedicalRetrieval.json"
+      },
+      {
+        "model": "richinfoai/ritrieve_zh_v1",
+        "ndcg10": 0.68272,
+        "r10": 0.8,
+        "ndcg1": 0.571,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.22",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/richinfoai__ritrieve_zh_v1/f8d5a707656c55705027678e311f9202c8ced12c/MedicalRetrieval.json"
+      },
+      {
+        "model": "lier007/xiaobu-embedding-v2",
+        "ndcg10": 0.6819,
+        "r10": 0.792,
+        "ndcg1": 0.576,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/lier007__xiaobu-embedding-v2/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "iampanda/zpoint_large_embedding_zh",
+        "ndcg10": 0.6814,
+        "r10": 0.789,
+        "ndcg1": 0.578,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/iampanda__zpoint_large_embedding_zh/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "fangxq/XYZ-embedding",
+        "ndcg10": 0.68041,
+        "r10": 0.785,
+        "ndcg1": 0.578,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.21",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/fangxq__XYZ-embedding/4004120220b99baea764a1d3508427248ac3bccf/MedicalRetrieval.json"
+      },
+      {
+        "model": "TencentBAC/Conan-embedding-v1",
+        "ndcg10": 0.67944,
+        "r10": 0.7980000000000002,
+        "ndcg1": 0.568,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/TencentBAC__Conan-embedding-v1/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gme-Qwen2-VL-7B-Instruct",
+        "ndcg10": 0.6661,
+        "r10": 0.7659999999999999,
+        "ndcg1": 0.569,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gme-Qwen2-VL-7B-Instruct/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-Qwen2-7B-instruct",
+        "ndcg10": 0.65592,
+        "r10": 0.75,
+        "ndcg1": 0.562,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-Qwen2-7B-instruct/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "Qwen/Qwen3-Embedding-8B",
+        "ndcg10": 0.65467,
+        "r10": 0.755,
+        "ndcg1": 0.559,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.9",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Qwen__Qwen3-Embedding-8B/4e423935c619ae4df87b646a3ce949610c66241c/MedicalRetrieval.json"
+      },
+      {
+        "model": "infgrad/Jasper-Token-Compression-600M",
+        "ndcg10": 0.6537,
+        "r10": 0.757,
+        "ndcg1": 0.551,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.1.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infgrad__Jasper-Token-Compression-600M/06a100f753a5a96d9e583b3af79c6fcdfacc4719/MedicalRetrieval.json"
+      },
+      {
+        "model": "Classical/Yinka",
+        "ndcg10": 0.65199,
+        "r10": 0.7509999999999999,
+        "ndcg1": 0.56,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Classical__Yinka/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "dunzhang/stella-large-zh-v3-1792d",
+        "ndcg10": 0.65176,
+        "r10": 0.746,
+        "ndcg1": 0.563,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dunzhang__stella-large-zh-v3-1792d/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "dunzhang/stella-mrl-large-zh-v3.5-1792d",
+        "ndcg10": 0.64986,
+        "r10": 0.74,
+        "ndcg1": 0.564,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dunzhang__stella-mrl-large-zh-v3.5-1792d/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "thenlper/gte-base-zh",
+        "ndcg10": 0.64937,
+        "r10": 0.745,
+        "ndcg1": 0.553,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/thenlper__gte-base-zh/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "sensenova/piccolo-large-zh-v2",
+        "ndcg10": 0.64878,
+        "r10": 0.7509999999999999,
+        "ndcg1": 0.555,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sensenova__piccolo-large-zh-v2/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-14B",
+        "ndcg10": 0.64868,
+        "r10": 0.737,
+        "ndcg1": 0.563,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-14B/e42037a37e12999db44ce8e1a0e63c366c273f6a/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-8B",
+        "ndcg10": 0.64602,
+        "r10": 0.731,
+        "ndcg1": 0.562,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-8B/5ac7d57351026337281e8e6a23e05cce16e79415/MedicalRetrieval.json"
+      },
+      {
+        "model": "infgrad/stella-base-zh-v3-1792d",
+        "ndcg10": 0.64345,
+        "r10": 0.74,
+        "ndcg1": 0.551,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infgrad__stella-base-zh-v3-1792d/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "Qwen/Qwen3-Embedding-4B",
+        "ndcg10": 0.63945,
+        "r10": 0.746,
+        "ndcg1": 0.537,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.9",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Qwen__Qwen3-Embedding-4B/636cd9bf47d976946cdbb2b0c3ca0cb2f8eea5ff/MedicalRetrieval.json"
+      },
+      {
+        "model": "infly/inf-retriever-v1",
+        "ndcg10": 0.63913,
+        "r10": 0.727,
+        "ndcg1": 0.55,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.29.10",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infly__inf-retriever-v1/cb70ca7c31dfa866b2eff2dad229c144d8ddfd91/MedicalRetrieval.json"
+      },
+      {
+        "model": "openbmb/MiniCPM-Embedding",
+        "ndcg10": 0.6391,
+        "r10": null,
+        "ndcg1": null,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/openbmb__MiniCPM-Embedding/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "malenia1/ternary-weight-embedding",
+        "ndcg10": 0.63677,
+        "r10": 0.7390000000000001,
+        "ndcg1": 0.538,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/malenia1__ternary-weight-embedding/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-4B",
+        "ndcg10": 0.63673,
+        "r10": 0.722,
+        "ndcg1": 0.555,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-4B/e04d1a04f4a0e154bf43969d3dcc596bbd92b1f8/MedicalRetrieval.json"
+      },
+      {
+        "model": "lier007/xiaobu-embedding",
+        "ndcg10": 0.63377,
+        "r10": 0.738,
+        "ndcg1": 0.533,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/lier007__xiaobu-embedding/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "thenlper/gte-large-zh",
+        "ndcg10": 0.62883,
+        "r10": 0.7340000000000001,
+        "ndcg1": 0.527,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/thenlper__gte-large-zh/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "thenlper/gte-small-zh",
+        "ndcg10": 0.62643,
+        "r10": 0.714,
+        "ndcg1": 0.542,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/thenlper__gte-small-zh/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-multilingual-gemma2",
+        "ndcg10": 0.62022,
+        "r10": 0.71,
+        "ndcg1": 0.537,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-multilingual-gemma2/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-multilingual-base",
+        "ndcg10": 0.61935,
+        "r10": null,
+        "ndcg1": null,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-multilingual-base/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "infly/inf-retriever-v1-1.5b",
+        "ndcg10": 0.61794,
+        "r10": 0.714,
+        "ndcg1": 0.527,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.34.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/infly__inf-retriever-v1-1.5b/c9c05c2dd50707a486966ba81703021ae2094a06/MedicalRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-Qwen1.5-7B-instruct",
+        "ndcg10": 0.61329,
+        "r10": 0.707,
+        "ndcg1": 0.524,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.2.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-Qwen1.5-7B-instruct/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-1.7B",
+        "ndcg10": 0.61235,
+        "r10": 0.699,
+        "ndcg1": 0.528,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-1.7B/3766d46e7a68545ed6190c15330983f9b39ab718/MedicalRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gme-Qwen2-VL-2B-Instruct",
+        "ndcg10": 0.60891,
+        "r10": 0.7019999999999998,
+        "ndcg1": 0.518,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gme-Qwen2-VL-2B-Instruct/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "KaLM-Embedding/KaLM-embedding-multilingual-mini-instruct-v2.5",
+        "ndcg10": 0.60462,
+        "r10": 0.692,
+        "ndcg1": 0.518,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.14.5",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/KaLM-Embedding__KaLM-embedding-multilingual-mini-instruct-v2.5/6a4cfc1084cb459ebd4729b53a8656a61448c720/MedicalRetrieval.json"
+      },
+      {
+        "model": "DMetaSoul/Dmeta-embedding-zh-small",
+        "ndcg10": 0.59948,
+        "r10": 0.69,
+        "ndcg1": 0.514,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/DMetaSoul__Dmeta-embedding-zh-small/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-instruct-v2",
+        "ndcg10": 0.59806,
+        "r10": 0.688,
+        "ndcg1": 0.513,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.14.5",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-instruct-v2/d2a21c232dc712ae8230af56d1027cf21b7864bf/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-large-zh-v1.5",
+        "ndcg10": 0.59586,
+        "r10": 0.682,
+        "ndcg1": 0.509,
+        "rev": null,
+        "mteb": "1.1.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-large-zh-v1.5/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-large-zh",
+        "ndcg10": 0.59388,
+        "r10": 0.679,
+        "ndcg1": 0.51,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-large-zh/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "funkandlove/scooby-embed-v1",
+        "ndcg10": 0.59199,
+        "r10": 0.685,
+        "ndcg1": 0.508,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.27.22",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/funkandlove__scooby-embed-v1/cc068b8f98f1b283c1bb6c839f9e2508058e00ea/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-0.6B",
+        "ndcg10": 0.58875,
+        "r10": 0.676,
+        "ndcg1": 0.499,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-0.6B/54b4e2dc74e01be7126d4cf5f016af6b21edc563/MedicalRetrieval.json"
+      },
+      {
+        "model": "microsoft/harrier-oss-v1-0.6b",
+        "ndcg10": 0.58678,
+        "r10": 0.677,
+        "ndcg1": 0.501,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.26.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/microsoft__harrier-oss-v1-0.6b/f9b9dc8d367d443f2479d27aa5d8d2850c0774ee/MedicalRetrieval.json"
+      },
+      {
+        "model": "Alibaba-NLP/gte-Qwen2-1.5B-instruct",
+        "ndcg10": 0.58645,
+        "r10": 0.682,
+        "ndcg1": 0.496,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Alibaba-NLP__gte-Qwen2-1.5B-instruct/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "jinaai/jina-embeddings-v5-text-small",
+        "ndcg10": 0.58506,
+        "r10": 0.672,
+        "ndcg1": 0.498,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.26.14",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/jinaai__jina-embeddings-v5-text-small/dd76d535f5447ca3897a9c893fb1e612ead98192/MedicalRetrieval.json"
+      },
+      {
+        "model": "sensenova/piccolo-base-zh",
+        "ndcg10": 0.5809,
+        "r10": 0.6780000000000002,
+        "ndcg1": 0.49,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sensenova__piccolo-base-zh/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-instruct-v1",
+        "ndcg10": 0.57529,
+        "r10": 0.665,
+        "ndcg1": 0.48699999999999993,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-instruct-v1/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-v1",
+        "ndcg10": 0.56908,
+        "r10": 0.653,
+        "ndcg1": 0.489,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-v1/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "dynasty-ai/tiny-embed-61m",
+        "ndcg10": 0.56896,
+        "r10": 0.662,
+        "ndcg1": 0.485,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.27.18",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dynasty-ai__tiny-embed-61m/1209a7bac8d676b6291d84ee7bec32193ae72d06/MedicalRetrieval.json"
+      },
+      {
+        "model": "HIT-TMG/KaLM-embedding-multilingual-mini-instruct-v1.5",
+        "ndcg10": 0.56843,
+        "r10": 0.654,
+        "ndcg1": 0.484,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/HIT-TMG__KaLM-embedding-multilingual-mini-instruct-v1.5/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-330M",
+        "ndcg10": 0.56749,
+        "r10": 0.655,
+        "ndcg1": 0.484,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-330M/b0e8e19bdf603b9826422852572c0d18d482c414/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-base-zh",
+        "ndcg10": 0.56638,
+        "r10": 0.654,
+        "ndcg1": 0.481,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-base-zh/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "jinaai/jina-embeddings-v3",
+        "ndcg10": 0.56636,
+        "r10": 0.65,
+        "ndcg1": 0.48699999999999993,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/jinaai__jina-embeddings-v3/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-large-instruct",
+        "ndcg10": 0.56548,
+        "r10": 0.642,
+        "ndcg1": 0.486,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-large-instruct/baa7be480a7de1539afce709c8f13f833a510e0a/MedicalRetrieval.json"
+      },
+      {
+        "model": "qihoo360/Zhinao-ChineseModernBert-Embedding",
+        "ndcg10": 0.56529,
+        "r10": 0.669,
+        "ndcg1": 0.47,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.10.14",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/qihoo360__Zhinao-ChineseModernBert-Embedding/a476584b3d44d0af3d998c948f38bfc6b97e40a7/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-base-zh-v1.5",
+        "ndcg10": 0.56512,
+        "r10": 0.659,
+        "ndcg1": 0.475,
+        "rev": null,
+        "mteb": "1.1.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-base-zh-v1.5/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "Qwen/Qwen3-Embedding-0.6B",
+        "ndcg10": 0.56037,
+        "r10": 0.644,
+        "ndcg1": 0.479,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.38.9",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Qwen__Qwen3-Embedding-0.6B/b22da495047858cce924d27d76261e96be6febc0/MedicalRetrieval.json"
+      },
+      {
+        "model": "GritLM/GritLM-7B",
+        "ndcg10": 0.55812,
+        "r10": 0.64,
+        "ndcg1": 0.48,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/GritLM__GritLM-7B/13f00a0e36500c80ce12870ea513846a066004af/MedicalRetrieval.json"
+      },
+      {
+        "model": "dynasty-ai/tiny-embed-27m",
+        "ndcg10": 0.54835,
+        "r10": 0.643,
+        "ndcg1": 0.46,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.27.18",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/dynasty-ai__tiny-embed-27m/6eaaa7eac273a248748fef7276553cc09cc25b6e/MedicalRetrieval.json"
+      },
+      {
+        "model": "microsoft/harrier-oss-v1-270m",
+        "ndcg10": 0.5395,
+        "r10": 0.622,
+        "ndcg1": 0.459,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.26.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/microsoft__harrier-oss-v1-270m/31de22b673913c7d658c0f03f792d77c2dcf8ebd/MedicalRetrieval.json"
+      },
+      {
+        "model": "intfloat/e5-mistral-7b-instruct",
+        "ndcg10": 0.52826,
+        "r10": 0.614,
+        "ndcg1": 0.448,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__e5-mistral-7b-instruct/07163b72af1488142a360786df853f237b1a3ca1/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-160M",
+        "ndcg10": 0.52068,
+        "r10": 0.606,
+        "ndcg1": 0.439,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-160M/9eb35007d12e8624e6bf3e9e35d2255b5269597f/MedicalRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-large",
+        "ndcg10": 0.5144,
+        "r10": 0.595,
+        "ndcg1": 0.436,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-large/4dc6d853a804b9c8886ede6dda8a073b7dc08a81/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-small-zh",
+        "ndcg10": 0.49896,
+        "r10": 0.581,
+        "ndcg1": 0.414,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-small-zh/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "BAAI/bge-small-zh-v1.5",
+        "ndcg10": 0.49799,
+        "r10": 0.581,
+        "ndcg1": 0.421,
+        "rev": null,
+        "mteb": "1.1.0",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/BAAI__bge-small-zh-v1.5/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-7b1",
+        "ndcg10": 0.49631000000000003,
+        "r10": 0.58,
+        "ndcg1": 0.418,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-7b1/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "moka-ai/m3e-large",
+        "ndcg10": 0.48662,
+        "r10": 0.585,
+        "ndcg1": 0.394,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/moka-ai__m3e-large/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "codefuse-ai/F2LLM-v2-80M",
+        "ndcg10": 0.48636,
+        "r10": 0.572,
+        "ndcg1": 0.407,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.6.7",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/codefuse-ai__F2LLM-v2-80M/35baae5091e26211dbe628f1723448c146fafdf2/MedicalRetrieval.json"
+      },
+      {
+        "model": "ibm-granite/granite-embedding-311m-multilingual-r2",
+        "ndcg10": 0.48556,
+        "r10": 0.57,
+        "ndcg1": 0.409,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.14.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/ibm-granite__granite-embedding-311m-multilingual-r2/dba7b0ee9d789f330fecfb85df57699f9e7d9c42/MedicalRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-base",
+        "ndcg10": 0.48333,
+        "r10": 0.561,
+        "ndcg1": 0.41,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-base/d13f1b27baf31030b7fd040960d60d909913633f/MedicalRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-3b",
+        "ndcg10": 0.4747799999999999,
+        "r10": 0.543,
+        "ndcg1": 0.407,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-3b/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "Rebine/Etsu-Embedding-0.8B-Memory",
+        "ndcg10": 0.47112,
+        "r10": 0.555,
+        "ndcg1": 0.389,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.26.21",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/Rebine__Etsu-Embedding-0.8B-Memory/deaac7b1d4e62c12ecff3d3dbb2caa79b966c10b/MedicalRetrieval.json"
+      },
+      {
+        "model": "intfloat/multilingual-e5-small",
+        "ndcg10": 0.44839,
+        "r10": 0.524,
+        "ndcg1": 0.375,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/intfloat__multilingual-e5-small/e4ce9877abf3edfe10b0d82785e83bdcb973e22e/MedicalRetrieval.json"
+      },
+      {
+        "model": "ibm-granite/granite-embedding-97m-multilingual-r2",
+        "ndcg10": 0.43789,
+        "r10": 0.503,
+        "ndcg1": 0.375,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.14.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/ibm-granite__granite-embedding-97m-multilingual-r2/c61e626a6255c490879d0af885078b61929d51f6/MedicalRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-1b1",
+        "ndcg10": 0.4326900000000001,
+        "r10": 0.505,
+        "ndcg1": 0.358,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-1b1/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "hotchpotch/bekko-embedding-v1-a25m",
+        "ndcg10": 0.43254,
+        "r10": 0.504,
+        "ndcg1": 0.365,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.18.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/hotchpotch__bekko-embedding-v1-a25m/aede922b27c1751d091b1e26c86dc82446a46cb4/MedicalRetrieval.json"
+      },
+      {
+        "model": "moka-ai/m3e-base",
+        "ndcg10": 0.42795,
+        "r10": 0.526,
+        "ndcg1": 0.339,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/moka-ai__m3e-base/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "hotchpotch/bekko-embedding-v1-a8m",
+        "ndcg10": 0.40502,
+        "r10": 0.475,
+        "ndcg1": 0.343,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.18.11",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/hotchpotch__bekko-embedding-v1-a8m/a8cedb6b46fad5df6f10e1c94750ff62e298fbd2/MedicalRetrieval.json"
+      },
+      {
+        "model": "openai/text-embedding-ada-002",
+        "ndcg10": 0.37923,
+        "r10": 0.457,
+        "ndcg1": 0.304,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/openai__text-embedding-ada-002/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "izhx/udever-bloom-560m",
+        "ndcg10": 0.36675,
+        "r10": 0.426,
+        "ndcg1": 0.308,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/izhx__udever-bloom-560m/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "shibing624/text2vec-base-chinese",
+        "ndcg10": 0.27555,
+        "r10": 0.351,
+        "ndcg1": 0.206,
+        "rev": null,
+        "mteb": "1.0.2",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/shibing624__text2vec-base-chinese/no_revision_available/MedicalRetrieval.json"
+      },
+      {
+        "model": "hotchpotch/bekko-static-embedding-v1",
+        "ndcg10": 0.22985,
+        "r10": 0.301,
+        "ndcg1": 0.173,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.26.20",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/hotchpotch__bekko-static-embedding-v1/c18167b8f244c1bc6de21ce9b710bac8a29c4615/MedicalRetrieval.json"
+      },
+      {
+        "model": "DMetaSoul/sbert-chinese-general-v1",
+        "ndcg10": 0.20349,
+        "r10": 0.272,
+        "ndcg1": 0.146,
+        "rev": "None",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/DMetaSoul__sbert-chinese-general-v1/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "minishlab/potion-multilingual-128M",
+        "ndcg10": 0.17024,
+        "r10": 0.226,
+        "ndcg1": 0.12,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.10.8",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/minishlab__potion-multilingual-128M/38ebd7f10f71e67fa8db898290f92b82e9cfff2a/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/static-similarity-mrl-multilingual-v1",
+        "ndcg10": 0.15658,
+        "r10": 0.202,
+        "ndcg1": 0.116,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.36.26",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__static-similarity-mrl-multilingual-v1/7264ea07c5365a11d7e6d87dbb6195889a13054f/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+        "ndcg10": 0.15459,
+        "r10": 0.207,
+        "ndcg1": 0.112,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__paraphrase-multilingual-MiniLM-L12-v2/bf3bf13ab40c3157080a7ab344c831b9ad18b5eb/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/paraphrase-multilingual-mpnet-base-v2",
+        "ndcg10": 0.141,
+        "r10": 0.196,
+        "ndcg1": 0.093,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__paraphrase-multilingual-mpnet-base-v2/79f2382ceacceacdf38563d7c5d16b9ff8d725d6/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/LaBSE",
+        "ndcg10": 0.06685,
+        "r10": 0.106,
+        "ndcg1": 0.033,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__LaBSE/e34fab64a3011d2176c99545a93d5cbddc9a91b7/MedicalRetrieval.json"
+      },
+      {
+        "model": "facebook/SONAR",
+        "ndcg10": 0.04079,
+        "r10": 0.059,
+        "ndcg1": 0.029000000000000005,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": null,
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/facebook__SONAR/external/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/all-MiniLM-L12-v2",
+        "ndcg10": 0.02297,
+        "r10": 0.036,
+        "ndcg1": 0.013,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__all-MiniLM-L12-v2/a05860a77cef7b37e0048a7864658139bc18a854/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/all-MiniLM-L6-v2",
+        "ndcg10": 0.0176,
+        "r10": 0.026,
+        "ndcg1": 0.011,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__all-MiniLM-L6-v2/8b3219a92973c328a8e22fadcfa821b5dc75636a/MedicalRetrieval.json"
+      },
+      {
+        "model": "sentence-transformers/all-mpnet-base-v2",
+        "ndcg10": 0.01705,
+        "r10": 0.026,
+        "ndcg1": 0.01,
+        "rev": "2039188fb5800a9803ba5048df7b76e6fb151fc6",
+        "mteb": "1.12.75",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/sentence-transformers__all-mpnet-base-v2/84f2bcc00d77236f9e89c8a360a00fb1139bf47d/MedicalRetrieval.json"
+      },
+      {
+        "model": "mteb/baseline-bm25s",
+        "ndcg10": 0.015,
+        "r10": 0.015,
+        "ndcg1": 0.015,
+        "rev": "023ae3b2c6b96f583c4ff9b3f9239c93f7885c20",
+        "mteb": "2.10.8",
+        "link": "https://github.com/embeddings-benchmark/results/blob/5df684cba21ab4706f6c06550e536d93c0cbc7ed/results/mteb__baseline-bm25s/0_1_10/MedicalRetrieval.json"
+      }
+    ]
+  }
+}

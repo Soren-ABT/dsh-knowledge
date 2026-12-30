@@ -192,6 +192,26 @@ describe('model-facing knowledge tool contracts', () => {
     expect(usage?.text).not.toContain('proactively')
   })
 
+  it('bounds the usage prompt and offers the list tool without inventing partial base names', async () => {
+    const { ctx, knowledge } = await mountHarness()
+    onTestFinished(() => ctx.fiber.dispose())
+    await knowledge.createBase({ name: 'suppressed-base', config: { injectUsagePrompt: false } })
+    const oversized = await knowledge.createBase({ name: 'long-prefix-' + '资料📚'.repeat(500) })
+    await knowledge.createBase({ name: 'first\nsecond' })
+    for (let index = 0; index < 100; index++) await knowledge.createBase({ name: '工程技术资料第' + index + '卷' })
+    const usage = async () => (await ctx.systemPrompt.assemble()).sections
+      .find(section => section.name === 'knowledge:usage')?.text ?? ''
+    const text = await usage()
+    expect(estimateContextTokens(text)).toBeLessThanOrEqual(180)
+    expect(text).toContain('knowledge_list_bases')
+    expect(text).toContain('first second')
+    expect(text).not.toMatch(/long-prefix|suppressed-base|[\r\n]|\p{Cs}/u)
+    await knowledge.setEnabledBaseIds([oversized.id])
+    const fallback = await usage()
+    expect(fallback).toContain('knowledge_list_bases')
+    expect(fallback).not.toMatch(/primary|foreign|long-prefix/)
+  })
+
   it('repairs malformed metadata in registered tool text and usage prompts (#51)', async () => {
     const { ctx, knowledge } = await mountHarness()
     onTestFinished(() => ctx.fiber.dispose())
@@ -418,6 +438,54 @@ describe('model-facing knowledge tool contracts', () => {
       { titleExcludes: 'not-an-array' }, { titleExcludes: [null] },
     ]) {
       expectToolError(await execute(harness.ctx, 'knowledge_search', { query: 'needle', ...exclusions }), /array|string|excludeDocIds|titleExcludes/i)
+    }
+  })
+
+  it('rejects invalid native search display controls', async () => {
+    for (const maxTokens of [127, 8193, 256.5, '128']) {
+      expectToolError(await execute(harness.ctx, 'knowledge_search', { query: 'needle', maxTokens }), /maxTokens|number/i)
+    }
+    for (const fullContext of ['true', 1, null]) {
+      expectToolError(await execute(harness.ctx, 'knowledge_search', { query: 'needle', fullContext }), /fullContext|boolean/i)
+    }
+  })
+
+  it('applies native display budgets without clipping structured hits or Markdown citations', async () => {
+    const { ctx, knowledge, primaryBase } = harness
+    const answer = 'ZE-831 维修期为七天。'
+    const content = '文档开头。' + '旧记录已存档。'.repeat(35) + answer + '操作流程未变。'.repeat(35) + '文档结尾。'
+    const doc = await knowledge.addTextDocument({ baseId: primaryBase.id, title: '维修流程', content })
+    onTestFinished(async () => { await knowledge.deleteDocument(doc.id) })
+    await knowledge.waitForIdle()
+    const args = { query: 'ZE-831', mode: 'lexical', baseId: primaryBase.id, docIds: [doc.id] }
+    const search = async (controls: { maxTokens?: number; fullContext?: boolean }) => {
+      const result = await execute(ctx, 'knowledge_search', { ...args, ...controls })
+      const value = valueOf<{
+        hits: Array<{ text: string; chunkId: string; contextWindow: { anchor: { text: string } } }>
+        citations: string[]
+      }>(result)
+      const text = resultText(result)
+      expect(estimateContextTokens(text)).toBeLessThanOrEqual(controls.maxTokens ?? 8192)
+      expect(value.hits).toHaveLength(1)
+      expect(text).toContain('docId=' + doc.id)
+      expect(text).toContain('chunkId=' + value.hits[0].chunkId)
+      expect(text).toContain(answer)
+      return { text, hits: value.hits, citations: value.citations }
+    }
+    const full = await search({ maxTokens: 8192, fullContext: true })
+    expect(full.text).toContain(content)
+    expect(full.hits[0].text).toBe(content)
+    expect(full.hits[0].contextWindow.anchor.text).toBe(content)
+    expect(full.citations).toHaveLength(1)
+    expect(full.citations[0]).toContain(content)
+    expect(full.citations[0]).toContain('docId=' + doc.id)
+    for (const controls of [{}, { maxTokens: 128 }, { maxTokens: 128, fullContext: true },
+      { maxTokens: 8192, fullContext: false }]) {
+      const compact = await search(controls)
+      expect(compact.text).not.toContain('文档开头。')
+      expect(compact.text).not.toContain('文档结尾。')
+      expect(compact.hits).toEqual(full.hits)
+      expect(compact.citations).toEqual(full.citations)
     }
   })
 

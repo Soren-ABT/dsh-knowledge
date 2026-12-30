@@ -25,6 +25,17 @@ describe('rerank provider validation', () => {
     local.rerank.mockClear()
   })
 
+  it('never routes a whitespace-padded local model to an old HTTP endpoint', async () => {
+    const fetch = vi.fn()
+    vi.stubGlobal('fetch', fetch)
+    const scores = await rerankCandidates('https://rerank.invalid', '  local:Xenova/bge-reranker-base  ', '', 'private', [
+      { id: 'first', text: 'one' }, { id: 'second', text: 'two' },
+    ])
+    expect(scores.get('second')).toBe(0.9)
+    expect(local.ready).toHaveBeenCalledWith('Xenova/bge-reranker-base')
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('uses the isolated local runtime and preserves deterministic score order', async () => {
     const result = await rerankCandidates('', 'local:Xenova/bge-reranker-base', '', 'q', [
       { id: 'a', text: 'a' }, { id: 'b', text: 'b' },

@@ -20,7 +20,17 @@ const REQUIRED_FILES = [
   'benchmarks/baseline.json',
   'benchmarks/v0.6.0.md',
   'benchmarks/v0.6.0.json',
+  'benchmarks/v0.6.1.md',
+  'benchmarks/v0.6.1.json',
+  'benchmarks/recall-lab/local-retrieval.md',
+  'benchmarks/evidence-budget/fixtures.mjs',
+  'benchmarks/evidence-budget/challenge.mjs',
+  'benchmarks/evidence-budget/workplace.mjs',
+  'benchmarks/evidence-budget/transfer.mjs',
   'benchmarks/questions.json',
+  'native/vector.rs',
+  'native/compact-vector.wat',
+  'scripts/build-native-vector.mjs',
   'benchmarks/corpus/manifest.json',
   'scripts/verify-build-policy.mjs',
   'scripts/smoke-mineru-local.mjs',
@@ -30,9 +40,11 @@ const REQUIRED_FILES = [
   'scripts/benchmark-fixture.mjs',
   'lib/index.js',
   'lib/knowledge/index.js',
+  'lib/knowledge/lexical-worker.mjs',
   'lib/knowledge/mineru-deployment.mjs',
   'lib/knowledge/embed-process.mjs',
   'lib/knowledge/rerank-process.mjs',
+  'lib/knowledge/graph-process.mjs',
   'lib/knowledge/ocr-process.mjs',
   'lib/knowledge/pdf-parse-worker.mjs',
   'lib/tool-knowledge/index.js',
@@ -43,7 +55,8 @@ const REQUIRED_FILES = [
 // the first is git-ignored, the second is unreferenced, and neither has any
 // reason to reach a consumer. Listing them here means a later change to the
 // `files` allowlist cannot publish them by accident.
-const FORBIDDEN_PREFIXES = ['src/', 'tests/', 'node_modules/', '.git/', '.github/', 'docs/superpowers/', 'docs/issues/', 'docs/images/']
+const FORBIDDEN_PREFIXES = ['src/', 'tests/', 'node_modules/', '.git/', '.github/', 'docs/superpowers/', 'docs/issues/', 'docs/images/',
+  'benchmarks/adaptive-retrieval/', 'validation/', 'eval/']
 const FORBIDDEN_FILES = ['lib/knowledge/embed-worker.mjs', 'lib/knowledge/embed-worker.mjs.map', 'lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map']
 
 function exportedPaths(exportsValue) {
@@ -97,7 +110,11 @@ async function main() {
     const files = new Set((entry?.files ?? []).map(file => String(file.path).replaceAll('\\', '/')))
     for (const path of REQUIRED_FILES) if (!files.has(path)) errors.push(`packed artifact is missing ${path}`)
     for (const path of files) {
-      if (FORBIDDEN_PREFIXES.some(prefix => path.startsWith(prefix))) errors.push(`packed artifact exposes forbidden path ${path}`)
+      if (FORBIDDEN_PREFIXES.some(prefix => path.startsWith(prefix)) ||
+          /\.(?:node|dll|pdb|onnx|safetensors|sqlite3?|db|log|pyc)(?:-wal|-shm)?$/iu.test(path) ||
+          /(?:^|\/)(?:\.npmrc|\.env(?:\.[^/]*)?|\.vector-build-[^/]*)(?:\/|$)/iu.test(path)) {
+        errors.push(`packed artifact exposes forbidden path ${path}`)
+      }
       if (FORBIDDEN_FILES.includes(path)) errors.push(`packed artifact exposes obsolete runtime ${path}`)
       if (path.endsWith('.tgz')) errors.push(`packed artifact contains nested tarball ${path}`)
       // A real evaluation set is built from private study material, so only the

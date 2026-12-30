@@ -1,8 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
-import type { CSSProperties } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChunkView, DocumentSummary, KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
-import { accentSoft, C, formatSize, style } from './theme.js'
+import { C, formatSize, style } from './theme.js'
+import { estimateDocumentTokens } from '../../knowledge/context-protocol.js'
 import { EvidenceInspector, ProcessingSummary, SourceReferences } from './processing-evidence.js'
 import { docIconStyle, fileVisual } from './icons.js'
 import { readPreviewPdf } from './pdf-preview.js'
@@ -18,6 +18,40 @@ import {
 
 const PREVIEW_RAW_TEXT_LIMIT = 200_000
 
+type Mode = 'preview' | 'chunks' | 'evidence'
+
+/** The buttons have unequal, localized widths. Their fills stay mounted and
+ * follow layout naturally. Read geometry only on a real selection change,
+ * starting a reversal at the in-flight position, never across wrapped lines. */
+function useModeMotion(mode: Mode) {
+  const track = useRef<HTMLSpanElement>(null)
+  const last = useRef<HTMLElement | null>(null)
+  const slide = useRef<Animation | null>(null)
+  const preference = useRef<MediaQueryList>()
+  useLayoutEffect(() => {
+    const motion = window.matchMedia?.('(prefers-reduced-motion: no-preference)')
+    preference.current = motion
+    const stop = () => { slide.current?.cancel(); slide.current = null }
+    motion?.addEventListener('change', stop)
+    return () => { motion?.removeEventListener('change', stop); stop() }
+  }, [])
+  useLayoutEffect(() => {
+    const next = track.current?.querySelector<HTMLElement>('[aria-pressed=true] .kb-mode-fill') ?? null
+    const previous = last.current
+    last.current = next
+    if (!previous?.isConnected || previous === next || !next?.animate || !preference.current?.matches) return
+    const from = previous.getBoundingClientRect()
+    const to = next.getBoundingClientRect()
+    slide.current?.cancel()
+    if (!from.width || !to.width || Math.abs(from.top - to.top) > 1) return
+    slide.current = next.animate([
+      { transform: `translateX(${from.left - to.left}px) scaleX(${from.width / to.width})` },
+      { transform: 'none' },
+    ], { duration: 190, easing: 'cubic-bezier(.34,.96,.6,.99)' })
+  }, [mode])
+  return track
+}
+
 type Content =
   | { kind: 'error'; message: string }
   | { kind: 'text'; text: string; truncated: boolean }
@@ -32,12 +66,13 @@ export function DocumentDetailPanel(props: {
   onBack: () => void
 }): JSX.Element {
   const { api, doc, t } = props
-  const [mode, setMode] = useState<'preview' | 'chunks' | 'evidence'>(props.initialMode)
+  const [mode, setMode] = useState<Mode>(props.initialMode)
+  const modeTrack = useModeMotion(mode)
   const [pageIndex, setPageIndex] = useState(0)
   const [chunkPage, setChunkPage] = useState(0)
   const [attempt, setAttempt] = useState(0)
   const [result, setResult] = useState<{ key: string; content: Content } | null>(null)
-  const showPage = (index: number): void => { setPageIndex(index); setMode('preview') }
+  const showPage = useCallback((index: number): void => { setPageIndex(index); setMode('preview') }, [])
   const page = Math.min(chunkPage, lastPage(doc.chunkCount))
   const isPdfPreview = doc.sourceType === 'file' && (doc.fileName ?? '').toLowerCase().endsWith('.pdf')
   const key = JSON.stringify([doc.id, doc.processing?.revision, doc.updatedAt, mode, page, attempt])
@@ -88,20 +123,15 @@ export function DocumentDetailPanel(props: {
     : fileVisual(doc.fileName ?? 'text.txt')
   const DocIcon = visual.icon
 
-  const tabStyle = (active: boolean): CSSProperties => ({
-    border: 'none',
-    background: active ? accentSoft : 'transparent',
-    color: active ? C.accent : C.muted,
-    cursor: 'pointer',
-    fontSize: 12,
-    fontWeight: 600,
-    padding: '4px 10px',
-    borderRadius: 6,
-  })
+  const modeButton = (value: Mode, label: string) => (
+    <button type="button" aria-pressed={mode === value} onClick={() => setMode(value)}>
+      <span className="kb-mode-fill" aria-hidden="true" />{label}
+    </button>
+  )
   return (
     <div style={style.card}>
       <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 8, marginBottom: 10 }}>
-        <button className="kb-row" style={style.button} onClick={props.onBack}>← {t('back')}</button>
+        <button className="kb-row kb-detail-back" style={style.button} onClick={props.onBack}>← {t('back')}</button>
         <span style={docIconStyle(visual.color)}><DocIcon size={16} color={visual.color} /></span>
         <span title={doc.title} style={{ flex: '1 1 160px', minWidth: 0, display: 'flex', flexDirection: 'column' }}>
           <span style={{ ...style.docTitle, display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
@@ -109,10 +139,10 @@ export function DocumentDetailPanel(props: {
           </span>
           <span style={style.docMeta}>{doc.chunkCount}{t('chunkCount')} · {formatSize(doc.charCount)}</span>
         </span>
-        <span style={{ display: 'flex', gap: 2, background: C.surface2, borderRadius: 8, padding: 2, flexWrap: 'wrap' }}>
-          <button className="kb-row" aria-pressed={mode === 'preview'} style={tabStyle(mode === 'preview')} onClick={() => setMode('preview')}>{t('preview')}</button>
-          <button className="kb-row" aria-pressed={mode === 'chunks'} style={tabStyle(mode === 'chunks')} onClick={() => setMode('chunks')}>{t('chunks')} ({doc.chunkCount})</button>
-          {doc.processing ? <button className="kb-row" aria-pressed={mode === 'evidence'} style={tabStyle(mode === 'evidence')} onClick={() => setMode('evidence')}>{t('evidence')}</button> : null}
+        <span ref={modeTrack} className="kb-modes" role="group" aria-label={doc.title}>
+          {modeButton('preview', t('preview'))}
+          {modeButton('chunks', `${t('chunks')} (${doc.chunkCount})`)}
+          {doc.processing ? modeButton('evidence', t('evidence')) : null}
         </span>
       </div>
 
@@ -162,6 +192,9 @@ function ChunkCards({ doc, chunks, t, onPage }: {
 }): JSX.Element {
   const [chunkExpansion, setChunkExpansion] = useState(collapsedChunkExpansion)
   const chunkIds = useMemo(() => chunks.map(chunk => chunk.id), [chunks])
+  const toggle = useCallback((id: string) => {
+    setChunkExpansion(current => toggleChunkExpansion(current, chunkIds, id))
+  }, [chunkIds])
   const anyChunkExpanded = chunkExpansion.allExpanded || chunkExpansion.expandedChunkIds.size > 0
   return (
     <>
@@ -190,48 +223,54 @@ function ChunkCards({ doc, chunks, t, onPage }: {
       {chunks.length === 0 ? (
         <div style={style.empty}>{t('lexicalOnly')}</div>
       ) : (
-        chunks.map(chunk => {
-          const expanded = isChunkExpanded(chunkExpansion, chunk.id)
-          const bodyId = chunkPreviewBodyId(doc.id, chunk.id)
-          const toggleLabel = t(expanded ? 'chunkCollapse' : 'chunkExpand')
-          return (
-            <div key={chunk.id} style={{ border: `1px solid ${C.border}`, borderRadius: 8, marginBottom: 8, background: C.surface }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: `1px solid ${C.border}` }}>
-                <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 20, height: 20, padding: '0 6px', borderRadius: 5, background: C.accent, color: 'var(--dsw-alias-label-primary-foreground, #fff)', fontSize: 11, fontWeight: 600 }}>{chunk.index + 1}</span>
-                <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                  {chunk.heading !== undefined ? chunk.heading : ''}
-                </span>
-                <span style={{ fontSize: 11, color: C.muted, flexShrink: 0 }}>{estimateTokens(chunk.text)} tokens</span>
-                <button
-                  type="button"
-                  className="kb-iconbtn"
-                  style={{ ...style.iconOnlyButton, width: 22, height: 22, flexShrink: 0 }}
-                  aria-label={toggleLabel}
-                  title={toggleLabel}
-                  aria-expanded={expanded}
-                  aria-controls={bodyId}
-                  onClick={() => setChunkExpansion(current => toggleChunkExpansion(current, chunkIds, chunk.id))}
-                >
-                  {expanded ? '▴' : '▾'}
-                </button>
-              </div>
-              <p id={bodyId} style={{
-                margin: 0, padding: '8px 10px', fontSize: 13, color: C.muted, lineHeight: 1.6,
-                whiteSpace: 'pre-wrap', wordBreak: 'break-word',
-                ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
-              }}>{chunk.text}</p>
-              <div style={{ padding: '0 10px 8px' }}><SourceReferences documentId={doc.id} spans={chunk.sourceSpans} t={t} revision={doc.processing?.revision} onPage={onPage} /></div>
-            </div>
-          )
-        })
+        chunks.map(chunk => (
+          <ChunkCard key={chunk.id} chunk={chunk} documentId={doc.id} revision={doc.processing?.revision}
+            expanded={isChunkExpanded(chunkExpansion, chunk.id)} onToggle={toggle} t={t} onPage={onPage} />
+        ))
       )}
     </>
   )
 }
 
-/** Rough token estimate matching the host's heuristic (CJK ≈ 1.5 chars, latin ≈ 4). */
-function estimateTokens(text: string): number {
-  const cjk = (text.match(/[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/g) ?? []).length
-  const latin = text.length - cjk
-  return Math.max(1, Math.ceil(cjk / 1.5 + latin / 4))
-}
+const ChunkCard = memo(function ChunkCard({ chunk, documentId, revision, expanded, onToggle, t, onPage }: {
+  chunk: ChunkView
+  documentId: string
+  revision?: string
+  expanded: boolean
+  onToggle: (id: string) => void
+  t: Translate
+  onPage?: (index: number) => void
+}): JSX.Element {
+  const bodyId = useMemo(() => chunkPreviewBodyId(documentId, chunk.id), [documentId, chunk.id])
+  const tokens = useMemo(() => estimateDocumentTokens(chunk.text), [chunk.text])
+  const toggleLabel = t(expanded ? 'chunkCollapse' : 'chunkExpand')
+  return (
+    <div className="kb-chunk" style={{ border: `1px solid ${C.border}`, borderRadius: 8, marginBottom: 8, background: C.surface }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', borderBottom: `1px solid ${C.border}` }}>
+        <span style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 20, height: 20, padding: '0 6px', borderRadius: 5, background: C.accent, color: 'var(--dsw-alias-label-primary-foreground, #fff)', fontSize: 11, fontWeight: 600 }}>{chunk.index + 1}</span>
+        <span style={{ flex: 1, minWidth: 0, fontSize: 11, color: C.muted, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          {chunk.heading !== undefined ? chunk.heading : ''}
+        </span>
+        <span style={{ fontSize: 11, color: C.muted, flexShrink: 0 }}>{tokens} tokens</span>
+        <button
+          type="button"
+          className="kb-iconbtn"
+          style={{ ...style.iconOnlyButton, width: 22, height: 22, flexShrink: 0 }}
+          aria-label={toggleLabel}
+          title={toggleLabel}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={() => onToggle(chunk.id)}
+        >
+          <span aria-hidden="true">▾</span>
+        </button>
+      </div>
+      <p id={bodyId} style={{
+        margin: '8px 10px', padding: 0, fontSize: 13, color: C.muted, lineHeight: 1.6,
+        whiteSpace: 'pre-wrap', wordBreak: 'break-word',
+        ...(expanded ? {} : { display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
+      }}>{chunk.text}</p>
+      <div style={{ padding: '0 10px 8px' }}><SourceReferences documentId={documentId} spans={chunk.sourceSpans} t={t} revision={revision} onPage={onPage} /></div>
+    </div>
+  )
+})
