@@ -37,7 +37,8 @@ function load(file: string, modules: Record<string, unknown>, globals: Record<st
 function clientEntry(globals: Record<string, unknown> = {}) {
   return load('index.tsx', {
     './api.js': { KnowledgeApi: class {} },
-    './ChatView.js': { MountedChatView: () => null },
+    './ChatView.js': { ChatView: () => null },
+    './reader-layout.js': { clientMode: async () => ({ researchOnly: false }), installReaderLayout: () => () => {} },
     './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
     './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
     './locales.js': { en: {}, zh: {} },
@@ -344,7 +345,8 @@ describe('directory action injection (#42)', () => {
     const get = vi.fn((name: string) => services[name])
     const entry = load('index.tsx', {
       './api.js': { KnowledgeApi: class {} },
-      './ChatView.js': { MountedChatView: () => null },
+      './ChatView.js': { ChatView: () => null },
+      './reader-layout.js': { clientMode: async () => ({ researchOnly: false }), installReaderLayout: () => () => {} },
       './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
       './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
       './locales.js': { en: {}, zh: {} },

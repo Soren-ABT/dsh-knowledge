@@ -298,6 +298,31 @@ const plannerTools = [
   },
 ]
 
+interface PlannerResearchFinding {
+  source: string
+  quote: string
+  claim: string
+  baseId?: string
+  documentId?: string
+  chunkId?: string
+  citation?: string
+}
+
+interface PlannerProgressStep {
+  kind: 'search'
+  query: string
+  hitCount: number
+}
+
+interface PlannerResearchReport {
+  status: 'complete' | 'partial' | 'unavailable'
+  plan: string[]
+  steps: string[]
+  findings: PlannerResearchFinding[]
+  gaps: string[]
+  usageRecorded: boolean
+}
+
 async function runPlannerResearch(
   service: KnowledgeService,
   ext: IndexHostServiceExtension,
@@ -309,12 +334,12 @@ async function runPlannerResearch(
   reader: IndexReaderUser | undefined,
   principal: string | undefined,
   signal: AbortSignal,
-  progress: (preview: string, step?: unknown) => void,
-) {
+  progress: (preview: string, step?: PlannerProgressStep) => void,
+): Promise<PlannerResearchReport> {
   const maxSteps = req.maxSteps ?? 6
   const plan: string[] = []
-  const steps: Array<{ kind: string; query?: string; hitCount?: number }> = []
-  const evidence: Array<{ source: string; docId: string; title: string; text: string }> = []
+  const steps: string[] = []
+  const evidence: Array<{ source: string; baseId: string; docId: string; chunkId: string; title: string; text: string }> = []
   let seq = 0
 
   for (let step = 0; step < maxSteps; step++) {
@@ -345,16 +370,36 @@ async function runPlannerResearch(
     }
     signal.throwIfAborted()
     if (truncated || !toolName) {
-      return { status: 'incomplete', plan, steps, findings: [], gaps: ['Planner did not return a valid action.'], usageRecorded: false }
+      return { status: 'partial', plan, steps, findings: [], gaps: ['Planner did not return a valid action.'], usageRecorded: false }
     }
     let parsedArgs: Record<string, unknown>
     try {
       parsedArgs = JSON.parse(toolArgs || '{}') as Record<string, unknown>
     } catch {
-      return { status: 'incomplete', plan, steps, findings: [], gaps: ['Planner returned malformed arguments.'], usageRecorded: false }
+      return { status: 'partial', plan, steps, findings: [], gaps: ['Planner returned malformed arguments.'], usageRecorded: false }
     }
     if (toolName === 'finish_research') {
-      const findings = Array.isArray(parsedArgs.findings) ? parsedArgs.findings : []
+      const evidenceBySource = new Map(evidence.map(item => [item.source, item]))
+      const findings: PlannerResearchFinding[] = Array.isArray(parsedArgs.findings)
+        ? parsedArgs.findings.flatMap(raw => {
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return []
+          const item = raw as Record<string, unknown>
+          const source = typeof item.source === 'string' ? item.source : ''
+          const quote = typeof item.quote === 'string' ? item.quote : ''
+          const claim = typeof item.claim === 'string' ? item.claim : ''
+          if (!source && !quote && !claim) return []
+          const matched = evidenceBySource.get(source)
+          return [{
+            source,
+            quote,
+            claim,
+            ...(matched?.baseId ? { baseId: matched.baseId } : typeof item.baseId === 'string' ? { baseId: item.baseId } : {}),
+            ...(matched?.docId ? { documentId: matched.docId } : typeof item.documentId === 'string' ? { documentId: item.documentId } : {}),
+            ...(matched?.chunkId ? { chunkId: matched.chunkId } : typeof item.chunkId === 'string' ? { chunkId: item.chunkId } : {}),
+            ...(typeof item.citation === 'string' ? { citation: item.citation } : {}),
+          }]
+        })
+        : []
       const gaps = Array.isArray(parsedArgs.gaps) ? parsedArgs.gaps.map(String) : []
       return { status: 'complete', plan, steps, findings, gaps, usageRecorded: true }
     }
@@ -378,14 +423,14 @@ async function runPlannerResearch(
       }
       for (const hit of hits) {
         const source = `S${++seq}`
-        evidence.push({ source, docId: hit.docId, title: hit.documentTitle, text: hit.text })
+        evidence.push({ source, baseId: hit.baseId, docId: hit.docId, chunkId: hit.chunkId, title: hit.documentTitle, text: hit.text })
       }
-      const stepRecord = { kind: 'search', query, hitCount: hits.length }
-      steps.push(stepRecord)
+      const stepRecord: PlannerProgressStep = { kind: 'search', query, hitCount: hits.length }
+      steps.push(`Searched: ${query} (${hits.length} ${hits.length === 1 ? 'hit' : 'hits'})`)
       progress(`Searched: ${query}`, stepRecord)
     }
   }
-  return { status: 'incomplete', plan, steps, findings: [], gaps: ['Research reached maximum steps.'], usageRecorded: false }
+  return { status: 'partial', plan, steps, findings: [], gaps: ['Research reached maximum steps.'], usageRecorded: false }
 }
 
 export function indexHandler(ctx: Context) {

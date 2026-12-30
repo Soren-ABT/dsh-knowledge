@@ -56,13 +56,113 @@ class Warming extends Error {}
 
 export class ResearchOutputLimit extends Error {}
 
+export type ResearchStatus = 'complete' | 'partial' | 'unavailable'
+
+export interface ResearchProgressStep {
+  kind: 'search'
+  query: string
+  hitCount: number
+}
+
+export interface ResearchProgressUpdate {
+  preview: string
+  step?: ResearchProgressStep
+}
+
+export interface ResearchFinding {
+  source: string
+  quote: string
+  claim: string
+  baseId?: string
+  documentId?: string
+  chunkId?: string
+  citation?: string
+}
+
 export interface ResearchReport {
-  status: string
+  status: ResearchStatus
   gaps: string[]
-  steps: unknown[]
-  plan: unknown[]
-  findings: Array<{ source?: string; quote?: string; claim?: string }>
+  steps: string[]
+  plan: string[]
+  findings: ResearchFinding[]
   usageRecorded?: boolean
+}
+
+export const researchOutputSchema = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    status: { type: 'string', enum: ['complete', 'partial', 'unavailable'], required: true },
+    plan: { type: 'array', items: { type: 'string' }, required: true },
+    steps: { type: 'array', items: { type: 'string' }, required: true },
+    gaps: { type: 'array', items: { type: 'string' }, required: true },
+    findings: {
+      type: 'array',
+      required: true,
+      items: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          source: { type: 'string', required: true },
+          quote: { type: 'string', required: true },
+          claim: { type: 'string', required: true },
+          baseId: { type: 'string' },
+          documentId: { type: 'string' },
+          chunkId: { type: 'string' },
+          citation: { type: 'string' },
+        },
+      },
+    },
+    usageRecorded: { type: 'boolean' },
+  },
+} as const
+
+export function normalizeResearchReport(raw: unknown): ResearchReport {
+  const input = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {}
+  const status: ResearchStatus = input.status === 'complete' || input.status === 'partial' || input.status === 'unavailable'
+    ? input.status
+    : 'partial'
+  const plan = Array.isArray(input.plan) ? input.plan.map(String) : []
+  const steps = Array.isArray(input.steps)
+    ? input.steps.map(entry => {
+      if (typeof entry === 'string') return entry
+      if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+        const record = entry as Record<string, unknown>
+        if (typeof record.query === 'string') {
+          const hits = typeof record.hitCount === 'number' ? ` (${record.hitCount} ${record.hitCount === 1 ? 'hit' : 'hits'})` : ''
+          return `Searched: ${record.query}${hits}`
+        }
+      }
+      return String(entry)
+    })
+    : []
+  const gaps = Array.isArray(input.gaps) ? input.gaps.map(String) : []
+  const findings: ResearchFinding[] = Array.isArray(input.findings)
+    ? input.findings.flatMap(entry => {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return []
+      const item = entry as Record<string, unknown>
+      const source = typeof item.source === 'string' ? item.source : ''
+      const quote = typeof item.quote === 'string' ? item.quote : ''
+      const claim = typeof item.claim === 'string' ? item.claim : ''
+      return [{
+        source,
+        quote,
+        claim,
+        ...(typeof item.baseId === 'string' ? { baseId: item.baseId } : {}),
+        ...(typeof item.documentId === 'string' ? { documentId: item.documentId } : {}),
+        ...(typeof item.chunkId === 'string' ? { chunkId: item.chunkId } : {}),
+        ...(typeof item.citation === 'string' ? { citation: item.citation } : {}),
+      }]
+    })
+    : []
+  return {
+    status,
+    plan,
+    steps,
+    gaps,
+    findings,
+    ...(typeof input.usageRecorded === 'boolean' ? { usageRecorded: input.usageRecorded } : {}),
+  }
 }
 
 export interface ResearchExecuteArgs {
@@ -80,7 +180,7 @@ export interface ResearchBridge {
     signal: AbortSignal,
     confirm: () => Promise<boolean>,
     decide: ((state: unknown, signal: AbortSignal) => Promise<unknown>) | undefined,
-    progress: (preview: string, step?: unknown) => void,
+    progress: (preview: string, step?: ResearchProgressStep) => void,
   ): Promise<ResearchReport>
 }
 
@@ -343,7 +443,7 @@ export class IndexClient implements ResearchBridge {
                   progress(packet.preview, packet.step)
                 } else if (packet.kind === 'result') {
                   caller.throwIfAborted()
-                  return packet.value as ResearchReport
+                  return normalizeResearchReport(packet.value)
                 } else if (packet.kind === 'pause') {
                   active?.abort()
                   progress('Paused until you reopen this chat.')
@@ -393,6 +493,11 @@ export class IndexClient implements ResearchBridge {
 const output = {
   schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string', required: true } } } as const,
   render: (_args: unknown, value: { text: string }) => [{ type: 'text' as const, text: value.text }],
+}
+
+const researchOutput = {
+  schema: researchOutputSchema,
+  render: (_args: unknown, value: ResearchReport) => [{ type: 'text' as const, text: JSON.stringify(value) }],
 }
 
 function registerBridgeModeRoute(ctx: Context, bridge: { publicOrigin: string; chatReaders: boolean } | undefined) {
@@ -653,17 +758,17 @@ export function registerBridge(ctx: Context, socket: IndexEndpoint, origin: stri
       baseIds: { type: 'array', items: { type: 'string' } },
       maxSteps: { type: 'number' },
     },
-    output,
+    output: researchOutput,
     async execute(args, exec) {
-      const emitProgress = (preview: string, step?: unknown) => {
-        const reporter = (exec as { reportProgress?: (update: { preview: string; step?: unknown }) => void }).reportProgress
-        reporter?.({ preview, ...(step !== undefined ? { step } : {}) })
+      const emitProgress = (preview: string, step?: ResearchProgressStep) => {
+        const update: ResearchProgressUpdate = { preview, ...(step !== undefined ? { step } : {}) }
+        const reporter = (exec as { reportProgress?: (update: ResearchProgressUpdate) => void }).reportProgress
+        reporter?.(update)
         const emitter = ctx as unknown as { emit?: (event: string, payload: unknown) => void }
         emitter.emit?.('knowledge/research-progress', {
           session: exec.agent?.id ?? '',
           callId: exec.callId,
-          preview,
-          ...(step !== undefined ? { step } : {}),
+          ...update,
         })
       }
       try {
@@ -675,11 +780,11 @@ export function registerBridge(ctx: Context, socket: IndexEndpoint, origin: stri
           undefined,
           emitProgress,
         )
-        return { text: JSON.stringify(report) }
+        return normalizeResearchReport(report)
       } catch (error) {
         const notice = failureNotice(error, exec.signal)
         if (!notice) throw error
-        return { text: JSON.stringify(unavailable(notice)) }
+        return unavailable(notice)
       }
     },
   }))

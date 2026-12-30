@@ -1,8 +1,10 @@
+import { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it, vi } from 'vitest'
 import { exchange, untilAbort } from '../src/tool-knowledge/index-channel.js'
 import { indexHandler, type IndexHostServiceExtension, type IndexReaderUser } from '../src/tool-knowledge/index-host.js'
 import { readerSearchPolicy } from '../src/tool-knowledge/reader-policy.js'
-import { registerBridge } from '../src/bridge.js'
+import { registerBridge, researchOutputSchema } from '../src/bridge.js'
+import { mountNativeTools } from './helpers/native-tools.js'
 
 const READER_TOKEN = 'A'.repeat(43)
 const ORIGIN = 'https://kb.example'
@@ -431,10 +433,10 @@ describe('Carbon Audit #1 backport regressions', () => {
     // 1. Fails closed when userQuestions service is absent (never auto-approves).
     const noUi = setupBridge(undefined)
     await startTurn(noUi.listeners, 'agent-no-ui')
-    const denied = JSON.parse((await noUi.tools.get('knowledge_research')!.execute(
+    const denied = await noUi.tools.get('knowledge_research')!.execute(
       { question: 'What changed?' },
       { agent: { id: 'agent-no-ui' }, callId: 'call-1', signal: new AbortController().signal },
-    )).text)
+    )
     expect(denied.status).toBe('unavailable')
     expect(denied.gaps[0]).toContain('not confirmed')
     expect(noUi.receivedFrames).toEqual(['decline'])
@@ -449,7 +451,7 @@ describe('Carbon Audit #1 backport regressions', () => {
     const withUi = setupBridge({ ask })
     await startTurn(withUi.listeners, 'agent-with-ui')
     const progressUpdates: Array<{ preview: string; step?: unknown }> = []
-    const approved = JSON.parse((await withUi.tools.get('knowledge_research')!.execute(
+    const approved = await withUi.tools.get('knowledge_research')!.execute(
       { question: 'What changed?' },
       {
         agent: { id: 'agent-with-ui' },
@@ -457,12 +459,150 @@ describe('Carbon Audit #1 backport regressions', () => {
         signal: new AbortController().signal,
         reportProgress: (update: { preview: string; step?: unknown }) => progressUpdates.push(update),
       },
-    )).text)
+    )
     expect(ask).toHaveBeenCalledTimes(1)
     expect(approved.status).toBe('complete')
     expect(withUi.receivedFrames).toEqual(['confirm'])
     expect(progressUpdates.some(u => u.preview === 'Planning the search…')).toBe(true)
-    expect(progressUpdates.some(u => u.preview === 'Searched: policy')).toBe(true)
+    expect(progressUpdates.some(u => u.preview === 'Searched: policy' && (u.step as { kind?: string })?.kind === 'search')).toBe(true)
     expect(withUi.emitted.some(e => e.event === 'knowledge/research-progress')).toBe(true)
+  })
+
+  it('validates index-host research outputs (complete, partial, unavailable) against bridge defineTool schema', async () => {
+    let scenario: 'complete' | 'truncated' | 'malformed' | 'max-steps' = 'complete'
+    let turnStep = 0
+    const llm = {
+      async *stream() {
+        if (scenario === 'truncated') {
+          yield { type: 'finish', reason: { kind: 'max-tokens' } }
+          return
+        }
+        if (scenario === 'malformed') {
+          yield { type: 'block-end', block: { type: 'tool-call', name: 'search_library', arguments: '{not-json' } }
+          return
+        }
+        if (scenario === 'max-steps') {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', name: 'search_library', arguments: JSON.stringify({ query: 'policy', plan: ['check'] }) },
+          }
+          return
+        }
+        if (turnStep++ === 0) {
+          yield {
+            type: 'block-end',
+            block: { type: 'tool-call', name: 'search_library', arguments: JSON.stringify({ query: 'policy', plan: ['check policy'] }) },
+          }
+        } else {
+          yield {
+            type: 'block-end',
+            block: {
+              type: 'tool-call',
+              name: 'finish_research',
+              arguments: JSON.stringify({
+                findings: [{ source: 'S1', quote: 'Approval required', claim: 'Needs approval', unexpectedField: 'must-strip' }],
+                gaps: [],
+              }),
+            },
+          }
+        }
+      },
+    }
+    const fixture = createReaderFixture({
+      llm,
+      searchHits: [{
+        chunkId: 'chunk-1',
+        docId: 'doc-1',
+        baseId: 'base-public',
+        documentTitle: 'Policy Manual',
+        index: 0,
+        text: 'Approval required for travel claims.',
+        score: 4.5,
+      }],
+    })
+    const ctx = new Context()
+    await mountNativeTools(ctx)
+    let approveResearch = true
+    ;(ctx as unknown as { provide(name: string, value: unknown): void }).provide('userQuestions', {
+      ask: async (req: { questions: Array<{ id: string }> }) => ({
+        answers: [{ id: req.questions[0]!.id, selected: [approveResearch ? 'Run research' : 'Decline'] }],
+      }),
+    })
+    const progressEvents: Array<{ preview: string; step?: unknown }> = []
+    ;(ctx as unknown as { on(event: string, listener: (payload: { preview: string; step?: unknown }) => void): () => void })
+      .on('knowledge/research-progress', payload => progressEvents.push(payload))
+    registerBridge(ctx, fixture.handler, ORIGIN)
+
+    const startTurnFor = async (agentId: string, msgId: string) => {
+      const msg = { id: msgId, role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'Check policy' }] }
+      await (ctx as unknown as {
+        waterfall(event: string, payload: unknown, next: () => Promise<unknown>): Promise<unknown>
+      }).waterfall(
+        'agent/pre-step',
+        { agent: { id: agentId }, messages: [msg], signal: new AbortController().signal },
+        async () => ({ kind: 'enter', messages: [msg] }),
+      )
+    }
+
+    const executeResearch = async (callId: string, agentId: string, args: Record<string, unknown>) => {
+      const batch = await ctx.tools.execute({
+        agent: { id: agentId } as never,
+        signal: AbortSignal.timeout(5000),
+        calls: [{ type: 'tool-call', id: callId as never, name: 'knowledge_research', arguments: JSON.stringify(args) }],
+      })
+      const [outcome] = batch.results
+      expect(outcome?.callId).toBe(callId)
+      return outcome!.result
+    }
+
+    try {
+      expect(researchOutputSchema.properties.status.enum).toEqual(['complete', 'partial', 'unavailable'])
+
+      // 1. Complete outcome passes DSH defineTool output schema validation (strips unknown finding keys & enriches metadata).
+      scenario = 'complete'
+      turnStep = 0
+      approveResearch = true
+      await startTurnFor('agent-schema-1', 'm-complete')
+      const completeRes = await executeResearch('call-complete', 'agent-schema-1', { question: 'What is the policy?' })
+      expect(completeRes.isError).toBe(false)
+      if (!completeRes.isError) {
+        const value = completeRes.value as { status: string; steps: string[]; findings: Array<Record<string, unknown>> }
+        expect(value.status).toBe('complete')
+        expect(value.steps).toEqual(['Searched: policy (1 hit)'])
+        expect(value.findings).toEqual([{
+          source: 'S1',
+          quote: 'Approval required',
+          claim: 'Needs approval',
+          baseId: 'base-public',
+          documentId: 'doc-1',
+          chunkId: 'chunk-1',
+        }])
+      }
+      expect(progressEvents.some(e => e.preview === 'Searched: policy' && (e.step as { kind?: string; hitCount?: number })?.kind === 'search' && (e.step as { hitCount?: number })?.hitCount === 1)).toBe(true)
+
+      // 2. Truncated, malformed, and max-steps outcomes return status 'partial' (NEVER 'incomplete') and pass schema validation.
+      for (const mode of ['truncated', 'malformed', 'max-steps'] as const) {
+        scenario = mode
+        await startTurnFor(`agent-schema-${mode}`, `m-${mode}`)
+        const partialRes = await executeResearch(`call-${mode}`, `agent-schema-${mode}`, { question: 'What is the policy?', maxSteps: 3 })
+        expect(partialRes.isError).toBe(false)
+        if (!partialRes.isError) {
+          expect((partialRes.value as { status: string }).status).toBe('partial')
+        }
+      }
+
+      // 3. Declined confirmation returns status 'unavailable' and passes schema validation.
+      scenario = 'complete'
+      approveResearch = false
+      await startTurnFor('agent-schema-declined', 'm-declined')
+      const declinedRes = await executeResearch('call-declined', 'agent-schema-declined', { question: 'What is the policy?' })
+      expect(declinedRes.isError).toBe(false)
+      if (!declinedRes.isError) {
+        expect((declinedRes.value as { status: string }).status).toBe('unavailable')
+      }
+    } finally {
+      await ctx.fiber.dispose()
+      fixture.cleanup()
+    }
   })
 })

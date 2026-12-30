@@ -191,3 +191,134 @@ test('ChatView accepts 200 OK (not only 204) on /knowledge/auth/chat-reader and 
   assert.ok(renewal, 'expected 200 OK chat-reader response to trigger research-reader renewal')
   assert.equal(renewal.headers['x-knowledge-session'], 'sess-200')
 })
+
+test('client index wires ChatView on conversation.input.dock, installReaderLayout for researchOnly, and external link for bridge-only mode', async (t) => {
+  const { JSDOM } = await loadJsdom()
+  const root = fileURLToPath(new URL('../..', import.meta.url))
+  const bundled = await build({
+    stdin: {
+      contents: `
+        import React from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { apply } from './src/ui/client/index.tsx'
+        window.__TEST_CLIENT_ENTRY__ = { React, createRoot, apply }
+      `,
+      resolveDir: root,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    jsx: 'automatic',
+    nodePaths: extraReactNodePaths(),
+  })
+
+  async function runScenario(modeResponse, pageUrl = 'https://chat.example/') {
+    const { window } = new JSDOM('<!doctype html><html><head></head><body><div id="app"></div></body></html>', {
+      url: pageUrl,
+      runScripts: 'outside-only',
+    })
+    const opened = []
+    const cleanups = []
+    const registrations = []
+    Object.assign(window, {
+      AbortController,
+      AbortSignal,
+      open: (...args) => { opened.push(args); return null },
+      fetch: async (url) => {
+        if (url === '/api/knowledge/research-mode') {
+          if (modeResponse.status !== 200) return { ok: false, status: modeResponse.status, headers: new Headers() }
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => modeResponse.body,
+          }
+        }
+        return { ok: true, status: 200, headers: new Headers(), json: async () => ({ value: { canConfigure: false } }) }
+      },
+    })
+    window.eval(bundled.outputFiles[0].text)
+    const { React, createRoot, apply } = window.__TEST_CLIENT_ENTRY__
+    const services = {
+      slots: {
+        inject: (_name, cb) => cb(),
+        register: (options, component) => registrations.push({ options, component }),
+      },
+      locale: { register: () => () => {}, bind: () => (key) => key },
+    }
+    const ctx = {
+      get: (name) => services[name],
+      effect: (fn) => {
+        const stop = fn()
+        if (typeof stop === 'function') cleanups.push(stop)
+      },
+    }
+    await apply(ctx)
+    return {
+      window,
+      React,
+      createRoot,
+      registrations,
+      opened,
+      cleanupEffects: () => {
+        for (const stop of cleanups.splice(0)) stop()
+      },
+      dispose: () => {
+        for (const stop of cleanups.splice(0)) stop()
+        window.close()
+      },
+    }
+  }
+
+  const hasReaderStyle = (doc) =>
+    [...doc.head.querySelectorAll('style')].some((el) => el.textContent.includes('[data-composer-seat]'))
+
+  // 1. Same-origin reader bridge with researchOnly: mounts ChatView on conversation.input.dock (order 90) and installs reader layout.
+  const sameOrigin = await runScenario(
+    { status: 200, body: { researchOnly: true, chatReaders: true, bridge: { publicOrigin: 'https://kb.example', chatReaders: true } } },
+    'https://kb.example/',
+  )
+  t.after(() => sameOrigin.dispose())
+  const dock = sameOrigin.registrations.find((r) => r.options.name === 'conversation.input.dock')
+  assert.ok(dock, 'expected ChatView registered on conversation.input.dock')
+  assert.equal(dock.options.id, 'knowledge-chat-view')
+  assert.equal(dock.options.order, 90)
+  assert.deepEqual({ ...dock.options.inject() }, { chatReaders: true })
+  assert.ok(sameOrigin.registrations.some((r) => r.options.name === 'shell.overlay'))
+  assert.ok(sameOrigin.registrations.some((r) => r.options.name === 'settings.section'))
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(hasReaderStyle(sameOrigin.window.document), true, 'expected installReaderLayout style mounted for researchOnly')
+  sameOrigin.cleanupEffects()
+  assert.equal(hasReaderStyle(sameOrigin.window.document), false, 'expected reader layout style removed on dispose')
+
+  // 2. Cross-origin / non-reader bridge: SidebarKnowledgeAction opens publicOrigin/knowledge/ and skips management overlays + ChatView.
+  const bridgeOnly = await runScenario(
+    { status: 200, body: { researchOnly: true, bridge: { publicOrigin: 'https://kb.example', chatReaders: false } } },
+    'https://chat.example/',
+  )
+  let bridgeRoot
+  t.after(() => {
+    bridgeRoot?.unmount()
+    bridgeOnly.dispose()
+  })
+  assert.equal(bridgeOnly.registrations.length, 1)
+  const sidebar = bridgeOnly.registrations[0]
+  assert.equal(sidebar.options.name, 'sidebar.footer.action')
+  const sidebarProps = sidebar.options.inject()
+  assert.equal(sidebarProps.publicOrigin, 'https://kb.example')
+  assert.equal(hasReaderStyle(bridgeOnly.window.document), true, 'expected installReaderLayout(false) style mounted')
+  bridgeRoot = bridgeOnly.createRoot(bridgeOnly.window.document.getElementById('app'))
+  bridgeRoot.render(bridgeOnly.React.createElement(sidebar.component, { ...sidebarProps, wide: true }))
+  await new Promise((r) => setTimeout(r, 30))
+  bridgeOnly.window.document.querySelector('button.kb-sidebar-action').click()
+  assert.deepEqual(bridgeOnly.opened, [['https://kb.example/knowledge/', '_blank', 'noopener,noreferrer']])
+
+  // 3. 404 on /api/knowledge/research-mode falls back cleanly to combined mode.
+  const fallback = await runScenario({ status: 404 }, 'https://local.example/')
+  t.after(() => fallback.dispose())
+  assert.ok(fallback.registrations.some((r) => r.options.name === 'shell.overlay'))
+  assert.ok(fallback.registrations.some((r) => r.options.name === 'conversation.input.dock'))
+  assert.ok(fallback.registrations.some((r) => r.options.name === 'settings.section'))
+})

@@ -41,6 +41,7 @@ export async function clientMode(callerSignal?: AbortSignal): Promise<ClientMode
   const timeout = AbortSignal.timeout(20_000)
   const signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout
   let mode: Response | undefined
+  let notFound = 0
   for (const delay of [0, 250, 500, 1000, 2000, 4000, 4000, 4000]) {
     if (delay) await sleep(delay, signal)
     signal.throwIfAborted()
@@ -49,6 +50,7 @@ export async function clientMode(callerSignal?: AbortSignal): Promise<ClientMode
     }).catch(() => undefined)
     if (signal.aborted) signal.throwIfAborted()
     if (mode && mode.status !== 404 && mode.status < 500) break
+    if (mode?.status === 404 && ++notFound >= 2) break
   }
   if (!mode?.ok) throw Error('Knowledge profile unavailable')
   const { researchOnly, bridge, chatReaders } = await mode.json() as ClientMode
