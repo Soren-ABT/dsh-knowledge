@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { parseDocumentBuffer } from '../src/knowledge/parse.js'
 import { fetchUrlDocument } from '../src/knowledge/url-document.js'
 import { readResponseBytes } from '../src/knowledge/response-body.js'
 
@@ -26,6 +27,14 @@ describe('URL document formats and body limits', () => {
     expect(await fetchUrlDocument('https://example.com/link', signal)).toEqual({ title: '', text: '# Notes' })
     expect(cancel).toHaveBeenCalledOnce()
     expect(fetch.mock.calls.map(([url]) => url)).toEqual(['https://example.com/link', 'https://example.com/raw/wiki.md'])
+  })
+
+  it.each([true, false])('decodes the declared HTML charset from headers or metadata (%s)', async header => {
+    const bytes = Buffer.from('<meta charset="' + (header ? 'utf-8' : 'windows-1252') + '"><p>café</p>', 'latin1')
+    const mime = header ? 'text/html; charset=windows-1252' : 'text/html'
+    vi.stubGlobal('fetch', async () => new Response(bytes, { headers: { 'content-type': mime } }))
+    expect((await fetchUrlDocument('https://example.com/page', signal)).text).toContain('café')
+    expect(await parseDocumentBuffer(bytes, 'file.html', mime)).toContain('café')
   })
 
   it('gives HTML media types priority over filenames', async () => {

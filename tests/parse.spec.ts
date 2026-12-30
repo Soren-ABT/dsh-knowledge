@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { averageLineLength, extractFromHtml, parseDocumentBuffer } from '../src/knowledge/parse.js'
+import { averageLineLength, extractFromHtml, extractHtmlDocument, parseDocumentBuffer } from '../src/knowledge/parse.js'
 
 /** Build a minimal, structurally valid single-page PDF with one text line. */
 function makePdf(text: string): Buffer {
@@ -28,6 +28,30 @@ function makePdf(text: string): Buffer {
 }
 
 describe('extractFromHtml', () => {
+  it.each(['<!-- <meta charset="windows-1252"> -->', '<meta data-charset="windows-1252">',
+    '<meta name="description" content="charset=windows-1252">', '<script>"<meta charset=windows-1252>"</script>'])(
+    'ignores false charset declarations in %s', async prefix => {
+      const bytes = Buffer.from(prefix + '<meta charset="utf-8"><p>café</p>')
+      expect(await parseDocumentBuffer(bytes, 'guide.html', 'text/html')).toBe('café')
+    })
+
+  it('ignores commented titles and keeps text between self-closing and paired graphics', async () => {
+    const html = '<!-- <title>Old</title> --><head><title>Current &amp; valid</title></head>'
+      + '<p>Intro</p><svg/><p>Important text</p><svg><title>Icon</title></svg><p>End</p>'
+    for (const result of [extractFromHtml(html), await extractHtmlDocument(html)]) {
+      expect(result.title).toBe('Current & valid')
+      expect(result.text.split(/\s+/)).toEqual(['Intro', 'Important', 'text', 'End'])
+    }
+  })
+
+  it('keeps HTML table captions, header spans and numeric values in Markdown', async () => {
+    const html = '<h2>Summary</h2><table><caption>By site</caption><tr><th>Site</th><th>Count</th></tr><tr><td rowspan="2">A|B</td><td>3</td></tr><tr><td>4</td></tr></table>'
+    const md = await parseDocumentBuffer(Buffer.from(html), 'report.html', 'text/html')
+    expect(md).toContain('## Summary')
+    expect(md).toContain('By site')
+    expect(md).toContain('| Site | Count |\n| --- | --- |\n| A\\|B | 3 |\n| A\\|B | 4 |')
+  })
+
   it('extracts the title and body text, dropping scripts and styles', () => {
     const html = '<html><head><title>My Title</title><style>.a{color:red}</style></head><body><script>var x=1;</script><p>Hello <b>world</b></p><p>Second para</p></body></html>'
     const result = extractFromHtml(html)

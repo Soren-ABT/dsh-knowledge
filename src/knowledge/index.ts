@@ -269,7 +269,7 @@ export class KnowledgeService extends Service {
     id => this.reindexDocument(id),
     (id, error) => this.ctx.logger.warn(`knowledge: scheduled directory sync ${id} failed: ${error instanceof Error ? error.message : String(error)}`),
   )
-  private readonly documents = new DocumentQueries(() => this.requireStore())
+  private readonly documents = new DocumentQueries(() => this.requireStore(), this.shutdown.signal)
   private readonly searchEngine = new KnowledgeSearch(
     () => this.requireStore(),
     baseId => this.getConfigFor(baseId),

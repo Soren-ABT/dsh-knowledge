@@ -13,6 +13,7 @@ import type { KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
+import { originalContentType } from './text-encoding.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
@@ -89,8 +90,9 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     if (isRawDownload(value)) {
       const { bytes, fileName, mimeType, inline } = value
+      const resolvedMime = mimeTypeForFileName(fileName, mimeType) ?? 'application/octet-stream'
       res.writeHead(200, {
-        'content-type': mimeTypeForFileName(fileName, mimeType) ?? 'application/octet-stream',
+        'content-type': originalContentType(resolvedMime, bytes),
         'content-disposition': inline === true
           ? `inline; filename*=UTF-8''${encodeURIComponent(fileName)}`
           : `attachment; filename*=UTF-8''${encodeURIComponent(fileName)}`,
