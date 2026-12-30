@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { type JSX, memo, useEffect, useMemo, useRef, useState } from 'react'
 import { nextBaseScope } from './base-scope.js'
 import type { BaseSummary } from './api.js'
 import { C } from './theme.js'

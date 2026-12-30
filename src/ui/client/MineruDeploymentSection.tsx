@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { type JSX, useEffect, useId, useRef, useState } from 'react'
 import type { KnowledgeApi, MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery } from './api.js'
 import { startVisiblePoll } from './visible-poll.js'
 import type { Translate, KnowledgeKey } from './locales.js'

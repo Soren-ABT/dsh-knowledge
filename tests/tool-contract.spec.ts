@@ -4,9 +4,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
+import { mountNativeTools } from './helpers/native-tools.js'
 import { estimateContextTokens, KnowledgeService } from '../src/knowledge/index.js'
 import type { Config } from '../src/knowledge/config.js'
 import type { DirectorySyncResult, KnowledgeBase, KnowledgeDocument } from '../src/knowledge/types.js'
@@ -84,9 +83,7 @@ function fakeWebServer() {
 async function mountHarness(): Promise<Harness> {
   const ctx = new Context()
   ctx.provide('webServer', fakeWebServer())
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await mountNativeTools(ctx)
   await ctx.plugin(KnowledgeService, DEFAULT_CONFIG)
   await ctx.plugin(ToolKnowledge)
   const knowledge = ctx.get('knowledge') as unknown as KnowledgeService

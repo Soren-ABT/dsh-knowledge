@@ -4,7 +4,7 @@
  * @module dsh-knowledge/client/icons
  */
 
-import type { CSSProperties } from 'react'
+import type { JSX, CSSProperties } from 'react'
 
 interface IconProps {
   size?: number

@@ -6,7 +6,7 @@
  * @module dsh-knowledge/client/rag-config
  */
 
-import { useEffect, useMemo, useState } from 'react'
+import { type JSX, useEffect, useMemo, useState } from 'react'
 import { KnowledgeApi } from './api.js'
 import { useLocalModelStatus } from './use-local-model-status.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, ModelSuggestions, SearchMode } from './api.js'

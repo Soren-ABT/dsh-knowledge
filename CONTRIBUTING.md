@@ -16,7 +16,7 @@ node scripts/check-isolated.mjs /path/to/compatible-workspace/dsh-knowledge
 
 The two lockfiles must match. This runs checks on a fresh copy of the current source, with a temporary DSH home and links to the prepared SDK and dependencies. It runs the doctor, architecture check, typecheck, tests, build, retrieval, catalog, panel and worker checks. It does not install packages or change the desktop profile. Dependency tools can update their own caches. Use a normal checkout to retain build artifacts.
 
-Use Node.js 24.9.0 or newer and the pnpm version declared by each repository.
+Use Node.js `^24.22.3 || >=26.13.1` and the pnpm version declared by each repository.
 Check out the repositories
 as siblings because the development dependencies use `link:../dsh/...`:
 
@@ -26,7 +26,7 @@ workspace/
 └── dsh-knowledge/
 ```
 
-For this release, source builds use DSH `0.2.2-rc.5` at the commit below.
+For this release, source builds use DSH `0.4.0-rc.2` at the commit below.
 CI pins one published `@deepseek-ai/dsh` version and its matching source
 commit. Build the host libraries in the sibling DSH checkout for its SDK types
 and runtime modules. Installing the host dependencies also makes the
@@ -36,7 +36,7 @@ and Ubuntu native jobs also install the tarball and boot the public CLI.
 
 ```bash
 git clone https://github.com/deepseek-ai/deepseek-harness.git dsh
-git -C dsh checkout 9c2670d3bce5275e0d1610272958121af87787bb
+git -C dsh checkout 29eacede0b60be1d4943f53ab40854d55a207ffd
 git clone https://github.com/Soren-ABT/dsh-knowledge.git dsh-knowledge
 cd dsh
 pnpm install --frozen-lockfile

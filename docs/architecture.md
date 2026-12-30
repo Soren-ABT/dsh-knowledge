@@ -2,6 +2,12 @@
 
 The public service is `src/knowledge/index.ts`. It owns host startup, the current configuration, document processing and teardown. Keep HTTP decoding in `http.ts`, public DTOs in `types.ts` and transport-independent errors in `service-errors.ts`. The HTTP adapter imports the service type only. Existing consumers can still import the error classes from the service entry point.
 
+## Host integration
+
+The supported SDK and CLI are pinned together in `.github/workflows/ci.yml`. DSH 0.4 provides the native tool registry, session projections and React 19. The test host mounts these services in `tests/helpers/native-tools.ts`. The client uses the host React provider so hooks and UI slots share a single runtime.
+
+The settings slot resolves `remote:desktopFiles` for `canOpen()` and `open({ path })` on demand. Folder selection uses the native picker or `uiWorkspace.pickDirectory()`. A missing desktop service leaves the picker and manual path field usable. The web panel calls the same-origin knowledge routes using the browser's authenticated session. The packed smoke test starts a disposable DSH home, follows the official Web sign-in flow, verifies the panel in the boot graph and checks an import and a scoped search.
+
 ## Following a request
 
 | Work | Starting point | Invariant |

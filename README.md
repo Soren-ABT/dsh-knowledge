@@ -11,11 +11,11 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0-48576a)](./LICENSE)
 
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/)
-[![DSH CLI · Node.js 24.9+](https://img.shields.io/badge/Node.js-24.9%2B-39734b?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![DSH CLI · Node.js 24.22.3 to 24.x or 26.13.1+](https://img.shields.io/badge/Node.js-24.22.3%20to%2024.x%20%7C%2026.13.1%2B-39734b?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-**简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.1.md)
+**简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.2.md)
 
 把本地文件夹、网页和笔记接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。默认在本机用 SQLite 检索，无需模型密钥。需要语义搜索时，可按库选择本地模型、Ollama 或 OpenAI 兼容服务。
 
@@ -31,7 +31,9 @@
 - **查到原文**　结合中英文关键词、完整型号和向量检索。扫描件可用本地 OCR，复杂表格和公式可选 [MinerU](./docs/mineru-self-hosted.md)。
 - **限定范围**　按对话选择知识库。15 个工具支持检索、续读、核对来源和管理资料。
 
-## v0.6.1 更新重点
+## v0.6.2 更新重点
+
+- **升级 DSH**　0.6.2 面向 DSH `0.4.0-rc.2`。继续使用原来的 profile 和 `DSH_HOME` 即可读取 0.6.1 的知识库。仍在使用旧宿主时，请保留原有插件版本。
 
 - **控制检索长度**　给 `knowledge_search` 设置 `maxTokens`，优先查看相关原句和来源。需要前后文时用 `fullContext: true`，也可以沿引用续读。
 - **追踪文中引用**　在「召回测试」里启用自适应混合排序、追踪同库引用或筛除弱证据。大库可选用紧凑向量缓存。
@@ -40,6 +42,8 @@
 [逐项证据核验](./benchmarks/semantic/README.md#可选的逐项证据核验)默认关闭。启用后，当前问题和获准知识库中的候选原文会发送给指定模型服务，可能产生费用。可选的 [Rust 向量加速](./docs/architecture.md#adaptive-ranking-and-native-vectors)需在本机编译。
 
 ## 性能实测
+
+下表记录 0.6.1 对 0.6.0 的改进。使用相同的测试文档 ID 比较 0.6.1 和 0.6.2，103 道题的检索结果、可见引文和 token 数逐项一致。[升级验证](./docs/releases/v0.6.2.md)
 
 | 四组合成回归题 | 0.6.0 | 0.6.1 |
 | --- | ---: | ---: |
@@ -73,7 +77,7 @@ T2Retrieval 共 22,812 道开发题，中文词法检索 P50 从 13.01 增至 16
 
 ## 安装并试用
 
-使用 Node.js 24.9.0 或更高版本和 DSH `0.2.2-rc.5`。启动一次目标 profile 后退出 DSH，再把下面的条目合并到这个 profile 的 `pnpm-workspace.yaml`。例如 `web` 默认使用 `~/.dsh/profiles/web/pnpm-workspace.yaml`。如果设置了 `DSH_HOME`，请用它替换 `~/.dsh`。
+使用 DSH `0.4.0-rc.2` 和 Node.js `^24.22.3 || >=26.13.1`。启动一次目标 profile 后退出 DSH，再把下面的条目合并到这个 profile 的 `pnpm-workspace.yaml`。例如 `web` 默认使用 `~/.dsh/profiles/web/pnpm-workspace.yaml`。如果设置了 `DSH_HOME`，请用它替换 `~/.dsh`。
 
 ```yaml
 allowBuilds:
@@ -87,13 +91,13 @@ allowBuilds:
 从 npm 安装指定版本。将 `web` 换成实际使用的 profile。
 
 ```sh
-dsh plugin --profile web add dsh-knowledge@0.6.1
+dsh plugin --profile web add dsh-knowledge@0.6.2
 ```
 
-也可以从 GitHub 下载 [0.6.1 安装包](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.1/dsh-knowledge-0.6.1.tgz) 和 [SHA-256 校验文件](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.1/dsh-knowledge-0.6.1.tgz.sha256)。核对摘要后在下载目录执行以下命令。
+也可以从 GitHub 下载 [0.6.2 安装包](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz) 和 [SHA-256 校验文件](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz.sha256)。核对摘要后在下载目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.1.tgz
+dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
 ```
 
 安装后重启 DSH Web 服务并刷新页面。
@@ -221,7 +225,7 @@ dsh plugin --profile web add ./dsh-knowledge-0.6.1.tgz
 - 大目录每页显示 100 条，批量选择只对当页有效，翻页或筛选会清空勾选。预览按标签加载，窗口隐藏时暂停轮询。持久库空闲且文档清单未变化时，面板可复用已显示的清单，跳过整份清单的下载。
 - 在较大的 SQLite 库中，中文和英文辅助索引会在命中适用查询时按需构建。首次查询和后台构建期间仍可检索，完成后排名可能变化。两种索引会占用额外磁盘空间，旧库首次打开还会更新文档位置索引。详见[模块职责和生命周期](./docs/architecture.md)。
 - 源码开发可先运行 `node scripts/doctor.mjs`。如果桌面安装占用了相邻的 DSH 路径，可按[贡献指南](./CONTRIBUTING.md)使用隔离检查。
-- DSH 打包安装测试在 Windows 和 Ubuntu 上使用 `0.2.2-rc.5` 启动安装后的插件。Intel Mac 可使用关键词检索或远程模型。
+- DSH 打包安装测试在 Windows 和 Ubuntu 上使用 `0.4.0-rc.2` 启动安装后的插件。Intel Mac 可使用关键词检索或远程模型。
 - 备份时一并保存 DSH 的 storage-domain 元数据、分块 SQLite、`knowledge-raw` 原文和 `knowledge-artifacts` 解析产物。
 - 恢复到新知识库时，会保留目录层级、已有原文件和结构化解析证据。磁盘路径绑定和定时同步设置不会复制。如需继续同步，请在新库重新绑定路径并设置同步周期。
 - [检索评测](./benchmarks/README.md)在内存和 SQLite 两个后端分别用 24 篇合成文档测试关键词检索。用例包括 41 个中英文问题、21 个中文改写和 16 个用于检查自动检索误注入的负例，其中 4 个含有容易混淆的词语或编号。结果仅反映该测试集的检索表现，无法推断真实资料上的模型回答质量。

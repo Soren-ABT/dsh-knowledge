@@ -7,7 +7,7 @@
 
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { ReactNode } from 'react'
+import type { JSX, ReactNode } from 'react'
 import { placePopover, placeSubmenu } from './popover-placement.js'
 import type { ViewportPosition } from './popover-placement.js'
 import { style } from './theme.js'

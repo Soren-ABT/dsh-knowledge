@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { type JSX, useState } from 'react'
 import type { BaseSourceInfo, DirectoryScanProgress } from './api.js'
 import { DirectorySyncControls } from './DirectorySyncControls.js'
 import { IconDoc, IconFolderOpen, IconLink, IconPencil } from './icons.js'

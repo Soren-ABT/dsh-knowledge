@@ -66,6 +66,12 @@ importers:
       '@deepseek-ai/dsh-llm':
         specifier: link:../dsh/packages/llm/llm
         version: link:../dsh/packages/llm/llm
+      '@deepseek-ai/dsh-session-data-persisted':
+        specifier: link:../dsh/packages/session/session-data-persisted
+        version: link:../dsh/packages/session/session-data-persisted
+      '@deepseek-ai/dsh-session-projection':
+        specifier: link:../dsh/packages/session/session-projection
+        version: link:../dsh/packages/session/session-projection
       '@deepseek-ai/dsh-storage':
         specifier: link:../dsh/packages/storage/storage
         version: link:../dsh/packages/storage/storage
@@ -75,9 +81,9 @@ importers:
       '@deepseek-ai/dsh-system-prompt':
         specifier: link:../dsh/packages/core/system-prompt
         version: link:../dsh/packages/core/system-prompt
-      '@deepseek-ai/dsh-tool-executor-native':
-        specifier: link:../dsh/packages/core/tool-executor-native
-        version: link:../dsh/packages/core/tool-executor-native
+      '@deepseek-ai/dsh-tool-registry-native':
+        specifier: link:../dsh/packages/core/tool-registry-native
+        version: link:../dsh/packages/core/tool-registry-native
       '@deepseek-ai/dsh-tools':
         specifier: link:../dsh/packages/core/tools
         version: link:../dsh/packages/core/tools
@@ -88,8 +94,8 @@ importers:
         specifier: ^24.0.0
         version: 24.13.3
       '@types/react':
-        specifier: ~18.3.1
-        version: 18.3.31
+        specifier: ~19.3.2
+        version: 19.3.4
       '@types/turndown':
         specifier: ^5.0.6
         version: 5.0.6
@@ -791,11 +797,8 @@ packages:
   '@types/node@24.13.3':
     resolution: {integrity: sha512-Dh8vAsV36ig5wa9OX4pXvMc9D3Veibfw2wix0CUwYODLD8nkj9UsLjASr49nPg+2eKzxhBV+v7L8pXvT4e639Q==}
 
-  '@types/prop-types@15.7.15':
-    resolution: {integrity: sha512-F6bEyamV9jKGAFBEmlQnesRPGOQqS2+Uwi0Em15xenOxHaf2hv6L8YCVn3rPdPJOiJfPiCnLIRyvwVaqMY3MIw==}
-
-  '@types/react@18.3.31':
-    resolution: {integrity: sha512-vfEqpXTvwT91yhmwdfouStN2hSKwTvyRs8qpLfADyrq/kxDw0hZM7Wk9Ug1FELj8hIby+S/+kQCSRFF32nv2Qw==}
+  '@types/react@19.3.4':
+    resolution: {integrity: sha512-T+yZThgNTZ3fbdj82vUZZMO8JtHd6YiHXHhd65LkIyi8wrWmc3rMXgQsFM0M7AqNqkr+A0Yvvg9+Do6MlK5GbA==}
 
   '@types/turndown@5.0.6':
     resolution: {integrity: sha512-ru00MoyeeouE5BX4gRL+6m/BsDfbRayOskWqUvh7CLGW+UXxHQItqALa38kKnOiZPqJrtzJUgAC2+F0rL1S4Pg==}
@@ -1817,11 +1820,8 @@ snapshots:
     dependencies:
       undici-types: 7.18.2
 
-  '@types/prop-types@15.7.15': {}
-
-  '@types/react@18.3.31':
+  '@types/react@19.3.4':
     dependencies:
-      '@types/prop-types': 15.7.15
       csstype: 3.2.3
 
   '@types/turndown@5.0.6': {}

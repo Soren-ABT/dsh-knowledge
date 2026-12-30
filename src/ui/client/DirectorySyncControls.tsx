@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { type JSX, useEffect, useState } from 'react'
 import type { BaseSourceInfo, DirectoryScanProgress, DirectoryScanSnapshot, KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
 import { startVisiblePoll } from './visible-poll.js'

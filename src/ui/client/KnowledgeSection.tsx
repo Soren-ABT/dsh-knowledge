@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createPortal } from 'react-dom'
-import type { CSSProperties, DragEvent } from 'react'
+import type { JSX, CSSProperties, DragEvent } from 'react'
 import { RecallPanel, emptyRecallDraft } from './RecallPanel.js'
 import { KnowledgeApi } from './api.js'
 import { BaseNavigator } from './BaseNavigator.js'
@@ -1861,7 +1861,6 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
         ref={dirInputRef}
         type="file"
         multiple
-        // @ts-expect-error webkitdirectory is a Chromium-only attribute for a native folder picker
         webkitdirectory=""
         style={{ display: 'none' }}
         onChange={(e) => {

@@ -59,7 +59,7 @@ const compiled = await build({
     flushSync(() => root.render(<KnowledgePanel store={store} api={window.api} t={key => key} />))
     window.unmount = () => root.unmount()
   ` },
-  nodePaths: [join(sdk, 'packages/client/web/node_modules')], bundle: true, write: false,
+  nodePaths: [join(sdk, 'packages/client/ui-react/node_modules')], bundle: true, write: false,
   jsx: 'automatic', platform: 'browser', define: { 'process.env.NODE_ENV': JSON.stringify(mode) },
 })
 const win = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {

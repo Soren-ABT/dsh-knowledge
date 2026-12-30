@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
-import type { PointerEvent, RefObject } from 'react'
+import type { JSX, PointerEvent, RefObject } from 'react'
 import { C } from './theme.js'
 
 interface Drag {
@@ -12,7 +12,7 @@ interface Drag {
 /** Only the resized pane participates in a drag. Commit once to React on
  * release so the document list and forms don't reconcile for every pixel. */
 export function ResizeHandle({ pane, edge, width, min, max, label, onChange }: {
-  pane: RefObject<HTMLElement>
+  pane: RefObject<HTMLElement | null>
   edge: 'left' | 'right'
   width: number
   min: number

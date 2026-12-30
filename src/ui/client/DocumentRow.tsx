@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { type JSX, memo } from 'react'
 import type { DocumentSummary } from './api.js'
 import type { LiveProgress } from './use-document-snapshot.js'
 import { formatRelativeTime, formatSize } from './theme.js'

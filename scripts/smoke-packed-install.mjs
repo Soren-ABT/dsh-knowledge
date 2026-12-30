@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -28,6 +29,73 @@ function run(executable, args, options = {}) {
     throw new Error(`${executable} ${args.join(' ')} failed (${result.status ?? result.signal ?? 'unknown'})\n${detail}`)
   }
   return result.stdout ?? ''
+}
+
+// Match the official web CLI's browser flow in the disposable test home.
+// Only use this child process's loopback URL. Never print a launch link.
+export function redactLaunch(output) {
+  return output.replace(/([?&]token=)[^\s)]+/gu, '$1<redacted>')
+}
+
+export function smokeClient(port, output, request = fetch) {
+  const origin = 'http://127.0.0.1:' + port
+  let cookie
+  return async (url, options = {}) => {
+    const target = new URL(url)
+    if (target.origin !== origin || (target.pathname !== '/' && !target.pathname.startsWith('/knowledge/'))) {
+      throw new Error('Unexpected smoke request destination')
+    }
+    if (!cookie) {
+      const launch = /dsh web: (http:\/\/[^\s]+)/u.exec(output())?.[1]
+      if (launch === undefined) throw new Error('Waiting for DSH web readiness')
+      const entry = new URL(launch)
+      if (entry.origin !== origin || entry.pathname !== '/' || !entry.searchParams.get('token')) {
+        throw new Error('Unexpected DSH web launch URL')
+      }
+      const exchange = await request(entry, { redirect: 'manual', signal: options.signal })
+      if (exchange.status !== 303 || exchange.headers.get('location') !== './') throw new Error('DSH web sign-in failed')
+      cookie = exchange.headers.get('set-cookie')?.split(';', 1)[0]
+      if (!cookie) throw new Error('DSH web sign-in did not issue a cookie')
+    }
+    const headers = new Headers(options.headers)
+    headers.set('cookie', cookie)
+    headers.set('origin', origin)
+    return request(target, { ...options, headers, redirect: 'error' })
+  }
+}
+
+async function verifyKnowledge(port, client) {
+  const page = await client('http://127.0.0.1:' + port + '/', { signal: AbortSignal.timeout(15_000) })
+  assert.equal(page.status, 200)
+  const boot = /globalThis\["__DSH_BOOT__"\]\s*=\s*([^<]+)<\/script>/u.exec(await page.text())
+  assert.ok(boot, 'DSH did not render a web module graph')
+  const { entries } = JSON.parse(boot[1])
+  const plugin = entries.find(row => row.id === 'dsh-knowledge')
+  assert.ok(plugin?.url, 'Knowledge panel missing from the DSH web client')
+  assert.ok(plugin.inject?.includes('@deepseek-ai/dsh-client-ui-react'), 'Missing host React dependency')
+  for (const id of plugin.inject) assert.ok(entries.some(row => row.id === id), 'Missing web module ' + id)
+  console.log('DSH web client lists the knowledge panel and all its dependencies')
+
+  const post = async (path, data) => {
+    const response = await client('http://127.0.0.1:' + port + '/knowledge' + path, {
+      method: 'POST', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(data), signal: AbortSignal.timeout(15_000),
+    })
+    assert.ok(response.ok, path + ' returned HTTP ' + response.status)
+    const result = await response.json()
+    assert.equal(result.ok, true, path)
+    return result.value
+  }
+  const base = await post('/bases', { name: 'Packed smoke', config: { embeddingProvider: 'none' } })
+  const doc = await post('/bases/' + base.id + '/documents', {
+    baseId: base.id, title: 'Equipment log', content: 'The cooling pump needs inspection every five weeks.',
+  })
+  const search = baseIds => post('/search', { query: 'cooling pump', mode: 'lexical', baseIds, groupByDocument: true })
+  const { hits } = await search([base.id])
+  assert.equal(hits[0]?.docId, doc.id)
+  assert.equal(hits[0].baseId, base.id)
+  assert.ok(hits[0].text.includes('five weeks'))
+  assert.deepEqual((await search([])).hits, [])
 }
 
 export async function waitForKnowledge(port, child, logs, options = {}) {
@@ -117,7 +185,8 @@ async function main() {
   await mkdir(packDir, { recursive: true })
   await mkdir(profiles, { recursive: true })
   const env = {
-    ...process.env,
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !/KEY|SECRET|TOKEN|PASSWORD/i.test(key))),
+    DSH_AGENTS_HOME: join(root, '.agents'),
     DSH_HOME: home,
     DSH_TELEMETRY_DISABLED: '1',
     NO_COLOR: '1',
@@ -169,7 +238,10 @@ async function main() {
     child.stdout?.on('data', chunk => { output += chunk.toString() })
     child.stderr?.on('data', chunk => { output += chunk.toString() })
     child.once('error', error => { output += `\nspawn error: ${error.message}` })
-    await waitForKnowledge(port, child, () => output)
+    const client = smokeClient(port, () => output)
+    await waitForKnowledge(port, child, () => redactLaunch(output), { fetchImpl: client })
+    await verifyKnowledge(port, client)
+    console.log('Authenticated import, source and empty-scope checks passed')
     console.log(`packed DSH smoke passed at http://127.0.0.1:${port}/knowledge/bases`)
     await stopProcess(child)
     const uninstall = await runSupervised(dsh, [...dshPrefix, 'plugin', '--profile', 'web', 'remove', 'dsh-knowledge'], {
@@ -189,7 +261,7 @@ async function main() {
     }
     console.log('official DSH remove round-trip passed')
   } catch (error) {
-    if (output !== '') console.error(`\n--- captured DSH output ---\n${output}`)
+    if (output !== '') console.error(`\n--- captured DSH output ---\n${redactLaunch(output)}`)
     throw error
   } finally {
     if (child !== undefined && child.exitCode === null) {
