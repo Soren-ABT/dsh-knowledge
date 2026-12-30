@@ -541,7 +541,6 @@ const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024
 const MAX_ZIP_ENTRIES = 10_000
 
 interface ZipEntrySource {
-  async(type: 'string' | 'uint8array'): Promise<string | Uint8Array>
   nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void }
 }
 
@@ -619,9 +618,8 @@ async function inflateZipEntry(
 }
 
 /** Read one archive entry as text through the same actual-byte cap. */
-export async function readZipEntryText(entry: { async(type: 'string'): Promise<string>; nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void } }): Promise<string> {
+export async function readZipEntryText(entry: { async?(type: 'string'): Promise<string>; nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void } }): Promise<string> {
   const source: ZipEntrySource = {
-    async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
     ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
   }
   return (await inflateZipEntry(source, 'string')) as string
@@ -652,12 +650,10 @@ async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
   }
   const budget: ZipBudget = { used: 0 }
   for (const entry of entries) {
-    // Preserve the prototype methods: spreading a JSZip entry drops async and
-    // nodeStream, which made the streaming path unreachable.
-    const source: ZipEntrySource = {
-      async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
-      ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
-    }
+    // Preserve the prototype method: spreading a JSZip entry drops nodeStream,
+    // which would make the streaming path unreachable.
+    const nodeStream = entry.nodeStream?.bind(entry)
+    const source: ZipEntrySource = nodeStream !== undefined ? { nodeStream } : {}
     entry.async = async () => (await inflateZipEntry(source, 'string', budget, /\.(?:x?html?)$/i.test(entry.name))) as string
     entry.bytes = async () => (await inflateZipEntry(source, 'uint8array', budget)) as Uint8Array
   }

@@ -52,6 +52,24 @@ describe('text-encoding', () => {
     const xml = Buffer.from('<?xml version="1.0" encoding="windows-1252"?><p>café</p>', 'latin1')
     expect(decodeMarkup(xml)).toContain('café')
   })
+
+  it('decodes HTML with a declared UTF-8 charset containing stray invalid bytes non-fatally', async () => {
+    const bytes = Buffer.concat([Buffer.from('<p>hello '), Buffer.from([0xff]), Buffer.from(' world</p>')])
+    const decoded = decodeMarkup(bytes, true, 'text/html; charset=utf-8')
+    expect(decoded).toBe('<p>hello \ufffd world</p>')
+    const parsed = await parseDocumentBuffer(bytes, 'page.html', 'text/html; charset=utf-8')
+    expect(parsed).toContain('hello')
+    expect(parsed).toContain('world')
+  })
+
+  it('falls back cleanly when HTML declares an unknown charset label', async () => {
+    const bytes = Buffer.from('<meta charset="x-unknown"><p>café 北京</p>', 'utf8')
+    expect(decodeMarkup(bytes, true, 'text/html')).toBe('<meta charset="x-unknown"><p>café 北京</p>')
+    expect(await parseDocumentBuffer(bytes, 'page.html', 'text/html')).toBe('café 北京')
+    // XML mode stays strictly fatal on invalid UTF-8 bytes and unknown encodings.
+    expect(() => decodeMarkup(Buffer.from([0x3c, 0x72, 0x3e, 0xff, 0x3c, 0x2f, 0x72, 0x3e]), false)).toThrow()
+    expect(() => decodeMarkup(Buffer.from('<?xml version="1.0" encoding="x-unknown"?><r/>'), false)).toThrow()
+  })
 })
 
 describe('html-dom, pdf-signature, markdown-fence and MIME validation', () => {

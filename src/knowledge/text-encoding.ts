@@ -60,7 +60,12 @@ export function decodeMarkup(bytes: Buffer, html = false, mime?: string): string
       }
     }
   }
-  if (html && !encoding) return decodeText(bytes)
+  if (html) {
+    if (encoding) {
+      try { return new TextDecoder(encoding, { fatal: false }).decode(bytes) } catch { /* unknown charset label */ }
+    }
+    return decodeText(bytes)
+  }
   return new TextDecoder(encoding ?? 'utf-8', { fatal: true }).decode(bytes)
 }
 

@@ -101,6 +101,8 @@ const hostExternal = [
   'undici',
   'mupdf',
   'turndown',
+  '@mixmark-io/domino',
+  'saxes',
 ]
 
 const hostEntries = [

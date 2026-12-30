@@ -1,51 +1,6 @@
 import { ensureWellFormed } from './text-safety.js'
-import { createRequire } from 'node:module'
 import { posix } from 'node:path'
-
-interface SaxesPlainTag {
-  name: string
-  attributes: Record<string, string>
-}
-
-interface SaxesNsAttribute {
-  local: string
-  uri: string
-  value: string
-}
-
-interface SaxesNsTag {
-  local: string
-  uri: string
-  attributes: Record<string, SaxesNsAttribute>
-}
-
-interface SaxesParserInstance<Ns extends boolean> {
-  on(event: 'opentag', handler: (tag: Ns extends true ? SaxesNsTag : SaxesPlainTag) => void): void
-  on(event: 'closetag', handler: (tag: Ns extends true ? SaxesNsTag : SaxesPlainTag) => void): void
-  on(event: 'text' | 'cdata', handler: (value: string) => void): void
-  write(chunk: string): this
-  close(): this
-}
-
-type SaxesParserConstructor = new <Ns extends boolean = false>(options?: { xmlns?: Ns }) => SaxesParserInstance<Ns>
-
-// Resolve saxes directly when installed at top level, or via word-extractor's
-// dependency graph under strict pnpm isolation.
-const rootRequire = createRequire(import.meta.url)
-let cachedSaxesParser: SaxesParserConstructor | undefined
-
-function loadSaxesParser(): SaxesParserConstructor {
-  if (cachedSaxesParser !== undefined) return cachedSaxesParser
-  let mod: { SaxesParser: SaxesParserConstructor }
-  try {
-    mod = rootRequire('saxes') as { SaxesParser: SaxesParserConstructor }
-  } catch {
-    const wordExtractorRequire = createRequire(rootRequire.resolve('word-extractor'))
-    mod = wordExtractorRequire('saxes') as { SaxesParser: SaxesParserConstructor }
-  }
-  cachedSaxesParser = mod.SaxesParser
-  return cachedSaxesParser
-}
+import { SaxesParser } from 'saxes'
 
 type Archive = { files: Record<string, { async(type: 'string'): Promise<string> }> }
 type Attributes = Record<string, string>
@@ -53,7 +8,6 @@ interface Events { open?(name: string, attrs: Attributes): void; close?(name: st
 
 function readXml(xml: string, events: Events): void {
   if (xml.includes('AlternateContent')) events = selectOfficeBranches(events)
-  const SaxesParser = loadSaxesParser()
   const parser = new SaxesParser({ xmlns: false })
   const local = (name: string) => name.slice(name.lastIndexOf(':') + 1)
   parser.on('opentag', tag => events.open?.(local(tag.name), tag.attributes))
@@ -158,7 +112,6 @@ export async function officeOrder(zip: Archive, slides: boolean, sharedPart?: (p
     'http://purl.oclc.org/ooxml/officeDocument/relationships'])
   const expected = slides ? ['presentation', 'sldIdLst', 'sldId'] : ['workbook', 'sheets', 'sheet']
   const path: Array<{ local: string; uri: string }> = []
-  const SaxesParser = loadSaxesParser()
   const parser = new SaxesParser({ xmlns: true })
   parser.on('opentag', tag => {
     path.push({ local: tag.local, uri: tag.uri })

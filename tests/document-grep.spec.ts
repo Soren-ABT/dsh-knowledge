@@ -31,10 +31,13 @@ describe('documentGrep (worker-isolated regex search)', () => {
     const p1 = documentGrep(slowText, '^(a+)+$', false, 5, c1.signal, 5000)
     const p2 = documentGrep(slowText, '^(a+)+$', false, 5, c2.signal, 5000)
     await expect(documentGrep('hello', 'hello', false, 5)).rejects.toThrow(/busy/)
+    const settle = Promise.all([
+      expect(p1).rejects.toMatchObject({ name: 'AbortError' }),
+      expect(p2).rejects.toMatchObject({ name: 'AbortError' }),
+    ])
     c1.abort(new DOMException('cancelled-1', 'AbortError'))
     c2.abort(new DOMException('cancelled-2', 'AbortError'))
-    await expect(p1).rejects.toMatchObject({ name: 'AbortError' })
-    await expect(p2).rejects.toMatchObject({ name: 'AbortError' })
+    await settle
     // Slots must be released immediately after worker teardown.
     const followUp = await documentGrep('hello world', 'world', false, 5)
     expect(followUp.totalMatches).toBe(1)
