@@ -37,6 +37,7 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
     './use-local-model-status.js': { useLocalModelStatus: () => null },
     './visible-poll.js': { startVisiblePoll: () => () => {} },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
+    './ResearchUsage.js': { ResearchUsage: () => null },
     './working-collapse-model.js': { WORKING_CONFIG_EVENT: 'dsh-knowledge:config-changed' },
   }
   runInNewContext(compiled.get(name)!, { module, exports: module.exports, Date, AbortController,

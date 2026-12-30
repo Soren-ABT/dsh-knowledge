@@ -236,6 +236,10 @@ async function route(
     return undefined
   }
 
+  if (segments[0] === 'usage' && segments[1] === 'research-totals' && segments.length === 2 && method === 'GET') {
+    return service.researchJournal?.researchTotals() ?? []
+  }
+
   if (segments[0] === 'usage' && segments[1] === 'research' && segments.length === 2 && method === 'GET') {
     const userId = query.get('userId')
     const before = query.get('before') ?? undefined

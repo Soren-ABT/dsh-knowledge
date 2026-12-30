@@ -9,10 +9,11 @@
 import { type JSX, useEffect, useMemo, useState } from 'react'
 import { KnowledgeApi } from './api.js'
 import { useLocalModelStatus } from './use-local-model-status.js'
-import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, ModelSuggestions, SearchMode } from './api.js'
+import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, ModelSuggestions, ResearchTotals, SearchMode } from './api.js'
 import { accentSoft, C, progressFill, style } from './theme.js'
 import { IconRefresh } from './icons.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
+import { ResearchUsage } from './ResearchUsage.js'
 import { WORKING_CONFIG_EVENT } from './working-collapse-model.js'
 import type { KnowledgeKey, Translate } from './locales.js'
 
@@ -72,6 +73,16 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [processorChecking, setProcessorChecking] = useState(false)
   const [processorCheckResult, setProcessorCheckResult] = useState<string | null>(null)
   const [processorCheckError, setProcessorCheckError] = useState(false)
+  const [researchTotals, setResearchTotals] = useState<ResearchTotals[]>([])
+
+  useEffect(() => {
+    if (scope !== 'global' || typeof api.researchTotals !== 'function') return
+    const controller = new AbortController()
+    void api.researchTotals(controller.signal).then(rows => {
+      if (!controller.signal.aborted) setResearchTotals(rows)
+    }).catch(() => {})
+    return () => controller.abort()
+  }, [api, scope])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -939,6 +950,14 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             </div>
           )}
         </div>
+
+        {scope === 'global' && researchTotals.length > 0 && (
+          <div style={{ borderTop: `1px solid ${C.border}`, marginTop: 12, paddingTop: 16, overflowX: 'auto' }}>
+            <Section title={t('researchMode')}>
+              <ResearchUsage rows={researchTotals} api={api} t={t} />
+            </Section>
+          </div>
+        )}
       </div>
 
       {/* footer: 重置 + 保存 */}

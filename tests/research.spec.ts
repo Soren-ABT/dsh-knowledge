@@ -1,16 +1,32 @@
+import { createServer } from 'node:http'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import type { ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { Config, KnowledgeService } from '../src/knowledge/index.js'
+import { knowledgeRoute } from '../src/knowledge/http.js'
 import * as ToolKnowledge from '../src/tool-knowledge/index.js'
 import { runResearch } from '../src/tool-knowledge/research.js'
 import { MathScratch } from '../src/tool-knowledge/research-math.js'
 import { notConfirmed } from '../src/tool-knowledge/research-credit.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
 import { mountNativeTools } from './helpers/native-tools.js'
+
+function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
+  const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+  let globalValue: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+  return {
+    name: 'knowledge',
+    global: { get: () => globalValue, set: async (value: unknown) => { globalValue = value } },
+    table: (name: string) => tables[name as keyof typeof tables] as unknown,
+    close: async () => {},
+  } as unknown as Domain<typeof knowledgeDomainSpec>
+}
 
 async function createService(extra?: (ctx: Context) => void) {
   const dir = await mkdtemp(join(tmpdir(), 'kb-research-'))
@@ -122,8 +138,10 @@ describe('knowledge_research credit confirmation, capacity and omit invariants',
   async function mountWithTools(options: {
     ask?: (req: unknown) => Promise<{ answers: Array<{ id: string; selected: string[] }> }>
     stream?: () => AsyncIterable<unknown>
+    durable?: boolean
   } = {}) {
     const { ctx, service } = await createService(root => {
+      if (options.durable) root.provide('storageDomain', { open: async () => fakeDomain() })
       if (options.ask) root.provide('userQuestions', { ask: options.ask })
       if (options.stream) root.provide('llm', { stream: options.stream } as never)
     })
@@ -150,6 +168,7 @@ describe('knowledge_research credit confirmation, capacity and omit invariants',
     let streamCalls = 0
     const ask = vi.fn(async () => ({ answers: [{ id: 'knowledge.research.credit', selected: ['Confirm'] }] }))
     const { ctx, service, base } = await mountWithTools({
+      durable: true,
       ask,
       stream: async function* () {
         const index = ++streamCalls
@@ -215,6 +234,85 @@ describe('knowledge_research credit confirmation, capacity and omit invariants',
 
     ctx.emit('agent/disposed', { agent } as never)
     expect(service.omittedFor(agent.id).size).toBe(0)
+  })
+
+  it('records combined knowledge_research runs into researchJournal and exposes totals and run history over HTTP', async () => {
+    const quote = 'The permit for Raven Hill expires in July.'
+    let step = 0
+    const ask = vi.fn(async () => ({ answers: [{ id: 'knowledge.research.credit', selected: ['Confirm'] }] }))
+    const { ctx, service, base } = await mountWithTools({
+      durable: true,
+      ask,
+      stream: async function* () {
+        step++
+        if (step === 1) {
+          yield { type: 'usage', usage: { inputTokens: 120, outputTokens: 30 } }
+          yield { type: 'block-end', index: 0, block: {
+            type: 'tool-call', id: ToolCallId('step-1'), name: 'search_library',
+            arguments: JSON.stringify({ query: 'Raven Hill', plan: ['When does the permit expire?'] }),
+          } }
+          yield { type: 'finish', reason: { kind: 'tool-calls' } }
+          return
+        }
+        yield { type: 'usage', usage: { inputTokens: 200, outputTokens: 50 } }
+        yield { type: 'block-end', index: 0, block: {
+          type: 'tool-call', id: ToolCallId('step-2'), name: 'finish_research',
+          arguments: JSON.stringify({
+            gaps: [],
+            findings: [{ source: 'S1', claim: 'The permit expires in July.', quote }],
+          }),
+        } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+      },
+    })
+    const agent = { id: 'agent-telemetry', session: {}, model: { current: () => ({ provider: 'mock', model: 'mock' }) } }
+    const result = await execTool(ctx, 'knowledge_research', { question: 'When does Raven Hill expire?', baseId: base.id },
+      'telemetry-1', agent)
+    expect(result.isError).toBe(false)
+    const report = result.value as { status: string; usageRecorded?: boolean; findings: Array<{ quote: string }> }
+    expect(report.status).toBe('complete')
+    expect(report.usageRecorded).toBe(true)
+    expect(report.findings[0]?.quote).toBe(quote)
+
+    const route = knowledgeRoute(service)
+    const server = createServer(route.handler)
+    await new Promise<void>((resolve, reject) => server.on('error', reject).listen(0, '127.0.0.1', () => resolve()))
+    onTestFinished(() => new Promise<void>(resolve => server.close(() => resolve())))
+    const port = (server.address() as { port: number }).port
+
+    const totalsRes = await fetch(`http://127.0.0.1:${port}/knowledge/usage/research-totals`)
+    expect(totalsRes.status).toBe(200)
+    const totalsJson = await totalsRes.json() as { ok: boolean; value: Array<Record<string, unknown>> }
+    expect(totalsJson.ok).toBe(true)
+    expect(totalsJson.value).toHaveLength(1)
+    expect(totalsJson.value[0]).toMatchObject({
+      userId: 'local',
+      completed: 1,
+      partial: 0,
+      cancelled: 0,
+      unavailable: 0,
+      calls: 2,
+      meteredCalls: 2,
+      reservedSteps: 2,
+      inputTokens: 320,
+      outputTokens: 80,
+      totalTokens: 400,
+    })
+
+    const runsRes = await fetch(`http://127.0.0.1:${port}/knowledge/usage/research?userId=local`)
+    expect(runsRes.status).toBe(200)
+    const runsJson = await runsRes.json() as { ok: boolean; value: { items: Array<Record<string, unknown>> } }
+    expect(runsJson.ok).toBe(true)
+    expect(runsJson.value.items).toHaveLength(1)
+    expect(runsJson.value.items[0]).toMatchObject({
+      outcome: 'complete',
+      calls: 2,
+      meteredCalls: 2,
+      reservedSteps: 2,
+      inputTokens: 320,
+      outputTokens: 80,
+      totalTokens: 400,
+    })
   })
 })
 

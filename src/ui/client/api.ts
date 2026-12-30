@@ -8,7 +8,8 @@
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
-import type { ResearchPage } from '../../knowledge/research-work.js'
+import type { ResearchPage, ResearchTotals } from '../../knowledge/research-work.js'
+export type { ResearchPage, ResearchTotals }
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
@@ -490,6 +491,10 @@ export class KnowledgeApi {
 
   getConfig(signal?: AbortSignal): Promise<KnowledgeConfig> {
     return this.call('GET', '/config', undefined, undefined, signal)
+  }
+
+  researchTotals(signal?: AbortSignal): Promise<ResearchTotals[]> {
+    return this.call('GET', '/usage/research-totals', undefined, undefined, signal)
   }
 
   researchRuns(userId: string, before?: string, signal?: AbortSignal): Promise<ResearchPage> {

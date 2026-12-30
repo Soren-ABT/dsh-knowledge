@@ -9,9 +9,11 @@ import { modelSearchScope } from '../knowledge/search-scope.js'
 import { ResearchOutputLimit, researchRequest, runResearch, type Decide, type ResearchReport } from './research.js'
 import { activityFor } from './research-activity.js'
 import { notConfirmed } from './research-credit.js'
+import { ResearchScheduler } from './research-scheduler.js'
 import { toolOutput } from './tool-schemas.js'
 import { knowledgeSkill } from './knowledge-skill.js'
 import { PLANNER_OUTPUT_TOKENS, privatePlannerInput } from './research-context.js'
+import type { InferenceUsage, ResearchOutcome } from '../knowledge/research-journal.js'
 
 const MAX_ACTION_CHARACTERS = 48_000
 
@@ -112,6 +114,12 @@ export function modelDecisions(llm: Pick<LlmRuntime, 'stream'>, route: Route, pl
       } else if (chunk.type === 'block-end' && chunk.block.type === 'tool-call') {
         if (closedCall || chunk.block.arguments.length > MAX_ACTION_CHARACTERS) return
         closedCall = true
+      }
+      if (chunk.type === 'usage' && onUsage && route.provider !== 'private-router') {
+        const inputTokens = chunk.usage.inputTokens
+          + (chunk.usage.cacheReadTokens ?? 0)
+          + (chunk.usage.cacheWriteTokens ?? 0)
+        onUsage({ inputTokens, outputTokens: chunk.usage.outputTokens })
       }
       assembled.push(chunk)
       if (chunk.type === 'finish') { finished = true; break }
@@ -244,6 +252,9 @@ export async function confirmResearch(ctx: Context, agent: unknown, question: st
 
 export function registerResearchTool(ctx: Context): void {
   const capacity = new Capacity(2, 0, () => new Error('Two investigations are already active. Try again later.'))
+  const planner = new ResearchScheduler(
+    process.env.DSH_KNOWLEDGE_PLANNER_SLOTS === undefined ? 2 : Number(process.env.DSH_KNOWLEDGE_PLANNER_SLOTS),
+  )
   const knowledge = ctx.knowledge
   const presence = knowledge.chatPresence
   ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
@@ -345,20 +356,71 @@ export function registerResearchTool(ctx: Context): void {
       }
       const run = exec.agent && presence.research(exec.agent.id, harness ? config.researchDisconnectSeconds ?? 15 : undefined)
       const activity = activityFor(exec.agent?.session, exec.callId)
+      const runId = run?.runId ?? createHash('sha256').update(JSON.stringify([exec.agent?.id, exec.callId])).digest('hex')
+      const owner = run?.userId() || 'local'
+      const journal = knowledge.researchJournal
+      const payload = JSON.stringify({ version: 1, bases: request.bases, events: [] })
+      let admitted = false
+      let reservedSteps = 0
+      if (journal && route && llm) {
+        const fingerprint = createHash('sha256')
+          .update(JSON.stringify([request.question, request.limit, request.bases]))
+          .digest('hex')
+        try {
+          journal.pruneResearchJobs(Date.now())
+          admitted = journal.admitResearchJob(
+            { id: runId, owner, fingerprint, deadline: 0 },
+            payload,
+            Date.now(),
+            'confirm',
+          )
+        } catch {
+          // Telemetry admission failure must not block the research run.
+        }
+      }
+      const schedule = admitted && journal
+        ? <T>(
+            activeSignal: AbortSignal,
+            call: (signal: AbortSignal, usage: (sample: InferenceUsage) => void) => Promise<T>,
+            authorize: (signal: AbortSignal) => Promise<void>,
+          ) => {
+            reservedSteps++
+            const scheduledCall = (stepSignal: AbortSignal) =>
+              planner.request(stepSignal, call, sample => {
+                try { journal.recordResearchCall(runId, sample) } catch { /* telemetry failure is non-fatal */ }
+              }, authorize)
+            return harness && run ? run.decide(activeSignal, scheduledCall) : scheduledCall(activeSignal)
+          }
+        : undefined
       let report: ResearchReport | undefined
       try {
         const decide = route && llm ? modelDecisions(llm, route) : undefined
         activity.progress(harness ? 'Planning in Harness…' : 'Planning on the indexing server…')
         report = await runResearch(knowledge, {
-          question: args.question, baseIds, presence: harness ? run : undefined,
+          question: args.question, baseIds,
+          presence: !schedule && harness ? run : undefined,
+          schedule,
           placement: harness ? 'harness' : 'indexer', maxSteps: args.maxSteps, agentId: exec.agent?.id, signal: exec.signal, progress: activity.progress,
         }, decide)
         exec.signal.throwIfAborted()
+        let saved = false
+        if (admitted && journal) {
+          try {
+            saved = journal.saveResearchJob(runId, payload, Date.now(), report.status, reservedSteps)
+          } catch {
+            saved = false
+          }
+        }
         if (report.status === 'complete') {
-          const runId = run?.runId ?? createHash('sha256').update(JSON.stringify([exec.agent?.id, exec.callId])).digest('hex')
-          report.usageRecorded = await knowledge.tryRecordResearch(runId, run?.userId() ?? null, exec.signal)
+          report.usageRecorded = saved || await knowledge.tryRecordResearch(runId, run?.userId() ?? null, exec.signal)
         }
         return toolOutput(activity.result(report))
+      } catch (error) {
+        if (admitted && journal) {
+          const outcome: ResearchOutcome = exec.signal.aborted ? 'cancelled' : 'unavailable'
+          try { journal.saveResearchJob(runId, payload, Date.now(), outcome, reservedSteps) } catch { /* best-effort */ }
+        }
+        throw error
       } finally { release(); activity.end(report) }
     },
   }))
