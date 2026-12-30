@@ -1291,6 +1291,34 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(patchedAllowed.data?.value?.sourcePath).toBeUndefined()
     expect(patchedAllowed.data?.value?.bound).toBe(true)
 
+    // PATCH on a bound directory redacts lastDirectorySync.error, pendingSourceChildren, relocationRoots, and sourcePath for non-settings/partial callers.
+    const patchedTeamSync = await call<{
+      lastDirectorySync?: { error?: string; failed: number }
+      pendingSourceChildren?: unknown
+      relocationRoots?: unknown
+      sourcePath?: string
+      bound?: boolean
+    }>('PATCH', `/documents/${teamDir.id}`, {
+      cookie: syncCookie,
+      body: { title: 'team-renamed' },
+    })
+    expect(patchedTeamSync.status).toBe(200)
+    expect(patchedTeamSync.data?.value?.lastDirectorySync?.error).toBeUndefined()
+    expect(patchedTeamSync.data?.value?.lastDirectorySync?.failed).toBe(1)
+    expect(patchedTeamSync.data?.value?.pendingSourceChildren).toBeUndefined()
+    expect(patchedTeamSync.data?.value?.relocationRoots).toBeUndefined()
+    expect(patchedTeamSync.data?.value?.sourcePath).toBeUndefined()
+    expect(patchedTeamSync.data?.value?.bound).toBe(true)
+    expect(patchedTeamSync.text).not.toContain('secret.md')
+
+    // Admin with full subtree access still sees lastDirectorySync.error on PATCH.
+    const patchedTeamBob = await call<{ lastDirectorySync?: { error?: string } }>('PATCH', `/documents/${teamDir.id}`, {
+      cookie: bobCookie,
+      body: { title: 'team' },
+    })
+    expect(patchedTeamBob.status).toBe(200)
+    expect(patchedTeamBob.data?.value?.lastDirectorySync?.error).toContain('EACCES')
+
     const patchedSp = await call<Record<string, unknown>>('PATCH', `/documents/${spFile.id}`, {
       cookie: syncCookie,
       body: { title: 'policy-renamed.md' },
@@ -1338,8 +1366,20 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(bobRescan.data?.value?.active?.lastPath).toBe('secret.md')
     expect(bobRescan.data?.value?.last?.error).toContain('EACCES')
 
-    // POST /bases/:id/reindex requires full base access; GET /reindex/:jobId clears current/errors without full base access.
+    // POST /bases/:id/reindex requires full base access AND 'settings' when any document has a host sourcePath.
     expect((await call('POST', `/bases/${eng.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(403)
+    const boundShared = await service.createBase({ name: 'BoundShared', config: { shared: true } })
+    const boundSharedDoc = await service.addTextDocument({ baseId: boundShared.id, title: 'bound.md', content: 'bound host doc' })
+    await store.putDocument({ ...store.getDocument(boundSharedDoc.id)!, sourceType: 'file', fileName: 'bound.md', sourcePath: '/srv/shared/bound.md' })
+    // Even though syncer has full base access on boundShared, host-disk reindex still requires 'settings' (403).
+    expect((await call('POST', `/bases/${boundShared.id}/reindex`, { cookie: syncCookie, body: {} })).status).toBe(403)
+    const bobBaseReindex = await call<{ jobId: string }>('POST', `/bases/${boundShared.id}/reindex`, { cookie: bobCookie, body: {} })
+    expect(bobBaseReindex.status).toBe(200)
+    if (bobBaseReindex.data?.value?.jobId) {
+      service.cancelReindexJob(bobBaseReindex.data.value.jobId)
+      await vi.waitFor(() => expect(service.reindexJobStatus(bobBaseReindex.data!.value!.jobId)?.done).toBe(true))
+    }
+    await vi.waitFor(() => expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0))
     const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
     expect(syncReindexJob.status).toBe(200)
     expect(syncReindexJob.data?.value?.current).toBe('')

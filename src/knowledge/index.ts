@@ -924,6 +924,11 @@ export class KnowledgeService extends Service {
     return false
   }
 
+  baseRequiresHostRescan(baseId: string): boolean {
+    const store = this.requireStore()
+    return store.listDocuments(baseId).some(doc => doc.sourcePath !== undefined)
+  }
+
   async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
     const base = this.requireStore().getBase(baseId)
     if (!base) return false

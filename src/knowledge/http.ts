@@ -689,8 +689,11 @@ async function route(
         return service.documentPage(baseId, pageRequest)
       }
       if (segments[2] === 'reindex' && method === 'POST') {
-        if (authMode !== 'none' && service.assertFullBaseAccess) {
-          await service.assertFullBaseAccess(user, baseId, searchSignal)
+        if (authMode !== 'none') {
+          if (service.assertFullBaseAccess) await service.assertFullBaseAccess(user, baseId, searchSignal)
+          if (user?.permissions.includes('settings') !== true && service.baseRequiresHostRescan?.(baseId)) {
+            throw new AuthError(403, 'forbidden', 'Your account lacks the "settings" permission')
+          }
         }
         return service.startReindexBase(baseId)
       }
@@ -887,7 +890,11 @@ async function route(
       }
       if (method === 'PATCH') {
         const renamed = await service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
-        return redactDocumentResponse(renamed as unknown as Record<string, unknown>, user, authMode)
+        const fullDetails = authMode === 'none' || (
+          user?.permissions.includes('settings') === true
+          && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
+        )
+        return redactDocumentResponse(renamed as unknown as Record<string, unknown>, user, authMode, fullDetails)
       }
       if (method === 'DELETE') {
         if (authMode !== 'none' && service.assertSubtreeAccess) {
@@ -926,12 +933,12 @@ async function route(
           }
         }
         const result = await service.reindexDocument(documentId, { mode })
-        const redacted = redactDocumentResponse(result as unknown as Record<string, unknown>, user, authMode)
-        if (authMode !== 'none') {
-          const fullDetails = user?.permissions.includes('settings') === true
-            && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
-          if (!fullDetails) return redactReindexDocumentExtras(redacted)
-        }
+        const fullDetails = authMode === 'none' || (
+          user?.permissions.includes('settings') === true
+          && (service.hasSubtreeAccess ? await service.hasSubtreeAccess(user, [documentId], searchSignal) : true)
+        )
+        const redacted = redactDocumentResponse(result as unknown as Record<string, unknown>, user, authMode, fullDetails)
+        if (authMode !== 'none' && !fullDetails) return redactReindexDocumentExtras(redacted)
         return redacted
       }
       if (segments[2] === 'sync-settings' && method === 'PUT') {
@@ -1102,6 +1109,7 @@ function redactDocumentResponse<T extends Record<string, unknown>>(
   value: T,
   user: SessionUser | undefined,
   authMode: AuthMode,
+  fullDetails = false,
 ): T {
   if (authMode === 'none') return value
   const isAdmin = user?.permissions.includes('settings') === true
@@ -1117,6 +1125,10 @@ function redactDocumentResponse<T extends Record<string, unknown>>(
       || key.startsWith('sharePoint')
     ) continue
     if (!isAdmin && key === 'sourcePath') continue
+    if (!fullDetails && key === 'lastDirectorySync' && typeof entry === 'object' && entry !== null) {
+      out[key] = redactDirectorySyncRun(entry as DirectorySyncRun)
+      continue
+    }
     out[key] = entry
   }
   if (!isAdmin && hasSourcePath) out.bound = true
