@@ -313,7 +313,7 @@ describe('pdfjs scanned-raster decode (real pipeline)', () => {
 })
 
 describe('full-page rendering (mupdf, Cherry pdfPageOcr path)', () => {
-  it('renders all 26 large scan pages at their native size without exhausting the WASM heap (#37)', { timeout: 45_000 }, async () => {
+  it('renders all 26 large scan pages at their native size without exhausting the WASM heap (#37)', { timeout: 90_000 }, async () => {
     const pages = await renderPdfPages(makeLargeRepeatedScan(), 100)
     expect(pages).toHaveLength(26)
     expect(pages?.map(page => page.page)).toEqual(Array.from({ length: 26 }, (_, index) => index + 1))

@@ -137,6 +137,7 @@ function renderer(file: string, props: Record<string, unknown>) {
     './icons.js': new Proxy({}, { get: () => () => null }),
     './MineruDeploymentSection.js': { MineruDeploymentSection: mineruPlaceholder },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
+    './OcrInstallCard.js': { OcrInstallCard: () => null },
     './visible-poll.js': { startVisiblePoll: (poll: (signal: AbortSignal) => Promise<number>) => {
       const request = new AbortController()
       void poll(request.signal)

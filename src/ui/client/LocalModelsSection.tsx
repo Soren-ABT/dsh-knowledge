@@ -16,6 +16,7 @@ import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFo
 import type { Translate } from './locales.js'
 import { MineruDeploymentSection } from './MineruDeploymentSection.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
+import { OcrInstallCard } from './OcrInstallCard.js'
 import type { DirectoryActions } from './directory-actions.js'
 
 export interface LocalModelsSectionProps {
@@ -599,6 +600,13 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           </div>
         )}
       </div>
+
+      {/* Managed OvisOCR3 + opt-in CPU OCR fallback (strictly opt-in) */}
+      <OcrInstallCard
+        api={api}
+        t={t}
+        pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined}
+      />
 
       {/* Ollama — pull local models through the Ollama API (embeddings, VLMs) */}
       <div style={{ ...cardStyle, marginTop: 16 }}>

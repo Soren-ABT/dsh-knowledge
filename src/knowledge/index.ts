@@ -54,6 +54,13 @@ import type { LocalModelSummary } from './localModels.js'
 import { disposeLocalRerankProcess, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
 import { disposeGraphProcess } from './graph-inference.js'
 import { downloadOcrModels, disposeOcrWorker, getOcrModelStatus, removeOcrModels, setOcrWorkerIdleTimeoutMs, type OcrModelStatus } from './ocr.js'
+import { nativeOwner, scopeNativeMethods, withNativeOwner, type NativeOwner } from './native-scope.js'
+import { setOnnxCpuReserve } from './onnx-budget.js'
+import { Ocr3Installer, type OcrInstallStatus, type OcrRemovalTarget } from './ocr3-installer.js'
+import { OcrInstallError, resolveOcr3Root, setConfiguredOcr3Root } from './ocr3-release.js'
+import { ocrSettings } from './ocr-fallback.js'
+import { resolveModelCacheDir } from './model-cache.js'
+import { beginOvisChange, disposeOvis, resetOvisInstallCache } from './ovis.js'
 import { fetchUrlDocument } from './url-document.js'
 import { knowledgeRoute } from './http.js'
 import { SUPPORTED_DOCUMENT_EXTENSIONS, extensionOf, mimeTypeForFileName, disposePdfParseWorker } from './parse.js'
@@ -279,10 +286,21 @@ export class KnowledgeService extends Service {
   private readonly processingQueue = new ProcessingQueue()
   private readonly processingProgress = new Map<string, ProcessingProgress>()
   private readonly processingControllers = new Map<string, AbortController>()
+  readonly [nativeOwner]: NativeOwner = new Map()
+  /** Managed OvisOCR3 installer (strictly opt-in, single-flight background task). */
+  private readonly ocr3Installer: Ocr3Installer
 
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
     this.baseConfig = config
+    withNativeOwner(this[nativeOwner], () => setConfiguredOcr3Root(config.ocrInstallDir))
+    this.ocr3Installer = new Ocr3Installer({
+      root: () => this.ocrInstallRoot(),
+      beginChange: () => withNativeOwner(this[nativeOwner], beginOvisChange),
+      onInstalled: () => {
+        withNativeOwner(this[nativeOwner], resetOvisInstallCache)
+      },
+    })
     if (config.evidenceVerifierBaseIds?.trim()) {
       this.registerEvidenceVerifier({
         baseIds: config.evidenceVerifierBaseIds.split(','),
@@ -327,7 +345,10 @@ export class KnowledgeService extends Service {
       } while (this.background.busy || this.ingest.busy)
       // A processor may have reached a worker between its first disposal and
       // the cancellation checkpoint. Close any such late worker as well.
-      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeGraphProcess(), disposePdfParseWorker(), disposeOcrWorker()])
+      await Promise.allSettled([
+        disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeGraphProcess(), disposePdfParseWorker(),
+        disposeOcrWorker(), withNativeOwner(this[nativeOwner], disposeOvis), this.ocr3Installer.dispose(),
+      ])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
@@ -337,6 +358,8 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => disposeGraphProcess(), 'knowledge: dispose local graph process')
     this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
+    this.ctx.effect(() => () => withNativeOwner(this[nativeOwner], disposeOvis), 'knowledge: dispose OvisOCR3 worker')
+    this.ctx.effect(() => () => this.ocr3Installer.dispose(), 'knowledge: dispose OvisOCR3 installer')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
     if (store === undefined) { this.resolveStore(); return }
     this.artifacts = new ArtifactRepository(store.raw !== undefined
@@ -371,6 +394,11 @@ export class KnowledgeService extends Service {
     setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
     setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+    setConfiguredOcr3Root(resolved.ocrInstallDir)
+    ocrSettings().ocrCpuFallback = resolved.ocrCpuFallback
+    ocrSettings().ocrCpuLanguage = resolved.ocrCpuLanguage
+    ocrSettings().ocrMinFreeGpuMiB = resolved.ocrMinFreeGpuMiB
+    setOnnxCpuReserve(resolved.localEmbeddingCpuReserve)
     for (const source of store.listDocuments()) {
       if (source.sourceType === 'directory' && source.sourcePath !== undefined && source.parentDirectoryId === undefined
           && store.getBase(source.baseId) !== undefined) {
@@ -828,33 +856,51 @@ export class KnowledgeService extends Service {
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
     const store = this.requireStore()
     const current = store.getConfigOverrides()
-    const previousIndex = resolveConfig(this.baseConfig, current).vectorIndex
+    const previous = resolveConfig(this.baseConfig, current)
+    const previousIndex = previous.vectorIndex
+    if (overrides.ocrInstallDir !== undefined) {
+      if (this.ocr3Installer.running) {
+        throw new OcrInstallError('ocr_busy', 'Wait for or cancel the active OCR installation before changing its directory.', 409)
+      }
+      resolveOcr3Root(overrides.ocrInstallDir)
+    }
     const next = { ...current, ...overrides }
+    const proposed = resolveConfig(this.baseConfig, next)
     const backfill: string[] = []
     for (const base of store.listBases()) {
       const before = resolveConfigFor(this.baseConfig, current, base.config)
       const after = resolveConfigFor(this.baseConfig, next, base.config)
       if (this.checkEmbeddingModelChange(base, before, after)) backfill.push(base.id)
     }
-    this.invalidateReviews()
-    await store.setConfigOverrides(overrides)
-    this.invalidateReviews()
-    const resolved = this.getConfig()
-    if (overrides.vectorIndex !== undefined && overrides.vectorIndex === resolved.vectorIndex
-      && resolved.vectorIndex !== previousIndex && (resolved.vectorIndex !== 'int8' || previousIndex === 'compact')) {
-      // Only derived pages are removed. Leave VACUUM to ordinary maintenance.
-      try { store.retrievalLane?.dropVectorIndex?.() }
-      catch (error) { this.reportBackgroundError('remove optional vector index', error) }
+    const releaseOcr = previous.ocrInstallDir !== proposed.ocrInstallDir ? await beginOvisChange() : undefined
+    try {
+      this.invalidateReviews()
+      await store.setConfigOverrides(overrides)
+      this.invalidateReviews()
+      const resolved = this.getConfig()
+      if (overrides.vectorIndex !== undefined && overrides.vectorIndex === resolved.vectorIndex
+        && resolved.vectorIndex !== previousIndex && (resolved.vectorIndex !== 'int8' || previousIndex === 'compact')) {
+        // Only derived pages are removed. Leave VACUUM to ordinary maintenance.
+        try { store.retrievalLane?.dropVectorIndex?.() }
+        catch (error) { this.reportBackgroundError('remove optional vector index', error) }
+      }
+      // Reapply the mirror switch, model cache dir, worker idle timeout, and
+      // opt-in OCR/ONNX settings live, so the panel can change them without a restart.
+      setHfEndpoint(resolved.hfEndpoint)
+      setLocalModelCacheDir(resolved.localModelCacheDir)
+      setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+      setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+      setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
+      setConfiguredOcr3Root(resolved.ocrInstallDir)
+      ocrSettings().ocrCpuFallback = resolved.ocrCpuFallback
+      ocrSettings().ocrCpuLanguage = resolved.ocrCpuLanguage
+      ocrSettings().ocrMinFreeGpuMiB = resolved.ocrMinFreeGpuMiB
+      setOnnxCpuReserve(resolved.localEmbeddingCpuReserve)
+      for (const baseId of backfill) this.background.run('in-place embedding backfill', this.reindexBase(baseId))
+      return resolved
+    } finally {
+      releaseOcr?.()
     }
-    // Reapply the mirror switch, model cache dir, and worker idle timeout
-    // live, so the panel can change them without a restart.
-    setHfEndpoint(resolved.hfEndpoint)
-    setLocalModelCacheDir(resolved.localModelCacheDir)
-    setLocalWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    setLocalRerankIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    setOcrWorkerIdleTimeoutMs(resolved.localWorkerIdleTimeoutMs)
-    for (const baseId of backfill) this.background.run('in-place embedding backfill', this.reindexBase(baseId))
-    return resolved
   }
 
   /** Validate a model change before saving; return whether existing sources need vector backfill. */
@@ -3490,6 +3536,29 @@ export class KnowledgeService extends Service {
     return removeOcrModels().then(() => ({ deleted: true }))
   }
 
+  // ── managed OvisOCR3 installer (strictly opt-in) ──────────────────────────
+
+  private ocrInstallRoot(): string {
+    const configured = this.store === undefined ? this.baseConfig.ocrInstallDir : this.getConfig().ocrInstallDir
+    return resolveOcr3Root(configured)
+  }
+
+  getOcrInstallStatus(): OcrInstallStatus {
+    return this.ocr3Installer.status()
+  }
+
+  startOcrInstall(): OcrInstallStatus {
+    return this.ocr3Installer.install()
+  }
+
+  cancelOcrInstall(): OcrInstallStatus {
+    return this.ocr3Installer.cancel()
+  }
+
+  removeOcrInstall(expected: OcrRemovalTarget): Promise<{ removed: boolean; root: string }> {
+    return this.ocr3Installer.remove(expected)
+  }
+
   // ── Ollama model management (pull + installed list for the settings page) ──
 
   listOllamaModels(baseUrl: string): Promise<Array<{ name: string; size?: number }>> {
@@ -3520,7 +3589,8 @@ export class KnowledgeService extends Service {
   /** Resolve and create the directory only when the settings page opens it. */
   async prepareLocalModelCacheDirectory(path?: string): Promise<{ path: string }> {
     const requested = path?.trim()
-    const target = requested ? resolve(expandHomePath(requested)) : localModelCacheDir()
+    const configured = this.store === undefined ? this.baseConfig.localModelCacheDir : this.getConfig().localModelCacheDir
+    const target = requested ? resolve(expandHomePath(requested)) : resolveModelCacheDir(configured)
     await mkdir(target, { recursive: true })
     return { path: target }
   }
@@ -4266,5 +4336,7 @@ async function scanDirectory(root: string): Promise<string[]> {
   await walk(root, 0)
   return found
 }
+
+scopeNativeMethods(KnowledgeService.prototype)
 
 export default KnowledgeService

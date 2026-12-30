@@ -95,6 +95,16 @@ export interface BaseConfig {
   readonly autoRetrieveWeight?: number
   /** Whether interrupted imports in this base resume when the service starts. */
   readonly resumeInterruptedOnStartup?: boolean
+  /** Optional multi-lane local embedding settings (opt-in; default leaves upstream embedder untouched). */
+  readonly localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  readonly localEmbeddingLanes?: string
+  readonly localEmbeddingCpuInstances?: number
+  readonly localEmbeddingCpuThreads?: number
+  readonly localEmbeddingCpuReserve?: number
+  readonly localEmbeddingMainGpu?: boolean
+  readonly localEmbeddingMainGpuMinFreeMiB?: number
+  readonly ovModelDir?: string
+  readonly ovPython?: string
 }
 
 /** One knowledge base (a namespace of documents). */
@@ -394,6 +404,24 @@ export interface KnowledgeConfig {
   readonly autoRetrieveWeight: number
   /** Local-model worker idle timeout in ms (0 = never release; see Config). */
   readonly localWorkerIdleTimeoutMs: number
+  /** Managed OvisOCR3 install root (empty = `<DSH_HOME>/storages/knowledge-ocr3/ocr3`). */
+  readonly ocrInstallDir: string
+  /** Opt-in CPU OCR fallback (`pdftoppm` + `tesseract`, default false). */
+  readonly ocrCpuFallback: boolean
+  /** Configurable Tesseract `-l` language spec for CPU OCR fallback (default `'eng'`). */
+  readonly ocrCpuLanguage: string
+  /** Minimum free GPU memory (MiB) required before cold-starting OvisOCR3. */
+  readonly ocrMinFreeGpuMiB: number
+  /** Optional multi-lane local embedding settings (opt-in). */
+  readonly localEmbeddingDevice?: 'auto' | 'npu' | 'igpu' | 'cpu'
+  readonly localEmbeddingLanes?: string
+  readonly localEmbeddingCpuInstances?: number
+  readonly localEmbeddingCpuThreads?: number
+  readonly localEmbeddingCpuReserve?: number
+  readonly localEmbeddingMainGpu?: boolean
+  readonly localEmbeddingMainGpuMinFreeMiB?: number
+  readonly ovModelDir?: string
+  readonly ovPython?: string
 }
 
 /** One file of a batch import (content optional for the detect round). */
