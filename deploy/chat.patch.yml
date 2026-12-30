@@ -1,0 +1,5 @@
+- insert:
+    - id: knowledge-bridge
+      name: dsh-knowledge/bridge
+    - id: ui-knowledge
+      name: dsh-knowledge

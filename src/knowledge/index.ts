@@ -237,6 +237,10 @@ export class KnowledgeService extends Service {
   /** Set when the durable backend exists but could not be opened, so every
    *  store-backed call can report the real reason instead of an empty library. */
   private storageError: Error | undefined
+  /** True while storage is unavailable or failed to open. */
+  get storageUnavailable(): boolean {
+    return this.storageError !== undefined || this.store === undefined
+  }
   private readonly storeReady: Promise<void>
   private resolveStore: () => void = () => {}
   private readonly jobs = new Map<string, BackgroundJob>()

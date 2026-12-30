@@ -98,6 +98,7 @@ export function SidebarKnowledgeAction(props: {
   store: KnowledgePanelStore
   t: Translate
   wide: boolean
+  publicOrigin?: string
 }): JSX.Element {
   const open = useSyncExternalStore(props.store.subscribe, props.store.getSnapshot)
   return (
@@ -110,7 +111,9 @@ export function SidebarKnowledgeAction(props: {
         ...(props.wide ? {} : style.sidebarActionRail),
         ...(open ? style.sidebarActionActive : {}),
       }}
-      onClick={() => props.store.toggle()}
+      onClick={() => props.publicOrigin
+        ? window.open(props.publicOrigin + '/knowledge/', '_blank', 'noopener,noreferrer')
+        : props.store.toggle()}
       title={props.t('nav')}
       aria-label={props.t('nav')}
     >

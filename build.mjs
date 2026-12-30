@@ -13,7 +13,7 @@
  * packages) stay external; everything else is inlined.
  */
 import { build } from 'esbuild'
-import { mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -105,6 +105,7 @@ const hostExternal = [
 
 const hostEntries = [
   ['src/index.ts', 'lib/index.js'],
+  ['src/bridge.ts', 'lib/bridge.js'],
   ['src/knowledge/index.ts', 'lib/knowledge/index.js'],
   ['src/knowledge/lexical-worker.ts', 'lib/knowledge/lexical-worker.mjs'],
   // Managed MinerU deployment controller used by the local release smoke.
@@ -196,3 +197,7 @@ execFileSync(
   [fileURLToPath(import.meta.resolve('typescript/bin/tsc')), '-p', 'tsconfig.build.json'],
   { stdio: 'inherit' },
 )
+
+if (existsSync('deploy/build.mjs')) {
+  execFileSync(process.execPath, ['deploy/build.mjs'], { stdio: 'inherit' })
+}
