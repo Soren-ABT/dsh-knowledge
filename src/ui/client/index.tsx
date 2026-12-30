@@ -8,6 +8,7 @@
 
 import type { Context } from '@deepseek-ai/cordis'
 import { KnowledgeApi } from './api.js'
+import { MountedChatView } from './ChatView.js'
 import { KnowledgePanel, SidebarKnowledgeAction } from './KnowledgeSection.js'
 import type { Translate } from './KnowledgeSection.js'
 import { LocalModelsSection } from './LocalModelsSection.js'
@@ -56,6 +57,12 @@ export function apply(ctx: Context): void {
     order: 10,
     inject: () => ({ store, api, t }),
   }, KnowledgePanel))
+
+  slots.inject('conversation.input.overlay', () => slots.register({
+    name: 'conversation.input.overlay',
+    id: 'knowledge-chat-view',
+    order: 100,
+  }, MountedChatView))
 
   slots.inject('settings.section', () => slots.register({
     name: 'settings.section',

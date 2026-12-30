@@ -39,6 +39,7 @@ const REQUIRED_FILES = [
   'docs/architecture.md',
   'scripts/benchmark-fixture.mjs',
   'lib/index.js',
+  'lib/bridge.js',
   'lib/knowledge/index.js',
   'lib/knowledge/lexical-worker.mjs',
   'lib/knowledge/mineru-deployment.mjs',

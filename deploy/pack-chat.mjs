@@ -19,6 +19,12 @@ await mkdir(root, { recursive: true })
 const temp = await mkdtemp(join(root, 'source-'))
 try {
   const { name, version, description, license, engines, peerDependencies, peerDependenciesMeta, dsh } = rootPkg
+  const alignedPeers = { ...peerDependencies, '@deepseek-ai/dsh-tools': toolsVersion }
+  if (process.argv[2] !== undefined) {
+    for (const peer of ['@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-storage-domain']) {
+      if (peer in alignedPeers) alignedPeers[peer] = toolsVersion
+    }
+  }
   const pkg = {
     name,
     version: version + '-bridge.1',
@@ -35,7 +41,7 @@ try {
       './cordis.patch.yml': './cordis.patch.yml',
       './package.json': './package.json',
     },
-    peerDependencies: { ...peerDependencies, '@deepseek-ai/dsh-tools': toolsVersion },
+    peerDependencies: alignedPeers,
     peerDependenciesMeta,
   }
   await Promise.all(

@@ -29,7 +29,7 @@ export interface SearchExecutionOptions {
   /** Only model-facing searches inherit the live invocation switch and selection. */
   readonly invocation?: boolean
   readonly warmLocalModel?: string
-  readonly rerank?: 'configured' | 'skip'
+  readonly rerank?: 'configured' | 'local' | 'skip'
   /** A consumer rendering whole windows can skip all auxiliary focus work. */
   readonly skipAdaptiveFocus?: boolean
   readonly signal?: AbortSignal
@@ -81,6 +81,7 @@ interface SearchPlan {
   scope: string[]
   invocation?: boolean
   warmLocalModel?: string
+  localRerankOnly?: boolean
   config: KnowledgeConfig
   requestedMode: SearchMode
   documentFilter?: RetrievalDocumentFilter
@@ -222,7 +223,8 @@ export class KnowledgeSearch {
       plan.warmLocalModel = execution.warmLocalModel
       this.checkInvocation(plan)
     }
-    const allowRerank = plan.warmLocalModel === undefined && execution.rerank !== 'skip' && this.canRerank(config, scope)
+    plan.localRerankOnly = execution.rerank === 'local'
+    const allowRerank = plan.warmLocalModel === undefined && execution.rerank !== 'skip' && this.canRerank(config, scope, plan.localRerankOnly)
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     const paired = request.multiHop === true && request.adaptive === true && request.groupByDocument === true
       && scope.length === 1 && !embedding && !config.rerankModel.trim() && variants.length === 1
@@ -706,7 +708,7 @@ export class KnowledgeSearch {
     const { config, matchesDocument } = plan
     this.checkInvocation(plan)
     const applied = await this.reranker.apply(store, config, query, candidates, group ? candidates.length : topK, {
-      allowed: () => stage?.allowRerank === true && this.invocationCurrent(plan) && this.canRerank(config, plan.scope),
+      allowed: () => stage?.allowRerank === true && this.invocationCurrent(plan) && this.canRerank(config, plan.scope, plan.localRerankOnly),
       matchesDocument, signal, focus: stage?.focus, hybrid: hybrid && !group,
     })
     throwIfAborted(signal)
@@ -746,9 +748,10 @@ export class KnowledgeSearch {
 
   /** A global search must not forward excerpts from a base that disabled or
    * replaced the remote reranker. Recheck after any asynchronous embedding. */
-  private canRerank(config: KnowledgeConfig, baseIds: readonly string[]): boolean {
+  private canRerank(config: KnowledgeConfig, baseIds: readonly string[], localOnly = false): boolean {
     const model = config.rerankModel.trim()
     if (!model) return true
+    if (localOnly && !model.startsWith('local:')) return false
     for (const baseId of baseIds) {
       if (!this.getStore().getBase(baseId)) return false
       const current = this.getConfigFor(baseId)

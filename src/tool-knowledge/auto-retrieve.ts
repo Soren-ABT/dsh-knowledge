@@ -1,5 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
-import type { KnowledgeService } from '../knowledge/index.js'
+import type { KnowledgeService, SearchExecutionOptions } from '../knowledge/index.js'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import {
@@ -179,6 +179,20 @@ export interface AutoRetrieveBackground {
   commit(): void
 }
 
+/** Optional reader/ACL constraints for split-chat background retrieval. */
+export interface AutoRetrievePolicy {
+  /** Restrict candidate bases to the authorized base IDs. */
+  readonly allowedBaseIds?: readonly string[]
+  /** Override search execution (e.g. reader-scoped `searchAuthorized`). */
+  readonly search?: KnowledgeService['search']
+  /** Filter returned hit document IDs before verification, ranking, or delivery. */
+  readonly filterDocumentIds?: (docIds: string[], signal: AbortSignal) => Promise<Set<string>>
+  /** Prevent forwarding candidate excerpts to a remote reranker. */
+  readonly disableRemoteRerank?: boolean
+  /** Extra search execution options (e.g. `readerSearchPolicy(reader)`). */
+  readonly searchOptions?: Partial<SearchExecutionOptions>
+}
+
 /** Search the bases for `text` and build the background message to fold into
  *  the triggering pre-step batch. Returns undefined when nothing clears the
  *  gates (best-effort; never throws). State is committed separately, after a
@@ -189,8 +203,9 @@ export function buildAutoRetrieveMessage(
   text: string,
   signal?: AbortSignal,
   contextText?: string | readonly string[],
+  policy?: AutoRetrievePolicy,
 ): Promise<AutoRetrieveBackground | undefined> {
-  return prepareBackground(knowledge, agent, text, signal, contextText)
+  return prepareBackground(knowledge, agent, text, signal, contextText, undefined, policy)
 }
 
 async function prepareBackground(
@@ -200,6 +215,7 @@ async function prepareBackground(
   signal?: AbortSignal,
   contextText?: string | readonly string[],
   turn?: AdmittedTurn,
+  policy?: AutoRetrievePolicy,
 ): Promise<AutoRetrieveBackground | undefined> {
   try {
     if (signal?.aborted) return undefined
@@ -212,8 +228,10 @@ async function prepareBackground(
     // scope and auto-retrieve switches/weights. Naming an inaccessible or
     // opted-out base must fail closed instead of searching other bases.
     const scope = knowledge.resolveInvocationScope()
+    const allowedBaseSet = policy?.allowedBaseIds ? new Set(policy.allowedBaseIds) : undefined
     const namedBase = findNamedBase(scope.all, text)
     const bases = scope.enabled.filter(base => {
+      if (allowedBaseSet && !allowedBaseSet.has(base.id)) return false
       if (namedBase && base.id !== namedBase.id) return false
       const config = knowledge.getConfigFor(base.id)
       return config.autoRetrieve && config.autoRetrieveWeight > 0
@@ -306,11 +324,18 @@ async function prepareBackground(
           warmLocalModel = plan.model
         }
       }
-      const options = { rerank: 'skip' as const, signal: executionSignal, deadlineAt, ...(warmLocalModel || verify ? { invocation: true } : {}) }
-      const lexical = () => awaitWithSignal(knowledge.search(searchRequest, options), executionSignal)
+      const runSearch: KnowledgeService['search'] = policy?.search ?? knowledge.search.bind(knowledge)
+      const options = {
+        ...policy?.searchOptions,
+        rerank: 'skip' as const,
+        signal: executionSignal,
+        deadlineAt,
+        ...(warmLocalModel || verify ? { invocation: true } : {}),
+      }
+      const lexical = () => awaitWithSignal(runSearch(searchRequest, options), executionSignal)
       if (warmLocalModel) {
         try {
-          searchResult = await awaitWithSignal(knowledge.search({ ...searchRequest, mode: 'hybrid' },
+          searchResult = await awaitWithSignal(runSearch({ ...searchRequest, mode: 'hybrid' },
             { ...options, warmLocalModel }), executionSignal)
         } catch {
           // The worker can be evicted between the status probe and dispatch.
@@ -321,6 +346,17 @@ async function prepareBackground(
         if (!currentPlan()) return undefined
       } else {
         searchResult = await lexical()
+      }
+      if (policy?.filterDocumentIds && searchResult.hits.length) {
+        const allowedDocs = await awaitWithSignal(
+          policy.filterDocumentIds(searchResult.hits.map(hit => hit.docId), executionSignal),
+          executionSignal,
+        )
+        if (signal?.aborted || budgetSignal.aborted) return undefined
+        searchResult = {
+          ...searchResult,
+          hits: searchResult.hits.filter(hit => allowedDocs.has(hit.docId)),
+        }
       }
       clearAutoRetrieveFailure(knowledge, 'search')
       clearAutoRetrieveFailure(knowledge, 'planner')
@@ -412,6 +448,7 @@ async function prepareBackground(
       const current = new Set(knowledge.resolveInvocationScope().enabled.map(base => base.id))
       return participating.every(({ id }) => {
         if (!current.has(id)) return false
+        if (allowedBaseSet && !allowedBaseSet.has(id)) return false
         const config = knowledge.getConfigFor(id)
         return config.autoRetrieve && config.autoRetrieveWeight > 0
       })
@@ -421,7 +458,7 @@ async function prepareBackground(
       : knowledge.rerankSettings(participating)
     // A local hybrid request never sends its candidates to a remote service,
     // even if the vector lane failed or returned no hits.
-    const rerank = warmLocalModel ? undefined : commonReranker()
+    const rerank = warmLocalModel || policy?.disableRemoteRerank ? undefined : commonReranker()
     let ranked = scored
     let scoreKind: EvidenceGate = localGate ?? 'lexical'
     const remote = rerank !== undefined && !rerank.model.startsWith('local:') && scored.length > 1

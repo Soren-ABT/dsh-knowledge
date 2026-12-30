@@ -56,7 +56,11 @@ test('ChatView enforces rapid watch backoff floor, notifies session on 401, and 
     url: 'https://kb.example/',
     runScripts: 'outside-only',
   })
-  t.after(() => window.close())
+  let rootApi
+  t.after(() => {
+    rootApi?.unmount()
+    window.close()
+  })
 
   const calls = []
   let watchStatus = 200
@@ -83,8 +87,7 @@ test('ChatView enforces rapid watch backoff floor, notifies session on 401, and 
   t.after(stopWatch)
 
   const mount = window.document.getElementById('app')
-  const rootApi = createRoot(mount)
-  t.after(() => rootApi.unmount())
+  rootApi = createRoot(mount)
 
   const renderState = (pendingSubmissions) => {
     const snapshot = { sessionId: 'sess-1', running: true, pendingSubmissions }
@@ -116,4 +119,75 @@ test('ChatView enforces rapid watch backoff floor, notifies session on 401, and 
   const countAfter401 = calls.filter((c) => c.body?.action === 'watch').length
   await new Promise((r) => setTimeout(r, 250))
   assert.equal(calls.filter((c) => c.body?.action === 'watch').length, countAfter401)
+})
+
+test('ChatView accepts 200 OK (not only 204) on /knowledge/auth/chat-reader and renews active session reader', async (t) => {
+  const { JSDOM } = await loadJsdom()
+  const root = fileURLToPath(new URL('../..', import.meta.url))
+  const bundled = await build({
+    stdin: {
+      contents: `
+        import React from 'react'
+        import { createRoot } from 'react-dom/client'
+        import { ChatView } from './src/ui/client/ChatView.ts'
+        window.__TEST_CHAT_VIEW_200__ = { React, createRoot, ChatView }
+      `,
+      resolveDir: root,
+      loader: 'tsx',
+    },
+    bundle: true,
+    write: false,
+    format: 'iife',
+    platform: 'browser',
+    jsx: 'automatic',
+    nodePaths: extraReactNodePaths(),
+  })
+  const { window } = new JSDOM('<!doctype html><div id="app"></div>', {
+    url: 'https://kb.example/',
+    runScripts: 'outside-only',
+  })
+  let rootApi
+  t.after(() => {
+    rootApi?.unmount()
+    window.close()
+  })
+
+  const requests = []
+  Object.assign(window, {
+    AbortController,
+    AbortSignal,
+    fetch: async (url, opts) => {
+      requests.push({ url, headers: opts?.headers })
+      if (url === '/knowledge/auth/chat-reader') {
+        return { ok: true, status: 200, headers: new Headers() }
+      }
+      if (url === '/api/session/prompt/research-reader') {
+        return { ok: true, status: 204, headers: new Headers() }
+      }
+      return { ok: false, status: 404, headers: new Headers() }
+    },
+  })
+  if (!window.crypto?.randomUUID) {
+    Object.defineProperty(window, 'crypto', { value: globalThis.crypto, configurable: true })
+  }
+  window.eval(bundled.outputFiles[0].text)
+  const { React, createRoot, ChatView } = window.__TEST_CHAT_VIEW_200__
+
+  const mount = window.document.getElementById('app')
+  rootApi = createRoot(mount)
+
+  const snapshot = { sessionId: 'sess-200', running: true, pendingSubmissions: [] }
+  rootApi.render(
+    React.createElement(ChatView, {
+      chatReaders: true,
+      useSession: (select) => select(snapshot),
+      useInput: (select) => select({ phase: 'idle' }),
+    }),
+  )
+
+  await new Promise((r) => setTimeout(r, 100))
+  assert.ok(requests.some((r) => r.url === '/knowledge/auth/chat-reader'), 'expected chat-reader refresh')
+  const renewal = requests.find((r) => r.url === '/api/session/prompt/research-reader')
+  assert.ok(renewal, 'expected 200 OK chat-reader response to trigger research-reader renewal')
+  assert.equal(renewal.headers['x-knowledge-session'], 'sess-200')
 })

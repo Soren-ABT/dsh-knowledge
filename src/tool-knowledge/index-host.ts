@@ -4,13 +4,15 @@ import { z } from 'zod'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { ensureWellFormed } from '../knowledge/text-safety.js'
-import { buildAutoRetrieveMessage } from './auto-retrieve.js'
+import { buildAutoRetrieveMessage, type AutoRetrievePolicy } from './auto-retrieve.js'
 import { chatReaderPattern, splitChatReaderEnabled, splitChatReaderRequired } from './chat-reader-admission.js'
 import { MAX_INDEX_EVENTS, serveIndex, untilAbort, type Channel } from './index-channel.js'
+import { readerSearchPolicy } from './reader-policy.js'
 import { renderKnowledgeDocumentPage, renderKnowledgeSearchResult, SEARCH_RENDER_MAX_TOKENS } from './render.js'
 import { requireDocumentEnabled } from './tool-access.js'
 
 const SEARCH_TIMEOUT_MS = 60_000
+const MAX_RESEARCH_ADMITTED = 16
 
 const id = z.string().min(1).max(160)
 const page = {
@@ -118,7 +120,18 @@ interface PlannerLlm {
 class Capacity {
   private used = 0
   private readonly waiting: Array<{ start(): void }> = []
-  constructor(private readonly limit: number) {}
+  readonly maxAdmitted: number
+  constructor(private readonly limit: number, maxAdmitted = Math.max(MAX_RESEARCH_ADMITTED, limit)) {
+    this.maxAdmitted = maxAdmitted
+  }
+
+  get inFlight(): number {
+    return this.used + this.waiting.length
+  }
+
+  canAdmit(activeCount = 0): boolean {
+    return Math.max(this.inFlight, activeCount) < this.maxAdmitted
+  }
 
   async acquire(signal?: AbortSignal): Promise<() => void> {
     signal?.throwIfAborted()
@@ -238,7 +251,10 @@ async function executeSearchOrRead(
     : service.search.bind(service)
   const result = await searchFn(
     { query: req.query, baseIds: bases, topK: req.topK ?? 4 },
-    { signal: AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]) },
+    {
+      ...readerSearchPolicy(reader),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(SEARCH_TIMEOUT_MS)]),
+    },
   )
   let hits = result.hits
   if (reader && ext.filterDocumentIds && hits.length) {
@@ -351,7 +367,10 @@ async function runPlannerResearch(
       const searchFn = reader && ext.searchAuthorized
         ? ext.searchAuthorized.bind(ext, reader)
         : service.search.bind(service)
-      const result = await searchFn({ query, baseIds, topK: 5 }, { signal })
+      const result = await searchFn(
+        { query, baseIds, topK: 5 },
+        { ...readerSearchPolicy(reader), signal },
+      )
       let hits = result.hits
       if (reader && ext.filterDocumentIds && hits.length) {
         const allowed = await ext.filterDocumentIds(reader, hits.map(hit => hit.docId), signal, true)
@@ -373,7 +392,10 @@ export function indexHandler(ctx: Context) {
   const service = ctx.knowledge
   const ext = service as KnowledgeService & IndexHostServiceExtension
   const configuredSlots = Number(process.env.DSH_KNOWLEDGE_PLANNER_SLOTS)
-  const slots = new Capacity(Number.isSafeInteger(configuredSlots) && configuredSlots > 0 ? configuredSlots : 2)
+  const slotLimit = Number.isSafeInteger(configuredSlots) && configuredSlots > 0
+    ? Math.min(MAX_RESEARCH_ADMITTED, configuredSlots)
+    : 2
+  const slots = new Capacity(slotLimit, MAX_RESEARCH_ADMITTED)
   const watchers = new Map<string, {
     run: string
     signal: AbortSignal
@@ -485,8 +507,14 @@ export function indexHandler(ctx: Context) {
       if (req.baseId !== undefined) {
         if (!visible.some(base => base.id === req.baseId)) throw new Error('No visible library.')
         const outline = service.listBaseOutline(req.baseId)
-        const nodes = outline.nodes.slice(offset, offset + limit)
-        return send({ baseId: req.baseId, totalItems: outline.nodes.length, offset, limit, nodes })
+        let allNodes = outline.nodes
+        if (reader && ext.filterDocumentIds && allNodes.length) {
+          const allowed = await ext.filterDocumentIds(reader, allNodes.map(node => node.docId), signal, true)
+          check()
+          allNodes = allNodes.filter(node => allowed.has(node.docId))
+        }
+        const nodes = allNodes.slice(offset, offset + limit)
+        return send({ baseId: req.baseId, totalItems: allNodes.length, offset, limit, nodes })
       }
       const summaries = new Map(service.listBases().map(base => [base.id, base]))
       const items = visible.slice(offset, offset + limit).map(base => {
@@ -534,11 +562,28 @@ export function indexHandler(ctx: Context) {
 
     if (req.kind === 'context') {
       const historyId = req.lifetime ? JSON.stringify([req.session, req.lifetime, reader?.id]) : req.session
+      let policy: AutoRetrievePolicy | undefined
+      if (reader) {
+        const visible = await resolveScopeBases(service, ext, undefined, reader, signal)
+        check()
+        if (!visible.length) return send(null)
+        policy = {
+          allowedBaseIds: visible.map(base => base.id),
+          search: ext.searchAuthorized ? ext.searchAuthorized.bind(ext, reader) : undefined,
+          filterDocumentIds: ext.filterDocumentIds
+            ? (docIds, filterSignal) => ext.filterDocumentIds!(reader, docIds, filterSignal, true)
+            : undefined,
+          disableRemoteRerank: true,
+          searchOptions: readerSearchPolicy(reader),
+        }
+      }
       const background = await buildAutoRetrieveMessage(
         service,
         { id: historyId, inject() {} },
         req.text,
         signal,
+        undefined,
+        policy,
       )
       check()
       if (!background) return send(null)
@@ -559,6 +604,7 @@ export function indexHandler(ctx: Context) {
     const researchModel = process.env.DSH_KNOWLEDGE_RESEARCH_MODEL
     const researchProvider = process.env.DSH_KNOWLEDGE_RESEARCH_PROVIDER ?? 'private-router'
     if (!llm || !researchModel) return connection.send({ kind: 'unconfigured' })
+    if (!slots.canAdmit(activeResearch.size)) return connection.send({ kind: 'busy' })
 
     const stopId = randomBytes(32).toString('hex')
     const jobId = randomBytes(32).toString('hex')

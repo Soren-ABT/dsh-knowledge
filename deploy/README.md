@@ -1,10 +1,10 @@
 # Standalone Knowledge deployment
 
-This guide covers the 3.0.0-rc.2 standalone service and split deployment. [Qualification status](../docs/proxmox/IMPLEMENTATION.md) separates local results from the remaining field tests. Run the desktop demo first. The shared installation requires a private network, service identities, an approved directory and configured inference.
+This guide covers the 0.6.2 standalone service and split deployment. Run the desktop demo first; local verification does not replace field qualification on target hardware. The shared installation requires a private network, service identities, an approved directory and configured inference.
 
 ## Prebuilt server
 
-Download the server tarball from the [release](https://github.com/averyjohnkucan-arch/dsh-knowledge/releases/tag/v3.0.0-rc.2) and follow the [server quick start](SERVER.md). To build the archive from a checkout after `pnpm run build:server`, run `node deploy/pack-server.mjs` with `tar` available on the path.
+Download the server tarball from the [release](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.2) and follow the [server quick start](SERVER.md). To build the archive from a checkout after `pnpm run build:server`, run `node deploy/pack-server.mjs` with `tar` available on the path.
 
 ## Native trial
 
@@ -26,7 +26,7 @@ node deploy/demo.mjs --pdf-dir /path/to/trial/pdfs --ocr-dir /path/to/test/ocr3
 
 For native PDFs omit `--ocr-dir`. For a repeatable test of skew, noise and highlighting, see the [scan preparation guide](../benchmarks/grounding/README.md#pdf-scan-trial). Keep originals and manifests outside the import directory.
 
-For persistent use, copy [kb.example.json](kb.example.json), change the home to a dedicated absolute path and run `node deploy/server.mjs /path/to/kb.json`. On Windows use a JSON path such as `C:/Knowledge/data`. Keep the profile outside source control. Open the local panel on port 8780 and complete first-run setup directly at the server. Start the server interactively for this step. The KB prints its one-time setup value only when the operator terminal is attached. Keep it out of logs shared with others. See [OneDrive](../docs/proxmox/ONEDRIVE-DEMO.md) for registration and the first folder demo. The temporary anonymous trial cannot connect OneDrive.
+For persistent use, copy [kb.example.json](kb.example.json), change the home to a dedicated absolute path and run `node deploy/server.mjs /path/to/kb.json`. On Windows use a JSON path such as `C:/Knowledge/data`. Keep the profile outside source control. Open the local panel on port 8780 and complete first-run setup directly at the server. Start the server interactively for this step. The KB prints its one-time setup value only when the operator terminal is attached. Keep it out of logs shared with others. Register an approved directory and OneDrive source in the KB panel before connecting shared folders. The temporary anonymous trial cannot connect OneDrive.
 
 The KB owns catalog, permission decisions, pipeline state, OCR, search, evidence and original bytes. The Harness receives permitted evidence and writes the final answer. A normal chat attachment follows Harness rules. Use **Knowledge → Add data source** for files that must go directly to indexing. A research credit authorizes one indexer investigation on the same private router used by chat. Research requires a tool-capable model. No model service is bundled.
 
@@ -38,7 +38,7 @@ The KB owns catalog, permission decisions, pipeline state, OCR, search, evidence
 | 102 | Standalone KB with its own web panel and private TLS bridge | One writer, durable KB volume, optional source mounts |
 | 103 and later rigs | Worker manager and operator-provided Basalt or Strata engine | Approved weights, per-device locks and engine state |
 
-Use a private virtual bridge and stable private DNS for the service network. Only the employee gateway needs the public-facing bridge. Keep management separate. Reserve the physical GPU for the inference guest. Use the [lab plan](../docs/proxmox/README.md) to measure passthrough and container performance before choosing between native and container workers. The pool operates on your own servers and requires no public model router.
+Use a private virtual bridge and stable private DNS for the service network. Only the employee gateway needs the public-facing bridge. Keep management separate. Reserve the physical GPU for the inference guest. Measure passthrough and container performance on your target host before choosing between native and container workers. The pool operates on your own servers and requires no public model router.
 
 1. Provision [router](inference/router.example.json) and [manager](inference/manager.example.json) using the [pool guide](inference/README.md). Set host addresses deliberately. The container examples bind all guest interfaces behind explicit host port mappings. For native launch bind only the intended interface. Supply compatible engine executables and weights separately. Enable tools and research only after confirming actual capabilities.
 2. Create a private copy of [infrastructure.example.json](infrastructure.example.json). Supply a private HTTPS CA and a distinct bridge CA, issuing matching client and server certificates with the service DNS names or IPs. Profiles refer to file paths. Only provision the credentials required by that role. The KB and gateway do not need the chat private key. Provision separate router credentials for planning, chat and read-only status. Keep directory tickets on the KB.
@@ -93,4 +93,4 @@ For containers use the staged directory as Docker build context and its `deploy/
 
 Under the installer project directory provision each role's config and secrets folders, plus the persistent data and engine paths named in Compose. The filenames are kb.json, web.json, router.json and worker.json. Set PRIVATE_BIND and PUBLIC_BIND in the project environment. Keep private keys read-only, ensure UID 1000 can write the designated data and lock directories, and mount only approved sources. Supply the CA at /etc/dsh/tls/ca.pem and set healthName to the certificate DNS name for KB, router and worker. Check the KB volume free space separately from the image store. Protect runtime files, logs and backups as internal data.
 
-Verify configuration against the [acceptance matrix](../docs/proxmox/ACCEPTANCE.md). A passing standalone test, a parsed Compose file and a simulated worker do not qualify a real employee deployment.
+Verify TLS, isolation, backup/restore, and real-hardware inference behavior before production rollout. A passing standalone test, a parsed Compose file and a simulated worker do not qualify a real employee deployment.

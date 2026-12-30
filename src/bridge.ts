@@ -307,6 +307,7 @@ export class IndexClient implements ResearchBridge {
               if (ack.kind === 'unconfigured') return unavailable('Ask an administrator to configure an indexing server research model.')
               if (ack.kind === 'storage-required') return unavailable('The indexing server needs persistent storage for research.')
               if (ack.kind === 'conflict') return unavailable('A different investigation was already approved for this chat turn.')
+              if (ack.kind === 'busy') return unavailable('The indexing server is busy with other investigations. Please retry shortly.')
               if (ack.kind !== 'approve' && ack.kind !== 'attached') throw new Error('Indexer unavailable.')
               durable ||= ack.durable === true
               if (durable && typeof ack.stopId === 'string') stopId = ack.stopId
@@ -406,6 +407,61 @@ function registerBridgeModeRoute(ctx: Context, bridge: { publicOrigin: string; c
     res.end(JSON.stringify({ researchOnly, ...(bridge ? { bridge, chatReaders: bridge.chatReaders } : {}) }))
     return Promise.resolve()
   })
+}
+
+interface UserQuestionsService {
+  ask(request: {
+    agent?: unknown
+    signal?: AbortSignal
+    questions: Array<{
+      id: string
+      header?: string
+      question: string
+      detail?: string
+      options?: Array<{ label: string; description?: string }>
+      intent?: { kind: 'approval'; approve: string; reject: string }
+    }>
+  }): Promise<{ answers: Array<{ id: string; selected: string[] }> }>
+}
+
+const RESEARCH_CONFIRM_ID = 'knowledge_research_confirm'
+const RESEARCH_APPROVE_LABEL = 'Run research'
+const RESEARCH_REJECT_LABEL = 'Decline'
+
+async function confirmResearch(
+  ctx: Context,
+  args: ResearchExecuteArgs,
+  exec: { agent?: unknown; signal: AbortSignal },
+): Promise<boolean> {
+  exec.signal.throwIfAborted()
+  const userQuestions = ctx.get('userQuestions' as never) as UserQuestionsService | undefined
+  if (!userQuestions || typeof userQuestions.ask !== 'function') return false
+  try {
+    const response = await userQuestions.ask({
+      ...(exec.agent !== undefined ? { agent: exec.agent } : {}),
+      signal: exec.signal,
+      questions: [{
+        id: RESEARCH_CONFIRM_ID,
+        header: 'Knowledge Research',
+        question: 'Run multi-step research across knowledge bases?',
+        detail: args.question,
+        options: [
+          { label: RESEARCH_APPROVE_LABEL, description: 'Start a multi-step investigation on the indexing server.' },
+          { label: RESEARCH_REJECT_LABEL, description: 'Cancel this investigation.' },
+        ],
+        intent: {
+          kind: 'approval',
+          approve: RESEARCH_APPROVE_LABEL,
+          reject: RESEARCH_REJECT_LABEL,
+        },
+      }],
+    })
+    const entry = response.answers.find(item => item.id === RESEARCH_CONFIRM_ID)
+    return entry?.selected.includes(RESEARCH_APPROVE_LABEL) === true
+  } catch (error) {
+    if (exec.signal.aborted) throw error
+    return false
+  }
 }
 
 export const inject = ['tools', 'systemPrompt', 'webServer']
@@ -599,14 +655,25 @@ export function registerBridge(ctx: Context, socket: IndexEndpoint, origin: stri
     },
     output,
     async execute(args, exec) {
+      const emitProgress = (preview: string, step?: unknown) => {
+        const reporter = (exec as { reportProgress?: (update: { preview: string; step?: unknown }) => void }).reportProgress
+        reporter?.({ preview, ...(step !== undefined ? { step } : {}) })
+        const emitter = ctx as unknown as { emit?: (event: string, payload: unknown) => void }
+        emitter.emit?.('knowledge/research-progress', {
+          session: exec.agent?.id ?? '',
+          callId: exec.callId,
+          preview,
+          ...(step !== undefined ? { step } : {}),
+        })
+      }
       try {
         const report = await client.execute(
           args,
           exec.agent?.id ?? '',
           exec.signal,
-          async () => true,
+          () => confirmResearch(ctx, args, exec),
           undefined,
-          () => {},
+          emitProgress,
         )
         return { text: JSON.stringify(report) }
       } catch (error) {

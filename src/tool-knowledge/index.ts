@@ -16,7 +16,8 @@ import { registerIndexHost } from './index-host.js'
 
 export { knowledgeDestructiveApprovalReason } from './tool-access.js'
 export type { AnswerCheck, AnswerDecision, AnswerPrompt, GroundedAnswer } from './answer-check.js'
-export { autoRetrieveBackground, buildAutoRetrieveMessage, foldBackground, userTextOf, type AutoRetrieveBackground } from './auto-retrieve.js'
+export { autoRetrieveBackground, buildAutoRetrieveMessage, foldBackground, userTextOf, type AutoRetrieveBackground, type AutoRetrievePolicy } from './auto-retrieve.js'
+export { readerSearchPolicy } from './reader-policy.js'
 export {
   clipAroundQuery, renderKnowledgeDocumentPage, renderKnowledgeEvidence,
   renderKnowledgeReadResult, renderKnowledgeSearchResult, SEARCH_RENDER_MAX_TOKENS,

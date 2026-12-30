@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react'
+import { createElement, useEffect, useRef, useState } from 'react'
+import { clientMode, type ClientMode } from './reader-layout.js'
 import { watchSession, checkSession } from './session-events.js'
 
 interface Snapshot {
@@ -65,7 +66,7 @@ export function ChatView({ useSession, useInput, chatReaders }: ChatViewProps) {
       pending = undefined
       if (response?.status === 401 && response.headers?.get?.('x-knowledge-gateway') === '1') checkSession(response)
       unsupported = response?.status === 404
-      if (response?.status === 204) {
+      if (response?.ok) {
         // The existing scoped HttpOnly cookie goes directly to the bridge.
         // Never copy credentials into chat state or the session log.
         if (visible.current) void fetch('/api/session/prompt/research-reader', {
@@ -174,4 +175,23 @@ export function ChatView({ useSession, useInput, chatReaders }: ChatViewProps) {
   }, [session, submissions])
 
   return null
+}
+
+/** Resolve bridge/reader mode once per mounted conversation and mount ChatView when applicable. */
+export function MountedChatView(props: Omit<ChatViewProps, 'chatReaders'>) {
+  const [mode, setMode] = useState<ClientMode | null>(null)
+  useEffect(() => {
+    if (typeof fetch !== 'function') return
+    const controller = new AbortController()
+    void clientMode(controller.signal)
+      .then(resolved => { if (!controller.signal.aborted) setMode(resolved) })
+      .catch(() => undefined)
+    return () => controller.abort()
+  }, [])
+  if (!mode || (mode.bridge && !mode.bridge.chatReaders)) return null
+  return createElement(ChatView, {
+    useSession: props.useSession,
+    useInput: props.useInput,
+    chatReaders: Boolean(mode.chatReaders ?? mode.bridge?.chatReaders),
+  })
 }

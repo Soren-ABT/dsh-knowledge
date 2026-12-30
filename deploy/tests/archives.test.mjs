@@ -38,6 +38,7 @@ test('native archive ships readable code, hardened Dockerfile/Compose, and align
     execFileSync('tar', ['-xOzf', './' + basename(archive), 'dsh-knowledge-server-' + version + '/package.json'], { cwd: dirname(archive) }).toString(),
   )
   assert.equal(stagedPkg.dependencies['@deepseek-ai/dsh-tools'], rootPkg.peerDependencies['@deepseek-ai/dsh-tools'])
+  assert.equal(stagedPkg.dependencies['@deepseek-ai/dsh-llm'], rootPkg.peerDependencies['@deepseek-ai/dsh-tools'])
   assert.doesNotMatch(JSON.stringify(stagedPkg), /0\.2\.2-rc\.5/)
 
   const roles = execFileSync('tar', ['-xOzf', './' + basename(archive), 'dsh-knowledge-server-' + version + '/deploy/roles.example.json'], { cwd: dirname(archive) })
@@ -50,4 +51,21 @@ test('native archive ships readable code, hardened Dockerfile/Compose, and align
   )
   assert.equal(chatPkg.peerDependencies['@deepseek-ai/dsh-tools'], rootPkg.peerDependencies['@deepseek-ai/dsh-tools'])
   assert.doesNotMatch(JSON.stringify(chatPkg), /0\.2\.2-rc\.5/)
+
+  // Supplying an explicit DSH tools semver range aligns all present @deepseek-ai/dsh-* peers.
+  const customRange = '^0.9.0-test.1'
+  const customChatArchive = execFileSync(process.execPath, ['deploy/pack-chat.mjs', customRange], { encoding: 'utf8' }).trim()
+  const customChatPkg = JSON.parse(
+    execFileSync('tar', ['-xOzf', './' + basename(customChatArchive), 'package/package.json'], { cwd: dirname(customChatArchive) }).toString(),
+  )
+  assert.equal(customChatPkg.peerDependencies['@deepseek-ai/dsh-tools'], customRange)
+  assert.equal(customChatPkg.peerDependencies['@deepseek-ai/dsh-storage-domain'], customRange)
+
+  // Verify deploy docs and release example reference upstream repo/version with no broken proxmox links.
+  for (const docPath of ['deploy/README.md', 'deploy/inference/README.md', 'deploy/packaging/release.example.json']) {
+    const text = await readFile(docPath, 'utf8')
+    assert.doesNotMatch(text, /averyjohnkucan-arch/i, `${docPath} must not reference fork repository`)
+    assert.doesNotMatch(text, /3\.0\.0-rc\.2/, `${docPath} must not reference fork 3.0.0-rc.2 release`)
+    assert.doesNotMatch(text, /docs\/proxmox\//, `${docPath} must not contain broken docs/proxmox links`)
+  }
 })

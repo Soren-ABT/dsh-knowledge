@@ -77,4 +77,4 @@ The tests allocate loopback ports and temporary data, run the router and manager
 | 2 | 2 | 192 | 392 | 393 | 3 | 30.36 | 0/20 | 0/20 |
 | 4 | 4 | 194 | 147 | 148 | 2 | 48.53 | 0/20 | 0/20 |
 
-The fallback integration case separately saturates the requested profile and exercises explicit opt-in and capability restrictions. D21–D27 still require the physical GPU, real engine, cache-isolation, configured service TLS and multi-rig checks in [the acceptance matrix](../../docs/proxmox/ACCEPTANCE.md). Also collect real cold/warm prefill and decode, peak RAM and VRAM, OCR contention, and tool/accounting integration evidence before rollout.
+The fallback integration case separately saturates the requested profile and exercises explicit opt-in and capability restrictions. Physical GPU qualification still requires real-engine, cache-isolation, configured service TLS, and multi-rig checks on target hardware. Also collect real cold/warm prefill and decode, peak RAM and VRAM, OCR contention, and tool/accounting integration evidence before rollout.

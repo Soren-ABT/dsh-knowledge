@@ -10,7 +10,7 @@ const pkg = JSON.parse(await readFile('package.json', 'utf8'))
 const dshRange = pkg.peerDependencies?.['@deepseek-ai/dsh-tools'] ?? '^0.4.0-rc.2'
 const cordisRange = pkg.peerDependencies?.['@deepseek-ai/cordis'] ?? '~4.3.0'
 const dependencies = { ...pkg.dependencies, ...pkg.peerDependencies, '@deepseek-ai/cordis': cordisRange }
-for (const name of ['storage', 'storage-json', 'storage-domain', 'tools']) {
+for (const name of ['storage', 'storage-json', 'storage-domain', 'tools', 'llm']) {
   dependencies['@deepseek-ai/dsh-' + name] = dshRange
 }
 await mkdir('deploy/dist', { recursive: true })
