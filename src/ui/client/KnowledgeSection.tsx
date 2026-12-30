@@ -1174,7 +1174,8 @@ function KnowledgeWorkspace(props: {
   }, [t])
 
   const reindexDoc = useCallback(async (doc: DocumentSummary, mode?: 'reparse' | 'rechunk'): Promise<void> => {
-    if (doc.sourceType === 'directory' && doc.sourcePath !== undefined && mode === undefined) {
+    const isBound = Boolean(doc.bound ?? doc.sourcePath !== undefined)
+    if (doc.sourceType === 'directory' && isBound && mode === undefined) {
       await run(() => requestDirectoryRescan(doc))
       return
     }
@@ -1316,7 +1317,7 @@ function KnowledgeWorkspace(props: {
     }
     const rootIds = new Set(outermostSelectedIds(reindexable.map(doc => doc.id)))
     const roots = reindexable.filter(doc => rootIds.has(doc.id))
-    const bound = roots.filter(doc => doc.sourceType === 'directory' && doc.sourcePath !== undefined)
+    const bound = roots.filter(doc => doc.sourceType === 'directory' && Boolean(doc.bound ?? doc.sourcePath !== undefined))
     const queuedIds = new Set(bound.map(doc => doc.id))
     const ordinary = roots.filter(doc => !queuedIds.has(doc.id))
     const optimisticIds = collectSubtreeIds(ordinary.map(doc => doc.id))
@@ -1464,7 +1465,7 @@ function KnowledgeWorkspace(props: {
   const addSourceMenu: MenuEntry[] = [
     { key: 'file', label: t('tabFile'), icon: <IconDoc size={15} />, onSelect: () => fileInputRef.current?.click() },
     { key: 'dir', label: t('tabDir'), icon: <IconFolder size={15} />, onSelect: () => dirInputRef.current?.click() },
-    { key: 'path', label: t('tabPath'), icon: <IconFolderInput size={15} />, onSelect: () => promptForPath() },
+    ...(canConfigure ? [{ key: 'path', label: t('tabPath'), icon: <IconFolderInput size={15} />, onSelect: () => promptForPath() }] : []),
     { key: 'url', label: t('tabUrl'), icon: <IconLink size={15} />, onSelect: () => promptForUrl() },
     { key: 'text', label: t('tabText'), icon: <IconPencil size={15} />, onSelect: () => setDialog({ kind: 'addText' }) },
   ]
@@ -1479,14 +1480,15 @@ function KnowledgeWorkspace(props: {
       // Cherry's directory row menu: drill into it, reindex its subtree,
       // delete it (Cherry also shows view-chunks on a completed directory;
       // dsh directories carry no chunks of their own, so that entry is N/A).
+      const isBound = Boolean(doc.bound ?? doc.sourcePath !== undefined)
       return [
         { key: 'open', label: t('openFolder'), icon: <IconFolderOpen size={14} />, onSelect: () => drillIntoDirectory(doc.id) },
         ...(canSync ? [
-          { key: 'reindex', label: t(doc.sourcePath === undefined ? 'reindexButton' : 'directoryRescan'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
+          { key: 'reindex', label: t(isBound ? 'directoryRescan' : 'reindexButton'), icon: <IconRefresh size={14} />, onSelect: () => void reindexDoc(doc) },
         ] : []),
-        ...(canConfigure && doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(doc.sourcePath === undefined ? 'directoryBind' : 'sourcePathEdit'),
-          onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath }) }] : []),
-        ...(canConfigure && doc.parentDirectoryId === undefined && doc.sourcePath !== undefined ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
+        ...(canConfigure && doc.parentDirectoryId === undefined ? [{ key: 'bind-source', label: t(isBound ? 'sourcePathEdit' : 'directoryBind'),
+          onSelect: () => promptForSourcePath({ sourceId: doc.id, kind: 'directory', text: doc.title, sourcePath: doc.sourcePath, ...(isBound ? { bound: true } : {}) }) }] : []),
+        ...(canConfigure && doc.parentDirectoryId === undefined && isBound ? [{ key: 'sync-interval', label: t('directorySyncInterval'), children: [0, 5, 15, 60].map(minutes => ({
           key: `sync-${minutes}`, label: `${minutes === 0 ? t('directorySyncManual') : `${minutes} ${t('directorySyncMinutes')}`}${(doc.syncIntervalMinutes ?? 0) === minutes ? ' ✓' : ''}`,
           onSelect: () => setSyncInterval(doc.id, minutes),
         })) }] : []),

@@ -373,7 +373,10 @@ export class DocumentCatalog {
         }
       } else summary.status = statusOf(doc, embedded, active !== undefined)
       if (doc.parentDirectoryId !== undefined) summary.parentDirectoryId = doc.parentDirectoryId
-      if (doc.sourcePath !== undefined) summary.sourcePath = doc.sourcePath
+      if (doc.sourcePath !== undefined) {
+        summary.sourcePath = doc.sourcePath
+        summary.bound = true
+      }
       if (doc.syncIntervalMinutes !== undefined) summary.syncIntervalMinutes = doc.syncIntervalMinutes
       if (doc.lastDirectorySync !== undefined) summary.lastDirectorySync = doc.lastDirectorySync
       const scan = activeScan?.(doc.id, doc.title)
@@ -472,7 +475,7 @@ export function baseSourceLines(documents: readonly KnowledgeDocument[]): BaseSo
       sourceId: doc.id,
       kind,
       text,
-      ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
+      ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath, bound: true } : {}),
       ...(doc.syncIntervalMinutes !== undefined ? { syncIntervalMinutes: doc.syncIntervalMinutes } : {}),
       ...(doc.lastDirectorySync !== undefined ? { lastDirectorySync: doc.lastDirectorySync } : {}),
     })

@@ -646,6 +646,8 @@ export interface DocumentSummary {
   /** Absolute live path for locally tracked files and directory containers.
    * Administrative UI/API only; never included in model-facing search hits. */
   readonly sourcePath?: string
+  /** True when backed by a tracked local path (preserved even when sourcePath is redacted). */
+  readonly bound?: boolean
   readonly charCount: number
   readonly tokenCount?: number
   readonly chunkCount: number
@@ -681,6 +683,8 @@ export interface BaseSourceInfo {
   readonly text: string
   /** Absolute tracked path when this source can be repointed. */
   readonly sourcePath?: string
+  /** True when backed by a tracked local path (preserved even when sourcePath is redacted). */
+  readonly bound?: boolean
 }
 
 /** Summary of one knowledge base, for listing UIs. */

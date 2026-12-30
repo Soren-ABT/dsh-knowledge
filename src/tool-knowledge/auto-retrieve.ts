@@ -366,6 +366,7 @@ async function prepareBackground(
         const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
         return items.every(({ hit }) => {
           if (!active.has(hit.baseId)) return false
+          if (typeof knowledge.baseVisibleToService === 'function' && !knowledge.baseVisibleToService(hit.baseId)) return false
           if (enforceDoc && !knowledge.documentVisibleToService(hit.docId)) return false
           const config = knowledge.getConfigFor(hit.baseId)
           return config.autoRetrieve && config.autoRetrieveWeight > 0
@@ -425,14 +426,18 @@ async function prepareBackground(
     // The user can disable invocation, change scope or opt out while retrieval
     // is in flight. Check before sending evidence off-device and again before
     // delivery. Disposing the agent also invalidates its pending request.
-    function stillEnabled(): boolean {
+    function stillEnabled(items: ReadonlyArray<{ hit: SearchHit }> = scored): boolean {
       if (signal?.aborted || retrievalHistories.get(knowledge)?.get(agent.id) !== history
         || !knowledge.isEnabled() || !knowledge.getConfig().autoRetrieve) return false
       const current = new Set(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => base.id))
       const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
-      if (enforceDoc && scored.some(candidate => !knowledge.documentVisibleToService(candidate.hit.docId))) return false
-      return participating.every(({ id }) => {
+      if (enforceDoc && items.some(({ hit }) => !knowledge.documentVisibleToService(hit.docId))) return false
+      const baseIdsToCheck = items === scored
+        ? participating.map(({ id }) => id)
+        : [...new Set(items.map(({ hit }) => hit.baseId))]
+      return baseIdsToCheck.every(id => {
         if (!current.has(id)) return false
+        if (typeof knowledge.baseVisibleToService === 'function' && !knowledge.baseVisibleToService(id)) return false
         const config = knowledge.getConfigFor(id)
         return config.autoRetrieve && config.autoRetrieveWeight > 0
       })
@@ -562,7 +567,9 @@ async function prepareBackground(
         }
       }
     }
-    const rendered = renderAutoRetrieveBackground(companion ? [...compact, companion] : compact, nameOf, relevanceQuery, identifiers,
+    const finalCandidates = companion ? [...compact, companion] : compact
+    if (!stillEnabled(finalCandidates)) return undefined
+    const rendered = renderAutoRetrieveBackground(finalCandidates, nameOf, relevanceQuery, identifiers,
       knowledge.getConfig().autoRetrieveCitation !== false, (match, title, body) =>
         supportsQuestion(match, title, body) || (companion?.matchText === match && companion.hit.documentTitle === title), comparison)
     if (rendered === undefined || signal?.aborted) return undefined

@@ -12,7 +12,7 @@ export function DirectorySyncControls({ source, busy, scanning, expanded = true,
   canSync?: boolean
   onScan: () => void; onBind: () => void; onInterval: (minutes: number) => void
 }): JSX.Element {
-  const bound = source.sourcePath !== undefined
+  const bound = Boolean(source.bound ?? source.sourcePath !== undefined)
   const last = source.lastDirectorySync
   return (
     <>

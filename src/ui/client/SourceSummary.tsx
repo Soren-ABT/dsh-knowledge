@@ -28,8 +28,9 @@ export function SourceSummary({ sources, scans, busy, canBind = true, canSync = 
       {[primary, ...other].map(source => {
         const Icon = glyphs[source.kind]
         const text = source.kind === 'text' && source.text === 'node' ? t('tabText') : source.text
+        const bound = Boolean(source.bound ?? source.sourcePath !== undefined)
         const name = !expanded && source.sourcePath ? text.split(/[\\/]/).filter(Boolean).pop() || text : text
-        const details = sources.length > 1 || source.kind === 'directory' || source.sourcePath !== undefined || text.length > 32
+        const details = sources.length > 1 || source.kind === 'directory' || bound || text.length > 32
         return (
           <div className="kb-source" key={source.sourceId}>
             {source === primary && details ? (
@@ -50,7 +51,7 @@ export function SourceSummary({ sources, scans, busy, canBind = true, canSync = 
                 scanning={scans.some(scan => scan.sourceId === source.sourceId)}
                 onScan={() => onScan(source.sourceId)} onBind={() => onBind(source)}
                 onInterval={minutes => onInterval(source.sourceId, minutes)} />
-            ) : canBind && source.sourcePath !== undefined && (
+            ) : canBind && bound && (
               <button type="button" className="kb-row kb-source-action" disabled={busy}
                 aria-label={`${t('sourcePathEdit')}: ${text}`} onClick={() => onBind(source)}>{t('sourcePathEdit')}</button>
             )}

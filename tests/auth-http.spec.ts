@@ -19,6 +19,10 @@ import { promptReaderCookie, verifyChatReader } from '../src/knowledge/auth/chat
 import { ollamaBase } from '../src/knowledge/ollama.js'
 import { buildAutoRetrieveMessage } from '../src/tool-knowledge/auto-retrieve.js'
 import { localSearchPlan } from '../src/tool-knowledge/auto-retrieve-local.js'
+import { MUTATING_KNOWLEDGE_TOOLS, requireServiceMutationAllowed } from '../src/tool-knowledge/tool-access.js'
+import * as ToolKnowledge from '../src/tool-knowledge/index.js'
+import { ToolCallId } from '@deepseek-ai/dsh-llm'
+import { mountNativeTools } from './helpers/native-tools.js'
 import { FakeTable } from './helpers/memory-kv-table.js'
 
 const cleanups: Array<() => Promise<void>> = []
@@ -948,5 +952,168 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(planEng?.current()).toBe(false)
     const planShared = localSearchPlan(service, [shared.id])
     expect(planShared?.current()).toBe(true)
+  })
+
+  it('enforces settings for server-path routes, preserves bound flag, redacts job/tool paths, blocks mutating tools under auth, excludes withheld stats/bases, and rechecks post-rerank visibility', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-audit4a-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        syncer: { password: 'syncer-password', groups: ['KB-Readers', 'KB-Syncers'], paths: ['Engineering', 'Engineering/docs', 'Engineering/docs/allowed.md'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins'],
+      sync: ['KB-Admins', 'KB-Syncers'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const folder = await service.createDirectory(eng.id, 'docs')
+    const allowedDoc = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'public child', parentDirectoryId: folder.id })
+
+    const shared = await service.createBase({
+      name: 'SharedSP',
+      config: { shared: true, sharepoint: { target: 'https://contoso.sharepoint.com/sites/pub', driveId: 'drive-pub' } },
+    })
+    const pubDoc = await service.addTextDocument({ baseId: shared.id, title: 'pub.md', content: 'phoenix reactor pressure 500bar normal' })
+    const pubDoc2 = await service.addTextDocument({ baseId: shared.id, title: 'pub2.md', content: 'phoenix reactor pressure 510bar nominal' })
+    const withheldDoc = await service.addTextDocument({ baseId: shared.id, title: 'withheld.md', content: 'phoenix reactor secret withheld' })
+
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const hash = createHash('sha256').update('x').digest('hex')
+    await store.putDocument({ ...store.getDocument(folder.id)!, sourcePath: '/srv/kb/docs' })
+    await store.putDocument({ ...store.getDocument(allowedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/docs/allowed.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(pubDoc.id)!, sourceType: 'file', sourcePath: '/srv/shared/pub.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(withheldDoc.id)!, sharePointWithheld: true })
+
+    // Seed background import/reindex jobs with host paths.
+    const internals = service as unknown as {
+      jobs: Map<string, {
+        baseId: string
+        kind: 'directory' | 'reindex'
+        cancelled: boolean
+        imported: number
+        skipped: number
+        total: number
+        current: string
+        errors: Array<{ file: string; error: string }>
+        done: boolean
+      }>
+    }
+    internals.jobs.set('dir-job-1', {
+      baseId: eng.id,
+      kind: 'directory',
+      cancelled: false,
+      imported: 0,
+      skipped: 0,
+      total: 1,
+      current: '/srv/kb/docs/allowed.md',
+      errors: [{ file: '/srv/kb/docs/broken.pdf', error: 'ENOENT: open /srv/kb/docs/broken.pdf failed' }],
+      done: false,
+    })
+
+    const syncCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'syncer', password: 'syncer-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+
+    // 1. Server-path import/bind routes require 'settings' (403 for sync-only user).
+    expect((await call('POST', `/bases/${eng.id}/import-directory`, { cookie: syncCookie, body: { path: '/srv/kb' } })).status).toBe(403)
+    expect((await call('POST', `/bases/${eng.id}/import-directory-tree`, { cookie: syncCookie, body: { path: '/srv/kb' } })).status).toBe(403)
+    expect((await call('POST', `/bases/${eng.id}/import-path`, { cookie: syncCookie, body: { path: '/srv/kb/a.md' } })).status).toBe(403)
+    expect((await call('POST', `/bases/${eng.id}/source-path`, { cookie: syncCookie, body: { sourceId: folder.id, path: '/srv/kb' } })).status).toBe(403)
+
+    // 1b & 2. bound: true is preserved when sourcePath is redacted across bases, documents, document-page, and listDocuments(..., true).
+    const syncBases = await call<Array<{ id: string; sourceInfo?: Array<{ sourcePath?: string; bound?: boolean; text: string }> }>>('GET', '/bases', { cookie: syncCookie })
+    const syncEngSource = syncBases.data?.value?.find(b => b.id === eng.id)?.sourceInfo?.[0]
+    expect(syncEngSource?.sourcePath).toBeUndefined()
+    expect(syncEngSource?.bound).toBe(true)
+    expect(syncEngSource?.text).toBe('docs')
+    expect(syncBases.text).not.toContain('/srv/kb')
+
+    const syncDocs = await call<Array<{ id: string; sourcePath?: string; bound?: boolean }>>('GET', `/bases/${eng.id}/documents`, { cookie: syncCookie })
+    const syncFolder = syncDocs.data?.value?.find(d => d.id === folder.id)
+    expect(syncFolder?.sourcePath).toBeUndefined()
+    expect(syncFolder?.bound).toBe(true)
+
+    const toolDocs = service.listDocuments(shared.id, true)
+    expect(toolDocs.find(d => d.id === pubDoc.id)?.sourcePath).toBeUndefined()
+    expect(toolDocs.find(d => d.id === pubDoc.id)?.bound).toBe(true)
+    expect(toolDocs.some(d => d.id === withheldDoc.id)).toBe(false)
+
+    // 2b. BackgroundJob status redacts host paths for non-settings users, keeps them for admins.
+    const syncJob = await call<{ current: string; errors: Array<{ file: string; error: string }> }>('GET', '/import-directory/dir-job-1', { cookie: syncCookie })
+    expect(syncJob.status).toBe(200)
+    expect(syncJob.data?.value?.current).toBe('allowed.md')
+    expect(syncJob.data?.value?.errors[0]?.file).toBe('broken.pdf')
+    expect(syncJob.text).not.toContain('/srv/kb')
+    const bobJob = await call<{ current: string }>('GET', '/import-directory/dir-job-1', { cookie: bobCookie })
+    expect(bobJob.status).toBe(200)
+    expect(bobJob.data?.value?.current).toBe('/srv/kb/docs/allowed.md')
+
+    // 3. Sessionless mutating knowledge_* model tools are blocked when authMode !== 'none'.
+    expect(() => requireServiceMutationAllowed(service)).toThrow(/cannot modify knowledge bases/)
+    const toolCtx = new Context()
+    toolCtx.provide('webServer', { host: '127.0.0.1', register: () => () => {} })
+    toolCtx.provide('storageDomain', { open: async () => fakeDomain() })
+    await mountNativeTools(toolCtx)
+    const toolFiber = await toolCtx.plugin(KnowledgeService, {
+      ...Config({} as Config),
+      authMode: 'local',
+      embeddingProvider: 'none',
+      embeddingModel: '',
+      chunkStorePath: join(dir, 'tool-chunks.sqlite'),
+    })
+    await toolCtx.plugin(ToolKnowledge)
+    cleanups.push(() => toolFiber.dispose())
+    for (const toolName of MUTATING_KNOWLEDGE_TOOLS) {
+      const batch = await toolCtx.tools.execute({
+        signal: new AbortController().signal,
+        calls: [{
+          type: 'tool-call',
+          id: ToolCallId(crypto.randomUUID()),
+          name: toolName,
+          arguments: JSON.stringify({
+            name: 'Nope', baseId: 'b1', documentId: 'd1', title: 't', content: 'c', url: 'https://example.com',
+          }),
+        }],
+      })
+      expect(batch.results[0]!.result.isError).toBe(true)
+      const msg = batch.results[0]!.result.content.map(b => b.type === 'text' ? b.text : '').join(' ')
+      expect(msg).toContain('cannot modify knowledge bases')
+    }
+
+    // 5. listBases(..., true) and stats(..., true) exclude withheld docs.
+    const toolBases = service.listBases(undefined, true)
+    const sharedToolBase = toolBases.find(b => b.id === shared.id)
+    expect(sharedToolBase?.documentCount).toBe(2)
+    expect(service.stats(shared.id, true).documentCount).toBe(2)
+    expect(service.stats(undefined, true).documentCount).toBe(2)
+    expect(pubDoc2.id).toBeTruthy()
+
+    // 4. Post-rerank documentVisibleToService recheck in auto-retrieve blocks mid-flight withheld docs.
+    await service.setConfig({ rerankModel: 'remote-reranker', rerankBaseUrl: 'https://rerank.invalid/v1', rerankApiKey: 'k' })
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      // Mid-flight during remote rerank, mark both published docs as sharePointWithheld!
+      await store.putDocument({ ...store.getDocument(pubDoc.id)!, sharePointWithheld: true })
+      await store.putDocument({ ...store.getDocument(pubDoc2.id)!, sharePointWithheld: true })
+      return Response.json({ results: [{ index: 0, relevance_score: 0.99 }, { index: 1, relevance_score: 0.95 }] })
+    }))
+    const agent = { id: 'audit4a-agent', inject: () => {} }
+    const postRerank = await buildAutoRetrieveMessage(service, agent, 'What is the phoenix reactor pressure?')
+    expect(postRerank).toBeUndefined()
   })
 })

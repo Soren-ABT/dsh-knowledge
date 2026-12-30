@@ -247,6 +247,40 @@ describe('KnowledgePanel auth gate and read-only UX', () => {
     expect(getConfig).not.toHaveBeenCalled()
   })
 
+  it('passes empty Ollama baseUrl and skips getConfig for models-only users in LocalModelsSection', async () => {
+    const getConfig = vi.fn(async () => { throw new Error('403 forbidden') })
+    const listOllamaModels = vi.fn(async () => ({ models: [] }))
+    const api = {
+      authStatus: vi.fn(async () => ({
+        mode: 'ad',
+        signedIn: true,
+        canConfigure: false,
+        bootstrap: false,
+        user: { id: 'modeler', name: 'modeler', kind: 'ad', groups: ['KB-Models'], permissions: ['read', 'models'] },
+      })),
+      listLocalModels: vi.fn(async () => []),
+      getOcrStatus: vi.fn(async () => ({ status: 'idle', progress: 0, message: '' })),
+      getConfig,
+      getModelSuggestions: vi.fn(async () => ({ ollamaEmbedding: [], ollamaVision: [] })),
+      listActiveOllamaPulls: vi.fn(async () => ({ pulls: [] })),
+      listOllamaModels,
+    }
+    page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only',
+      url: 'http://localhost/',
+      pretendToBeVisual: true,
+    })
+    page.window.eval(bundleCode)
+    page.window.mountLocalModels(api)
+    const doc = page.window.document
+
+    await vi.waitFor(() => expect(listOllamaModels).toHaveBeenCalled())
+    expect(listOllamaModels.mock.calls[0][0]).toBe('')
+    expect(getConfig).not.toHaveBeenCalled()
+    const ollamaInput = doc.querySelector('input[placeholder="http://127.0.0.1:11434"]')
+    expect(ollamaInput?.disabled).toBe(true)
+  })
+
   it('clears MinerU localStorage draft when session clears', async () => {
     const draftKey = 'dsh-knowledge:mineru-deployment-draft:v1'
     page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {

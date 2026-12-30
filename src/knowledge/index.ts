@@ -1691,7 +1691,7 @@ export class KnowledgeService extends Service {
 
   /** Existing bases inside the strict model-invocation scope. */
   enabledBases(): BaseSummary[] {
-    return this.listBases(this.resolveInvocationScope(undefined, true).baseIds)
+    return this.listBases(this.resolveInvocationScope(undefined, true).baseIds, true)
   }
 
   // ── bases ─────────────────────────────────────────────────────────────────
@@ -2024,15 +2024,41 @@ export class KnowledgeService extends Service {
     return next
   }
 
-  listBases(baseIds?: readonly string[]): BaseSummary[] {
+  listBases(baseIds?: readonly string[], forTools = false): BaseSummary[] {
     const store = this.requireStore()
     const allowed = baseIds === undefined ? undefined : new Set(baseIds)
-    const bases = store.listBases().filter(base => allowed === undefined || allowed.has(base.id))
+    const bases = store.listBases().filter(base =>
+      (allowed === undefined || allowed.has(base.id)) && (!forTools || this.baseVisibleToService(base.id)),
+    )
     if (bases.length === 0) return []
     return bases.map(base => {
-      const summary = store.catalog.summary(base.id)
       const sharepoint = base.config?.sharepoint
-      const sourceInfo = sharepoint
+      let summary = store.catalog.summary(base.id)
+      if (forTools) {
+        const allDocs = store.listDocuments(base.id)
+        const visibleDocs = allDocs.filter(doc => this.documentVisibleToService(doc.id))
+        if (visibleDocs.length !== allDocs.length) {
+          let storedDocCount = 0, chunkCount = 0, charCount = 0, tokenCount = 0
+          const roots: KnowledgeDocument[] = []
+          for (const doc of visibleDocs) {
+            if (doc.rawFilePath !== undefined) storedDocCount += 1
+            chunkCount += doc.chunkCount
+            charCount += doc.charCount
+            tokenCount += doc.tokenCount ?? 0
+            if (doc.parentDirectoryId === undefined && roots.length < 4) roots.push(doc)
+          }
+          const rootLines = baseSourceLines(roots)
+          summary = {
+            documentCount: visibleDocs.length,
+            storedDocCount,
+            chunkCount,
+            charCount,
+            tokenCount,
+            ...(rootLines.length ? { sourceInfo: rootLines } : {}),
+          }
+        }
+      }
+      const rawSources = sharepoint
         ? [
           {
             sourceId: sharepoint.driveId,
@@ -2042,6 +2068,14 @@ export class KnowledgeService extends Service {
           ...(summary.sourceInfo ?? []),
         ]
         : summary.sourceInfo
+      const sourceInfo = forTools && this.authMode !== 'none' && rawSources !== undefined
+        ? rawSources.map(item => {
+          if (item.sourcePath === undefined) return item
+          const { sourcePath, ...rest } = item
+          const safeText = sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? rest.kind
+          return { ...rest, bound: true, text: safeText }
+        })
+        : rawSources
       return {
         id: base.id,
         name: base.name,
@@ -4153,13 +4187,22 @@ export class KnowledgeService extends Service {
     return { ...result, failed }
   }
 
-  listDocuments(baseId: string): DocumentSummary[] {
+  listDocuments(baseId: string, forTools = false): DocumentSummary[] {
     const store = this.requireStore()
-    return store.catalog.summaries(
+    if (forTools && !this.baseVisibleToService(baseId)) return []
+    const all = store.catalog.summaries(
       baseId,
       { ...store.docChunkStatus(baseId), indexing: this.indexing },
       this.directoryScans.size ? (id, title) => this.activeDirectoryScan(id, title) : undefined,
     )
+    if (!forTools) return all
+    const visible = all.filter(doc => this.documentVisibleToService(doc.id))
+    if (this.authMode === 'none') return visible
+    return visible.map(doc => {
+      if (doc.sourcePath === undefined) return doc
+      const { sourcePath: _sp, ...rest } = doc
+      return { ...rest, bound: true }
+    })
   }
 
   /** Only an idle, durable inventory can reuse a previous revision. Live
@@ -4530,15 +4573,54 @@ export class KnowledgeService extends Service {
 
   // ── statistics ────────────────────────────────────────────────────────────
 
-  stats(baseId?: string): BaseStats {
+  stats(baseId?: string, forTools = false): BaseStats {
     const store = this.requireStore()
     // An unknown base must be an explicit error: filtering would answer with a
     // plausible-looking zero summary that hides the caller's mistake.
     const selected = baseId !== undefined ? store.getBase(baseId) : undefined
-    if (baseId !== undefined && selected === undefined) {
+    if (baseId !== undefined && (selected === undefined || (forTools && !this.baseVisibleToService(baseId)))) {
       throw new NotFoundError(`knowledge base not found: ${baseId}`)
     }
-    const bases = selected ? [selected] : store.listBases()
+    const bases = (selected ? [selected] : store.listBases())
+      .filter(base => !forTools || this.baseVisibleToService(base.id))
+    if (forTools) {
+      let hasWithheld = false
+      const visibleByBase = new Map<string, KnowledgeDocument[]>()
+      for (const base of bases) {
+        const allDocs = store.listDocuments(base.id)
+        const visibleDocs = allDocs.filter(doc => this.documentVisibleToService(doc.id))
+        visibleByBase.set(base.id, visibleDocs)
+        if (visibleDocs.length !== allDocs.length) hasWithheld = true
+      }
+      if (hasWithheld) {
+        let documentCount = 0, storedDocCount = 0, chunkCount = 0, charCount = 0, tokenCount = 0
+        let embedded = false
+        for (const base of bases) {
+          const docs = visibleByBase.get(base.id) ?? []
+          if (docs.length === 0) continue
+          for (const doc of docs) {
+            documentCount += 1
+            if (doc.rawFilePath !== undefined) storedDocCount += 1
+            chunkCount += doc.chunkCount
+            charCount += doc.charCount
+            tokenCount += doc.tokenCount ?? 0
+          }
+          const coverage = store.docChunkStatus(base.id, docs.map(d => d.id))
+          if (coverage.withChunks.size > 0 && coverage.missingEmbedding.size < coverage.withChunks.size) {
+            embedded = true
+          }
+        }
+        return {
+          ...(baseId !== undefined ? { baseId } : {}),
+          documentCount,
+          storedDocCount,
+          chunkCount,
+          charCount,
+          tokenCount,
+          embedded,
+        }
+      }
+    }
     let documentCount = 0, storedDocCount = 0, charCount = 0, tokenCount = 0
     for (const base of bases) {
       const totals = store.catalog.summary(base.id)

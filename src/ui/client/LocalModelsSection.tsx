@@ -253,6 +253,7 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
     }
   }, [api, cacheDir, t])
 
+  const effectiveOllamaBase = canConfigure ? ollamaBase : ''
   const tagRequest = useRef<AbortController | null>(null)
   const [tagsBusy, setTagsBusy] = useState(false)
   const [tagsError, setTagsError] = useState<string | null>(null)
@@ -262,7 +263,7 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
     tagRequest.current = request
     setTagsBusy(true)
     try {
-      const { models } = await api.listOllamaModels(ollamaBase, request.signal)
+      const { models } = await api.listOllamaModels(effectiveOllamaBase, request.signal)
       if (!request.signal.aborted) {
         setOllamaInstalled(models)
         setTagsError(null)
@@ -272,7 +273,7 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
     } finally {
       if (!request.signal.aborted) setTagsBusy(false)
     }
-  }, [api, ollamaBase, t])
+  }, [api, effectiveOllamaBase, t])
 
   // Keep failed cards until dismissed, but never keep polling them. A
   // transient transport error leaves the last progress and retry intact.
@@ -339,14 +340,14 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
     setOllamaBusy(true)
     setError(null)
     try {
-      await api.deleteOllamaModel(model, ollamaBase)
+      await api.deleteOllamaModel(model, effectiveOllamaBase)
       await refreshOllamaTags()
     } catch (err) {
       setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
     } finally {
       setOllamaBusy(false)
     }
-  }, [api, ollamaBase, pendingDelete, refreshOllamaTags, t])
+  }, [api, effectiveOllamaBase, pendingDelete, refreshOllamaTags, t])
 
   const pullOllama = useCallback(async (): Promise<void> => {
     const model = ollamaModel.trim()
@@ -354,7 +355,7 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
     setOllamaBusy(true)
     setError(null)
     try {
-      await api.pullOllamaModel(model, ollamaBase)
+      await api.pullOllamaModel(model, effectiveOllamaBase)
       setPullingModels(prev => prev.some(p => p.model === model)
         ? prev
         : [...prev, { model, status: 'pulling', progress: 0, message: '' }])
@@ -367,7 +368,7 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
       setError(`${err instanceof Error ? err.message : String(err)} ${t('ollamaNeedInstall')}`)
       setOllamaBusy(false)
     }
-  }, [api, ollamaModel, ollamaBase, t])
+  }, [api, ollamaModel, effectiveOllamaBase, t])
 
   const cancelOllama = useCallback(async (model: string): Promise<void> => {
     try {
@@ -679,7 +680,8 @@ function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boole
           <input
             style={{ ...style.input, flex: 1 }}
             placeholder="http://127.0.0.1:11434"
-            value={ollamaBase} disabled={ollamaBusy}
+            value={canConfigure ? ollamaBase : ''}
+            disabled={!canConfigure || ollamaBusy}
             onChange={(e) => setOllamaBase(e.target.value)}
           />
           <button className="kb-btn" style={style.button} disabled={ollamaBusy || tagsBusy} onClick={() => void refreshOllamaTags()}>

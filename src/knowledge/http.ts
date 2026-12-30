@@ -557,7 +557,12 @@ async function route(
         throw new NotFoundError(`import job not found: ${jobId}`)
       }
     }
-    if (method === 'GET') return job
+    if (method === 'GET') {
+      if (job && authMode !== 'none' && user?.permissions.includes('settings') !== true) {
+        return redactBackgroundJob(job)
+      }
+      return job
+    }
     service.cancelDirectoryImport(jobId)
     return { cancelled: true }
   }
@@ -574,7 +579,12 @@ async function route(
         throw new NotFoundError(`reindex job not found: ${jobId}`)
       }
     }
-    if (method === 'GET') return job
+    if (method === 'GET') {
+      if (job && authMode !== 'none' && user?.permissions.includes('settings') !== true) {
+        return redactBackgroundJob(job)
+      }
+      return job
+    }
     service.cancelReindexJob(jobId)
     return { cancelled: true }
   }
@@ -956,10 +966,32 @@ function redactSharePointSource(source: SharePointSource): SharePointSource {
   return safeSp
 }
 
-function redactDocumentSummary<T extends { sourcePath?: string }>(doc: T): T {
+function safePathLabel(value: string, fallback = ''): string {
+  return value.split(/[\\/]/).filter(Boolean).pop() || fallback
+}
+
+function redactHostPathsInText(text: string): string {
+  // Replace absolute Windows (C:\...) and POSIX (/dir/sub/file) paths with their basename.
+  return text
+    .replace(/[A-Za-z]:\\[^\s'",;)}\]]+/g, match => safePathLabel(match, 'file'))
+    .replace(/(?:^|(?<=[\s'"(:]))\/(?:[^/\s'",;)}\]]+\/)+[^/\s'",;)}\]]+/g, match => safePathLabel(match, 'file'))
+}
+
+function redactBackgroundJob<T extends { current: string; errors: Array<{ file: string; error: string }> }>(job: T): T {
+  return {
+    ...job,
+    current: job.current ? safePathLabel(job.current) : '',
+    errors: job.errors.map(entry => ({
+      file: entry.file ? safePathLabel(entry.file) : '',
+      error: redactHostPathsInText(entry.error),
+    })),
+  }
+}
+
+function redactDocumentSummary<T extends { sourcePath?: string; bound?: boolean }>(doc: T): T {
   if (doc.sourcePath === undefined) return doc
   const { sourcePath: _sp, ...rest } = doc
-  return rest as T
+  return { ...rest, bound: true } as T
 }
 
 function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined): BaseSummary[] {
@@ -973,16 +1005,18 @@ function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined)
       if (base.config.sharepoint) {
         cfg.sharepoint = redactSharePointSource(base.config.sharepoint)
       }
+      if (base.config.smb) {
+        const { localRoot: _lr, ...safeSmb } = base.config.smb
+        cfg.smb = safeSmb
+      }
       ;(next as { config?: BaseConfig }).config = cfg as BaseConfig
     }
     if (base.sourceInfo) {
       ;(next as { sourceInfo?: BaseSummary['sourceInfo'] }).sourceInfo = base.sourceInfo.map(item => {
         if (item.sourcePath === undefined) return item
         const { sourcePath, ...rest } = item
-        const safeText = rest.text === sourcePath
-          ? (sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? rest.kind)
-          : rest.text
-        return { ...rest, text: safeText }
+        const safeText = safePathLabel(rest.text === sourcePath ? sourcePath : rest.text, rest.kind)
+        return { ...rest, bound: true, text: safeText }
       })
     }
     return next
@@ -1076,7 +1110,11 @@ function requiredPermission(method: string, segments: string[]): Permission | un
     if (segments.length === 1) return method === 'GET' ? 'read' : 'settings'
     if (segments.length === 2) return 'settings'
     if (segments[2] === 'sharepoint') return segments[3] === 'sync' ? 'sync' : 'read'
-    if (segments[2] === 'restore') return 'settings'
+    if (segments[2] === 'restore' || segments[2] === 'import-directory'
+      || segments[2] === 'import-directory-tree' || segments[2] === 'import-path'
+      || segments[2] === 'source-path') {
+      return 'settings'
+    }
     if (method === 'GET') return 'read'
     return 'sync'
   }
