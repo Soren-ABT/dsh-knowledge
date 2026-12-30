@@ -19,11 +19,16 @@ try {
   await rename(stage, root)
   await cp('deploy/SERVER.md', join(root, 'README.md'))
   for (const path of [
+    'README.md', 'SERVER.md', 'BACKUP.md', 'RESEARCH.md',
     'demo.mjs', 'demo-pdfs.mjs', 'chat.mjs', 'compose.yaml', 'chat.patch.yml', 'kb.example.json', 'kb.shared.example.json',
     'chat.example.json', 'web.example.json', 'directory.example.json', 'infrastructure.example.json',
+    'inference/README.md', 'inference/FOREGROUND.md',
     'inference/router.example.json', 'inference/manager.example.json', 'inference/foreground.example.json',
+    'packaging/README.md', 'packaging/install.mjs', 'packaging/inventory.example.json', 'packaging/release.example.json',
   ]) {
-    await cp(join('deploy', path), join(root, 'deploy', path))
+    const dest = join(root, 'deploy', path)
+    await mkdir(dirname(dest), { recursive: true })
+    await cp(join('deploy', path), dest)
   }
   await normalizeReleaseTree(root)
   const archive = name + '.tar.gz'
