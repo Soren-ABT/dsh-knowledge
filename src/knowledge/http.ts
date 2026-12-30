@@ -10,7 +10,9 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { listingRevisions, sendStoredList } from './http-list-response.js'
 import type { KnowledgeService } from './index.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, ExportCancelledError, InvalidRequestError, NotFoundError } from './service-errors.js'
+export { InvalidRequestError } from './service-errors.js'
+import { ProcessingPausedError } from './processing-gate.js'
 import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -121,6 +123,10 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
     if (error instanceof EvidenceRequestError) {
       writeJson(res, error.code === 'not_found' ? 404 : 400, { ok: false, error: { code: error.code, message: error.message } })
+      return
+    }
+    if (error instanceof ProcessingPausedError || error instanceof ExportCancelledError) {
+      writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
     }
     // Same-name conflicts surface as 409 so callers can re-submit with a
@@ -355,6 +361,36 @@ async function route(
     return service.modelSuggestions()
   }
 
+  // /maintenance/:id and /operations/:id — caller-scoped receipt polling.
+  if ((segments[0] === 'maintenance' || segments[0] === 'operations') && segments.length === 2 && method === 'GET') {
+    return service.maintenance.get(segments[0], segments[1]!) ?? { state: 'unknown' }
+  }
+
+  // /processing (status, pause, resume)
+  if (segments[0] === 'processing') {
+    if (segments.length === 1 && method === 'GET') return service.processingStatus()
+    if (segments.length === 2 && segments[1] === 'pause' && method === 'POST') return service.pauseAllProcessing()
+    if (segments.length === 2 && segments[1] === 'resume' && method === 'POST') return service.resumeAllProcessing()
+    return undefined
+  }
+
+  // /pipeline?baseId=...
+  if (segments[0] === 'pipeline' && segments.length === 1 && method === 'GET') {
+    const baseId = query.get('baseId')
+    if (baseId === null || baseId === '') throw new InvalidRequestError('pipeline requires a baseId query parameter')
+    return service.pipelineSnapshot(baseId)
+  }
+
+  // /notifications and /notifications/:id/read
+  if (segments[0] === 'notifications') {
+    if (segments.length === 1 && method === 'GET') return service.notifications()
+    if (segments.length === 3 && segments[2] === 'read' && method === 'POST') {
+      service.markNotificationRead(segments[1]!)
+      return { read: true }
+    }
+    return undefined
+  }
+
   // /indexing-status
   if (segments[0] === 'indexing-status' && method === 'GET') {
     return service.indexingStatus()
@@ -403,8 +439,25 @@ async function route(
       if (method === 'DELETE') return service.deleteBase(baseId).then(() => ({ deleted: true }))
       return undefined
     }
+    if (segments.length === 4 && segments[2] === 'export' && method === 'POST') {
+      if (segments[3] === 'cancel') return service.cancelBaseExport(baseId, body.exportId)
+      if (segments[3] === 'estimate') return service.estimateBaseExport(baseId, searchSignal)
+      return undefined
+    }
     if (segments.length === 3) {
       if (segments[2] === 'stats' && method === 'GET') return service.stats(baseId)
+      if (segments[2] === 'export' && method === 'POST') {
+        if (typeof body.directory !== 'string') throw new InvalidRequestError('Select an export directory')
+        if (body.exportId !== undefined && typeof body.exportId !== 'string') throw new InvalidRequestError('Invalid export ID')
+        const exportId = body.exportId as string | undefined
+        const runExport = () => service.exportBase(baseId, body.directory as string, searchSignal, exportId)
+        if (typeof body.operationId === 'string') {
+          if (!/^[a-zA-Z0-9_-]{16,80}$/.test(body.operationId)) throw new InvalidRequestError('Invalid operation ID')
+          if (service.maintenance.get('operations', body.operationId)) throw new ConflictError('Operation ID already in use')
+          return service.maintenance.run('operations', body.operationId, runExport, 'export')
+        }
+        return runExport()
+      }
       if (segments[2] === 'document-page' && method === 'GET') {
         return service.documentPage(baseId, {
           parent: query.get('parent') ?? undefined, query: query.get('query') ?? '',
@@ -412,7 +465,12 @@ async function route(
           size: strictIntQuery(query, 'size', 1, 100) ?? 100,
         })
       }
-      if (segments[2] === 'reindex' && method === 'POST') return service.startReindexBase(baseId)
+      if (segments[2] === 'reindex' && method === 'POST') {
+        if (body.damagedOnly !== undefined && typeof body.damagedOnly !== 'boolean') {
+          throw new InvalidRequestError('damagedOnly must be a boolean')
+        }
+        return service.startReindexBase(baseId, { damagedOnly: body.damagedOnly === true })
+      }
       if (segments[2] === 'files-batch' && method === 'POST') {
         const bodyRequest = body as Partial<AddFilesRequest>
         // A malformed body is a client mistake, not a missing endpoint: returning
@@ -505,8 +563,11 @@ async function route(
   // /documents/:id (and sub-resources) + bulk routes
   if (segments[0] === 'documents') {
     if (segments.length === 1) {
-      if (method === 'DELETE') return service.deleteDocuments(readIds(body), { recursive: body.recursive === true })
+      if (method === 'DELETE') return service.deleteDocuments(readIds(body), readDeleteOptions(body))
       return undefined
+    }
+    if (segments.length === 2 && segments[1] === 'delete-impact' && method === 'POST') {
+      return service.getDeleteImpacts(readIds(body))
     }
     if (segments.length === 2 && segments[1] === 'reindex' && method === 'POST') {
       return service.reindexDocuments(readIds(body))
@@ -528,7 +589,7 @@ async function route(
       }
       if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
       if (method === 'DELETE') {
-        return service.deleteDocument(documentId, { recursive: query.get('recursive') === 'true' || body.recursive === true })
+        return service.deleteDocument(documentId, readDeleteOptions(body, query.get('recursive') === 'true'))
           .then(() => ({ deleted: true }))
       }
       return undefined
@@ -624,15 +685,18 @@ async function route(
   return undefined
 }
 
-/** A client mistake: a malformed body, a bad content type, an id-less batch. It
- *  is mapped to 400 so a caller's error is not reported as a server fault (and
- *  does not count as a 5xx in monitoring). */
-export class InvalidRequestError extends Error {
-  readonly code = 'invalid_request'
-  constructor(message: string) {
-    super(message)
-    this.name = 'InvalidRequestError'
+function readDeleteOptions(body: Record<string, unknown>, queryRecursive = false): { recursive: boolean; revisions?: Record<string, string> } {
+  const recursive = queryRecursive || body.recursive === true
+  if (body.revisions === undefined) return { recursive }
+  if (typeof body.revisions !== 'object' || body.revisions === null || Array.isArray(body.revisions)) {
+    throw new InvalidRequestError('revisions must be an object mapping document IDs to revision digests')
   }
+  const revisions: Record<string, string> = {}
+  for (const [key, value] of Object.entries(body.revisions as Record<string, unknown>)) {
+    if (typeof value !== 'string') throw new InvalidRequestError('revision values must be strings')
+    revisions[key] = value
+  }
+  return { recursive, revisions }
 }
 
 function searchStringList(value: unknown, name: string): void {

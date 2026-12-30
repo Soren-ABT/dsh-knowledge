@@ -128,6 +128,10 @@ const hostEntries = [
   // Plain .mjs on purpose: a worker thread is started by Node's own loader, so
   // the same relative URL has to resolve in src/ (tests) and lib/ (runtime).
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
+  // Background SQLite WAL checkpoint worker: runs passive/truncate checkpoints
+  // on a dedicated maintenance thread so periodic WAL maintenance never blocks
+  // the HTTP or retrieval event loop.
+  ['src/knowledge/sqlite-checkpoint.mjs', 'lib/knowledge/sqlite-checkpoint.mjs'],
 ]
 
 for (const [entry, outfile] of hostEntries) {

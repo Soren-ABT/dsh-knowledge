@@ -63,6 +63,7 @@ export const baseConfigSchema = z.object({
   /** Proactive auto-retrieval on every user message. */
   autoRetrieve: z.boolean().optional(),
   injectUsagePrompt: z.boolean().optional(),
+  notificationWebhookUrl: z.string().optional(),
 })
 
 const baseSchema = z.object({
@@ -117,6 +118,9 @@ const documentSchema = z.object({
     error: z.string().optional(),
   }).optional(),
   contentHash: z.string().optional(),
+  sourceHash: z.string().optional(),
+  fileSize: z.number().int().gte(0).optional(),
+  externalOriginal: z.boolean().optional(),
   rawFilePath: z.string().optional(),
   rawText: z.string().optional(),
   processing: documentProcessingInfoSchema.optional(),
@@ -179,6 +183,7 @@ export const configOverridesSchema = z.object({
   autoRetrieveWeight: z.number().int().gte(0).lte(5).optional(),
   localModelCacheDir: z.string().optional(),
   localWorkerIdleTimeoutMs: z.number().int().gte(0).optional(),
+  notificationWebhookUrl: z.string().optional(),
 })
 
 /** Partial runtime config stored in the domain global slot. */
@@ -229,6 +234,7 @@ export interface ConfigOverrides {
   autoRetrieveWeight?: number
   localModelCacheDir?: string
   localWorkerIdleTimeoutMs?: number
+  notificationWebhookUrl?: string
 }
 
 export const knowledgeDomainSpec = defineDomain({

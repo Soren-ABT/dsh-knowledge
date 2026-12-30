@@ -3,7 +3,7 @@ import type { ConfigOverrides } from './domain.js'
 import { copyDocument, DocumentCatalog } from './document-catalog.js'
 import { hasCompletedEmptyIndex } from './index-state.js'
 import type { ChunkStats, Store } from './store.js'
-import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument } from './types.js'
+import type { KnowledgeBase, KnowledgeChunk, KnowledgeDocument, KnowledgeNotification } from './types.js'
 
 function project(chunk: KnowledgeChunk, embeddings: boolean): KnowledgeChunk {
   if (embeddings || chunk.embedding === undefined) return chunk
@@ -18,6 +18,7 @@ export class MemoryStore implements Store {
   private readonly documents = new Map<string, KnowledgeDocument>()
   private readonly chunks = new Map<string, KnowledgeChunk>()
   private readonly staged = new Map<string, StagedDocumentGeneration>()
+  private readonly notifications = new Map<string, KnowledgeNotification>()
   private overrides: ConfigOverrides = {}
   private groups: string[] = []
   private enabled = true
@@ -338,11 +339,30 @@ export class MemoryStore implements Store {
     }
   }
 
+  addNotification(notification: Omit<KnowledgeNotification, 'read'>): void {
+    this.notifications.set(notification.id, { ...notification, read: false })
+  }
+
+  listNotifications(userId: string, limit = 50): KnowledgeNotification[] {
+    return [...this.notifications.values()]
+      .filter(item => item.userId === userId)
+      .sort((a, b) => b.at - a.at)
+      .slice(0, Math.max(1, Math.min(200, limit)))
+  }
+
+  markNotificationRead(id: string, userId: string): void {
+    const existing = this.notifications.get(id)
+    if (existing !== undefined && existing.userId === userId) {
+      this.notifications.set(id, { ...existing, read: true })
+    }
+  }
+
   async close(): Promise<void> {
     this.catalog.invalidate()
     this.byDoc.clear()
     this.chunks.clear()
     this.staged.clear()
+    this.notifications.clear()
     this.documents.clear()
     this.bases.clear()
   }

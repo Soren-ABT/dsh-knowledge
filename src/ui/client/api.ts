@@ -139,6 +139,68 @@ export interface DeleteImpact {
   /** True only when the target is a non-empty directory that needs an explicit
    *  recursive confirmation before the host will accept the delete. */
   requiresRecursive: boolean
+  revision?: string
+}
+
+export interface ProcessingState {
+  paused: boolean
+  phase: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming'
+}
+
+export interface ProcessingStatus extends ProcessingState {
+  pausedAt?: number
+  exporting?: { done: number; total: number; cancellable: boolean }
+  waitingForSignIn?: { jobs: number; documents: number }
+  integrity?: { running: boolean }
+  active: { imports: number; reindexes: number; documents: number }
+  embedding?: {
+    configured?: string
+    workers?: boolean
+    lanes?: Array<{
+      device: string
+      backend: string
+      enabled: boolean
+      completed: number
+      pending: number
+      paused: boolean
+      qualified?: boolean
+      reason?: string
+    }>
+  }
+}
+
+export interface KnowledgeNotification {
+  id: string
+  userId: string
+  kind: string
+  title: string
+  body: string
+  at: number
+  read: boolean
+}
+
+export interface BaseExportResult {
+  path: string
+  bytes: number
+  tarBytes: number
+  tarSha256: string
+  cleanupPending: boolean
+  documents: number
+  chunks: number
+  vectors: number
+  originals: number
+  external: number
+  incomplete: number
+  resumeFailed?: boolean
+}
+
+/** Raised when a mutating request lost its response before confirmation. */
+export class OperationUnconfirmed extends Error {
+  readonly code = 'operation_unconfirmed'
+  constructor(message = 'Operation outcome could not be confirmed.') {
+    super(message)
+    this.name = 'OperationUnconfirmed'
+  }
 }
 
 export interface DocumentSummary {
@@ -840,15 +902,55 @@ export class KnowledgeApi {
     return this.call('GET', `/documents/${encodeURIComponent(documentId)}/delete-impact`)
   }
 
-  deleteDocument(id: string, recursive = false): Promise<{ deleted: boolean }> {
+  getDeleteImpacts(ids: string[]): Promise<DeleteImpact[]> {
+    return this.call('POST', '/documents/delete-impact', { ids })
+  }
+
+  deleteDocument(id: string, recursive = false, revisions?: Record<string, string>): Promise<{ deleted: boolean }> {
     const query = recursive ? '?recursive=true' : ''
-    return this.call('DELETE', `/documents/${encodeURIComponent(id)}${query}`)
+    return this.call('DELETE', `/documents/${encodeURIComponent(id)}${query}`, revisions ? { recursive, revisions } : undefined)
   }
 
   /** Delete a selection. `deleted` is the number of documents removed (including
    *  the descendants of a selected directory); `roots` is the folded count. */
-  deleteDocuments(ids: string[], recursive = false): Promise<{ deleted: number; roots: number }> {
-    return this.call('DELETE', '/documents', { ids, recursive })
+  deleteDocuments(ids: string[], recursive = false, revisions?: Record<string, string>): Promise<{ deleted: number; roots: number }> {
+    return this.call('DELETE', '/documents', { ids, recursive, ...(revisions ? { revisions } : {}) })
+  }
+
+  notifications(): Promise<KnowledgeNotification[]> {
+    return this.call('GET', '/notifications')
+  }
+
+  markNotificationRead(id: string): Promise<{ read: boolean }> {
+    return this.call('POST', `/notifications/${encodeURIComponent(id)}/read`)
+  }
+
+  processingStatus(): Promise<ProcessingStatus> {
+    return this.call('GET', '/processing')
+  }
+
+  pauseProcessing(): Promise<{ paused: boolean }> {
+    return this.call('POST', '/processing/pause')
+  }
+
+  resumeProcessing(): Promise<{ paused: boolean }> {
+    return this.call('POST', '/processing/resume')
+  }
+
+  estimateBaseExport(baseId: string): Promise<{ bytes: number; external: number }> {
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/export/estimate`)
+  }
+
+  exportBase(baseId: string, directory: string, exportId?: string, operationId?: string): Promise<BaseExportResult> {
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/export`, {
+      directory,
+      ...(exportId ? { exportId } : {}),
+      ...(operationId ? { operationId } : {}),
+    }, 30 * 60_000)
+  }
+
+  cancelBaseExport(baseId: string, exportId: string): Promise<{ cancelled: boolean }> {
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/export/cancel`, { exportId })
   }
 
   listChunks(documentId: string, limit?: number, offset?: number, signal?: AbortSignal): Promise<ChunkView[]> {

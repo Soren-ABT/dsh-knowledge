@@ -1,4 +1,5 @@
 /** Bounded transport for optional document processors. Never retries mutations. */
+import type { ProcessingGate } from './processing-gate.js'
 import { readResponseBytes } from './response-body.js'
 
 export class ProcessorError extends Error {
@@ -21,14 +22,39 @@ export function checkProcessingAbort(signal: AbortSignal): void {
   if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new DOMException('Processing canceled.', 'AbortError')
 }
 
-export function processingBudget(timeoutMs: number, external?: AbortSignal): { signal: AbortSignal; dispose: () => void } {
+export function processingBudget(timeoutMs: number, external?: AbortSignal, gate?: ProcessingGate): { signal: AbortSignal; dispose: () => void } {
   const controller = new AbortController()
   const cancel = () => controller.abort(new DOMException('Processing canceled.', 'AbortError'))
-  const timer = setTimeout(() => controller.abort(new ProcessorError('timeout', 'MinerU processing exceeded its total time budget.')), timeoutMs)
-  timer.unref?.()
+  let remaining = Math.max(1, timeoutMs)
+  let started = Date.now()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    started = Date.now()
+    timer = setTimeout(() => controller.abort(new ProcessorError('timeout', 'MinerU processing exceeded its total time budget.')), remaining)
+    timer.unref?.()
+  }
+  const stopTimer = () => {
+    if (timer !== undefined) { clearTimeout(timer); timer = undefined }
+  }
+  const unwatch = gate?.onChange(paused => {
+    if (paused) {
+      remaining = Math.max(1, remaining - (Date.now() - started))
+      stopTimer()
+    } else if (!controller.signal.aborted && timer === undefined) {
+      arm()
+    }
+  })
+  if (!gate?.paused) arm()
   external?.addEventListener('abort', cancel, { once: true })
   if (external?.aborted) cancel()
-  return { signal: controller.signal, dispose: () => { clearTimeout(timer); external?.removeEventListener('abort', cancel) } }
+  return {
+    signal: controller.signal,
+    dispose: () => {
+      stopTimer()
+      unwatch?.()
+      external?.removeEventListener('abort', cancel)
+    },
+  }
 }
 
 export async function processingDelay(ms: number, signal: AbortSignal): Promise<void> {

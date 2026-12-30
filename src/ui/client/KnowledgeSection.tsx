@@ -74,6 +74,8 @@ import { RagConfigPanel } from './rag-config.js'
 import { DirectoryScanStatus } from './DirectorySyncControls.js'
 import { SourceSummary } from './SourceSummary.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
+import { BasePipelinePanel } from './BasePipelinePanel.js'
+import { NotificationInbox } from './NotificationInbox.js'
 import type { Translate } from './locales.js'
 import type { KnowledgePanelStore } from './panel-store.js'
 import { listenForEscape } from './panel-escape.js'
@@ -1343,6 +1345,9 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
                   </span>
                 </span>
                 <span style={style.actionsRow}>
+                  {typeof api.notifications === 'function' && (
+                    <NotificationInbox api={api} t={t} revision={stats} />
+                  )}
                   {stats?.staleEmbeddings === true ? (
                     <button
                       className="kb-row"
@@ -1394,6 +1399,16 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
 
               {selectedBaseLocalModel !== null && localModelStatus !== null && (localModelStatus.status === 'ready' || localModelStatus.runtimeState === 'loading' || localModelStatus.runtimeState === 'error') && (
                 <ModelRuntimeStatus model={localModelStatus} t={t} />
+              )}
+
+              {typeof api.processingStatus === 'function' && (
+                <BasePipelinePanel
+                  t={t}
+                  baseId={selectedBase.id}
+                  canManage
+                  compact={selectedDoc !== null}
+                  onReindexChange={() => { void reloadDocuments() }}
+                />
               )}
 
               {selectedDocId !== null && selectedDoc !== null ? (

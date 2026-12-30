@@ -19,11 +19,11 @@
 
 import { createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
-import { mkdirSync } from 'node:fs'
+import { mkdirSync, statSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { EmbeddingProgress, KnowledgeChunk, KnowledgeDocument } from './types.js'
+import type { EmbeddingProgress, KnowledgeChunk, KnowledgeDocument, KnowledgeNotification } from './types.js'
 import type { ChunkStats, DocumentCoverage } from './store.js'
 import { validSourceSpan } from './source-spans.js'
 import { VectorScores } from './vector-score.js'
@@ -32,6 +32,7 @@ import { searchTextOf } from './retrieval.js'
 import { chunkColumns, decodeEmbedding, docFilterSql, rowToChunk, throwIfDeadlineExpired, type ChunkRow } from './chunk-row.js'
 import { LexicalReader } from './lexical-reader.js'
 import { LexicalDispatch } from './lexical-dispatch.js'
+import { WalCheckpoint } from './wal-checkpoint.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -159,15 +160,19 @@ export function validateDocumentGeneration(doc: KnowledgeDocument, chunks: reado
 
 /** The chunk store: bounded SQL reads, single-transaction writes. */
 export class ChunkDatabase implements RetrievalLane {
+  private readonly path: string
   private readonly db: DatabaseSync
   private readonly vectorScan: VectorScan
   private readonly reader: LexicalReader
   private readonly dispatch: LexicalDispatch
+  private readonly backgroundCheckpoint?: WalCheckpoint
+  private ended = false
   private lastCoverage?: { key: string; ids: string[]; missing: string[] }
   private lastStats?: { key: string; value: ChunkStats }
 
   constructor(path: string, workerUrl?: URL | null) {
-    mkdirSync(dirname(path), { recursive: true })
+    this.path = path
+    if (path && path !== ':memory:') mkdirSync(dirname(path), { recursive: true })
     this.db = new DatabaseSync(path)
     this.vectorScan = new VectorScan(this.db)
     this.db.exec('PRAGMA journal_mode = WAL')
@@ -200,6 +205,16 @@ export class ChunkDatabase implements RetrievalLane {
       CREATE INDEX IF NOT EXISTS chunk_doc_position ON chunk(doc_id, idx);
       DROP INDEX IF EXISTS chunk_doc_idx;
       CREATE INDEX IF NOT EXISTS chunk_base_idx ON chunk(base_id);
+      CREATE TABLE IF NOT EXISTS notification (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        body TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        read INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE INDEX IF NOT EXISTS notification_user ON notification(user_id, at);
       CREATE VIRTUAL TABLE IF NOT EXISTS chunk_fts USING fts5(
         search_text, content='chunk', content_rowid='fts_rowid', tokenize='trigram'
       );
@@ -228,6 +243,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateFromBundleLayout()
     this.reader = new LexicalReader(this.db)
     this.dispatch = new LexicalDispatch(this.db, this.reader, workerUrl)
+    if (path && path !== ':memory:') this.backgroundCheckpoint = new WalCheckpoint(path)
   }
 
   private migrateEvidenceColumns(): void {
@@ -327,6 +343,38 @@ export class ChunkDatabase implements RetrievalLane {
 
   private writeMeta(key: string, value: string): void {
     this.db.prepare('INSERT INTO chunk_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value)
+  }
+
+  /** Stable random identity for storage-directory ownership records. */
+  storageIdentity(): string {
+    if (this.readMeta('storage-identity') === undefined) {
+      this.db.exec("INSERT OR IGNORE INTO chunk_meta(key,value) VALUES('storage-identity',lower(hex(randomblob(16))))")
+    }
+    const value = this.readMeta('storage-identity')
+    if (!value || !/^[0-9a-f]{32}$/.test(value)) throw new Error('Invalid knowledge database identity')
+    return value
+  }
+
+  /** O(1) check whether this SQLite store holds any chunk or staged generation rows. */
+  hasStoredContent(): boolean {
+    return this.db.prepare(
+      'SELECT 1 WHERE EXISTS(SELECT 1 FROM chunk) OR EXISTS(SELECT 1 FROM document_generation_stage) OR EXISTS(SELECT 1 FROM document_generation_commit)',
+    ).get() !== undefined
+  }
+
+  addNotification(notification: Omit<KnowledgeNotification, 'read'>): void {
+    this.db.prepare('INSERT OR REPLACE INTO notification(id, user_id, kind, title, body, at, read) VALUES (?, ?, ?, ?, ?, ?, 0)')
+      .run(notification.id, notification.userId, notification.kind, notification.title, notification.body, notification.at)
+  }
+
+  listNotifications(userId: string, limit = 50): KnowledgeNotification[] {
+    return (this.db.prepare('SELECT id, user_id AS userId, kind, title, body, at, read FROM notification WHERE user_id = ? ORDER BY at DESC LIMIT ?')
+      .all(userId, Math.max(1, Math.min(200, limit))) as Array<{ id: string; userId: string; kind: string; title: string; body: string; at: number; read: number }>)
+      .map(row => ({ ...row, read: row.read === 1 }))
+  }
+
+  markNotificationRead(id: string, userId: string): void {
+    this.db.prepare('UPDATE notification SET read = 1 WHERE id = ? AND user_id = ?').run(id, userId)
   }
 
   /**
@@ -735,6 +783,7 @@ export class ChunkDatabase implements RetrievalLane {
       this.db.exec('PRAGMA wal_checkpoint(PASSIVE)')
       return { vacuumed: false, reclaimedBytes: 0 }
     }
+    this.backgroundCheckpoint?.retire()
     this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
     const pageSize = this.readPragmaInt('page_size')
     const pageCount = this.readPragmaInt('page_count')
@@ -976,13 +1025,62 @@ export class ChunkDatabase implements RetrievalLane {
    * prevent a new eligible query from requesting another build. */
   dropVectorIndex(): void { this.vectorScan.dropIndex() }
 
+  async waitForCheckpoint(): Promise<void> {
+    await this.backgroundCheckpoint?.drain()
+  }
+
+  /** Periodic maintenance runs off the HTTP and retrieval event loop.
+   * A forced checkpoint drains the WAL synchronously for close/reclaim. */
+  checkpoint(force = false): void {
+    try {
+      if (force) {
+        this.backgroundCheckpoint?.retire()
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        return
+      }
+      if (this.ended || this.backgroundCheckpoint?.busy || !this.path || this.path === ':memory:') return
+      if ((statSync(this.path + '-wal', { throwIfNoEntry: false })?.size ?? 0) < 64 * 1024 * 1024) return
+      if (!this.backgroundCheckpoint) {
+        this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+        return
+      }
+      const fallback = () => {
+        if (this.ended) return
+        console.warn('dsh-knowledge: background WAL checkpoint unavailable. Using the SQLite connection.')
+        this.checkpoint(true)
+      }
+      try { void this.backgroundCheckpoint.run().catch(fallback) } catch { fallback() }
+    } catch (error) {
+      console.warn('dsh-knowledge: WAL checkpoint failed: ' + (error instanceof Error ? error.message : String(error)))
+    }
+  }
+
   close(): Promise<void> | void {
+    this.ended = true
     this.lastCoverage = this.lastStats = undefined
+    this.backgroundCheckpoint?.retire()
     const stopped = this.dispatch.close()
     this.reader.close()
     this.vectorScan.close()
     this.db.close()
     return stopped
+  }
+
+  /** Non-blocking async shutdown: retires any background WAL worker cleanly
+   * without stalling the JS thread, flushes the WAL, and closes SQLite. */
+  async closeAsync(): Promise<void> {
+    this.ended = true
+    this.lastCoverage = this.lastStats = undefined
+    await this.backgroundCheckpoint?.retireAsync()
+    await this.dispatch.close()
+    this.reader.close()
+    this.vectorScan.close()
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } catch {
+      // best effort on close
+    }
+    this.db.close()
   }
 }
 

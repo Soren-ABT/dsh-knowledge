@@ -22,3 +22,23 @@ export class DirectorySourceError extends Error {
     super(message)
   }
 }
+
+/** A client mistake: a malformed body, a bad content type, an id-less batch. It
+ *  is mapped to 400 so a caller's error is not reported as a server fault (and
+ *  does not count as a 5xx in monitoring). */
+export class InvalidRequestError extends Error {
+  readonly code = 'invalid_request'
+  constructor(message: string) {
+    super(message)
+    this.name = 'InvalidRequestError'
+  }
+}
+
+export class ExportCancelledError extends Error {
+  readonly status = 409
+  readonly code = 'export_cancelled'
+  constructor() {
+    super('Knowledge base export was cancelled.')
+    this.name = 'ExportCancelledError'
+  }
+}

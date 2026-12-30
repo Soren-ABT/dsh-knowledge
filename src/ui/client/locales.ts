@@ -150,6 +150,7 @@ export type KnowledgeKey =
   | 'modelIdleWarm'
   | 'modelIdleResident'
   | 'directoryRescan'
+  | 'directoryScanRunning'
   | 'directoryScanProgress'
   | 'pdfFormatUnknown'
   | 'directoryScanReconnecting'
@@ -405,6 +406,38 @@ export type KnowledgeKey =
   | 'syncNoChanges'
   | 'statusPollFailed'
   | 'rerankLastValidated'
+  | 'pipelineTitle' | 'pipelineEnabled' | 'pipelineRunning' | 'pipelineStopping'
+  | 'pipelineStopFailed' | 'pipelinePaused' | 'pipelineResuming'
+  | 'pipelineCancelPending' | 'pipelineCancelled' | 'pipelinePausedDetail' | 'pipelineRecovering'
+  | 'pipelineRecoveringDocuments'
+  | 'pipelineDiscovering' | 'pipelineFiles' | 'pipelineFile'
+  | 'pipelineItems' | 'pipelineItem' | 'pipelineDocuments'
+  | 'pipelineDocument' | 'pipelineDone' | 'pipelineQueue'
+  | 'pipelineSeconds' | 'pipelineMinutes' | 'pipelineHours'
+  | 'pipelineDays' | 'pipelineLeft' | 'pipelineSkipped'
+  | 'pipelineFailed' | 'pipelineModeChanged' | 'pipelineUntilLogin'
+  | 'pipelinePartial' | 'pipelineNotStarted' | 'pipelineWorking'
+  | 'pipelineRetryStop' | 'pipelineResume' | 'pipelinePause'
+  | 'pipelineNoStatus' | 'pipelineRetryStatus' | 'pipelineNoProgress'
+  | 'pipelineRetryProgress' | 'pipelineBlocked' | 'pipelineDraining'
+  | 'pipelineRestarting' | 'pipelinePausedHint' | 'pipelineReading'
+  | 'pipelineSignIn' | 'pipelineJobs' | 'pipelineJob'
+  | 'pipelineSignInHint' | 'pipelineCompleted' | 'pipelineUnavailable'
+  | 'pipelineParked' | 'pipelineActive' | 'pipelineReady'
+  | 'pipelineWaiting' | 'pipelineAvailable' | 'pipelineScan'
+  | 'pipelineImportTree' | 'pipelineImport' | 'pipelineIdle'
+  | 'pipelineReindex' | 'pipelineParsing' | 'pipelineProcessing'
+  | 'pipelineEmbedding' | 'pipelineVectors' | 'pipelineNow'
+  | 'pipelineScanWarning' | 'pipelineReindexWarning' | 'pipelineFailure'
+  | 'pipelineFailures' | 'pipelineFirstThree' | 'pipelineIncomplete'
+  | 'pipelineRepairable' | 'pipelineRepairOne' | 'pipelineRequiresSync'
+  | 'pipelineStarting' | 'pipelineRebuild' | 'pipelinePauseError'
+  | 'pipelineResumeError' | 'pipelineRebuildError' | 'pipelineConfirmError'
+  | 'pipelineRepairError'
+  | 'exportCleanup' | 'exportReconnect' | 'exportDisconnected' | 'exportFinishing'
+  | 'exportCancelled' | 'exportBase' | 'exportFolder' | 'exportHint'
+  | 'exportSize' | 'exportExternal' | 'exportingBase' | 'exportResume' | 'exportIncomplete'
+  | 'personalNotices' | 'emptyNotices'
   | 'error'
 
 /** Bound translate over the knowledge dictionary. */
@@ -585,6 +618,7 @@ export const zh: Record<KnowledgeKey, string> = {
   modelIdleWarm: '保温（15 分钟）',
   modelIdleResident: '常驻（持续占用内存）',
   directoryRescan: '重新扫描目录',
+  directoryScanRunning: '正在扫描目录',
   directoryScanProgress: '已扫描条目',
   pdfFormatUnknown: '无法识别 PDF 格式，可下载原文件查看。',
   directoryScanReconnecting: '正在重新连接以查询扫描进度',
@@ -866,6 +900,103 @@ export const zh: Record<KnowledgeKey, string> = {
   captionBaseUrlOllamaPlaceholder: 'Ollama 地址（默认 http://127.0.0.1:11434）',
   captionBaseUrlPlaceholder: 'API 地址（留空用嵌入模型地址）',
   citationSource: '（知识库 {id}）',
+  pipelineTitle: '处理进度',
+  pipelineEnabled: '已启用',
+  pipelineRunning: '运行中',
+  pipelineStopping: '正在停止…',
+  pipelineStopFailed: '停止失败',
+  pipelinePaused: '已暂停',
+  pipelineResuming: '正在恢复…',
+  pipelineCancelPending: '取消尚未确认，请在重启前检查存储并重试取消操作',
+  pipelineCancelled: '已取消',
+  pipelinePausedDetail: '已暂停',
+  pipelineRecovering: '正在恢复文件夹导入',
+  pipelineRecoveringDocuments: '正在恢复中断的文档',
+  pipelineDiscovering: '正在查找文件和文件夹',
+  pipelineFiles: '{n} 个文件',
+  pipelineFile: '1 个文件',
+  pipelineItems: '{n} 项',
+  pipelineItem: '1 项',
+  pipelineDocuments: '{n} 份文档',
+  pipelineDocument: '1 份文档',
+  pipelineDone: '已完成',
+  pipelineQueue: '队列第 {n} 位',
+  pipelineSeconds: '约剩 {n} 秒',
+  pipelineMinutes: '约剩 {n} 分钟',
+  pipelineHours: '约剩 {n} 小时',
+  pipelineDays: '约剩 {n} 天',
+  pipelineLeft: '剩余 {n} 项',
+  pipelineSkipped: '已跳过 {n} 项',
+  pipelineFailed: '失败 {n} 项',
+  pipelineModeChanged: '登录模式已更改，任务暂停',
+  pipelineUntilLogin: '暂停，等待登录',
+  pipelinePartial: '部分完成',
+  pipelineNotStarted: '{n} 项未开始',
+  pipelineWorking: '处理中…',
+  pipelineRetryStop: '重试停止',
+  pipelineResume: '全部恢复',
+  pipelinePause: '全部暂停',
+  pipelineNoStatus: '无法获取处理状态。上次显示的状态可能已过期。',
+  pipelineRetryStatus: '重试获取状态',
+  pipelineNoProgress: '无法获取知识库进度。',
+  pipelineRetryProgress: '重试获取进度',
+  pipelineBlocked: '已阻止新任务。部分工作进程可能仍在运行。',
+  pipelineDraining: '正在等待所有知识库完成写入并停止工作进程。',
+  pipelineRestarting: '正在重启工作进程，完成后将接受新任务。',
+  pipelinePausedHint: '所有知识库均已暂停处理。恢复后将继续导入、文字识别、向量化和重建索引。',
+  pipelineReading: '仍可阅读文档并使用关键词搜索。',
+  pipelineSignIn: '所有知识库中等待登录的任务',
+  pipelineJobs: '{n} 个任务',
+  pipelineJob: '1 个任务',
+  pipelineSignInHint: '请使用原账号登录以恢复任务。如果任务仍在等待，请检查账号权限和对源文件的访问权限。',
+  pipelineCompleted: '工作进程启动以来已完成向量化的文本数',
+  pipelineUnavailable: '不可用',
+  pipelineParked: '已挂起',
+  pipelineActive: '工作中',
+  pipelineReady: '就绪',
+  pipelineWaiting: '等待中',
+  pipelineAvailable: '{n} 个可用',
+  pipelineScan: '扫描文件夹',
+  pipelineImportTree: '导入文件和文件夹',
+  pipelineImport: '导入文档',
+  pipelineIdle: '空闲',
+  pipelineReindex: '重建索引',
+  pipelineParsing: '提取文本与文字识别',
+  pipelineProcessing: '正在处理 {n} 项',
+  pipelineEmbedding: '文本分块向量化',
+  pipelineVectors: '已有向量的索引分块 {vectors}/{chunks}',
+  pipelineNow: '当前',
+  pipelineScanWarning: '扫描警告',
+  pipelineReindexWarning: '重建索引警告',
+  pipelineFailure: '1 项失败',
+  pipelineFailures: '{n} 项失败',
+  pipelineFirstThree: '仅显示前 3 项',
+  pipelineIncomplete: '索引不完整',
+  pipelineRepairable: '可重建 {n} 份文档。',
+  pipelineRepairOne: '可重建 1 份文档。',
+  pipelineRequiresSync: '重建实时来源需要同步权限。',
+  pipelineStarting: '正在启动…',
+  pipelineRebuild: '重建缺失的分块',
+  pipelinePauseError: '无法暂停处理',
+  pipelineResumeError: '无法恢复处理',
+  pipelineRebuildError: '无法重建索引',
+  pipelineConfirmError: '未收到处理请求的回复。请先检查当前状态，再决定是否重试。',
+  pipelineRepairError: '尚未确认修复请求。请先检查知识库进度，再决定是否重试。',
+  exportCleanup: '导出已保存。临时文件将在下次启动时清理。',
+  exportReconnect: '重新查询进度',
+  exportDisconnected: '暂时无法确认导出状态。请重新连接后查询进度，避免重复导出。关闭前请保存这两个编号。',
+  exportFinishing: '正在完成导出，无法取消',
+  exportCancelled: '导出已取消。未生成归档。',
+  exportBase: '导出知识库',
+  exportFolder: '索引服务器上已有文件夹的绝对路径',
+  exportHint: '暂时暂停所有知识库的处理并生成未加密的 .tar.7z 文件。完成后恢复原有状态。请选择受保护的文件夹。',
+  exportSize: '压缩前估算大小（不含额外 OCR 资源）',
+  exportExternal: '仅含引用的外部原件',
+  exportingBase: '正在导出',
+  exportResume: '导出已保存。恢复处理失败，请检查工作进程并手动恢复。',
+  exportIncomplete: '未完成的条目',
+  personalNotices: '通知',
+  emptyNotices: '暂无通知',
   error: '出错了',
 }
 
@@ -1044,6 +1175,7 @@ export const en: Record<KnowledgeKey, string> = {
   modelIdleWarm: 'Keep warm (15 minutes)',
   modelIdleResident: 'Resident (keeps memory allocated)',
   directoryRescan: 'Rescan directory',
+  directoryScanRunning: 'Scanning directory',
   directoryScanProgress: 'Entries scanned',
   pdfFormatUnknown: 'The PDF format could not be recognized. Download the original file to inspect it.',
   directoryScanReconnecting: 'Reconnecting to check scan progress',
@@ -1325,5 +1457,102 @@ export const en: Record<KnowledgeKey, string> = {
   captionBaseUrlOllamaPlaceholder: 'Ollama URL (default http://127.0.0.1:11434)',
   captionBaseUrlPlaceholder: 'API URL (leave empty to use the embedding model URL)',
   citationSource: ' (KB {id})',
+  pipelineTitle: 'Processing pipeline',
+  pipelineEnabled: 'Enabled',
+  pipelineRunning: 'Running',
+  pipelineStopping: 'Stopping…',
+  pipelineStopFailed: 'Stop failed',
+  pipelinePaused: 'Paused',
+  pipelineResuming: 'Resuming…',
+  pipelineCancelPending: 'cancellation unconfirmed; check storage and retry cancellation before restarting',
+  pipelineCancelled: 'cancelled',
+  pipelinePausedDetail: 'paused',
+  pipelineRecovering: 'Recovering folder import',
+  pipelineRecoveringDocuments: 'Resuming interrupted documents',
+  pipelineDiscovering: 'Discovering files and folders',
+  pipelineFiles: '{n} files',
+  pipelineFile: '1 file',
+  pipelineItems: '{n} items',
+  pipelineItem: '1 item',
+  pipelineDocuments: '{n} documents',
+  pipelineDocument: '1 document',
+  pipelineDone: 'done',
+  pipelineQueue: 'queue #{n}',
+  pipelineSeconds: '~{n}s left',
+  pipelineMinutes: '~{n}m left',
+  pipelineHours: '~{n}h left',
+  pipelineDays: '~{n}d left',
+  pipelineLeft: '{n} left',
+  pipelineSkipped: '{n} skipped',
+  pipelineFailed: '{n} failed',
+  pipelineModeChanged: 'suspended after sign-in mode change',
+  pipelineUntilLogin: 'suspended until sign-in',
+  pipelinePartial: 'partial',
+  pipelineNotStarted: '{n} not started',
+  pipelineWorking: 'Working…',
+  pipelineRetryStop: 'Retry stop',
+  pipelineResume: 'Resume all',
+  pipelinePause: 'Pause all',
+  pipelineNoStatus: 'Processing status unavailable. The last known state may be out of date.',
+  pipelineRetryStatus: 'Retry status',
+  pipelineNoProgress: 'Base progress unavailable.',
+  pipelineRetryProgress: 'Retry progress',
+  pipelineBlocked: 'New work is blocked. Some workers may still be running.',
+  pipelineDraining: 'Waiting for writes and workers to finish across all bases.',
+  pipelineRestarting: 'Restarting workers before admitting new work.',
+  pipelinePausedHint: 'Processing is paused across all bases. Imports, OCR, embedding and reindexing will continue when resumed.',
+  pipelineReading: 'Reading and lexical search are available.',
+  pipelineSignIn: 'Waiting for sign-in across all bases',
+  pipelineJobs: '{n} jobs',
+  pipelineJob: '1 job',
+  pipelineSignInHint: 'Sign in with the original account to resume. If work remains pending, check its permissions and access to the source.',
+  pipelineCompleted: 'Embedding texts completed since worker startup',
+  pipelineUnavailable: 'unavailable',
+  pipelineParked: 'parked',
+  pipelineActive: 'active',
+  pipelineReady: 'ready',
+  pipelineWaiting: 'waiting',
+  pipelineAvailable: '{n} available',
+  pipelineScan: 'Scanning folders',
+  pipelineImportTree: 'Importing files and folders',
+  pipelineImport: 'Importing documents',
+  pipelineIdle: 'idle',
+  pipelineReindex: 'Rebuilding index',
+  pipelineParsing: 'Extracting / OCR pages',
+  pipelineProcessing: '{n} active',
+  pipelineEmbedding: 'Vectorizing chunks',
+  pipelineVectors: '{vectors}/{chunks} indexed chunks with vectors',
+  pipelineNow: 'Now',
+  pipelineScanWarning: 'Scan warning',
+  pipelineReindexWarning: 'Reindex warning',
+  pipelineFailure: '1 failure',
+  pipelineFailures: '{n} failures',
+  pipelineFirstThree: 'showing the first 3',
+  pipelineIncomplete: 'Index incomplete',
+  pipelineRepairable: '{n} documents can be rebuilt.',
+  pipelineRepairOne: '1 document can be rebuilt.',
+  pipelineRequiresSync: 'A live source requires sync permission to rebuild.',
+  pipelineStarting: 'Starting…',
+  pipelineRebuild: 'Rebuild missing chunks',
+  pipelinePauseError: 'Could not pause processing',
+  pipelineResumeError: 'Could not resume processing',
+  pipelineRebuildError: 'Could not rebuild index',
+  pipelineConfirmError: 'No reply to the processing request. Check the current status before retrying.',
+  pipelineRepairError: 'No repair confirmation. Check base progress before retrying.',
+  exportCleanup: 'Export saved. Temporary file cleanup will finish on the next startup.',
+  exportReconnect: 'Check progress',
+  exportDisconnected: 'Export status is unconfirmed. Reconnect and check progress before retrying to avoid duplicate exports.',
+  exportFinishing: 'Finishing export; cancellation unavailable',
+  exportCancelled: 'Export cancelled. No archive was created.',
+  exportBase: 'Export base',
+  exportFolder: 'Absolute path to an existing folder on the indexing server',
+  exportHint: 'Temporarily pauses processing across all bases and writes an unencrypted .tar.7z archive, then restores the previous state. Choose a protected folder.',
+  exportSize: 'Estimated uncompressed size (excluding extra OCR assets)',
+  exportExternal: 'External originals included by reference only',
+  exportingBase: 'Exporting',
+  exportResume: 'Export saved. Automatic resume failed. Check the workers and resume processing manually.',
+  exportIncomplete: 'Unfinished items',
+  personalNotices: 'Notifications',
+  emptyNotices: 'No notifications',
   error: 'Error',
 }

@@ -217,6 +217,21 @@ export class DocumentCatalog {
     return rows ? Array.from(rows.values(), copyDocument) : []
   }
 
+  /** Zero-copy lookup of a resident document reference by base + id. */
+  getDocument(baseId: string, id: string): KnowledgeDocument | undefined {
+    return this.get(baseId)?.rows.get(id)
+  }
+
+  /** Indexed direct children of a directory without scanning the whole base. */
+  childrenOf(baseId: string, parentId: string): readonly KnowledgeDocument[] {
+    return this.get(baseId)?.directory(parentId).rows ?? []
+  }
+
+  /** Iterate resident document references for one base without copying the array. */
+  iterate(baseId: string): Iterable<KnowledgeDocument> {
+    return this.get(baseId)?.rows.values() ?? []
+  }
+
   listingRevision(baseId: string, coverage: string): string | undefined {
     return this.get(baseId)?.listingRevision(coverage)
   }
