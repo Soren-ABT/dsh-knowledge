@@ -1928,6 +1928,17 @@ describe('Audit #16A: DNS rebinding Host/proxy guards and Sec-Fetch-Site/Origin 
     storedConfig.sharepoint = {
       ...(storedConfig.sharepoint as Record<string, unknown>),
       delegated: { userId: 'mock:reader', homeAccountId: 'acct-1' },
+      lastSync: {
+        startedAt: 100,
+        finishedAt: 200,
+        status: 'failed',
+        created: 0,
+        updated: 0,
+        unchanged: 0,
+        deleted: 0,
+        failed: 1,
+        error: 'Graph 403 internal tenant trace /srv/secret-sp-error',
+      },
     }
     await internalStore.putBase({ ...storedBase, config: storedConfig })
     vi.spyOn((service as unknown as { oneDrive: { allowsBase: () => boolean } }).oneDrive, 'allowsBase').mockReturnValue(true)
@@ -1952,6 +1963,8 @@ describe('Audit #16A: DNS rebinding Host/proxy guards and Sec-Fetch-Site/Origin 
     expect(sp?.deltaLink).toBeUndefined()
     expect(sp?.continuation).toBeUndefined()
     expect(sp?.reconciliation).toBeUndefined()
+    expect((sp?.lastSync as Record<string, unknown> | undefined)?.status).toBe('failed')
+    expect((sp?.lastSync as Record<string, unknown> | undefined)?.error).toBeUndefined()
     expect(readerBase?.config?.embeddingBaseUrl).toBe('https://embed.corp.example/v1')
     expect(readerBase?.config?.rerankBaseUrl).toBe('https://rerank.corp.example/v1')
     expect(readerBase?.config?.mineruApiHost).toBe('https://mineru.corp.example/api')
@@ -1961,6 +1974,28 @@ describe('Audit #16A: DNS rebinding Host/proxy guards and Sec-Fetch-Site/Origin 
     expect(readerBases.text).not.toContain('base-webhook-secret')
     expect(readerBases.text).not.toContain('/srv/private/host-mount')
     expect(readerBases.text).not.toContain('/opt/openvino/private-models')
+    expect(readerBases.text).not.toContain('/srv/secret-sp-error')
+
+    // Audit #18A: non-admin GET /knowledge/bases/:id/sharepoint/status strips delegated and lastSync.error (both nested and top-level), while admin retains error.
+    const readerSpStatus = await call<{
+      source?: Record<string, unknown>
+      lastSync?: Record<string, unknown>
+    }>('GET', `/bases/${base.id}/sharepoint/status`, { cookie: readerCookie })
+    expect(readerSpStatus.status).toBe(200)
+    expect(readerSpStatus.data?.value?.source?.delegated).toBeUndefined()
+    expect(readerSpStatus.data?.value?.source?.deltaToken).toBeUndefined()
+    expect((readerSpStatus.data?.value?.source?.lastSync as Record<string, unknown> | undefined)?.status).toBe('failed')
+    expect((readerSpStatus.data?.value?.source?.lastSync as Record<string, unknown> | undefined)?.error).toBeUndefined()
+    expect(readerSpStatus.data?.value?.lastSync?.status).toBe('failed')
+    expect(readerSpStatus.data?.value?.lastSync?.error).toBeUndefined()
+    expect(readerSpStatus.text).not.toContain('/srv/secret-sp-error')
+
+    const adminSpStatus = await call<{
+      source?: Record<string, unknown>
+      lastSync?: Record<string, unknown>
+    }>('GET', `/bases/${base.id}/sharepoint/status`, { cookie: adminCookie })
+    expect(adminSpStatus.status).toBe(200)
+    expect(adminSpStatus.data?.value?.lastSync?.error).toBe('Graph 403 internal tenant trace /srv/secret-sp-error')
 
     // Admin GET /knowledge/bases remains unredacted.
     const adminBases = await call<Array<{ id: string; config?: Record<string, unknown> }>>('GET', '/bases', { cookie: adminCookie })

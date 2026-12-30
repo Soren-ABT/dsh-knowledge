@@ -53,6 +53,7 @@ import type {
   KnowledgeConfig,
   SearchRequest,
   SharePointSource,
+  SharePointSyncRun,
   UpdateBaseRequest,
 } from './types.js'
 
@@ -663,8 +664,12 @@ async function route(
       }
       if (segments[3] === 'status' && method === 'GET') {
         const status = service.sharePointStatus(baseId)
-        if (authMode !== 'none' && status.source && user?.permissions.includes('settings') !== true) {
-          return { ...status, source: redactSharePointSource(status.source) }
+        if (authMode !== 'none' && user?.permissions.includes('settings') !== true) {
+          return {
+            ...status,
+            ...(status.source !== undefined ? { source: redactSharePointSourceForUser(status.source) } : {}),
+            ...(status.lastSync !== undefined ? { lastSync: redactSharePointSyncRun(status.lastSync) } : {}),
+          }
         }
         return status
       }
@@ -1128,9 +1133,18 @@ function displayUrl(value: string): string {
   }
 }
 
-function redactSharePointSource(source: SharePointSource): SharePointSource {
-  const { deltaToken: _dt, deltaLink: _dl, continuation: _c, reconciliation: _r, delegated: _dg, ...safeSp } = source
-  return safeSp
+function redactSharePointSyncRun(run: SharePointSyncRun): SharePointSyncRun {
+  if (run.error === undefined) return run
+  const { error: _err, ...rest } = run
+  return rest
+}
+
+function redactSharePointSourceForUser(source: SharePointSource): SharePointSource {
+  const { deltaToken: _dt, deltaLink: _dl, continuation: _c, reconciliation: _r, delegated: _dg, lastSync, ...safeSp } = source
+  return {
+    ...safeSp,
+    ...(lastSync !== undefined ? { lastSync: redactSharePointSyncRun(lastSync) } : {}),
+  }
 }
 
 function safePathLabel(value: string, fallback = ''): string {
@@ -1235,7 +1249,7 @@ function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined)
         if (typeof cfg[key] === 'string') cfg[key] = displayUrl(cfg[key])
       }
       if (base.config.sharepoint) {
-        cfg.sharepoint = redactSharePointSource(base.config.sharepoint)
+        cfg.sharepoint = redactSharePointSourceForUser(base.config.sharepoint)
       }
       if (base.config.smb) {
         const { localRoot: _lr, ...safeSmb } = base.config.smb
