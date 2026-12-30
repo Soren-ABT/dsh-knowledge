@@ -1589,10 +1589,13 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(store.getDocument(urlDocId)?.rawText).toBe('short initial text')
     // Background/attributed refresh (no explicit actor) also enforces the attributed owner's quota.
     await expect(service.refreshUrlDocument(urlDocId)).rejects.toMatchObject({ status: 413, code: 'storage_quota_exceeded' })
-    // Admin ('settings') refresh succeeds despite syncer's quota.
+    // Admin ('settings') refresh succeeds despite syncer's quota and reattributes importedBy to bob (Audit #13A).
     const adminRefresh = await call<{ changed: boolean }>('POST', `/documents/${urlDocId}/refresh`, { cookie: bobCookie, body: {} })
     expect(adminRefresh.status).toBe(200)
     expect(adminRefresh.data?.value?.changed).toBe(true)
+    expect(store.getDocument(urlDocId)?.importedBy).toBe('bob')
+    const usageAfterAdminRefresh = (service as unknown as { userStorageUsageBytes: (id: string) => number }).userStorageUsageBytes('syncer')
+    expect(usageAfterAdminRefresh).toBeLessThan(usageBeforeRefresh)
     expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: null } })).status).toBe(200)
     vi.unstubAllGlobals()
 

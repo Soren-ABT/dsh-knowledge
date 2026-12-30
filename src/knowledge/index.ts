@@ -217,6 +217,7 @@ interface RebuiltSource {
   rawFilePath?: string
   candidateRawFilePath?: string
   previousRawFilePath?: string
+  importedBy?: string
 }
 
 interface UrlTaskResult {
@@ -3372,6 +3373,7 @@ export class KnowledgeService extends Service {
         const refreshed = await this.commitRebuiltDocument(current, {
           text: extracted.text, title, urlCheckedAt, rawFilePath,
           candidateRawFilePath: rawFilePath, previousRawFilePath: current.rawFilePath,
+          ...(this.authMode !== 'none' && actor ? { importedBy: actor.id } : {}),
         }, signal)
         return { document: refreshed, changed: true }
       }
@@ -3722,6 +3724,7 @@ export class KnowledgeService extends Service {
         ...(rebuilt.upload?.mimeType ? { mimeType: rebuilt.upload.mimeType } : {}),
         ...(rebuilt.urlCheckedAt !== undefined ? { urlCheckedAt: rebuilt.urlCheckedAt } : {}),
         ...(rebuilt.rawFilePath !== undefined ? { rawFilePath: rebuilt.rawFilePath } : {}),
+        ...(rebuilt.importedBy !== undefined ? { importedBy: rebuilt.importedBy } : {}),
         ...(rebuilt.processed?.processing !== undefined ? { processing: rebuilt.processed.processing } : {}),
       }
       const pieces = this.processingChunks(rebuilt.processed, config)
