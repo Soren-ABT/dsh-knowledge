@@ -440,7 +440,7 @@ export function installWorkingCollapse(ctx: Context, translate?: Translate): voi
 
   // The More-actions menu is optional: on DSH builds without the context-menu
   // service the DOM collapse still runs, and no per-thread entry is offered.
-  ctx.inject(['contextMenus'], scope => {
+  ctx.inject?.(['contextMenus'], scope => {
     const menus = scope.get('contextMenus') as ContextMenusLike | undefined
     if (menus === undefined) return
     scope.effect(() => {

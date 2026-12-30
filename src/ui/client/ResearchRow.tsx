@@ -43,7 +43,7 @@ function safePassageHref(href: string | undefined): string | undefined {
   try {
     const parsed = new URL(href, 'https://knowledge.local')
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return undefined
-    return parsed.pathname.startsWith('/knowledge/documents/') && parsed.searchParams.has('chunkId')
+    return parsed.pathname.startsWith('/knowledge/documents/') && (parsed.searchParams.has('chunk') || parsed.searchParams.has('chunkId'))
       ? href : undefined
   } catch {
     return undefined
