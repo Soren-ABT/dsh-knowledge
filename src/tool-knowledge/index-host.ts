@@ -675,7 +675,7 @@ export function indexHandler(ctx: Context) {
     const stopController = new AbortController()
     const key = `${req.session}:${stopId}`
     activeResearch.set(key, { session: req.session, stop: stopController })
-    connection.send({ kind: 'approve', durable: true, stopId, jobId, harness: false })
+    connection.send({ kind: 'approve', durable: false, stopId, jobId, harness: false })
     try {
       const approved = await untilAbort(connection.read(), AbortSignal.any([signal, stopController.signal, AbortSignal.timeout(185_000)]))
       if (approved.kind !== 'confirm') {

@@ -1,9 +1,10 @@
 import { Context } from '@deepseek-ai/cordis'
+import { defineTool } from '@deepseek-ai/dsh-tools'
 import { describe, expect, it, vi } from 'vitest'
 import { exchange, untilAbort } from '../src/tool-knowledge/index-channel.js'
 import { indexHandler, type IndexHostServiceExtension, type IndexReaderUser } from '../src/tool-knowledge/index-host.js'
 import { readerSearchPolicy } from '../src/tool-knowledge/reader-policy.js'
-import { registerBridge, researchOutputSchema } from '../src/bridge.js'
+import { IndexClient, registerBridge, researchOutputSchema } from '../src/bridge.js'
 import { apply as applyToolKnowledge } from '../src/tool-knowledge/index.js'
 import { registerPublicViewer } from '../src/tool-knowledge/bridge-viewer.js'
 import { observeChatReader } from '../src/tool-knowledge/chat-reader-admission.js'
@@ -769,6 +770,165 @@ describe('Carbon Audit #1 backport regressions', () => {
       else process.env.DSH_KNOWLEDGE_GROUNDED = prevGrounded
       if (prevOrigin === undefined) delete process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
       else process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN = prevOrigin
+    }
+  })
+
+  it('enforces DSH_KNOWLEDGE_RESEARCH_ONLY=1 upload blocking (403) and tool guard/restriction in bridge', async () => {
+    const prevResearchOnly = process.env.DSH_KNOWLEDGE_RESEARCH_ONLY
+    process.env.DSH_KNOWLEDGE_RESEARCH_ONLY = '1'
+    const ctx = new Context()
+    await mountNativeTools(ctx)
+    try {
+      // Register a non-knowledge tool to verify ctx.tools.guard blocks it in research-only mode.
+      ctx.tools.register(defineTool({
+        name: 'shell_exec',
+        description: 'Run a shell command',
+        parameters: { cmd: { type: 'string', required: true } },
+        output: {
+          schema: { type: 'object', additionalProperties: false, properties: { ok: { type: 'boolean', required: true } } } as const,
+          render: () => [{ type: 'text' as const, text: 'ok' }],
+        },
+        async execute() { return { ok: true } },
+      }))
+
+      const webHandlers: Array<(req: any, res: any, next: () => Promise<void>) => Promise<void>> = []
+      const origOn = ctx.on.bind(ctx)
+      ;(ctx as unknown as { on(event: string, listener: any): () => void }).on = (event: string, listener: any) => {
+        if (event === 'webserver/request') {
+          webHandlers.push(listener)
+          return () => {}
+        }
+        return origOn(event as never, listener)
+      }
+
+      registerBridge(ctx, async () => {}, ORIGIN)
+
+      const invokeHttp = async (method: string, url: string) => {
+        let status = 0
+        let headers: Record<string, string> = {}
+        let body = ''
+        let passedNext = false
+        const res = {
+          writeHead(code: number, hdrs: Record<string, string> = {}) { status = code; headers = hdrs; return res },
+          end(chunk?: string) { if (chunk) body += chunk },
+        }
+        let idx = 0
+        const next = async (): Promise<void> => {
+          const fn = webHandlers[idx++]
+          if (fn) await fn({ method, url, headers: {} }, res, next)
+          else passedNext = true
+        }
+        await next()
+        return { status, headers, body, passedNext }
+      }
+
+      // 1. GET /api/knowledge/research-mode returns researchOnly: true with x-content-type-options: nosniff.
+      const modeRes = await invokeHttp('GET', '/api/knowledge/research-mode')
+      expect(modeRes.status).toBe(200)
+      expect(modeRes.headers['x-content-type-options']).toBe('nosniff')
+      expect(JSON.parse(modeRes.body)).toMatchObject({ researchOnly: true })
+
+      // 2. POST uploadFile* and uploadImage* are blocked with HTTP 403.
+      for (const path of [
+        '/api/session/uploadFile',
+        '/api/session/uploadFileBinary?session=1',
+        '/api/session/uploadImage',
+        '/api/session/uploadImageStream',
+      ]) {
+        const blocked = await invokeHttp('POST', path)
+        expect(blocked.status).toBe(403)
+        expect(blocked.passedNext).toBe(false)
+        expect(JSON.parse(blocked.body)).toMatchObject({ error: expect.stringMatching(/disabled/i) })
+      }
+
+      // 3. Unrelated routes pass through to next().
+      const passthrough = await invokeHttp('POST', '/api/session/other')
+      expect(passthrough.passedNext).toBe(true)
+
+      // 4. Non-knowledge tools are monotonically denied by ctx.tools.guard.
+      const batch = await ctx.tools.execute({
+        signal: AbortSignal.timeout(5000),
+        calls: [{ type: 'tool-call', id: 'call-shell' as never, name: 'shell_exec', arguments: JSON.stringify({ cmd: 'echo hi' }) }],
+      })
+      expect(batch.results[0]!.result.isError).toBe(true)
+      if (batch.results[0]!.result.isError) {
+        expect(batch.results[0]!.result.error.message).toMatch(/knowledge research tools/i)
+      }
+
+      // 5. agent/pre-step restricts scoped agent tools to the allowed knowledge reader tool set.
+      const restricted: Array<{ allow: string[] }> = []
+      const fakeAgent = {
+        id: 'agent-ro',
+        ctx: { tools: { restrict: (filter: { allow: string[] }) => { restricted.push(filter); return () => {} } } },
+      }
+      await (ctx as unknown as {
+        waterfall(event: string, payload: unknown, next: () => Promise<unknown>): Promise<unknown>
+      }).waterfall(
+        'agent/pre-step',
+        { agent: fakeAgent, messages: [], signal: new AbortController().signal },
+        async () => ({ kind: 'enter', messages: [] }),
+      )
+      expect(restricted).toHaveLength(1)
+      expect(new Set(restricted[0]!.allow)).toEqual(new Set([
+        'knowledge_list_bases',
+        'knowledge_list_documents',
+        'knowledge_search',
+        'knowledge_read_document',
+        'knowledge_research',
+      ]))
+    } finally {
+      await ctx.fiber.dispose()
+      if (prevResearchOnly === undefined) delete process.env.DSH_KNOWLEDGE_RESEARCH_ONLY
+      else process.env.DSH_KNOWLEDGE_RESEARCH_ONLY = prevResearchOnly
+    }
+  })
+
+  it('emits durable: false on standalone index-host approve so IndexClient does not retry and duplicate runs on drop', async () => {
+    let streamAttempts = 0
+    let dropFirstStream = true
+    const llm = {
+      async *stream() {
+        streamAttempts++
+        if (dropFirstStream) {
+          dropFirstStream = false
+          throw new Error('simulated upstream socket drop')
+        }
+        yield {
+          type: 'block-end',
+          block: { type: 'tool-call', name: 'finish_research', arguments: JSON.stringify({ findings: [], gaps: [] }) },
+        }
+      },
+    }
+    const fixture = createReaderFixture({ llm })
+    const watch = await openWatch(fixture.handler, 'sess-nondurable')
+    try {
+      // 1. Direct protocol check: index-host sends durable: false on approve.
+      const approveFrame = await exchange(fixture.handler, AbortSignal.timeout(3000), async peer => {
+        peer.send({ kind: 'research', session: 'sess-nondurable', run: watch.run, question: 'Check durability' })
+        const frame = await peer.read()
+        peer.send({ kind: 'decline' })
+        await peer.read()
+        return frame
+      })
+      expect(approveFrame.kind).toBe('approve')
+      expect(approveFrame.durable).toBe(false)
+    } finally {
+      await watch.close()
+    }
+
+    // 2. End-to-end via IndexClient: dropping mid-research throws once and never auto-confirms a duplicate run.
+    const client = new IndexClient(fixture.handler, ORIGIN)
+    try {
+      await client.watch('sess-nondurable-drop', 'msg-drop', undefined, () => {})
+      const confirm = vi.fn(async () => true)
+      await expect(
+        client.execute({ question: 'Drop mid-run' }, 'sess-nondurable-drop', AbortSignal.timeout(5000), confirm, undefined, () => {}),
+      ).rejects.toThrow()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(streamAttempts).toBe(1)
+    } finally {
+      client.dispose()
+      fixture.cleanup()
     }
   })
 })

@@ -421,10 +421,8 @@ export class IndexClient implements ResearchBridge {
                 if (!approved) approved = await untilAbort(confirm(), caller)
                 caller.throwIfAborted()
                 if (!approved) {
-                  if (durable) {
-                    peer.send({ kind: 'decline' })
-                    await untilAbort(peer.read(), AbortSignal.timeout(2500)).catch(() => undefined)
-                  }
+                  peer.send({ kind: 'decline' })
+                  await untilAbort(peer.read(), AbortSignal.timeout(2500)).catch(() => undefined)
                   return unavailable(notConfirmed)
                 }
                 peer.send({ kind: 'confirm' })
@@ -433,8 +431,8 @@ export class IndexClient implements ResearchBridge {
               if (durable) clearTimeout(timeout)
               for (;;) {
                 const packet = await peer.read()
-                if (packet.kind === 'activity' && durable) {
-                  retries = 0
+                if (packet.kind === 'activity') {
+                  if (durable) retries = 0
                   progress(packet.preview)
                 } else if (packet.kind === 'progress') {
                   if (durable && (!Number.isSafeInteger(packet.seq) || packet.seq !== after + 1)) {
@@ -501,21 +499,67 @@ const researchOutput = {
   render: (_args: unknown, value: ResearchReport) => [{ type: 'text' as const, text: JSON.stringify(value) }],
 }
 
+const RESEARCH_ONLY_TOOLS = new Set([
+  'knowledge_list_bases',
+  'knowledge_list_documents',
+  'knowledge_search',
+  'knowledge_read_document',
+  'knowledge_research',
+])
+
+const UPLOAD_PATH_RE = /^\/api\/session\/upload(?:File|Image)/
+
 function registerBridgeModeRoute(ctx: Context, bridge: { publicOrigin: string; chatReaders: boolean } | undefined) {
   const researchOnly = process.env.DSH_KNOWLEDGE_RESEARCH_ONLY === '1'
   ctx.on('webserver/request', (req, res, next) => {
-    if (req.method !== 'GET' || req.url?.split('?')[0] !== '/api/knowledge/research-mode') return next()
-    res.writeHead(200, {
-      'content-type': 'application/json',
-      'cache-control': 'no-store',
-      'x-content-type-options': 'nosniff',
-    })
-    res.end(JSON.stringify({
-      researchOnly,
-      ...(bridge ? { bridge, chatReaders: bridge.chatReaders } : {}),
-      ...(!bridge && splitChatReaderEnabled() ? { chatReaders: true } : {}),
-    }))
-    return Promise.resolve()
+    const path = req.url?.split('?')[0]
+    if (req.method === 'GET' && path === '/api/knowledge/research-mode') {
+      res.writeHead(200, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      })
+      res.end(JSON.stringify({
+        researchOnly,
+        ...(bridge ? { bridge, chatReaders: bridge.chatReaders } : {}),
+        ...(!bridge && splitChatReaderEnabled() ? { chatReaders: true } : {}),
+      }))
+      return Promise.resolve()
+    }
+    if (researchOnly && req.method === 'POST' && path && UPLOAD_PATH_RE.test(path)) {
+      res.writeHead(403, {
+        'content-type': 'application/json',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+      })
+      res.end(JSON.stringify({ error: 'File uploads are disabled in research mode.' }))
+      return Promise.resolve()
+    }
+    return next()
+  })
+  if (!researchOnly) return
+  const tools = ctx.tools as typeof ctx.tools & {
+    guard?(guard: (exec: { name: string }) => string | undefined): () => void
+    get?(name: string, scope?: unknown): unknown
+  }
+  tools.guard?.(exec => RESEARCH_ONLY_TOOLS.has(exec.name) ? undefined : 'This chat only offers knowledge research tools.')
+  const restrictedAgents = new WeakSet<object>()
+  const applyAgentRestriction = (agent: unknown) => {
+    if (!agent || typeof agent !== 'object' || restrictedAgents.has(agent)) return
+    const scopedTools = (agent as { ctx?: { tools?: { restrict?(filter: { allow: string[] }): () => void } } }).ctx?.tools
+    if (!scopedTools || typeof scopedTools.restrict !== 'function') return
+    const allow = [...RESEARCH_ONLY_TOOLS].filter(name => typeof tools.get === 'function' ? Boolean(tools.get(name, agent)) : true)
+    if (!allow.length) return
+    restrictedAgents.add(agent)
+    scopedTools.restrict({ allow })
+  }
+  const events = ctx as unknown as {
+    on(event: string, listener: (...args: any[]) => any): () => void
+  }
+  events.on('agent/created', ({ agent }: { agent?: unknown }) => { applyAgentRestriction(agent) })
+  events.on('agent/pre-step', async ({ agent }: { agent?: unknown }, next: () => Promise<unknown>) => {
+    applyAgentRestriction(agent)
+    return next()
   })
 }
 
