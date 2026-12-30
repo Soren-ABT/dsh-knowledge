@@ -7,11 +7,12 @@ import { Context } from '@deepseek-ai/cordis'
 import type { Domain } from '@deepseek-ai/dsh-storage-domain'
 import { createHash } from 'node:crypto'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { createServer } from 'node:http'
+import { createServer, request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
 import { knowledgeRoute, loginPeerAddress, requestIsSecure } from '../src/knowledge/http.js'
+import { KnowledgeApi } from '../src/ui/client/api.js'
 import type { IncomingMessage } from 'node:http'
 import { Config } from '../src/knowledge/config.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
@@ -1647,5 +1648,148 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     })
     expect(diffProbe.status).toBe(200)
     expect(seenAuthHeaders.at(-1)).not.toContain('saved-secret-key')
+  })
+})
+
+describe('Audit #16A: DNS rebinding Host/proxy guards and Sec-Fetch-Site/Origin CSRF enforcement', () => {
+  const sendRaw = (port: number, method: string, path: string, headers: Record<string, string> = {}, body?: string) =>
+    new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest({ hostname: '127.0.0.1', port, method, path, headers }, (res) => {
+        let data = ''
+        res.on('data', chunk => { data += String(chunk) })
+        res.on('end', () => resolve({ status: res.statusCode ?? 0, body: data }))
+      })
+      req.on('error', reject)
+      if (body !== undefined) req.write(body)
+      req.end()
+    })
+
+  it('rejects DNS rebinding Host, proxy forwarding headers, and cross-site/null-Origin CSRF in authMode=none while allowing legitimate local requests', async () => {
+    const { baseUrl, call, service } = await startFixture({ authMode: 'none' })
+    const port = Number(new URL(baseUrl).port)
+
+    // DNS rebinding Host rejected on both /knowledge/bases and /knowledge/auth/status.
+    expect((await sendRaw(port, 'GET', '/knowledge/bases', { host: 'evil.rebind.example' })).status).toBe(403)
+    expect((await sendRaw(port, 'GET', '/knowledge/auth/status', { host: 'evil.rebind.example:8780' })).status).toBe(403)
+
+    // Explicitly trusted host alias via DSH_KNOWLEDGE_TRUSTED_HOSTS is accepted.
+    vi.stubEnv('DSH_KNOWLEDGE_TRUSTED_HOSTS', 'kb.local.test:8780')
+    expect((await sendRaw(port, 'GET', '/knowledge/bases', { host: 'kb.local.test:8780' })).status).toBe(200)
+    vi.unstubAllEnvs()
+
+    // Proxy forwarding headers rejected in authMode=none.
+    expect((await call('GET', '/bases', { headers: { 'x-forwarded-for': '203.0.113.5' } })).status).toBe(403)
+    expect((await call('GET', '/bases', { headers: { forwarded: 'for=203.0.113.5' } })).status).toBe(403)
+    expect((await call('GET', '/bases', { headers: { 'x-real-ip': '203.0.113.5' } })).status).toBe(403)
+
+    // Cross-site / same-site Sec-Fetch-Site and null / mismatched Origin rejected on GET and POST in authMode=none.
+    expect((await call('GET', '/bases', { headers: { 'sec-fetch-site': 'cross-site' } })).status).toBe(403)
+    expect((await call('GET', '/bases', { headers: { 'sec-fetch-site': 'same-site' } })).status).toBe(403)
+    expect((await call('GET', '/bases', { headers: { origin: 'null' } })).status).toBe(403)
+    expect((await call('GET', '/bases', { headers: { origin: 'https://evil.example' } })).status).toBe(403)
+    expect((await call('POST', '/bases', {
+      body: { name: 'csrf' },
+      headers: { origin: 'null' },
+    })).status).toBe(403)
+    expect((await call('POST', '/bases', {
+      body: { name: 'csrf' },
+      headers: { 'sec-fetch-site': 'same-site', origin: `http://127.0.0.1:${port}` },
+    })).status).toBe(403)
+
+    // Legitimate same-origin browser request and programmatic fetch without Origin/Sec-Fetch-Site pass through.
+    expect((await call('GET', '/bases', {
+      headers: { 'sec-fetch-site': 'same-origin', origin: `http://127.0.0.1:${port}` },
+    })).status).toBe(200)
+    expect((await call('GET', '/bases')).status).toBe(200)
+    expect((await call('POST', '/bases', {
+      body: { name: 'legit-local' },
+      headers: { 'sec-fetch-site': 'same-origin', origin: `http://127.0.0.1:${port}` },
+    })).status).toBe(200)
+
+    // Non-loopback remote socket rejected, while synthetic test requests (req.socket === undefined) pass through.
+    const route = knowledgeRoute(service)
+    if (route.kind !== 'prefix') throw new Error('Expected prefix route')
+    const invokeSynthetic = async (reqOverrides: Partial<IncomingMessage>) => {
+      let status = 0
+      const done = new Promise<void>(resolve => {
+        const res = {
+          destroyed: false,
+          writableEnded: false,
+          headersSent: false,
+          setHeader: () => {},
+          writeHead: (code: number) => { status = code; res.headersSent = true; return res },
+          end: () => { res.writableEnded = true; resolve(); return res },
+          once: () => res,
+          destroy: () => { res.destroyed = true; resolve() },
+        }
+        void route.handler({
+          method: 'GET',
+          url: '/knowledge/auth/status',
+          headers: {},
+          ...reqOverrides,
+        } as unknown as IncomingMessage, res as unknown as import('node:http').ServerResponse)
+      })
+      await done
+      return status
+    }
+    expect(await invokeSynthetic({ socket: { remoteAddress: '192.0.2.50' } as IncomingMessage['socket'] })).toBe(403)
+    expect(await invokeSynthetic({ socket: undefined })).toBe(200)
+  })
+
+  it('rejects cross-site, same-site, and null/mismatched Origin CSRF on non-GET/HEAD requests in authMode=local', async () => {
+    const { service, baseUrl, call } = await startFixture({ authMode: 'local' })
+    const port = Number(new URL(baseUrl).port)
+    const setupToken = service.auth.bootstrapToken()
+    const created = await call('POST', '/auth/password', {
+      body: { password: 'correct horse battery staple', setupToken },
+    })
+    expect(created.status).toBe(200)
+    const cookie = extractCookie(created.headers)
+
+    // Cross-site/same-site/Origin:null rejected BEFORE /knowledge/auth and route dispatch.
+    expect((await call('POST', '/auth/logout', { cookie, headers: { 'sec-fetch-site': 'cross-site' } })).status).toBe(403)
+    expect((await call('POST', '/auth/logout', { cookie, headers: { 'sec-fetch-site': 'same-site' } })).status).toBe(403)
+    expect((await call('POST', '/auth/logout', { cookie, headers: { origin: 'null' } })).status).toBe(403)
+    expect((await call('PUT', '/config', { cookie, body: { topK: 5 }, headers: { origin: 'https://evil.example' } })).status).toBe(403)
+
+    // Same-origin mutation passes, and DSH_KNOWLEDGE_PUBLIC_ORIGIN is accepted as a matching Origin.
+    expect((await call('PUT', '/config', {
+      cookie,
+      body: { topK: 7 },
+      headers: { 'sec-fetch-site': 'same-origin', origin: `http://127.0.0.1:${port}` },
+    })).status).toBe(200)
+
+    vi.stubEnv('DSH_KNOWLEDGE_PUBLIC_ORIGIN', 'https://kb.corp.example')
+    expect((await call('PUT', '/config', {
+      cookie,
+      body: { topK: 9 },
+      headers: { 'sec-fetch-site': 'same-origin', origin: 'https://kb.corp.example' },
+    })).status).toBe(200)
+    expect((await call('PUT', '/config', {
+      cookie,
+      body: { topK: 9 },
+      headers: { 'sec-fetch-site': 'same-origin', origin: 'https://other.corp.example' },
+    })).status).toBe(403)
+  })
+
+  it('sends x-dsh-knowledge-management header on non-GET requests in KnowledgeApi', async () => {
+    const seen: Array<{ method: string; headers: Record<string, string> }> = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, init?: RequestInit) => {
+      seen.push({
+        method: String(init?.method ?? 'GET'),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+      })
+      return new Response(JSON.stringify({ ok: true, value: [] }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    }))
+    const api = new KnowledgeApi()
+    await api.listBases()
+    await api.createGroup('engineering')
+    expect(seen[0]?.method).toBe('GET')
+    expect(seen[0]?.headers['x-dsh-knowledge-management']).toBeUndefined()
+    expect(seen[1]?.method).toBe('POST')
+    expect(seen[1]?.headers['x-dsh-knowledge-management']).toBe('1')
   })
 })

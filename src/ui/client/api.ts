@@ -504,6 +504,7 @@ export class KnowledgeApi {
       method,
       headers: {
         ...(body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(method !== 'GET' ? { 'x-dsh-knowledge-management': '1' } : {}),
         ...(path.startsWith('/processors/managed/') ? { 'x-dsh-mineru-management': '1' } : {}),
         ...(etag ? { 'If-None-Match': etag } : {}),
       },

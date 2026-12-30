@@ -111,6 +111,16 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const method = (req.method ?? 'GET').toUpperCase()
     const mode = authModeOf(service)
 
+    // DNS-rebinding & CSRF boundary (before /knowledge/auth and route dispatch):
+    // - In authMode='none', require loopback peer (when a socket is present),
+    //   loopback/configured Host, and no proxy forwarding headers.
+    // - On all requests in authMode='none' and all non-GET/HEAD requests in every
+    //   mode, reject cross-site Sec-Fetch-Site and null/mismatched Origin headers.
+    if (mode === 'none') requireTrustedKnowledgeRequest(req)
+    if (mode === 'none' || (method !== 'GET' && method !== 'HEAD')) {
+      requireSameOriginBrowserRequest(req)
+    }
+
     // Delegated OneDrive OAuth redirect callback (returns strict CSP nonce HTML).
     if (method === 'GET' && pathname === ONE_DRIVE_CALLBACK && mode !== 'none' && oneDriveConfig()) {
       const { html, nonce } = oneDriveCallback()
@@ -1335,6 +1345,84 @@ function normalizeIpAddress(address: string | undefined): string {
   return new SocketAddress({ address: trimmed, family: 'ipv6' }).address.replace(/^::ffff:(?=\d+\.)/, '')
 }
 
+const LOOPBACK_KNOWLEDGE_HOST = /^(?:localhost|127\.0\.0\.1|\[::1\]|::1)(?::\d+)?$/i
+const TRUSTED_HOSTS_ENV = 'DSH_KNOWLEDGE_TRUSTED_HOSTS'
+let trustedHostsRaw: string | undefined
+let trustedHostsCache = new Set<string>()
+
+function configuredTrustedHosts(): Set<string> {
+  const raw = process.env[TRUSTED_HOSTS_ENV] ?? ''
+  if (raw === trustedHostsRaw) return trustedHostsCache
+  trustedHostsRaw = raw
+  trustedHostsCache = new Set(
+    raw.split(',').map(entry => entry.trim().toLowerCase()).filter(entry => entry !== ''),
+  )
+  return trustedHostsCache
+}
+
+function isTrustedKnowledgeHost(host: string | undefined): boolean {
+  if (host === undefined) return false
+  const normalized = host.trim().toLowerCase()
+  return normalized !== ''
+    && (LOOPBACK_KNOWLEDGE_HOST.test(normalized) || configuredTrustedHosts().has(normalized))
+}
+
+function hasForwardingHeaders(req: IncomingMessage): boolean {
+  return Object.entries(req.headers).some(
+    ([name, value]) => value !== undefined && (name === 'forwarded' || name === 'x-real-ip' || name.startsWith('x-forwarded-')),
+  )
+}
+
+function requireTrustedKnowledgeRequest(req: IncomingMessage): void {
+  if (hasForwardingHeaders(req)) {
+    throw new AuthError(403, 'forbidden', 'Proxied knowledge requests require local or AD authentication')
+  }
+  if (req.socket?.remoteAddress !== undefined && !isLoopbackAddress(req.socket.remoteAddress)) {
+    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests must come from this machine')
+  }
+  if (req.headers.host !== undefined && !isTrustedKnowledgeHost(req.headers.host)) {
+    throw new AuthError(403, 'forbidden', 'Trusted-local knowledge requests require a loopback or configured trusted Host header')
+  }
+}
+
+function isAllowedKnowledgeOrigin(originHeader: string | string[], hostHeader: string | undefined): boolean {
+  if (Array.isArray(originHeader)) return false
+  const origin = originHeader.trim()
+  const lowered = origin.toLowerCase()
+  if (!origin || lowered === 'null') return false
+  let parsed: URL
+  try {
+    parsed = new URL(origin)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false
+  if (parsed.origin.toLowerCase() !== lowered) return false
+  const host = hostHeader?.trim().toLowerCase()
+  if (host && (lowered === `http://${host}` || lowered === `https://${host}`)) return true
+  const publicOriginRaw = process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN?.trim()
+  if (publicOriginRaw) {
+    try {
+      if (new URL(publicOriginRaw).origin.toLowerCase() === lowered) return true
+    } catch { /* ignore malformed env */ }
+  }
+  return false
+}
+
+function requireSameOriginBrowserRequest(req: IncomingMessage): void {
+  const rawFetchSite = req.headers['sec-fetch-site']
+  if (rawFetchSite !== undefined) {
+    const values = Array.isArray(rawFetchSite) ? rawFetchSite : [rawFetchSite]
+    if (values.length !== 1 || !['same-origin', 'none'].includes(values[0]!.trim().toLowerCase())) {
+      throw new AuthError(403, 'forbidden', 'Cross-site knowledge requests are not allowed')
+    }
+  }
+  const origin = req.headers.origin
+  if (origin !== undefined && !isAllowedKnowledgeOrigin(origin, req.headers.host)) {
+    throw new AuthError(403, 'forbidden', 'Cross-origin knowledge requests are not allowed')
+  }
+}
+
 function isLoopbackAddress(address: string | undefined): boolean {
   if (!address) return false
   const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
@@ -1446,7 +1534,7 @@ async function handleAuth(
       if (!isLoopbackAddress(req.socket?.remoteAddress)) {
         throw new AuthError(403, 'forbidden', 'first-run admin setup is only allowed from this machine')
       }
-      if (req.headers['x-forwarded-for'] !== undefined || req.headers.forwarded !== undefined) {
+      if (hasForwardingHeaders(req)) {
         throw new AuthError(403, 'forbidden', 'first-run admin setup refuses proxied requests')
       }
     }
