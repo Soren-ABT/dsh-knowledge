@@ -37,7 +37,9 @@ export class Capacity {
   }
 }
 
-const configuredMiB = Number(process.env.DSH_KNOWLEDGE_SOURCE_BUFFER_MIB ?? 512)
+const configuredMiB = Number(
+  (typeof process !== 'undefined' ? process.env?.DSH_KNOWLEDGE_SOURCE_BUFFER_MIB : undefined) ?? 512,
+)
 export const sourceBufferBudget = new Capacity(
   (Number.isSafeInteger(configuredMiB) && configuredMiB >= 1 && configuredMiB <= 4096 ? configuredMiB : 512) * 1024 * 1024,
 )

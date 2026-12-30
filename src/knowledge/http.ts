@@ -44,6 +44,7 @@ import type {
   ImportUrlRequest,
   KnowledgeConfig,
   SearchRequest,
+  SharePointSource,
   UpdateBaseRequest,
 } from './types.js'
 
@@ -517,29 +518,55 @@ async function route(
 
   // /indexing-status
   if (segments[0] === 'indexing-status' && method === 'GET') {
-    return service.indexingStatus()
+    const entries = service.indexingStatus()
+    if (authMode === 'none') return entries
+    const visible: typeof entries = []
+    const baseAccess = new Map<string, boolean>()
+    for (const entry of entries) {
+      let baseOk = baseAccess.get(entry.baseId)
+      if (baseOk === undefined) {
+        baseOk = service.canAccessBase ? await service.canAccessBase(user, entry.baseId, searchSignal) : true
+        baseAccess.set(entry.baseId, baseOk)
+      }
+      if (!baseOk) continue
+      if (service.canAccessDocument && !await service.canAccessDocument(user, entry.docId, searchSignal)) continue
+      visible.push(entry)
+    }
+    return visible
   }
 
   // /import-directory/:jobId (status) and /import-directory/:jobId/cancel
-  if (segments[0] === 'import-directory' && segments.length >= 2) {
-    const jobId = segments[1]
-    if (method === 'GET') return service.directoryImportStatus(jobId)
-    if (segments[2] === 'cancel' && method === 'POST') {
-      service.cancelDirectoryImport(jobId)
-      return { cancelled: true }
+  if (segments[0] === 'import-directory' && (
+    (segments.length === 2 && method === 'GET')
+    || (segments.length === 3 && segments[2] === 'cancel' && method === 'POST')
+  )) {
+    const jobId = segments[1]!
+    const job = service.directoryImportStatus(jobId)
+    if (authMode !== 'none') {
+      if (!job || (service.canAccessBase && !await service.canAccessBase(user, job.baseId, searchSignal))) {
+        throw new NotFoundError(`import job not found: ${jobId}`)
+      }
     }
-    return undefined
+    if (method === 'GET') return job
+    service.cancelDirectoryImport(jobId)
+    return { cancelled: true }
   }
 
   // /reindex/:jobId (status) and /reindex/:jobId/cancel
-  if (segments[0] === 'reindex' && segments.length >= 2) {
-    const jobId = segments[1]
-    if (method === 'GET') return service.reindexJobStatus(jobId)
-    if (segments[2] === 'cancel' && method === 'POST') {
-      service.cancelReindexJob(jobId)
-      return { cancelled: true }
+  if (segments[0] === 'reindex' && (
+    (segments.length === 2 && method === 'GET')
+    || (segments.length === 3 && segments[2] === 'cancel' && method === 'POST')
+  )) {
+    const jobId = segments[1]!
+    const job = service.reindexJobStatus(jobId)
+    if (authMode !== 'none') {
+      if (!job || (service.canAccessBase && !await service.canAccessBase(user, job.baseId, searchSignal))) {
+        throw new NotFoundError(`reindex job not found: ${jobId}`)
+      }
     }
-    return undefined
+    if (method === 'GET') return job
+    service.cancelReindexJob(jobId)
+    return { cancelled: true }
   }
 
   // /bases
@@ -567,7 +594,13 @@ async function route(
       if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal)) {
         throw new NotFoundError(`knowledge base not found: ${baseId}`)
       }
-      if (segments[3] === 'status' && method === 'GET') return service.sharePointStatus(baseId)
+      if (segments[3] === 'status' && method === 'GET') {
+        const status = service.sharePointStatus(baseId)
+        if (authMode !== 'none' && status.source && user?.permissions.includes('settings') !== true) {
+          return { ...status, source: redactSharePointSource(status.source) }
+        }
+        return status
+      }
       if (segments[3] === 'sync' && method === 'POST') return service.syncSharePointBase(baseId)
       return undefined
     }
@@ -873,6 +906,11 @@ function sanitizeConfigWrite(body: Record<string, unknown>): Record<string, unkn
   return next
 }
 
+function redactSharePointSource(source: SharePointSource): SharePointSource {
+  const { deltaToken: _dt, deltaLink: _dl, continuation: _c, reconciliation: _r, ...safeSp } = source
+  return safeSp
+}
+
 function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined): BaseSummary[] {
   const isAdmin = user?.permissions.includes('settings') === true
   if (isAdmin) return bases
@@ -881,8 +919,7 @@ function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined)
     const cfg: Record<string, unknown> = { ...base.config }
     for (const secret of BASE_SECRET_KEYS) delete cfg[secret]
     if (base.config.sharepoint) {
-      const { deltaToken: _dt, deltaLink: _dl, continuation: _c, reconciliation: _r, ...safeSp } = base.config.sharepoint
-      cfg.sharepoint = safeSp
+      cfg.sharepoint = redactSharePointSource(base.config.sharepoint)
     }
     return { ...base, config: cfg as BaseConfig }
   })

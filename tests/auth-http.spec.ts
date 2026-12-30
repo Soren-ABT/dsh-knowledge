@@ -331,4 +331,168 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect(events.data?.value?.some(e => e.userId === 'alice' && e.ok)).toBe(true)
     expect(hr.id).toBeTruthy()
   })
+
+  it('filters /indexing-status, gates import/reindex job routes by base ACL, and redacts SharePoint status for non-admins', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-audit1-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        syncer: { password: 'syncer-password', groups: ['KB-Readers', 'KB-Syncers'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins'],
+      sync: ['KB-Admins', 'KB-Syncers'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const hr = await service.createBase({
+      name: 'HR',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'HR', localRoot: '/srv/hr', verifyFiles: 'open' } },
+    })
+    const spo = await service.createBase({
+      name: 'SharePointDocs',
+      config: {
+        sharepoint: {
+          target: 'https://contoso.sharepoint.com/sites/eng',
+          siteId: 'site-1',
+          driveId: 'drive-1',
+          deltaToken: 'secret-delta-token-xyz',
+          deltaLink: 'https://graph.microsoft.com/v1.0/drives/drive-1/root/delta?token=secret-link',
+          reconciliation: 'epoch-secret-42',
+          continuation: {
+            path: '/sites/eng/secret-skip-folder',
+            offset: 2,
+            cycle: { anchor: 'anchor-1', distance: 1, span: 4 },
+            retry: false,
+            directorySids: true,
+          },
+        },
+      },
+    })
+
+    const allowedDoc = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'allowed content' })
+    const deniedDoc = await service.addTextDocument({ baseId: eng.id, title: 'secret.md', content: 'secret content' })
+    const hrDoc = await service.addTextDocument({ baseId: hr.id, title: 'hr-plan.md', content: 'hr content' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const hash = createHash('sha256').update('x').digest('hex')
+    await store.putDocument({ ...store.getDocument(allowedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/allowed.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(deniedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/secret.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(hrDoc.id)!, sourceType: 'file', sourcePath: '/srv/hr/hr-plan.md', sourceHash: hash })
+
+    // Seed active indexing entries across allowedDoc, deniedDoc, and hrDoc.
+    const internals = service as unknown as {
+      indexing: Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number }>
+      jobs: Map<string, {
+        baseId: string
+        kind: 'directory' | 'reindex'
+        cancelled: boolean
+        imported: number
+        skipped: number
+        total: number
+        current: string
+        errors: Array<{ file: string; error: string }>
+        done: boolean
+      }>
+    }
+    internals.indexing.set(allowedDoc.id, { baseId: eng.id, title: 'allowed.md', phase: 'embedding', progress: 50 })
+    internals.indexing.set(deniedDoc.id, { baseId: eng.id, title: 'secret.md', phase: 'embedding', progress: 60 })
+    internals.indexing.set(hrDoc.id, { baseId: hr.id, title: 'hr-plan.md', phase: 'parsing', progress: 25 })
+
+    // Seed directory import and reindex jobs for Engineering (allowed) and HR (denied for syncer).
+    internals.jobs.set('dir-eng', {
+      baseId: eng.id, kind: 'directory', cancelled: false, imported: 0, skipped: 0, total: 1, current: 'allowed.md', errors: [], done: false,
+    })
+    internals.jobs.set('dir-hr', {
+      baseId: hr.id, kind: 'directory', cancelled: false, imported: 0, skipped: 0, total: 1, current: 'hr-plan.md', errors: [], done: false,
+    })
+    internals.jobs.set('reindex-eng', {
+      baseId: eng.id, kind: 'reindex', cancelled: false, imported: 0, skipped: 0, total: 1, current: 'allowed.md', errors: [], done: false,
+    })
+    internals.jobs.set('reindex-hr', {
+      baseId: hr.id, kind: 'reindex', cancelled: false, imported: 0, skipped: 0, total: 1, current: 'hr-plan.md', errors: [], done: false,
+    })
+
+    const aliceCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'alice', password: 'alice-password' } })).headers)
+    const syncCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'syncer', password: 'syncer-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+
+    // 1. GET /indexing-status filters by base & document ACLs for syncer, while admin sees all.
+    const syncIndexing = await call<Array<{ docId: string }>>('GET', '/indexing-status', { cookie: syncCookie })
+    expect(syncIndexing.status).toBe(200)
+    expect(syncIndexing.data?.value?.map(e => e.docId)).toEqual([allowedDoc.id])
+    expect(syncIndexing.text).not.toContain('secret.md')
+    expect(syncIndexing.text).not.toContain('hr-plan.md')
+
+    const bobIndexing = await call<Array<{ docId: string }>>('GET', '/indexing-status', { cookie: bobCookie })
+    expect(bobIndexing.status).toBe(200)
+    expect(bobIndexing.data?.value?.map(e => e.docId).sort()).toEqual([allowedDoc.id, deniedDoc.id, hrDoc.id].sort())
+
+    // 2. GET/POST /import-directory/:jobId[/cancel] and /reindex/:jobId[/cancel] enforce base ACL with 404.
+    expect((await call('GET', '/import-directory/dir-hr', { cookie: syncCookie })).status).toBe(404)
+    expect((await call('POST', '/import-directory/dir-hr/cancel', { cookie: syncCookie, body: {} })).status).toBe(404)
+    expect(internals.jobs.get('dir-hr')?.cancelled).toBe(false)
+    expect((await call('GET', '/import-directory/missing-job', { cookie: syncCookie })).status).toBe(404)
+    expect((await call('POST', '/import-directory/missing-job/cancel', { cookie: syncCookie, body: {} })).status).toBe(404)
+
+    expect((await call('GET', '/reindex/reindex-hr', { cookie: syncCookie })).status).toBe(404)
+    expect((await call('POST', '/reindex/reindex-hr/cancel', { cookie: syncCookie, body: {} })).status).toBe(404)
+    expect(internals.jobs.get('reindex-hr')?.cancelled).toBe(false)
+    expect((await call('GET', '/reindex/missing-job', { cookie: syncCookie })).status).toBe(404)
+    expect((await call('POST', '/reindex/missing-job/cancel', { cookie: syncCookie, body: {} })).status).toBe(404)
+
+    // Syncer can inspect and cancel jobs for Engineering (accessible base).
+    expect((await call('GET', '/import-directory/dir-eng', { cookie: syncCookie })).status).toBe(200)
+    expect((await call('POST', '/import-directory/dir-eng/cancel', { cookie: syncCookie, body: {} })).status).toBe(200)
+    expect(internals.jobs.get('dir-eng')?.cancelled).toBe(true)
+
+    expect((await call('GET', '/reindex/reindex-eng', { cookie: syncCookie })).status).toBe(200)
+    expect((await call('POST', '/reindex/reindex-eng/cancel', { cookie: syncCookie, body: {} })).status).toBe(200)
+    expect(internals.jobs.get('reindex-eng')?.cancelled).toBe(true)
+
+    // Admin can inspect and cancel HR jobs.
+    expect((await call('GET', '/import-directory/dir-hr', { cookie: bobCookie })).status).toBe(200)
+    expect((await call('POST', '/import-directory/dir-hr/cancel', { cookie: bobCookie, body: {} })).status).toBe(200)
+    expect(internals.jobs.get('dir-hr')?.cancelled).toBe(true)
+    expect((await call('GET', '/reindex/reindex-hr', { cookie: bobCookie })).status).toBe(200)
+    expect((await call('POST', '/reindex/reindex-hr/cancel', { cookie: bobCookie, body: {} })).status).toBe(200)
+    expect(internals.jobs.get('reindex-hr')?.cancelled).toBe(true)
+
+    // 3. GET /bases/:baseId/sharepoint/status redacts internal sync tokens for non-admins.
+    const aliceSp = await call<{ source?: Record<string, unknown> }>('GET', `/bases/${spo.id}/sharepoint/status`, { cookie: aliceCookie })
+    expect(aliceSp.status).toBe(200)
+    expect(aliceSp.data?.value?.source?.driveId).toBe('drive-1')
+    expect(aliceSp.data?.value?.source?.deltaToken).toBeUndefined()
+    expect(aliceSp.data?.value?.source?.deltaLink).toBeUndefined()
+    expect(aliceSp.data?.value?.source?.continuation).toBeUndefined()
+    expect(aliceSp.data?.value?.source?.reconciliation).toBeUndefined()
+    expect(aliceSp.text).not.toContain('secret-delta-token-xyz')
+    expect(aliceSp.text).not.toContain('secret-link')
+    expect(aliceSp.text).not.toContain('epoch-secret-42')
+    expect(aliceSp.text).not.toContain('secret-skip')
+
+    // Admin receives full SharePoint sync metadata.
+    const bobSp = await call<{ source?: Record<string, unknown> }>('GET', `/bases/${spo.id}/sharepoint/status`, { cookie: bobCookie })
+    expect(bobSp.status).toBe(200)
+    expect(bobSp.data?.value?.source?.deltaToken).toBe('secret-delta-token-xyz')
+    expect(bobSp.data?.value?.source?.deltaLink).toContain('secret-link')
+    expect(bobSp.data?.value?.source?.reconciliation).toBe('epoch-secret-42')
+    expect(bobSp.data?.value?.source?.continuation).toBeDefined()
+  })
 })
