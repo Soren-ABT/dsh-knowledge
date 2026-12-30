@@ -57,6 +57,7 @@ export function apply(ctx: Context): void {
 
   slots.inject('conversation.composer', () => slots.register({
     name: 'conversation.composer',
+    priority: -100,
     order: -100,
     select: selectCredit,
     inject: () => ({ t }),
