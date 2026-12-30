@@ -1,6 +1,6 @@
-import { Script } from 'node:vm'
 import { clampInt } from './bounds.js'
 import { composeContextWindow } from './context.js'
+import { documentGrep } from './document-grep.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { Store } from './store.js'
 import { snapSliceEnd, snapSliceStart } from './text-safety.js'
@@ -8,10 +8,6 @@ import type { ContextWindow, DocumentDetail, DocumentSourceType, KnowledgeChunk 
 
 /** Max characters one deep-read slice returns (Cherry's CONCEPT_READ_MAX_CHARS). */
 const CONCEPT_READ_MAX_CHARS = 20_000
-/** Characters of context kept on each side of a grep match in its snippet (Cherry's pad). */
-const CONCEPT_GREP_SNIPPET_PAD = 60
-/** Max characters of any single line grep runs its pattern over. */
-const CONCEPT_GREP_MAX_LINE_CHARS = 2000
 /**
  * Hard cap for a caller-supplied `rawTextLimit`. The limit exists to bound a
  * document payload; without an upper bound a single request could ask for the
@@ -20,10 +16,6 @@ const CONCEPT_GREP_MAX_LINE_CHARS = 2000
  * every caller (HTTP, tools, tests) shares the same contract.
  */
 export const MAX_RAW_TEXT_LIMIT = 5_000_000
-
-// A short line alone cannot bound regexp evaluation time. Use a single
-// interruptible call per request. No user input is compiled as JavaScript.
-const scanScript = new Script('scan()')
 
 export function safeIndexingErrorMessage(message: string): string {
   // Status polling must remain useful without copying document text or a
@@ -53,7 +45,10 @@ export function clampRawTextLimit(limit: number | undefined): number | undefined
 /** Read-only document operations. The store is resolved at call time so the
  * host's startup errors and disposal remain the service's responsibility. */
 export class DocumentQueries {
-  constructor(private readonly requireStore: () => Store) {}
+  constructor(
+    private readonly requireStore: () => Store,
+    private readonly signal?: AbortSignal,
+  ) {}
 
   listChunks(documentId: string, limit?: number, offset?: number, includeEmbeddings = true): KnowledgeChunk[] {
     // Bounded SQL read (LIMIT/OFFSET) on the SQLite-backed store.
@@ -211,67 +206,31 @@ export class DocumentQueries {
     }
   }
 
-  /** Grep one document's source text for a regular expression (kb_read grep mode). */
-  grepDocument(id: string, pattern: string, maxMatches?: number, ignoreCase = true): {
+  /** Grep one document's source text for a regular expression in an isolated worker (kb_read grep mode). */
+  async grepDocument(id: string, pattern: string, maxMatches?: number, ignoreCase = true, signal?: AbortSignal): Promise<{
     id: string
     baseId: string
     title: string
     totalMatches: number
+    truncated: boolean
     matches: Array<{ line: number; charStart: number; charEnd: number; snippet: string }>
-  } {
+  }> {
     const store = this.requireStore()
     const doc = store.getDocument(id)
     if (doc === undefined) throw new Error(`document not found: ${id}`)
     const text = doc.rawText ?? reconstructFromChunks(store.listChunksByDoc(id, undefined, undefined, false))
-    let regex: RegExp
-    try {
-      regex = new RegExp(pattern, `g${ignoreCase ? 'i' : ''}`)
-    } catch (error) {
-      throw new Error(`invalid regex: ${error instanceof Error ? error.message : String(error)}`)
-    }
     const cap = clampInt(maxMatches ?? 50, 1, 200, 50)
-    // Count all matches on the first 2,000 characters per line, even
-    // after the response reaches its limit.
-    const matches: Array<{ line: number; charStart: number; charEnd: number; snippet: string }> = []
-    let totalMatches = 0
-    let lineNumber = 0
-    let lineStart = 0
-    const scan = () => {
-      while (lineStart <= text.length) {
-        lineNumber += 1
-        const newlineIndex = text.indexOf('\n', lineStart)
-        const lineEnd = newlineIndex === -1 ? text.length : newlineIndex
-        const line = text.slice(lineStart, snapSliceEnd(text, Math.min(lineEnd, lineStart + CONCEPT_GREP_MAX_LINE_CHARS)))
-        regex.lastIndex = 0
-        for (let match = regex.exec(line); match !== null; match = regex.exec(line)) {
-          totalMatches += 1
-          const matchLength = match[0].length
-          const matchStart = lineStart + match.index
-          const matchEnd = matchStart + matchLength
-          if (matches.length < cap) {
-            const snippetStart = snapSliceStart(text, Math.max(0, matchStart - CONCEPT_GREP_SNIPPET_PAD))
-            const snippetEnd = snapSliceEnd(text, Math.min(text.length, matchEnd + CONCEPT_GREP_SNIPPET_PAD))
-            matches.push({
-              line: lineNumber,
-              charStart: matchStart,
-              charEnd: matchEnd,
-              snippet: `${snippetStart > 0 ? '…' : ''}${text.slice(snippetStart, snippetEnd)}${snippetEnd < text.length ? '…' : ''}`,
-            })
-          }
-          // Zero-width match: advance past the same position so exec() moves on.
-          if (matchLength === 0) regex.lastIndex = match.index + 1
-        }
-        lineStart = lineEnd + 1
-      }
+    const effectiveSignal = signal && this.signal
+      ? AbortSignal.any([this.signal, signal])
+      : signal ?? this.signal
+    const scan = await documentGrep(text, pattern, ignoreCase, cap, effectiveSignal)
+    return {
+      id: doc.id,
+      baseId: doc.baseId,
+      title: doc.title,
+      totalMatches: scan.totalMatches,
+      truncated: scan.truncated,
+      matches: scan.matches,
     }
-    try {
-      scanScript.runInNewContext({ scan }, { timeout: 250 })
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException)?.code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') {
-        throw new Error('regular expression timed out; narrow the pattern or read a text slice')
-      }
-      throw error
-    }
-    return { id: doc.id, baseId: doc.baseId, title: doc.title, totalMatches, matches }
   }
 }

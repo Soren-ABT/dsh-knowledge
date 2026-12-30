@@ -2,6 +2,7 @@ import { isIP } from 'node:net'
 import { httpFetch } from './net.js'
 import { extractHtmlDocument } from './parse.js'
 import { readResponseBytes } from './response-body.js'
+import { decodeMarkup } from './text-encoding.js'
 
 const MAX_URL_BYTES = 8 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 30_000
@@ -93,12 +94,17 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
         continue
       }
       if (!response.ok) throw new Error(`URL fetch failed: HTTP ${response.status}`)
-      const type = (response.headers.get('content-type') ?? '').split(';', 1)[0].trim().toLowerCase()
+      const mime = response.headers.get('content-type') ?? ''
+      const type = mime.split(';', 1)[0].trim().toLowerCase()
       const format = documentFormat(current, type)
       const bytes = await readResponseBytes(response, MAX_URL_BYTES, signal, () => new Error('URL document exceeds the 8 MiB limit'))
       let text: string
-      try { text = new TextDecoder('utf-8', { fatal: format === 'markdown' }).decode(bytes) }
-      catch { throw new Error('Markdown URL must contain UTF-8 text') }
+      if (format === 'html') {
+        text = decodeMarkup(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength), true, mime)
+      } else {
+        try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes) }
+        catch { throw new Error('Markdown URL must contain UTF-8 text') }
+      }
       if (format === 'markdown' && text.includes('\0')) throw new Error('Markdown URL contains binary data')
       const extracted = format === 'markdown' ? { title: '', text } : await extractHtmlDocument(text)
       signal.throwIfAborted()

@@ -128,6 +128,9 @@ const hostEntries = [
   // Plain .mjs on purpose: a worker thread is started by Node's own loader, so
   // the same relative URL has to resolve in src/ (tests) and lib/ (runtime).
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
+  // Document grep worker: isolates user/model regex evaluation off the host
+  // event loop so exponential backtracking cannot stall the service.
+  ['src/knowledge/grep-worker.mjs', 'lib/knowledge/grep-worker.mjs'],
 ]
 
 for (const [entry, outfile] of hostEntries) {

@@ -26,6 +26,7 @@
  * @module dsh-knowledge/knowledge/pdf-parse-worker
  */
 
+import { hasPdfHeader } from './pdf-signature.mjs'
 import { parentPort } from 'node:worker_threads'
 
 // Installing a listener keeps this thread alive through a library-internal
@@ -45,6 +46,7 @@ parentPort?.on('message', message => {
   const { id, data } = message
   void (async () => {
     try {
+      if (!hasPdfHeader(data)) throw new Error('Invalid PDF')
       // pdf-parse v1 is CommonJS; the default export is the parser function.
       const mod = await import('pdf-parse')
       // The parent transfers a private, exact-length ArrayBuffer. A Buffer

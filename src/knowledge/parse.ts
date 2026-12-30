@@ -6,7 +6,10 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
+import { parseHtml } from './html-dom.js'
+import { epubOrder, officeOrder, presentationText, sharedCellStrings, worksheetText } from './office-reading.js'
 import { parsePdfInWorker, PdfParseUnavailable, pdfParseSignal } from './pdf-parse-client.js'
+import { decodeMarkup, decodeText } from './text-encoding.js'
 export { disposePdfParseWorker } from './pdf-parse-client.js'
 
 /**
@@ -24,6 +27,13 @@ export const SUPPORTED_DOCUMENT_EXTENSIONS = [
 export function extensionOf(fileName: string): string {
   const idx = fileName.lastIndexOf('.')
   return idx >= 0 ? fileName.slice(idx + 1).toLowerCase() : ''
+}
+
+const acceptedExtensions = new Set<string>(SUPPORTED_DOCUMENT_EXTENSIONS)
+
+/** Uploads, directory discovery and byte estimates must accept the same names. */
+export function supportsDocument(fileName: string): boolean {
+  return acceptedExtensions.has(extensionOf(fileName))
 }
 
 /** Content-Type by file name. Directory imports historically omitted the
@@ -55,10 +65,21 @@ const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
   svg: 'image/svg+xml',
 }
 
+const SAFE_MEDIA_TYPE_RE = /^[a-z0-9!#$&^_.+-]{1,64}\/[a-z0-9!#$&^_.+-]{1,128}(?:[ \t]*;[ \t]*[a-z0-9!#$&^_.+-]{1,64}=(?:[a-z0-9!#$&^_.+-]{1,128}|"[\t\x20\x21\x23-\x5b\x5d-\x7e]{0,128}"))*$/i
+
+/** Strict RFC 9110 media-type syntax check (OWS is SP/HTAB only; rejects CR/LF/NUL/Unicode whitespace). */
+export function isValidMimeType(value: string): boolean {
+  if (/[\x00-\x08\x0a-\x1f\x7f\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]/.test(value)) return false
+  const trimmed = value.replace(/^[ \t]+|[ \t]+$/g, '')
+  return trimmed.length > 0 && trimmed.length <= 255 && SAFE_MEDIA_TYPE_RE.test(trimmed)
+}
+
 /** Keep a specific declared type. Browsers also send octet-stream for files whose type they cannot determine. */
 export function mimeTypeForFileName(fileName: string, declared?: string): string | undefined {
-  const type = declared?.split(';', 1)[0]?.trim().toLowerCase()
-  if (type && type !== 'application/octet-stream') return declared
+  const trimmed = typeof declared === 'string' ? declared.trim() : undefined
+  const valid = trimmed !== undefined && isValidMimeType(trimmed)
+  const type = valid ? trimmed.split(';', 1)[0]!.trim().toLowerCase() : undefined
+  if (valid && type && type !== 'application/octet-stream') return trimmed
   const extension = extensionOf(fileName)
   return Object.hasOwn(MIME_BY_EXTENSION, extension) ? MIME_BY_EXTENSION[extension] : type || undefined
 }
@@ -74,94 +95,85 @@ export async function parseDocumentBuffer(
   const ext = extensionOf(fileName)
   if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer, pdfParseSignal(signal))
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
-    return parseDocx(buffer)
+    return parseDocx(buffer, signal)
   }
-  if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeText(buffer))
-  if (ext === 'pptx') return parsePptx(buffer)
-  if (ext === 'xlsx') return parseXlsx(buffer)
-  if (ext === 'epub') return parseEpub(buffer)
-  if (ext === 'doc') return parseDoc(buffer)
-  if (ext === 'ppt') return parseLegacyOffice(buffer, 'ppt')
-  if (ext === 'xls') return parseLegacyOffice(buffer, 'xlsx')
+  if (ext === 'html' || ext === 'htm') {
+    return extractHtmlToMarkdown(decodeMarkup(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength), true, mimeType))
+  }
+  if (ext === 'pptx') return parsePptx(buffer, signal)
+  if (ext === 'xlsx') return parseXlsx(buffer, signal)
+  if (ext === 'epub') return parseEpub(buffer, signal)
+  if (ext === 'doc') return parseDoc(buffer, signal)
+  if (ext === 'ppt') return parseLegacyOffice(buffer, 'ppt', signal)
+  if (ext === 'xls') return parseLegacyOffice(buffer, 'xlsx', signal)
   // txt / md / csv / json / log / code and anything else text-like
-  return decodeText(buffer)
+  return decodeText(buffer, mimeType)
 }
 
-function decodeText(buffer: Uint8Array): string {
-  // UTF-8 with a GBK/GB18030 fallback: Chinese exports of txt/csv/log are
-  // often GBK-encoded, and decoding them as UTF-8 silently yields U+FFFD
-  // garbage. BOM wins; otherwise a decode with many replacement chars (or a
-  // strict-mode failure) falls back to GB18030.
-  if (buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf) {
-    return new TextDecoder('utf-8').decode(buffer.subarray(3))
+function htmlBody(html: string) {
+  const doc = parseHtml(html)
+  const title = doc.head?.querySelector('title')?.textContent?.trim() ?? ''
+  const body = doc.body ?? doc.documentElement
+  for (const node of Array.from(body.querySelectorAll('title,script,style,noscript,nav,footer,aside,form,iframe,svg,canvas,template'))) {
+    node.parentNode?.replaceChild(doc.createTextNode(' '), node)
   }
-  const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(buffer)
-  // A cheap heuristic: count replacement characters. Real text (CJK or
-  // latin) virtually never contains U+FFFD; GBK bytes decode to it in bulk.
-  let replacements = 0
-  for (let i = 0; i < utf8.length; i += 1) {
-    if (utf8.charCodeAt(i) === 0xfffd) {
-      replacements += 1
-      if (replacements > 8) break
-    }
+  return { title, body }
+}
+
+function plainBody(body: Element): string {
+  const blocks = new Set(['p', 'div', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'li', 'tr', 'section', 'article', 'blockquote', 'br', 'hr', 'pre'])
+  const parts: string[] = []
+  const stack: Array<Node | string> = [body]
+  while (stack.length) {
+    const node = stack.pop()!
+    if (typeof node === 'string') { parts.push(node); continue }
+    if (node.nodeType === 3) { parts.push(node.nodeValue ?? ''); continue }
+    if (node.nodeType !== 1) continue
+    const separator = blocks.has((node as Element).localName) ? '\n' : ' '
+    parts.push(separator)
+    stack.push(separator)
+    for (let child = node.lastChild; child; child = child.previousSibling) stack.push(child)
   }
-  if (replacements <= 8) return utf8
-  try {
-    return new TextDecoder('gb18030').decode(buffer)
-  } catch {
-    return utf8
-  }
+  return parts.join('').split('\n').map(line => line.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n')
 }
 
 /** Strip an HTML document down to its title and body text. */
 export function extractFromHtml(html: string): { title: string; text: string } {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const title = titleMatch !== null ? decodeEntities(titleMatch[1].trim()) : ''
-  const withoutBlocks = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-  const withBreaks = withoutBlocks
-    .replace(/<\/(p|div|h[1-6]|li|tr|section|article|blockquote)>/gi, '\n')
-    .replace(/<(br|hr)\s*\/?>/gi, '\n')
-  const withoutTags = withBreaks.replace(/<[^>]+>/g, ' ')
-  const text = decodeEntities(withoutTags)
-    .split('\n')
-    .map(line => line.replace(/\s+/g, ' ').trim())
-    .filter(line => line.length > 0)
-    .join('\n')
-  return { title, text }
+  const { title, body } = htmlBody(html)
+  return { title, text: plainBody(body) }
 }
 
 // ── HTML → Markdown (structure-preserving) ───────────────────────────────────
 
 let turndownCtor: unknown = null
 
-async function loadTurndown(): Promise<new (options?: Record<string, unknown>) => { turndown(html: string): string }> {
+async function loadTurndown(): Promise<new (options?: Record<string, unknown>) => {
+  turndown(input: string | Element): string
+  addRule(name: string, rule: { filter: string; replacement(content: string, table: Element): string }): void
+}> {
   if (turndownCtor === null) {
     const mod = await import('turndown')
     turndownCtor = mod.default ?? mod
   }
-  return turndownCtor as new (options?: Record<string, unknown>) => { turndown(html: string): string }
+  return turndownCtor as new (options?: Record<string, unknown>) => {
+    turndown(input: string | Element): string
+    addRule(name: string, rule: { filter: string; replacement(content: string, table: Element): string }): void
+  }
 }
 
 /**
- * HTML → Markdown via turndown (headings/lists/links/code blocks/tables
- * survive, so the heading-aware chunker works — the local analogue of Cherry's
- * Jina Reader output). Page chrome (nav/footer/aside/form/iframe/svg) is
- * stripped first. Falls back to the regex text strip when turndown is
- * unavailable or yields nothing.
+ * HTML → Markdown via inert DOM + turndown (headings/lists/links/code
+ * blocks/tables survive, so the heading-aware chunker works). Page chrome
+ * (nav/footer/aside/form/iframe/svg) is removed from the inert DOM first.
+ * Falls back to plain DOM text when turndown is unavailable or yields nothing.
  */
 export async function extractHtmlToMarkdown(html: string): Promise<string> {
-  const cleaned = html
-    .replace(/<!--[\s\S]*?-->/g, ' ')
-    .replace(/<head[\s\S]*?<\/head>/gi, ' ')
-    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
-    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
-    .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
-    .replace(/<(nav|footer|aside|form|iframe|svg|canvas|template)[\s\S]*?<\/\1>/gi, ' ')
+  return (await extractHtmlDocument(html)).text
+}
+
+/** Full HTML document extraction: title + structure-preserving Markdown body. */
+export async function extractHtmlDocument(html: string): Promise<{ title: string; text: string }> {
+  const { title, body } = htmlBody(html)
   try {
     const Turndown = await loadTurndown()
     const converter = new Turndown({
@@ -170,43 +182,27 @@ export async function extractHtmlToMarkdown(html: string): Promise<string> {
       bulletListMarker: '-',
       emDelimiter: '*',
     })
-    const markdown = converter.turndown(cleaned)
-    if (markdown.trim().length === 0) return extractFromHtml(html).text
-    return markdown.replace(/\n{3,}/g, '\n\n').trim()
-  } catch {
-    return extractFromHtml(html).text
-  }
-}
-
-/** Full HTML document extraction: title + structure-preserving Markdown body. */
-export async function extractHtmlDocument(html: string): Promise<{ title: string; text: string }> {
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const title = titleMatch !== null ? decodeEntities(titleMatch[1].trim()) : ''
-  const text = await extractHtmlToMarkdown(html)
-  return { title, text }
-}
-
-const NAMED_ENTITIES: Record<string, string> = {
-  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ',
-  mdash: '—', ndash: '–', hellip: '…', lsquo: '\u2018', rsquo: '\u2019',
-  ldquo: '\u201c', rdquo: '\u201d', copy: '©', reg: '®', trade: '™',
-  middot: '·', bull: '•', times: '×', divide: '÷', deg: '°', plusmn: '±',
-}
-
-/** Decode HTML character references: numeric (decimal + hex) and common named entities. */
-function decodeEntities(text: string): string {
-  return text
-    .replace(/&#x([0-9a-f]+);/gi, (_match, hex: string) => codePointFrom(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_match, dec: string) => codePointFrom(Number(dec)))
-    .replace(/&([a-z][a-z0-9]+);/gi, (match, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? match)
-}
-
-function codePointFrom(value: number): string {
-  // Lone surrogates (0xD800–0xDFFF) must not pass through: String.fromCodePoint
-  // accepts them, but the resulting string is not valid text and would be
-  // replaced again on any later UTF-8 encode.
-  if (!Number.isInteger(value) || value < 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff)) return '\ufffd'
-  return String.fromCodePoint(value)
+    // Turndown flattens table cells by default. Reuse the structured
+    // document projection so captions, column spans and values stay aligned.
+    if (body.querySelector('table')) {
+      const { tableText } = await import('./parsed-document.js')
+      converter.addRule('knowledgeTable', {
+        filter: 'table',
+        replacement(content: string, table: Element) {
+          if (table.querySelector('table')) return content
+          const caption = table.querySelector('caption')?.textContent?.trim()
+          try {
+            const grid = tableText(table.outerHTML)
+            if (!grid.startsWith('| ')) return content
+            return '\n\n' + (caption ? caption + '\n\n' : '') + grid + '\n\n'
+          } catch { return content }
+        },
+      })
+    }
+    const text = converter.turndown(body).replace(/\n{3,}/g, '\n\n').trim()
+    if (text) return { title, text }
+  } catch { /* Preserve readable body text if Markdown conversion fails. */ }
+  return { title, text: plainBody(body) }
 }
 
 // ── optional parsers ─────────────────────────────────────────────────────────
@@ -398,132 +394,115 @@ async function parsePdf(buffer: Uint8Array, signal: AbortSignal): Promise<string
   )
 }
 
-async function parseDocx(buffer: Uint8Array): Promise<string> {
+async function parseDocx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   try {
+    // DOCX is a ZIP container; inflate every entry through the guarded reader
+    // before mammoth touches the archive, so a forged central directory cannot
+    // slip a huge entry past the declared-size check.
+    const archive = await loadZip(buffer)
+    signal?.throwIfAborted()
+    for (const name of Object.keys(archive.files)) {
+      signal?.throwIfAborted()
+      const entry = archive.files[name]
+      if (entry !== undefined && entry.dir !== true) await entry.bytes!()
+    }
     const mammoth = await loadMammoth()
+    signal?.throwIfAborted()
     const result = await mammoth.extractRawText({ buffer: Buffer.from(buffer) })
+    signal?.throwIfAborted()
     const text = result?.value ?? ''
     if (text.trim().length === 0) throw new Error('DOCX contains no extractable text')
     return text
   } catch (error) {
+    signal?.throwIfAborted()
     throw new Error(`DOCX parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-async function parseDoc(buffer: Uint8Array): Promise<string> {
+async function parseDoc(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   try {
     const WordExtractor = await loadWordExtractor()
+    signal?.throwIfAborted()
     const extractor = new WordExtractor()
     const doc = await extractor.extract(Buffer.from(buffer))
+    signal?.throwIfAborted()
     const text = doc.getBody() ?? ''
     if (text.trim().length === 0) throw new Error('DOC contains no extractable text')
     return text
   } catch (error) {
+    signal?.throwIfAborted()
     throw new Error(`DOC parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
 /** Legacy OLE office formats (.ppt / .xls) via @firecrawl/anydoc → Markdown. */
-async function parseLegacyOffice(buffer: Uint8Array, format: string): Promise<string> {
+async function parseLegacyOffice(buffer: Uint8Array, format: string, signal?: AbortSignal): Promise<string> {
   try {
     const anydoc = await loadAnydoc()
+    signal?.throwIfAborted()
     const markdown = await anydoc.toMarkdownBytes(buffer, format)
+    signal?.throwIfAborted()
     const text = markdown.trim()
     if (text.length === 0) throw new Error('document contains no extractable content')
     return text
   } catch (error) {
+    signal?.throwIfAborted()
     throw new Error(`document parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 
-async function parsePptx(buffer: Uint8Array): Promise<string> {
+async function parsePptx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
+  signal?.throwIfAborted()
   const slides: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
-    if (!/^ppt\/slides\/slide\d+\.xml$/.test(name)) continue
+  for (const name of await officeOrder(zip, true)) {
+    signal?.throwIfAborted()
     const xml = await zip.files[name].async('string')
-    slides.push(stripXmlText(xml, 'a:t'))
+    signal?.throwIfAborted()
+    slides.push(presentationText(xml))
   }
   if (slides.length === 0) throw new Error('PPTX contains no extractable slides')
   return slides.join('\n\n')
 }
 
-async function parseXlsx(buffer: Uint8Array): Promise<string> {
+async function parseXlsx(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
-  const shared = zip.files['xl/sharedStrings.xml']
-  const sharedStrings: string[] = []
-  if (shared !== undefined) {
-    const xml = await shared.async('string')
-    // One entry per <si> — a rich-text shared string with multiple runs
-    // (<r><t>…</t></r>×N) must join into ONE string, not N entries, or every
-    // later index would be off by the run count.
-    for (const si of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
-      const inner = si[1] ?? ''
-      const text = [...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeEntities(m[1] ?? '')).join('')
-      sharedStrings.push(text)
-    }
+  signal?.throwIfAborted()
+  let sharedPath: string | undefined
+  const order = await officeOrder(zip, false, path => {
+    if (sharedPath && sharedPath !== path) throw new Error('Spreadsheet has conflicting shared-string parts')
+    sharedPath = path
+  })
+  const shared = zip.files[sharedPath ?? 'xl/sharedStrings.xml']
+  const strings = shared ? sharedCellStrings(await shared.async('string')) : []
+  const sheets: string[] = []
+  let remaining = MAX_ARCHIVE_UNCOMPRESSED_BYTES
+  for (const name of order) {
+    signal?.throwIfAborted()
+    if (sheets.length) remaining -= 2
+    if (remaining < 0) throw new Error('Spreadsheet exceeds the text limit')
+    const text = worksheetText(await zip.files[name]!.async('string'), strings, remaining)
+    remaining -= text.length
+    sheets.push(text)
   }
-  const lines: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
-    if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(name)) continue
-    const xml = await zip.files[name].async('string')
-    const rows = xml.split(/<row\b/)
-    for (const row of rows) {
-      const cells: string[] = []
-      for (const cell of row.matchAll(/<c\b[^>]*>([\s\S]*?)<\/c>/g)) {
-        const tag = cell[0] ?? ''
-        const type = /<c\b[^>]*\bt="([^"]*)"/.exec(tag)?.[1]
-        const content = cell[1] ?? ''
-        const inline = /<is>([\s\S]*?)<\/is>/.exec(content)
-        if (inline !== null) {
-          const text = [...(inline[1] ?? '').matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeEntities(m[1] ?? '')).join('')
-          cells.push(text)
-          continue
-        }
-        const ref = /<v>([\s\S]*?)<\/v>/.exec(content)
-        const raw = ref?.[1] ?? ''
-        if (type === 's') {
-          // Shared-string reference: the <v> is an INDEX, and only for t="s".
-          const sharedIdx = Number(raw)
-          if (Number.isInteger(sharedIdx) && sharedIdx >= 0 && sharedIdx < sharedStrings.length) {
-            cells.push(sharedStrings[sharedIdx])
-          }
-        } else if (type === 'b') {
-          cells.push(raw === '1' ? '1' : '0')
-        } else if (raw.trim().length > 0) {
-          // Numbers, dates, formula results etc.: <v> is the literal value.
-          cells.push(decodeEntities(raw))
-        }
-      }
-      if (cells.some(cell => cell.trim().length > 0)) lines.push(cells.join('\t'))
-    }
-  }
-  if (lines.length === 0) throw new Error('XLSX contains no extractable cells')
-  return lines.join('\n')
+  if (!sheets.some(text => text.trim())) throw new Error('XLSX contains no extractable cells')
+  return sheets.join('\n\n')
 }
 
-async function parseEpub(buffer: Uint8Array): Promise<string> {
+async function parseEpub(buffer: Uint8Array, signal?: AbortSignal): Promise<string> {
   const zip = await loadZip(buffer)
+  signal?.throwIfAborted()
   const pages: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
-    if (!/\.(xhtml|html|htm)$/.test(name)) continue
-    if (/nav|toc|cover/i.test(name)) continue
+  for (const name of await epubOrder(zip)) {
+    signal?.throwIfAborted()
     const html = await zip.files[name].async('string')
+    signal?.throwIfAborted()
     const text = await extractHtmlToMarkdown(html)
+    signal?.throwIfAborted()
     if (text.trim().length > 0) pages.push(text)
   }
   if (pages.length === 0) throw new Error('EPUB contains no extractable pages')
   return pages.join('\n\n')
-}
-
-/** Extract the text nodes of one XML tag name, in document order. */
-function stripXmlText(xml: string, tag: string): string {
-  const parts: string[] = []
-  const pattern = new RegExp(`<${tag}[^>]*>([\\s\\S]*?)<\\/${tag}>`, 'g')
-  for (const match of xml.matchAll(pattern)) {
-    if (match[1] !== undefined) parts.push(decodeEntities(match[1]))
-  }
-  return parts.join('')
 }
 
 // ── lazy loaders ─────────────────────────────────────────────────────────────
@@ -543,32 +522,144 @@ async function loadAnydoc(): Promise<{ toMarkdownBytes(bytes: Uint8Array, format
   return mod as unknown as { toMarkdownBytes(bytes: Uint8Array, format?: string): Promise<string> }
 }
 
-interface ZipHandle {
-  files: Record<string, { async(type: 'string'): Promise<string> }>
+interface ZipEntry {
+  readonly name: string
+  readonly dir?: boolean
+  async(type: 'string'): Promise<string>
+  bytes?(): Promise<Uint8Array>
+  nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void }
 }
 
-/** Cap on total uncompressed bytes accepted from an office archive (zip-bomb guard). */
-const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 256 * 1024 * 1024
+interface ZipHandle {
+  files: Record<string, ZipEntry>
+}
+
+/** Cap on actual inflated bytes from an office/EPUB archive (zip-bomb guard). */
+const MAX_ARCHIVE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024
+/** A single entry must not inflate past the archive cap. */
+const MAX_ZIP_ENTRY_BYTES = 64 * 1024 * 1024
+const MAX_ZIP_ENTRIES = 10_000
+
+interface ZipEntrySource {
+  async(type: 'string' | 'uint8array'): Promise<string | Uint8Array>
+  nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void }
+}
+
+interface ZipBudget { used: number }
+
+async function inflateZipEntry(
+  entry: ZipEntrySource,
+  type: 'string' | 'uint8array',
+  budget: ZipBudget = { used: 0 },
+  html = false,
+): Promise<string | Uint8Array> {
+  const stream = entry.nodeStream?.('nodebuffer')
+  if (stream === undefined) {
+    // Without a stream the loader has already inflated the entry in memory, so
+    // a declared-size check cannot stop a zip bomb. Refuse rather than call an
+    // unbounded async().
+    throw new Error('archive entry cannot be safely unpacked: the loader exposes no stream')
+  }
+  const chunks: Buffer[] = []
+  let total = 0
+  const collect = (piece: Buffer | string): void => {
+    const byteLen = typeof piece === 'string' ? Buffer.byteLength(piece) : piece.byteLength
+    total += byteLen
+    budget.used += byteLen
+    if (total > MAX_ZIP_ENTRY_BYTES || budget.used > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+      throw new Error(`archive entry too large to unpack (over ${Math.round(MAX_ZIP_ENTRY_BYTES / 1024 / 1024)} MB)`)
+    }
+    chunks.push(typeof piece === 'string' ? Buffer.from(piece) : piece)
+  }
+  if (typeof (stream as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function') {
+    try {
+      for await (const piece of stream as AsyncIterable<Buffer | string>) collect(piece)
+    } catch (error) {
+      stream.destroy?.()
+      throw error instanceof Error ? error : new Error(String(error))
+    }
+  } else {
+    // JSZip's NodejsStreamOutputAdapter exposes an EventEmitter instead of an
+    // async iterator in some Node builds. A throwing data listener would escape
+    // the promise and crash the host, so record the failure and destroy the
+    // stream instead.
+    const emitter = stream as unknown as {
+      on(event: 'data', listener: (piece: Buffer | string) => void): unknown
+      once(event: 'end' | 'error' | 'close', listener: (...args: never[]) => void): unknown
+      removeListener?(event: string, listener: (...args: never[]) => void): unknown
+      destroy?(): void
+    }
+    await new Promise<void>((resolve, reject) => {
+      let settled = false
+      let ended = false
+      const fail = (error: Error): void => {
+        if (settled) return
+        settled = true
+        emitter.destroy?.()
+        reject(error)
+      }
+      const finish = (): void => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      emitter.on('data', piece => {
+        if (settled) return
+        try { collect(piece) } catch (error) { fail(error instanceof Error ? error : new Error(String(error))) }
+      })
+      emitter.once('end', () => { ended = true; finish() })
+      emitter.once('error', ((error: unknown) => fail(error instanceof Error ? error : new Error(String(error)))) as never)
+      emitter.once('close', () => {
+        if (!ended) fail(new Error('archive entry stream closed before it ended'))
+      })
+    })
+  }
+  const buffer = Buffer.concat(chunks)
+  return type === 'string' ? decodeMarkup(buffer, html) : buffer
+}
+
+/** Read one archive entry as text through the same actual-byte cap. */
+export async function readZipEntryText(entry: { async(type: 'string'): Promise<string>; nodeStream?(type: 'nodebuffer'): AsyncIterable<Buffer | string> & { destroy?(): void } }): Promise<string> {
+  const source: ZipEntrySource = {
+    async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
+    ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
+  }
+  return (await inflateZipEntry(source, 'string')) as string
+}
 
 async function loadZip(buffer: Uint8Array): Promise<ZipHandle> {
   const mod = await import('jszip')
-  const JSZip = (mod.default ?? mod) as new () => { loadAsync(data: Uint8Array): Promise<ZipHandle> }
+  const JSZip = (mod.default ?? mod) as unknown as new () => { loadAsync(data: Uint8Array): Promise<ZipHandle> }
   let zip: ZipHandle
   try {
     zip = await new JSZip().loadAsync(buffer)
   } catch (error) {
     throw new Error(`archive parsing failed: ${error instanceof Error ? error.message : String(error)}`)
   }
-  // Zip-bomb guard: reject archives whose declared uncompressed size exceeds
-  // the cap before any entry is inflated into memory. (JSZip's
-  // `_data.uncompressedSize` is internal; the entries' names + `_data` shape
-  // is not a public API, so probe via the loader object instead.)
-  const total = Object.values(zip.files).reduce((sum, entry) => {
+  const entries = Object.values(zip.files).filter(entry => entry.dir !== true)
+  if (entries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`archive has too many entries (${entries.length})`)
+  }
+  // Declared sizes are only a cheap first check; a forged central directory can
+  // understate them. Every entry's async() now streams through the actual-byte
+  // budget, so a forged archive cannot inflate past the cap.
+  const declared = entries.reduce((sum, entry) => {
     const size = (entry as unknown as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
     return sum + (typeof size === 'number' && Number.isFinite(size) ? size : 0)
   }, 0)
-  if (total > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
-    throw new Error(`archive too large to unpack (${Math.round(total / 1024 / 1024)} MB uncompressed)`)
+  if (declared > MAX_ARCHIVE_UNCOMPRESSED_BYTES) {
+    throw new Error(`archive too large to unpack (${Math.round(declared / 1024 / 1024)} MB declared)`)
+  }
+  const budget: ZipBudget = { used: 0 }
+  for (const entry of entries) {
+    // Preserve the prototype methods: spreading a JSZip entry drops async and
+    // nodeStream, which made the streaming path unreachable.
+    const source: ZipEntrySource = {
+      async: async type => (entry.async as unknown as (typeName: 'string' | 'uint8array') => Promise<string | Uint8Array>)(type),
+      ...(entry.nodeStream !== undefined ? { nodeStream: (type: 'nodebuffer') => entry.nodeStream!(type) } : {}),
+    }
+    entry.async = async () => (await inflateZipEntry(source, 'string', budget, /\.(?:x?html?)$/i.test(entry.name))) as string
+    entry.bytes = async () => (await inflateZipEntry(source, 'uint8array', budget)) as Uint8Array
   }
   return zip
 }

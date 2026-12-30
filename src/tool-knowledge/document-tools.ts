@@ -341,8 +341,8 @@ export function registerDocumentTools(ctx: Context): void {
     async execute(args) {
       requireDocumentEnabled(knowledge, args.documentId)
       if (args.pattern !== undefined) {
-        const result = knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
-        return { documentId: result.id, title: result.title, totalMatches: result.totalMatches, matches: result.matches }
+        const result = await knowledge.grepDocument(args.documentId, args.pattern, args.maxMatches, args.ignoreCase !== false)
+        return { documentId: result.id, title: result.title, totalMatches: result.totalMatches, truncated: result.truncated, matches: result.matches }
       }
       const result = knowledge.readDocumentText(args.documentId, args.charStart, args.charEnd)
       return {
