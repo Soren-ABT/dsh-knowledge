@@ -4,7 +4,7 @@ import { DirectorySyncControls } from './DirectorySyncControls.js'
 import { IconDoc, IconFolderOpen, IconLink, IconPencil } from './icons.js'
 import type { Translate } from './locales.js'
 
-const glyphs = { directory: IconFolderOpen, file: IconDoc, url: IconLink, text: IconPencil }
+const glyphs = { directory: IconFolderOpen, file: IconDoc, url: IconLink, text: IconPencil, sharepoint: IconLink }
 
 /** The host supplies a sample of root sources, not a complete inventory. */
 export function SourceSummary({ sources, scans, busy, t, onBind, onScan, onInterval }: {

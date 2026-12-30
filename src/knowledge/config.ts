@@ -9,7 +9,7 @@
 import Schema from '@deepseek-ai/schemastery'
 import { clampInt } from './bounds.js'
 import type { ConfigOverrides } from './domain.js'
-import type { BaseConfig, EmbeddingProvider, KnowledgeConfig, SearchMode } from './types.js'
+import type { AuthMode, BaseConfig, EmbeddingProvider, KnowledgeConfig, SearchMode } from './types.js'
 import type { DocumentProcessor, MineruTier } from './processing-types.js'
 
 export interface Config {
@@ -115,6 +115,26 @@ export interface Config {
    * 0 keeps the models hot forever (fastest, at the cost of resident memory).
    */
   localWorkerIdleTimeoutMs: number
+  /** Opt-in authentication mode (`'none'` by default so single-user upstream deployments work identically). */
+  authMode?: AuthMode
+  /** Active Directory backend: `'samba'` (production kinit + Samba LDAP/SMB) or `'mock'` (JSON file). */
+  adBackend?: 'samba' | 'mock'
+  /** Path to operator-owned AD JSON config (`realm`, `domainController`, etc.). */
+  adConfigPath?: string
+  /** Path to mock AD JSON users file when `adBackend` is `'mock'`. */
+  adMockFile?: string
+  /** Path to operator-owned AD group policy JSON file. */
+  adGroupPolicyFile?: string
+  /** Microsoft Graph app credentials for SharePoint / OneDrive sync. */
+  sharepointTenantId?: string
+  sharepointClientId?: string
+  sharepointClientSecret?: string
+  sharepointBaseUrl?: string
+  sharepointTokenUrl?: string
+  /** Keep external originals in Graph rather than copying into local raw storage. */
+  externalOriginals?: boolean
+  /** On-demand byte budget for cached external originals (bytes). */
+  originalCacheBytes?: number
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -171,6 +191,18 @@ export const Config: Schema<Config> = Schema.object({
   injectUsagePrompt: Schema.boolean().default(true),
   autoRetrieveWeight: Schema.number().default(3),
   localWorkerIdleTimeoutMs: Schema.number().default(60000),
+  authMode: Schema.union(['none', 'local', 'ad']).default('none'),
+  adBackend: Schema.union(['samba', 'mock']).default('samba'),
+  adConfigPath: Schema.string().default(''),
+  adMockFile: Schema.string().default(''),
+  adGroupPolicyFile: Schema.string().default(''),
+  sharepointTenantId: Schema.string().default(''),
+  sharepointClientId: Schema.string().default(''),
+  sharepointClientSecret: Schema.string().default(''),
+  sharepointBaseUrl: Schema.string().default(''),
+  sharepointTokenUrl: Schema.string().default(''),
+  externalOriginals: Schema.boolean().default(false),
+  originalCacheBytes: Schema.number().default(256 * 1024 * 1024),
 })
 
 /** Resolve a full config from deployment defaults plus runtime overrides. */
@@ -235,6 +267,15 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     autoRetrieveWeight: clampInt(overrides.autoRetrieveWeight ?? config.autoRetrieveWeight, 0, 5, 3),
     localWorkerIdleTimeoutMs: clampInt(overrides.localWorkerIdleTimeoutMs ?? config.localWorkerIdleTimeoutMs, 0, 24 * 3600 * 1000, 60000),
     localModelCacheDir: overrides.localModelCacheDir ?? config.localModelCacheDir,
+    ...(overrides.sharepointTenantId !== undefined || config.sharepointTenantId ? { sharepointTenantId: overrides.sharepointTenantId ?? config.sharepointTenantId ?? '' } : {}),
+    ...(overrides.sharepointClientId !== undefined || config.sharepointClientId ? { sharepointClientId: overrides.sharepointClientId ?? config.sharepointClientId ?? '' } : {}),
+    ...(overrides.sharepointClientSecret !== undefined || config.sharepointClientSecret ? { sharepointClientSecret: overrides.sharepointClientSecret ?? config.sharepointClientSecret ?? '' } : {}),
+    ...(overrides.sharepointBaseUrl !== undefined || config.sharepointBaseUrl ? { sharepointBaseUrl: overrides.sharepointBaseUrl ?? config.sharepointBaseUrl ?? '' } : {}),
+    ...(overrides.sharepointTokenUrl !== undefined || config.sharepointTokenUrl ? { sharepointTokenUrl: overrides.sharepointTokenUrl ?? config.sharepointTokenUrl ?? '' } : {}),
+    ...(overrides.externalOriginals !== undefined || config.externalOriginals ? { externalOriginals: overrides.externalOriginals ?? config.externalOriginals ?? false } : {}),
+    ...(overrides.originalCacheBytes !== undefined || config.originalCacheBytes !== undefined
+      ? { originalCacheBytes: clampInt(overrides.originalCacheBytes ?? config.originalCacheBytes ?? 256 * 1024 * 1024, 0, 4 * 1024 * 1024 * 1024, 256 * 1024 * 1024) }
+      : {}),
   }
 }
 

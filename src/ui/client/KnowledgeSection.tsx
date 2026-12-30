@@ -14,6 +14,7 @@ import type { JSX, CSSProperties, DragEvent } from 'react'
 import { RecallPanel, emptyRecallDraft } from './RecallPanel.js'
 import { KnowledgeApi } from './api.js'
 import { BaseNavigator } from './BaseNavigator.js'
+import { OneDriveControls } from './OneDriveControls.js'
 import { ResizeHandle } from './ResizeHandle.js'
 import type { BaseDialog } from './BaseNavigator.js'
 import { KnowledgeToggle } from './KnowledgeToggle.js'
@@ -1315,6 +1316,13 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
           label={t('dragResize')} onChange={setNavWidth} />
 
         <main ref={mainRef} style={style.main} className="kb-scroll">
+          <OneDriveControls
+            api={api}
+            t={t}
+            paused={false}
+            refresh={refreshBases}
+            select={async (baseId) => { selectBase(baseId) }}
+          />
           {selectedBaseId === null || selectedBase === null ? (
             <div style={{ ...style.card, ...style.empty }}>
               <div style={{ fontSize: 30, marginBottom: 8, color: C.muted }}><IconBook size={30} color={C.muted} /></div>

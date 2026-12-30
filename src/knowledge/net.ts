@@ -9,6 +9,7 @@
  * @module dsh-knowledge/knowledge/net
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
 
 let proxyApplied = false
@@ -57,6 +58,16 @@ export interface HttpFetchOptions {
   signal?: AbortSignal
 }
 
+const sourceChecks = new AsyncLocalStorage<((signal?: AbortSignal) => Promise<void>) | undefined>()
+
+/** Run outbound HTTP requests under a per-attempt source-grant check. */
+export function withSourceRequestGuard<T>(
+  check: (signal?: AbortSignal) => Promise<void>,
+  work: () => Promise<T>,
+): Promise<T> {
+  return sourceChecks.run(check, work)
+}
+
 /** fetch through the global (proxy-aware) dispatcher with timeout + one retry. */
 export async function httpFetch(url: string, options: HttpFetchOptions = {}): Promise<Response> {
   const { method, headers, body, redirect, signal } = options
@@ -69,6 +80,9 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     throwIfAborted(signal)
     if (attempt > 0 && options.retryAllowed && !options.retryAllowed()) break
+    const sourceCheck = sourceChecks.getStore()
+    if (sourceCheck) await sourceCheck(signal)
+    throwIfAborted(signal)
     const remainingMs = deadlineAt !== undefined ? Math.ceil(deadlineAt - Date.now()) : timeoutMs
     if (remainingMs <= 0) {
       lastError = new DOMException('The operation timed out', 'TimeoutError')

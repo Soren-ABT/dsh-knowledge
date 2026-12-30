@@ -6,6 +6,13 @@
 
 export type KnowledgeKey =
   | 'mineruLocalOption' | 'mineruLocalDesc' | 'mineruLocalUrl' | 'mineruLocalKey'
+  | 'oneDriveFolder' | 'oneDriveConnect' | 'oneDriveAuthorize' | 'oneDriveWaiting' | 'oneDrivePath'
+  | 'oneDrivePreview' | 'oneDriveConfirm' | 'oneDriveSync' | 'oneDriveSyncing' | 'oneDriveDisconnect'
+  | 'oneDrivePersonal' | 'oneDriveBusiness' | 'oneDriveCreated' | 'oneDriveUpdated' | 'oneDriveUnchanged'
+  | 'oneDriveRemoved' | 'oneDriveSkipped' | 'oneDriveFailed'
+  | 'sharePointTarget' | 'sharePointConnection' | 'sharePointTenantId' | 'sharePointClientId'
+  | 'sharePointClientSecret' | 'sharePointBaseUrl' | 'sharePointTokenUrl' | 'sharePointSync' | 'sharePointStatus'
+  | 'signIn' | 'signOut' | 'authLoading'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
   | 'processorCheck' | 'processorChecking' | 'processorCheckSaved' | 'processorCheckSuccess'
   | 'processingTimeout' | 'structuredChunking' | 'structuredChunkingHint'
@@ -866,6 +873,36 @@ export const zh: Record<KnowledgeKey, string> = {
   captionBaseUrlOllamaPlaceholder: 'Ollama 地址（默认 http://127.0.0.1:11434）',
   captionBaseUrlPlaceholder: 'API 地址（留空用嵌入模型地址）',
   citationSource: '（知识库 {id}）',
+  oneDriveFolder: 'OneDrive 文件夹',
+  oneDriveConnect: '连接 OneDrive',
+  oneDriveAuthorize: '在 Microsoft 中登录',
+  oneDriveWaiting: '正在等待 Microsoft 授权',
+  oneDrivePath: '文件夹路径（例如 Demo/Aster）',
+  oneDrivePreview: '预览文件夹',
+  oneDriveConfirm: '确认此文件夹',
+  oneDriveSync: '同步文件夹',
+  oneDriveSyncing: '正在同步 OneDrive',
+  oneDriveDisconnect: '断开连接',
+  oneDrivePersonal: '个人 Microsoft 帐户',
+  oneDriveBusiness: '工作或学校帐户',
+  oneDriveCreated: '新增',
+  oneDriveUpdated: '更新',
+  oneDriveUnchanged: '未变更',
+  oneDriveRemoved: '移除',
+  oneDriveSkipped: '跳过',
+  oneDriveFailed: '失败',
+  sharePointTarget: '站点 URL、OneDrive 账号或驱动器 ID',
+  sharePointConnection: 'Microsoft Graph 应用凭据（管理员）',
+  sharePointTenantId: '租户 ID',
+  sharePointClientId: '客户端 ID',
+  sharePointClientSecret: '客户端密钥',
+  sharePointBaseUrl: 'Graph 根地址（可选）',
+  sharePointTokenUrl: '令牌端点（可选）',
+  sharePointSync: '立即同步',
+  sharePointStatus: '同步状态',
+  signIn: '登录',
+  signOut: '退出登录',
+  authLoading: '正在验证登录状态…',
   error: '出错了',
 }
 
@@ -1325,5 +1362,35 @@ export const en: Record<KnowledgeKey, string> = {
   captionBaseUrlOllamaPlaceholder: 'Ollama URL (default http://127.0.0.1:11434)',
   captionBaseUrlPlaceholder: 'API URL (leave empty to use the embedding model URL)',
   citationSource: ' (KB {id})',
+  oneDriveFolder: 'OneDrive folder',
+  oneDriveConnect: 'Connect OneDrive',
+  oneDriveAuthorize: 'Sign in to Microsoft',
+  oneDriveWaiting: 'Waiting for Microsoft authorization',
+  oneDrivePath: 'Folder path (e.g. Demo/Aster)',
+  oneDrivePreview: 'Preview folder',
+  oneDriveConfirm: 'Confirm this folder',
+  oneDriveSync: 'Sync folder',
+  oneDriveSyncing: 'Syncing OneDrive',
+  oneDriveDisconnect: 'Disconnect',
+  oneDrivePersonal: 'Personal Microsoft account',
+  oneDriveBusiness: 'Work or school account',
+  oneDriveCreated: 'created',
+  oneDriveUpdated: 'updated',
+  oneDriveUnchanged: 'unchanged',
+  oneDriveRemoved: 'removed',
+  oneDriveSkipped: 'skipped',
+  oneDriveFailed: 'failed',
+  sharePointTarget: 'Site URL, OneDrive account, or drive id',
+  sharePointConnection: 'Microsoft Graph app credentials (admin)',
+  sharePointTenantId: 'Tenant id',
+  sharePointClientId: 'Client id',
+  sharePointClientSecret: 'Client secret',
+  sharePointBaseUrl: 'Graph root (optional)',
+  sharePointTokenUrl: 'Token endpoint (optional)',
+  sharePointSync: 'Sync now',
+  sharePointStatus: 'Sync status',
+  signIn: 'Sign in',
+  signOut: 'Sign out',
+  authLoading: 'Checking sign-in status…',
   error: 'Error',
 }

@@ -5,12 +5,55 @@
  * @module dsh-knowledge/client/api
  */
 
+import { checkSession, sessionChanged } from './session-events.js'
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
-import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
-export type { DirectoryScanProgress, DirectoryScanSnapshot }
+import type { DirectoryScanProgress, DirectoryScanSnapshot, SharePointResolvedDrive, SharePointSyncItem, SharePointSyncResult, SharePointSyncRun } from '../../knowledge/types.js'
+import type { OneDriveStatus, OneDriveSyncResult } from '../../knowledge/onedrive.js'
+export type { DirectoryScanProgress, DirectoryScanSnapshot, SharePointResolvedDrive, SharePointSyncItem, SharePointSyncResult, SharePointSyncRun, OneDriveStatus, OneDriveSyncResult }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
+
+export type AuthMode = 'none' | 'local' | 'ad'
+export type Permission = 'read' | 'settings' | 'sync' | 'models' | 'policy'
+
+export interface PublicSessionUser {
+  id: string
+  name: string
+  kind: 'local' | 'ad'
+  groups: string[]
+  permissions: Permission[]
+}
+
+export interface AuthStatus {
+  mode: AuthMode
+  signedIn: boolean
+  user?: PublicSessionUser
+  canConfigure: boolean
+  bootstrap: boolean
+}
+
+export interface SharePointSource {
+  target: string
+  siteId?: string
+  driveId: string
+  oneDrive?: boolean
+  lastSync?: SharePointSyncRun
+}
+
+export interface SharePointStatus {
+  configured: boolean
+  source?: SharePointSource
+  lastSync?: SharePointSyncRun
+}
+
+export interface KnowledgeAuthEvent {
+  userId: string
+  kind: string
+  ok: boolean
+  detail: string
+  at: number
+}
 
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
 export type SearchMode = 'auto' | 'hybrid' | 'vector' | 'lexical'
@@ -58,6 +101,9 @@ export interface BaseConfig {
   injectUsagePrompt?: boolean
   autoRetrieveWeight?: number
   resumeInterruptedOnStartup?: boolean
+  shared?: boolean
+  ownerId?: string
+  sharepoint?: SharePointSource
 }
 
 /** One origin line for a base: where its content came from (shown under the
@@ -68,7 +114,7 @@ export interface BaseSourceInfo {
   lastDirectorySync?: DirectorySyncRun
   /** Top-level document/container that owns this source. */
   sourceId: string
-  kind: 'text' | 'file' | 'url' | 'directory'
+  kind: 'text' | 'file' | 'url' | 'directory' | 'sharepoint'
   /** Directory path / file name / URL / 'node'. */
   text: string
   /** Absolute tracked path when this source can be repointed. */
@@ -467,7 +513,12 @@ export class KnowledgeApi {
   }
 
   private async call<T>(method: string, path: string, body?: unknown, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
-    return this.readEnvelope(await this.request(method, path, body, timeoutMs, signal))
+    const response = await this.request(method, path, body, timeoutMs, signal)
+    if (!path.startsWith('/auth/')) checkSession(response)
+    const value = await this.readEnvelope<T>(response)
+    if (path === '/auth/logout') sessionChanged('clear', response)
+    if (path === '/auth/login' || path === '/auth/password') sessionChanged('refresh', response)
+    return value
   }
 
   private async readEnvelope<T>(response: Response): Promise<T> {
@@ -486,6 +537,65 @@ export class KnowledgeApi {
 
   getConfig(signal?: AbortSignal): Promise<KnowledgeConfig> {
     return this.call('GET', '/config', undefined, undefined, signal)
+  }
+
+  authStatus(signal?: AbortSignal): Promise<AuthStatus> {
+    return this.call('GET', '/auth/status', undefined, undefined, signal)
+  }
+
+  login(credentials: { username?: string; password: string }): Promise<AuthStatus> {
+    return this.call('POST', '/auth/login', credentials)
+  }
+
+  logout(): Promise<{ signedOut: boolean }> {
+    return this.call('POST', '/auth/logout', {})
+  }
+
+  setAdminPassword(password: string, setupToken?: string): Promise<AuthStatus> {
+    return this.call('POST', '/auth/password', {
+      password,
+      ...(setupToken !== undefined ? { setupToken } : {}),
+    })
+  }
+
+  authEvents(limit = 100): Promise<KnowledgeAuthEvent[]> {
+    return this.call('GET', `/admin/auth-events?limit=${Math.max(1, Math.min(1_000, limit))}`)
+  }
+
+  resolveSharePoint(target: string): Promise<SharePointResolvedDrive> {
+    return this.call('POST', '/sharepoint/resolve', { target })
+  }
+
+  getSharePointStatus(baseId: string): Promise<SharePointStatus> {
+    return this.call('GET', `/bases/${encodeURIComponent(baseId)}/sharepoint/status`)
+  }
+
+  syncSharePoint(baseId: string): Promise<SharePointSyncResult> {
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/sharepoint/sync`, {}, 16 * 60_000)
+  }
+
+  oneDriveStatus(signal?: AbortSignal): Promise<OneDriveStatus> {
+    return this.call('GET', '/onedrive/status', undefined, 10_000, signal)
+  }
+
+  oneDriveStart(): Promise<{ url: string }> {
+    return this.call('POST', '/onedrive/start', {})
+  }
+
+  oneDrivePreview(path: string): Promise<OneDriveStatus> {
+    return this.call('POST', '/onedrive/preview', { path })
+  }
+
+  oneDriveBind(): Promise<OneDriveStatus> {
+    return this.call('POST', '/onedrive/bind', {})
+  }
+
+  oneDriveSync(): Promise<OneDriveSyncResult> {
+    return this.call('POST', '/onedrive/sync', {}, 16 * 60_000)
+  }
+
+  oneDriveDisconnect(): Promise<{ disconnected: boolean }> {
+    return this.call('POST', '/onedrive/disconnect', {})
   }
 
   planMineruDeployment(root: string, existingModels?: string, pythonExecutable?: string): Promise<MineruDeploymentPlan> {

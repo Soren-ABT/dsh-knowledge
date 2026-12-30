@@ -1,0 +1,308 @@
+/**
+ * HTTP authentication, secret masking, session revocation on re-login, and
+ * per-user ACL integration tests.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
+import { createHash } from 'node:crypto'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { KnowledgeService } from '../src/knowledge/index.js'
+import { knowledgeRoute } from '../src/knowledge/http.js'
+import { Config } from '../src/knowledge/config.js'
+import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
+import { promptReaderCookie, verifyChatReader } from '../src/knowledge/auth/chat-reader.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
+
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  vi.unstubAllEnvs()
+  vi.unstubAllGlobals()
+  while (cleanups.length > 0) await cleanups.pop()!()
+})
+
+interface Envelope<T> { ok: boolean; value?: T; error?: { code: string; message: string } }
+
+function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
+  const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+  let value: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+  return {
+    name: 'knowledge',
+    global: { get: () => value, set: async (next: unknown) => { value = next } },
+    table: (name: string) => tables[name as keyof typeof tables],
+    close: async () => {},
+  } as unknown as Domain<typeof knowledgeDomainSpec>
+}
+
+async function startFixture(configPatch: Partial<Config>) {
+  const root = await mkdtemp(join(tmpdir(), 'kb-auth-http-'))
+  cleanups.push(() => rm(root, { recursive: true, force: true }))
+  const ctx = new Context()
+  ctx.provide('webServer', { host: '127.0.0.1', register: () => () => {} })
+  ctx.provide('storageDomain', { open: async () => fakeDomain() })
+  const fiber = await ctx.plugin(KnowledgeService, {
+    ...Config({} as Config),
+    embeddingProvider: 'none',
+    embeddingModel: '',
+    chunkStorePath: join(root, 'chunks.sqlite'),
+    ...configPatch,
+  })
+  const service = ctx.get('knowledge') as KnowledgeService
+  await service.whenReady()
+  const route = knowledgeRoute(service)
+  if (route.kind !== 'prefix') throw new Error('Expected prefix route')
+  const server = createServer((req, res) => { void route.handler(req, res) })
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address()
+  if (!address || typeof address === 'string') throw new Error('Missing server address')
+  const baseUrl = `http://127.0.0.1:${address.port}/knowledge`
+  cleanups.push(async () => {
+    await new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() })
+    await fiber.dispose()
+  })
+  const call = async <T = unknown>(
+    method: string,
+    path: string,
+    options: { body?: unknown; cookie?: string; headers?: Record<string, string> } = {},
+  ) => {
+    const response = await fetch(baseUrl + path, {
+      method,
+      headers: {
+        ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+        ...(options.cookie ? { cookie: options.cookie } : {}),
+        ...options.headers,
+      },
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    })
+    const text = await response.text()
+    let data: Envelope<T> | undefined
+    try { data = JSON.parse(text) as Envelope<T> } catch { /* raw download */ }
+    return { status: response.status, headers: response.headers, data, text }
+  }
+  return { root, service, baseUrl, call }
+}
+
+function extractCookie(headers: Headers, name = 'dsh_kb_session'): string {
+  const match = headers.getSetCookie().find(header => header.startsWith(`${name}=`))
+  return match?.split(';')[0] ?? ''
+}
+
+describe('HTTP authentication, secret masking, and session lifecycle', () => {
+  it('leaves authMode=none open by default while still masking sharepointClientSecret', async () => {
+    const { call } = await startFixture({
+      sharepointTenantId: 'tenant-1',
+      sharepointClientId: 'client-1',
+      sharepointClientSecret: 'top-secret-spo',
+    })
+    const status = await call<{ mode: string; signedIn: boolean }>('GET', '/auth/status')
+    expect(status.status).toBe(200)
+    expect(status.data?.value?.mode).toBe('none')
+    expect(status.data?.value?.signedIn).toBe(true)
+
+    const cfg = await call<Record<string, unknown>>('GET', '/config')
+    expect(cfg.status).toBe(200)
+    expect(cfg.data?.value?.sharepointClientSecret).toBe('')
+    expect(cfg.data?.value?.hasSharepointClientSecret).toBe(true)
+    expect(cfg.text).not.toContain('top-secret-spo')
+  })
+
+  it('bootstraps local admin, masks all API keys on GET /config, and preserves saved secrets on PUT', async () => {
+    const { service, call } = await startFixture({
+      authMode: 'local',
+      embeddingApiKey: 'sk-embed-secret',
+      rerankApiKey: 'sk-rerank-secret',
+      mineruApiKey: 'sk-mineru-secret',
+      sharepointClientSecret: 'spo-secret-123',
+    })
+    expect((await call('GET', '/bases')).status).toBe(401)
+    const setupToken = service.auth.bootstrapToken()
+    expect(setupToken).toBeTruthy()
+    const created = await call('POST', '/auth/password', {
+      body: { password: 'correct horse battery staple', setupToken },
+    })
+    expect(created.status).toBe(200)
+    const cookie = extractCookie(created.headers)
+    expect(cookie).toContain('dsh_kb_session=')
+
+    // Audit Fix #2: GET /knowledge/config masks all API keys and returns boolean flags.
+    const cfg = await call<Record<string, unknown>>('GET', '/config', { cookie })
+    expect(cfg.status).toBe(200)
+    expect(cfg.data?.value?.embeddingApiKey).toBe('')
+    expect(cfg.data?.value?.hasEmbeddingApiKey).toBe(true)
+    expect(cfg.data?.value?.rerankApiKey).toBe('')
+    expect(cfg.data?.value?.hasRerankApiKey).toBe(true)
+    expect(cfg.data?.value?.mineruApiKey).toBe('')
+    expect(cfg.data?.value?.hasMineruApiKey).toBe(true)
+    expect(cfg.data?.value?.sharepointClientSecret).toBe('')
+    expect(cfg.data?.value?.hasSharepointClientSecret).toBe(true)
+    expect(cfg.text).not.toContain('sk-embed-secret')
+    expect(cfg.text).not.toContain('spo-secret-123')
+
+    // PUT /knowledge/config with omitted secrets or sentinel preserves stored secrets.
+    const saved = await call<Record<string, unknown>>('PUT', '/config', {
+      cookie,
+      body: { topK: 8, embeddingApiKey: '********', sharepointClientSecret: '********' },
+    })
+    expect(saved.status).toBe(200)
+    expect(saved.data?.value?.topK).toBe(8)
+    expect(saved.data?.value?.hasEmbeddingApiKey).toBe(true)
+    expect(saved.data?.value?.hasSharepointClientSecret).toBe(true)
+    expect(service.getConfig().embeddingApiKey).toBe('sk-embed-secret')
+    expect(service.getConfig().sharepointClientSecret).toBe('spo-secret-123')
+
+    // Explicit logout invalidates cookie.
+    const out = await call('POST', '/auth/logout', { cookie })
+    expect(out.status).toBe(200)
+    expect((await call('GET', '/bases', { cookie })).status).toBe(401)
+  })
+
+  it('revokes the prior session cookie and disposes its Kerberos ticket on re-login / account switch', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-relogin-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering/**'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins'],
+      sync: ['KB-Admins'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+    const disposeSpy = vi.spyOn(service.auth.backend!, 'dispose')
+
+    const first = await call('POST', '/auth/login', { body: { username: 'alice', password: 'alice-password' } })
+    expect(first.status).toBe(200)
+    const aliceCookie = extractCookie(first.headers)
+    expect((await call('GET', '/bases', { cookie: aliceCookie })).status).toBe(200)
+
+    // Audit Fix #3a: Re-login as bob while sending alice's existing cookie revokes alice's session.
+    const switched = await call('POST', '/auth/login', {
+      cookie: aliceCookie,
+      body: { username: 'bob', password: 'bob-password' },
+    })
+    expect(switched.status).toBe(200)
+    const bobCookie = extractCookie(switched.headers)
+    expect(bobCookie).not.toBe(aliceCookie)
+    expect(disposeSpy).toHaveBeenCalledWith('mock:alice')
+    expect((await call('GET', '/bases', { cookie: aliceCookie })).status).toBe(401)
+    expect((await call('GET', '/bases', { cookie: bobCookie })).status).toBe(200)
+  })
+
+  it('enforces per-user AD ACLs on bases, documents, raw downloads, and search without sending denied hits to remote reranker', async () => {
+    vi.stubEnv('DSH_KNOWLEDGE_CHAT_READERS', '1')
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-acl-http-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins'],
+      sync: ['KB-Admins'],
+      models: ['KB-Admins'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const hr = await service.createBase({
+      name: 'HR',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'HR', localRoot: '/srv/hr', verifyFiles: 'open' } },
+    })
+    const shared = await service.createBase({
+      name: 'Shared',
+      config: { shared: true, smb: { server: 'dc1.corp', share: 'Data', prefix: 'Shared', localRoot: '/srv/shared' } },
+    })
+
+    // Seed documents directly in the store with SMB source paths.
+    const allowedDoc = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'quantum flux public policy alpha' })
+    const deniedDoc = await service.addTextDocument({ baseId: eng.id, title: 'secret.md', content: 'quantum flux classified budget beta' })
+    const sharedDoc = await service.addTextDocument({ baseId: shared.id, title: 'handbook.md', content: 'quantum flux company handbook gamma' })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    const hash = createHash('sha256').update('x').digest('hex')
+    await store.putDocument({ ...store.getDocument(allowedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/allowed.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(deniedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/secret.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(sharedDoc.id)!, sourceType: 'file', sourcePath: '/srv/shared/handbook.md', sourceHash: hash })
+
+    const aliceLogin = await call('POST', '/auth/login', { body: { username: 'alice', password: 'alice-password' } })
+    const aliceCookie = extractCookie(aliceLogin.headers)
+    const chatCookie = aliceLogin.headers.getSetCookie().find(h => h.startsWith('dsh_kb_chat_reader='))
+    expect(chatCookie).toBeTruthy()
+    const chatToken = promptReaderCookie(chatCookie?.split(';')[0])
+    expect(chatToken).toBeTruthy()
+    expect(verifyChatReader(service.auth, chatToken!)?.user.id).toBe('alice')
+
+    // Alice lacks settings permission.
+    expect((await call('GET', '/config', { cookie: aliceCookie })).status).toBe(403)
+    expect((await call('POST', '/bases', { cookie: aliceCookie, body: { name: 'Nope' } })).status).toBe(403)
+
+    // Alice sees Engineering & Shared, NOT HR.
+    const bases = await call<Array<{ id: string }>>('GET', '/bases', { cookie: aliceCookie })
+    expect(bases.status).toBe(200)
+    expect(bases.data?.value?.map(b => b.id).sort()).toEqual([eng.id, shared.id].sort())
+
+    // Alice sees allowedDoc, NOT deniedDoc, across listing, document-page, chunks, evidence, and base stats.
+    const docs = await call<Array<{ id: string }>>('GET', `/bases/${eng.id}/documents`, { cookie: aliceCookie })
+    expect(docs.status).toBe(200)
+    expect(docs.data?.value?.map(d => d.id)).toEqual([allowedDoc.id])
+    const page = await call<{ documents: Array<{ id: string }> }>('GET', `/bases/${eng.id}/document-page`, { cookie: aliceCookie })
+    expect(page.status).toBe(200)
+    expect(page.data?.value?.documents.map(d => d.id)).toEqual([allowedDoc.id])
+    expect((await call('GET', `/bases/${hr.id}/stats`, { cookie: aliceCookie })).status).toBe(404)
+    expect((await call('GET', `/documents/${deniedDoc.id}`, { cookie: aliceCookie })).status).toBe(404)
+    expect((await call('GET', `/documents/${deniedDoc.id}/chunks`, { cookie: aliceCookie })).status).toBe(404)
+    expect((await call('GET', `/documents/${deniedDoc.id}/evidence`, { cookie: aliceCookie })).status).toBe(404)
+
+    // Search filters out deniedDoc before ranking/reranking and reports ACL diagnostics.
+    const search = await call<{ hits: Array<{ docId: string }>; acl?: { mode: string; hidden: number } }>('POST', '/search', {
+      cookie: aliceCookie,
+      body: { query: 'quantum flux' },
+    })
+    expect(search.status).toBe(200)
+    const hitDocs = search.data?.value?.hits.map(h => h.docId) ?? []
+    expect(hitDocs).toContain(allowedDoc.id)
+    expect(hitDocs).toContain(sharedDoc.id)
+    expect(hitDocs).not.toContain(deniedDoc.id)
+    expect(search.data?.value?.acl?.mode).toBe('ad')
+    expect(search.data?.value?.acl?.hidden).toBe(1)
+
+    // Admin (bob) can disable alice and inspect auth events; disabling revokes alice's session immediately.
+    const bobLogin = await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })
+    const bobCookie = extractCookie(bobLogin.headers)
+    const disabled = await call('PUT', '/admin/users/alice', { cookie: bobCookie, body: { disabled: true } })
+    expect(disabled.status).toBe(200)
+    expect((await call('GET', '/bases', { cookie: aliceCookie })).status).toBe(401)
+    const events = await call<Array<{ userId: string; ok: boolean }>>('GET', '/admin/auth-events?limit=10', { cookie: bobCookie })
+    expect(events.status).toBe(200)
+    expect(events.data?.value?.some(e => e.userId === 'alice' && e.ok)).toBe(true)
+    expect(hr.id).toBeTruthy()
+  })
+})

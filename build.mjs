@@ -14,7 +14,7 @@
  */
 import { build } from 'esbuild'
 import { mkdirSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, brotliDecompressSync, constants as zlib } from 'node:zlib'
@@ -188,6 +188,11 @@ await build({
 })
 
 await scrubMachinePaths('lib/client.js')
+
+// Copy the AD Kerberos/LDAP/SMB Python worker next to the built bundles so
+// packed installs resolve `lib/runtime/ad/check_access.py` without src/.
+await mkdir('lib/runtime/ad', { recursive: true })
+await copyFile('src/runtime/ad/check_access.py', 'lib/runtime/ad/check_access.py')
 
 // Type declarations for the `exports.types` entries. esbuild strips types, so
 // `tsc` emits them separately from the same sources into `lib/types`.

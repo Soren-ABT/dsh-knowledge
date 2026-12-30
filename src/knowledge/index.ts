@@ -75,11 +75,28 @@ import {
   pullOllamaModel as pullOllamaModelHelper,
   type OllamaPullStatus,
 } from './ollama.js'
+import { AccessController, graphPublicationPending } from './acl.js'
+import { AuthService } from './auth/service.js'
+export { AuthError } from './auth/service.js'
+import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
+import { documentHeader, documentHeaders } from './document-header.js'
+import { delegatedSourceId, OneDriveConnector } from './onedrive.js'
+import { OriginalCache } from './original-cache.js'
+import { sameAcl } from './publication.js'
+import {
+  GraphClient,
+  GraphDeltaExpired,
+  sharePointItemDigest,
+  syncSharePoint,
+  type SharePointIngestInput,
+} from './sharepoint.js'
 import type {
+  AclMode,
   AddFileDocumentRequest,
   AddFilesRequest,
   AddFilesResult,
   AddTextDocumentRequest,
+  AuthMode,
   BaseConfig,
   BaseStats,
   BaseSummary,
@@ -88,6 +105,11 @@ import type {
   DocumentSourceType,
   DocumentSummary,
   DirectoryImportResult,
+  SharePointAclEntry,
+  SharePointResolvedDrive,
+  SharePointSource,
+  SharePointSyncResult,
+  SharePointSyncRun,
   DirectorySyncItem,
   DirectoryScanProgress,
   DirectoryScanSnapshot,
@@ -260,6 +282,11 @@ export class KnowledgeService extends Service {
   private readonly groupWrites = new KeyedSerial(this.shutdown.signal)
   private readonly baseWrites = new KeyedSerial(this.shutdown.signal)
   private readonly directorySyncs = new KeyedSerial(this.shutdown.signal)
+  private readonly sharepointSyncs = new KeyedSerial(this.shutdown.signal)
+  private readonly authService: AuthService
+  private readonly access: AccessController
+  readonly oneDrive: OneDriveConnector
+  private readonly originalCache: OriginalCache
   private readonly localEmbeddingBatchLimits = new Map<string, number>()
   private readonly directoryScans = new Map<string, DirectoryScan>()
   private browsingUntil = 0
@@ -283,6 +310,71 @@ export class KnowledgeService extends Service {
   constructor(ctx: Context, config: Config) {
     super(ctx, 'knowledge')
     this.baseConfig = config
+    this.originalCache = new OriginalCache(join(dirname(resolveChunkStorePath(config.chunkStorePath)), 'kb-originals'))
+    this.authService = new AuthService({
+      store: () => this.store,
+      config: () => this.baseConfig,
+      logger: {
+        warn: message => this.ctx.logger.warn(message),
+        error: message => this.ctx.logger.error(message),
+      },
+    })
+    this.oneDrive = new OneDriveConnector({
+      settings: () => {
+        const current = this.getConfig()
+        return {
+          sharepointBaseUrl: current.sharepointBaseUrl,
+          sharepointTokenUrl: current.sharepointTokenUrl,
+          sharepointTenantId: current.sharepointTenantId,
+        }
+      },
+      bind: async (user, fingerprint, name, signal) => {
+        signal.throwIfAborted()
+        const store = this.requireStore()
+        const existing = store.listBases().find(
+          base => base.config?.ownerId === user.id && base.config.sharepoint?.delegated === fingerprint,
+        )
+        if (existing?.config?.sharepoint?.driveId) {
+          return { baseId: existing.id, sourceId: existing.config.sharepoint.driveId }
+        }
+        const sourceId = delegatedSourceId()
+        const created = await this.createBaseUnlocked({
+          name,
+          description: 'Delegated OneDrive folder',
+          config: {
+            ownerId: user.id,
+            sharepoint: { target: 'Private OneDrive folder', oneDrive: true, driveId: sourceId, delegated: fingerprint },
+          },
+        }, true)
+        return { baseId: created.id, sourceId }
+      },
+      open: async (baseId, sourceId, user) => {
+        const store = this.requireStore()
+        const base = store.getBase(baseId)
+        if (!base || base.config?.sharepoint?.delegated === undefined || base.config.ownerId !== user.id) {
+          throw new NotFoundError('OneDrive base not found')
+        }
+        const rows = store.listDocuments(baseId).filter(doc => doc.sharePointDriveId === sourceId)
+        return {
+          rows,
+          healthy: async (doc) => {
+            if (doc.incomplete || doc.embeddingError) return false
+            if (doc.externalOriginal) return true
+            if (doc.rawFilePath && store.raw) return (await store.raw.read(doc.rawFilePath)) !== null
+            return doc.chunkCount > 0 || doc.rawText !== undefined
+          },
+          ingest: input => this.ingestGraphItem(input, true),
+          remove: async (_baseId, documentId) => { await this.deleteDocument(documentId) },
+          restrict: (driveId, itemId) => this.restrictGraphItem(baseId, driveId, itemId),
+        }
+      },
+    }, this.shutdown.signal)
+    this.access = new AccessController({
+      store: () => this.requireStore(),
+      authMode: () => this.authMode,
+      ad: () => this.authService.backend,
+      delegatedFile: (user, row, signal) => this.oneDrive.allowsFile(user, row, signal),
+    })
     if (config.evidenceVerifierBaseIds?.trim()) {
       this.registerEvidenceVerifier({
         baseIds: config.evidenceVerifierBaseIds.split(','),
@@ -316,8 +408,9 @@ export class KnowledgeService extends Service {
     // outlive it.
     this.ctx.effect(() => async () => {
       this.cancelProcessors()
+      await this.authService.dispose()
       await Promise.allSettled([
-        ...this.urlTasks.values(), this.directorySyncs.drain(), this.groupWrites.drain(), this.baseWrites.drain(),
+        ...this.urlTasks.values(), this.directorySyncs.drain(), this.sharepointSyncs.drain(), this.groupWrites.drain(), this.baseWrites.drain(),
       ])
       // A writer can release its base lock before handing a raw upload to
       // ingest. Foreground rebuilds also own rollback after cancellation.
@@ -338,10 +431,11 @@ export class KnowledgeService extends Service {
     this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
     this.ctx.effect(() => () => this.mineruDeployment.dispose(), 'knowledge: dispose MinerU deployment')
-    if (store === undefined) { this.resolveStore(); return }
+    if (store === undefined) { await this.authService.initialize(); this.resolveStore(); return }
     this.artifacts = new ArtifactRepository(store.raw !== undefined
       ? join(dirname(resolveChunkStorePath(this.baseConfig.chunkStorePath)), 'knowledge-artifacts')
       : undefined)
+    await this.authService.initialize()
     this.resolveStore()
     for (const doc of store.listDocuments()) {
       if (doc.embeddingError === undefined) continue
@@ -601,6 +695,527 @@ export class KnowledgeService extends Service {
   /** Wait until the durable store is ready; the HTTP route awaits this. */
   async whenReady(): Promise<void> {
     await this.storeReady
+  }
+
+  // ── authentication & access control ───────────────────────────────────────
+
+  get auth(): AuthService {
+    return this.authService
+  }
+
+  get authMode(): AuthMode {
+    return this.authService.mode()
+  }
+
+  authStatus(req: { headers: { cookie?: string } }): AuthStatus {
+    return this.authService.authStatus(req)
+  }
+
+  login(username: string, password: string, peer = '') {
+    return this.authService.login(username, password, peer)
+  }
+
+  logout(token: string | undefined): Promise<boolean> {
+    return this.authService.logout(token)
+  }
+
+  setAdminPassword(password: string, actor?: SessionUser, setupToken?: string): Promise<SessionUser> {
+    return this.authService.setAdminPassword(password, actor, setupToken)
+  }
+
+  requirePermission(req: { headers: { cookie?: string } }, permission: Permission): SessionUser {
+    return this.authService.requirePermission(req, permission)
+  }
+
+  createSessionFor(user: SessionUser, maxAgeSeconds: number) {
+    return this.authService.createSession(user, maxAgeSeconds)
+  }
+
+  listManagedUsers() {
+    return this.requireStore().listManagedUsers()
+  }
+
+  setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }) {
+    const updated = this.requireStore().setManagedUser(userId, patch)
+    if (updated.disabled) this.authService.revokeUser(userId)
+    return updated
+  }
+
+  listAuthEvents(limit = 100) {
+    return this.requireStore().listAuthEvents(limit)
+  }
+
+  isDelegatedOneDriveBase(baseId: string): boolean {
+    return this.requireStore().getBase(baseId)?.config?.sharepoint?.delegated !== undefined
+  }
+
+  oneDriveDocumentSignal(documentId: string): AbortSignal | undefined {
+    const doc = this.requireStore().getDocument(documentId)
+    if (!doc) return undefined
+    return this.oneDrive.baseSignal(doc.baseId)
+  }
+
+  syncOneDrive(user: SessionUser, signal: AbortSignal) {
+    return this.oneDrive.sync(user, signal)
+  }
+
+  async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
+    const base = this.requireStore().getBase(baseId)
+    if (!base) return false
+    if (base.config?.sharepoint?.delegated !== undefined) {
+      return this.oneDrive.allowsBase(user, baseId)
+    }
+    if (base.config?.ownerId && this.authMode !== 'none') {
+      if (!user || (user.id !== base.config.ownerId && !user.permissions.includes('settings'))) return false
+    }
+    return this.access.baseVisible(user, base, signal, fresh)
+  }
+
+  async canAccessDocument(user: SessionUser | undefined, documentId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
+    const store = this.requireStore()
+    const doc = store.getDocument(documentId)
+    if (!doc) return false
+    if (!await this.canAccessBase(user, doc.baseId, signal, fresh)) return false
+    const allowed = await this.access.allowedRows(user, [documentHeader(doc)], signal, fresh)
+    return allowed.has(doc.id)
+  }
+
+  async listBasesFor(user: SessionUser | undefined, baseIds?: readonly string[], signal?: AbortSignal): Promise<BaseSummary[]> {
+    const all = this.listBases(baseIds)
+    const visible: BaseSummary[] = []
+    for (const summary of all) {
+      if (await this.canAccessBase(user, summary.id, signal)) visible.push(summary)
+    }
+    return visible
+  }
+
+  async listDocumentsFor(user: SessionUser | undefined, baseId: string, signal?: AbortSignal): Promise<DocumentSummary[]> {
+    if (!await this.canAccessBase(user, baseId, signal)) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    const docs = this.listDocuments(baseId)
+    const store = this.requireStore()
+    const headers = documentHeaders(store, baseId)
+    const allowed = await this.access.allowedRows(user, headers, signal)
+    return docs.filter(doc => allowed.has(doc.id))
+  }
+
+  async documentPageFor(
+    user: SessionUser | undefined,
+    baseId: string,
+    request: { parent?: string; query: string; page: number; size: number },
+    signal?: AbortSignal,
+  ) {
+    if (!await this.canAccessBase(user, baseId, signal)) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    const page = this.documentPage(baseId, request)
+    if (this.authMode !== 'ad' && !this.isDelegatedOneDriveBase(baseId)) return page
+    const store = this.requireStore()
+    const headers = documentHeaders(store, baseId)
+    const allowed = await this.access.allowedRows(user, headers, signal)
+    const documents = page.documents.filter(doc => allowed.has(doc.id))
+    const context = page.context.filter(doc => allowed.has(doc.id))
+    const active = page.active.filter(id => allowed.has(id))
+    const importing = page.importing.filter(id => allowed.has(id))
+    const failed = page.failed.filter(id => allowed.has(id))
+    const scans = page.scans.filter(scan => allowed.has(scan.sourceId))
+    return {
+      ...page,
+      count: documents.length,
+      total: documents.length,
+      documents,
+      context,
+      active,
+      importing,
+      failed,
+      scans,
+    }
+  }
+
+  async getDocumentFor(
+    user: SessionUser | undefined,
+    id: string,
+    opts?: { includeChunks?: boolean; rawTextLimit?: number },
+    signal?: AbortSignal,
+  ) {
+    if (!await this.canAccessDocument(user, id, signal)) throw new NotFoundError(`document not found: ${id}`)
+    return this.getDocument(id, opts)
+  }
+
+  async getRawFileFor(user: SessionUser | undefined, id: string, signal?: AbortSignal) {
+    if (!await this.canAccessDocument(user, id, signal, true)) throw new NotFoundError(`document not found: ${id}`)
+    const store = this.requireStore()
+    const doc = store.getDocument(id)
+    if (!doc) return undefined
+    if (!doc.externalOriginal) return this.getRawFile(id)
+    if (!doc.sharePointDriveId || !doc.sharePointItemId) return undefined
+    const base = store.getBase(doc.baseId)
+    if (!base?.config?.sharepoint) return undefined
+    const effectiveSignal = signal ? AbortSignal.any([this.shutdown.signal, signal]) : this.shutdown.signal
+    const client = this.createGraphClient()
+    const fetchBytes = async () => {
+      const bytes = await client.downloadItem(doc.sharePointDriveId!, doc.sharePointItemId!, effectiveSignal)
+      if (doc.sourceHash && sharePointItemDigest(bytes) !== doc.sourceHash) {
+        throw new ConflictError('External original content changed since last sync')
+      }
+      return bytes
+    }
+    const cap = this.getConfig().originalCacheBytes ?? 256 * 1024 * 1024
+    const bytes = doc.sourceHash && doc.fileSize !== undefined
+      ? await this.originalCache.load(
+        {
+          base: doc.baseId,
+          item: doc.sharePointItemId,
+          revision: doc.sharePointETag ?? String(doc.updatedAt ?? doc.createdAt),
+          digest: doc.sourceHash,
+          bytes: doc.fileSize,
+        },
+        cap,
+        effectiveSignal,
+        async () => {
+          if (!await this.canAccessDocument(user, id, effectiveSignal, true)) {
+            throw new NotFoundError(`document not found: ${id}`)
+          }
+        },
+        fetchBytes,
+      )
+      : await fetchBytes()
+    return {
+      bytes,
+      fileName: doc.fileName ?? doc.title,
+      mimeType: doc.mimeType,
+    }
+  }
+
+  async searchFor(user: SessionUser | undefined, request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
+    const store = this.requireStore()
+    const requestedScope = request.baseId !== undefined
+      ? (store.getBase(request.baseId) && (!request.baseIds || request.baseIds.includes(request.baseId)) ? [request.baseId] : [])
+      : request.baseIds !== undefined
+        ? [...new Set(request.baseIds)].filter(id => store.getBase(id) !== undefined)
+        : store.listBases().map(base => base.id)
+    const aclStart = Date.now()
+    const fresh = execution.freshPermissions === true
+    const visibleBaseIds: string[] = []
+    let hasSharePoint = false
+    let hasDelegated = false
+    for (const baseId of requestedScope) {
+      if (await this.canAccessBase(user, baseId, execution.signal, fresh)) {
+        visibleBaseIds.push(baseId)
+        const base = store.getBase(baseId)
+        if (base?.config?.sharepoint?.delegated) hasDelegated = true
+        else if (base?.config?.sharepoint) hasSharePoint = true
+      }
+    }
+    const candidateRows = visibleBaseIds.flatMap(baseId => documentHeaders(store, baseId))
+    const needsAcl = this.authMode === 'ad' || hasDelegated || candidateRows.some(row => graphPublicationPending(store.getBase(row.baseId), row))
+    if (!needsAcl) {
+      const scopedRequest: SearchRequest = request.baseId !== undefined
+        ? (visibleBaseIds.includes(request.baseId) ? request : { ...request, baseIds: [], baseId: undefined })
+        : { ...request, baseIds: visibleBaseIds }
+      return this.search(scopedRequest, execution)
+    }
+    const allowed = await this.access.allowedRows(user, candidateRows, execution.signal, fresh)
+    const aclElapsedMs = Date.now() - aclStart
+    const hidden = Math.max(0, candidateRows.length - allowed.size)
+    const mode: AclMode = this.authMode === 'ad' ? 'ad' : hasDelegated ? 'delegated' : hasSharePoint ? 'sharepoint' : 'none'
+    const isAdmin = user?.permissions.includes('settings') === true
+    const acl = {
+      mode,
+      checked: isAdmin ? candidateRows.length : Math.min(1, candidateRows.length),
+      hidden: isAdmin ? hidden : Math.min(1, hidden),
+      elapsedMs: aclElapsedMs,
+    }
+    const scopedRequest: SearchRequest = request.baseId !== undefined
+      ? (visibleBaseIds.includes(request.baseId) ? request : { ...request, baseIds: [], baseId: undefined })
+      : { ...request, baseIds: visibleBaseIds }
+    return this.search(scopedRequest, {
+      ...execution,
+      allowedDocIds: allowed,
+      acl,
+    })
+  }
+
+  // ── SharePoint / Microsoft Graph ──────────────────────────────────────────
+
+  sharePointConfigured(): boolean {
+    const config = this.getConfig()
+    return (config.sharepointTenantId ?? '').trim() !== ''
+      && (config.sharepointClientId ?? '').trim() !== ''
+      && (config.sharepointClientSecret ?? '') !== ''
+  }
+
+  private createGraphClient(): GraphClient {
+    const config = this.getConfig()
+    return new GraphClient({
+      tenantId: (config.sharepointTenantId ?? '').trim(),
+      clientId: (config.sharepointClientId ?? '').trim(),
+      clientSecret: config.sharepointClientSecret ?? '',
+      resolveDirectorySids: this.authService.usesDirectorySids,
+      ...(config.sharepointBaseUrl?.trim() ? { baseUrl: config.sharepointBaseUrl.trim() } : {}),
+      ...(config.sharepointTokenUrl?.trim() ? { tokenUrl: config.sharepointTokenUrl.trim() } : {}),
+      warn: message => this.ctx.logger.warn(message),
+    })
+  }
+
+  async resolveSharePoint(target: string): Promise<SharePointResolvedDrive> {
+    return this.createGraphClient().resolveDrive(target)
+  }
+
+  sharePointStatus(baseId: string): { configured: boolean; source?: SharePointSource; lastSync?: SharePointSyncRun } {
+    const base = this.requireStore().getBase(baseId)
+    if (!base) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    const source = base.config?.sharepoint
+    return {
+      configured: this.sharePointConfigured(),
+      ...(source !== undefined ? { source, lastSync: source.lastSync } : {}),
+    }
+  }
+
+  async syncSharePointBase(baseId: string): Promise<SharePointSyncResult> {
+    return this.sharepointSyncs.run(baseId, async () => {
+      const store = this.requireStore()
+      const base = store.getBase(baseId)
+      if (!base) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+      const source = base.config?.sharepoint
+      if (!source) throw new ConflictError('Knowledge base is not backed by SharePoint/OneDrive')
+      if (source.delegated) throw new ConflictError('Sync delegated OneDrive bases through the OneDrive connector')
+      const driveId = source.driveId
+      const client = this.createGraphClient()
+      const runSync = (current: SharePointSource) => syncSharePoint({
+        baseId,
+        source: current,
+        client,
+        signal: this.shutdown.signal,
+        directorySids: this.authService.usesDirectorySids,
+        host: {
+          reconciledFiles: epoch => store.listDocuments(baseId)
+            .filter(doc => doc.sharePointDriveId === driveId && doc.sharePointReconciliation === epoch && doc.sharePointItemId !== undefined)
+            .map(doc => ({
+              id: doc.sharePointItemId!,
+              path: doc.sharePointPath,
+              eTag: doc.sharePointETag,
+              size: doc.fileSize,
+              acl: doc.acl,
+            })),
+          findDocument: async (_b, dId, itemId) => {
+            const match = store.listDocuments(baseId).find(
+              doc => doc.sharePointDriveId === dId && doc.sharePointItemId === itemId,
+            )
+            return match ? { id: match.id, sourceHash: match.sourceHash } : undefined
+          },
+          ingest: input => this.ingestGraphItem(input, false),
+          remove: async (_b, docId) => { await this.deleteDocument(docId) },
+          restrict: (dId, itemId) => this.restrictGraphItem(baseId, dId, itemId),
+        },
+      })
+
+      let outcome
+      try {
+        outcome = await runSync(source)
+      } catch (error) {
+        if (error instanceof GraphDeltaExpired) {
+          const epoch = crypto.randomUUID()
+          const resetSource: SharePointSource = {
+            ...source,
+            reconciliation: epoch,
+            deltaToken: undefined,
+            deltaLink: undefined,
+            continuation: undefined,
+          }
+          await this.updateSharePointSource(baseId, driveId, () => resetSource)
+          outcome = await runSync(resetSource)
+          if (outcome.deltaCommitted) {
+            for (const doc of store.listDocuments(baseId)) {
+              if (doc.sharePointDriveId === driveId && doc.sharePointReconciliation !== epoch) {
+                await this.deleteDocument(doc.id).catch(() => {})
+              }
+            }
+          }
+        } else {
+          const failedRun: SharePointSyncRun = {
+            startedAt: Date.now(),
+            finishedAt: Date.now(),
+            status: 'failed',
+            created: 0,
+            updated: 0,
+            unchanged: 0,
+            deleted: 0,
+            failed: 1,
+            error: error instanceof Error ? error.message : String(error),
+          }
+          await this.updateSharePointSource(baseId, driveId, current => ({ ...current, lastSync: failedRun })).catch(() => {})
+          throw error
+        }
+      }
+
+      const lastSync: SharePointSyncRun = {
+        startedAt: outcome.startedAt,
+        finishedAt: outcome.finishedAt,
+        status: outcome.status,
+        created: outcome.created,
+        updated: outcome.updated,
+        unchanged: outcome.unchanged,
+        deleted: outcome.deleted,
+        failed: outcome.failed,
+        ...(outcome.pendingRetries > 0 ? { pendingRetries: outcome.pendingRetries } : {}),
+        ...(outcome.pendingRetriesLowerBound ? { pendingRetriesLowerBound: true } : {}),
+      }
+      await this.updateSharePointSource(baseId, driveId, current => ({
+        ...current,
+        ...(outcome.deltaCommitted
+          ? {
+            deltaToken: outcome.deltaToken,
+            deltaLink: outcome.deltaLink,
+            reconciliation: undefined,
+            continuation: undefined,
+          }
+          : {
+            continuation: outcome.continuation,
+          }),
+        lastSync,
+      }))
+      const { continuation: _c, deltaToken: _dt, deltaLink: _dl, ...publicResult } = outcome
+      return publicResult
+    })
+  }
+
+  private async updateSharePointSource(
+    baseId: string,
+    driveId: string,
+    mutate: (source: SharePointSource) => SharePointSource,
+  ): Promise<void> {
+    await this.withBaseWriteLock(baseId, async () => {
+      const store = this.requireStore()
+      const current = store.getBase(baseId)
+      if (!current?.config?.sharepoint || current.config.sharepoint.driveId !== driveId) {
+        throw new ConflictError('Graph source changed during synchronization')
+      }
+      const nextSource = mutate(current.config.sharepoint)
+      await store.putBase({
+        ...current,
+        config: { ...current.config, sharepoint: nextSource },
+        updatedAt: Date.now(),
+      })
+    })
+  }
+
+  private async restrictGraphItem(baseId: string, driveId: string, itemId: string): Promise<void> {
+    const store = this.requireStore()
+    const match = store.listDocuments(baseId).find(
+      doc => doc.sharePointDriveId === driveId && doc.sharePointItemId === itemId,
+    )
+    if (!match || match.sharePointWithheld) return
+    await store.putDocument({ ...match, sharePointWithheld: true, updatedAt: Date.now() })
+  }
+
+  private async ingestGraphItem(
+    input: SharePointIngestInput,
+    delegated: boolean,
+  ): Promise<{ readonly documentId: string; readonly action: 'created' | 'updated' | 'unchanged'; readonly reason?: string }> {
+    const store = this.requireStore()
+    const existing = store.listDocuments(input.baseId).find(
+      doc => doc.sharePointDriveId === input.driveId && doc.sharePointItemId === input.itemId,
+    )
+    const bytes = input.bytes
+    const sourceHash = sharePointItemDigest(bytes)
+    const fileSize = bytes.byteLength
+    const mimeType = mimeTypeForFileName(input.name, input.mimeType)
+    const title = input.relPath || input.name
+    const external = !delegated && (existing?.externalOriginal ?? (!existing?.rawFilePath && this.getConfig().externalOriginals === true))
+
+    // Unchanged bytes on an existing healthy document: refresh ACL/metadata without re-parsing!
+    if (existing && !existing.incomplete && !existing.embeddingError && existing.sourceHash === sourceHash
+      && existing.title === title && existing.sharePointPath === input.relPath) {
+      const acl = input.refreshGrant ? await input.refreshGrant() : input.acl
+      if (!sameAcl(existing.acl, acl) || existing.sharePointWithheld || existing.sharePointETag !== input.eTag
+        || existing.sharePointReconciliation !== input.reconciliation) {
+        await store.putDocument({
+          ...existing,
+          acl: [...acl],
+          sharePointWithheld: undefined,
+          sharePointETag: input.eTag,
+          sharePointReconciliation: input.reconciliation,
+          fileSize,
+          updatedAt: Date.now(),
+        })
+      }
+      input.releaseBytes?.()
+      return { documentId: existing.id, action: 'unchanged' }
+    }
+
+    const docId = existing?.id ?? crypto.randomUUID()
+    const config = this.getConfigFor(input.baseId)
+    const processed = await processDocumentFile({
+      baseId: input.baseId,
+      documentId: docId,
+      fileName: input.name,
+      ...(mimeType !== undefined ? { mimeType } : {}),
+      bytes,
+      config,
+      artifacts: this.artifacts,
+      signal: input.signal ?? this.shutdown.signal,
+    })
+    let rawFilePath: string | undefined
+    if (!external && store.raw) {
+      rawFilePath = await store.raw.write(input.baseId, docId, safeRawExtension(input.name), bytes)
+    }
+    input.releaseBytes?.()
+    const finalAcl: readonly SharePointAclEntry[] = input.refreshGrant ? await input.refreshGrant() : input.acl
+    const text = processed.text
+    const contentHash = sha256(text)
+    const now = Date.now()
+    const createdAt = existing?.createdAt ?? now
+    const baseDoc: KnowledgeDocument = {
+      id: docId,
+      baseId: input.baseId,
+      title,
+      sourceType: 'file',
+      fileName: input.name,
+      ...(mimeType !== undefined ? { mimeType } : {}),
+      ...(rawFilePath !== undefined ? { rawFilePath } : {}),
+      ...(external ? { externalOriginal: true } : {}),
+      sourceHash,
+      fileSize,
+      contentHash,
+      rawText: text,
+      processing: processed.processing,
+      charCount: text.length,
+      tokenCount: estimateTokens(text),
+      chunkCount: 0,
+      incomplete: true,
+      sharePointDriveId: input.driveId,
+      sharePointItemId: input.itemId,
+      sharePointPath: input.relPath,
+      ...(input.reconciliation !== undefined ? { sharePointReconciliation: input.reconciliation } : {}),
+      ...(input.eTag !== undefined ? { sharePointETag: input.eTag } : {}),
+      sharePointContentUpdatedAt: now,
+      acl: [...finalAcl],
+      createdAt,
+      updatedAt: now,
+    }
+    await store.putDocument(baseDoc)
+    const pieces = this.processingChunks(processed, config)
+    const { chunks, embeddingError, embeddingErrorCode } = await this.buildChunks(
+      input.baseId,
+      docId,
+      title,
+      text,
+      config,
+      pieces,
+      (batch, replace) => store.stageDocumentGeneration(baseDoc, batch, replace),
+      input.signal ?? this.shutdown.signal,
+      processed.processing.revision,
+    )
+    if (embeddingError !== undefined) {
+      await this.saveEmbeddingCheckpoint(baseDoc, chunks, embeddingError, embeddingErrorCode)
+    } else {
+      const { incomplete: _inc, sharePointWithheld: _w, ...completed } = baseDoc
+      await store.commitDocumentGeneration({
+        ...completed,
+        ...completedChunkState(chunks.length),
+        updatedAt: Date.now(),
+      }, chunks)
+    }
+    await this.touchBase(input.baseId)
+    return { documentId: docId, action: existing ? 'updated' : 'created' }
   }
 
   // ── configuration ─────────────────────────────────────────────────────────
@@ -943,9 +1558,25 @@ export class KnowledgeService extends Service {
     return request.group?.trim() ? this.groupWrites.run('groups', create) : create()
   }
 
-  private async createBaseUnlocked(request: CreateBaseRequest): Promise<KnowledgeBase> {
+  private async createBaseUnlocked(request: CreateBaseRequest, allowDelegated = false): Promise<KnowledgeBase> {
     const name = request.name.trim()
     if (name.length === 0) throw new Error('base name is required')
+    if (!allowDelegated && request.config?.sharepoint?.delegated !== undefined) {
+      throw new Error('Create a delegated OneDrive base through the OneDrive connector.')
+    }
+    let mergedConfig = request.config !== undefined ? compactBaseConfig(request.config) : undefined
+    if (request.sharepoint?.target) {
+      const resolved = await this.resolveSharePoint(request.sharepoint.target)
+      mergedConfig = compactBaseConfig({
+        ...(mergedConfig ?? {}),
+        sharepoint: {
+          target: resolved.target,
+          siteId: resolved.siteId,
+          driveId: resolved.driveId,
+          oneDrive: resolved.oneDrive,
+        },
+      })
+    }
     const now = Date.now()
     const store = this.requireStore()
     const group = request.group?.trim()
@@ -957,7 +1588,7 @@ export class KnowledgeService extends Service {
       name,
       description: request.description?.trim() ?? '',
       ...(group !== undefined && group.length > 0 ? { group } : {}),
-      ...(request.config !== undefined ? { config: compactBaseConfig(request.config) } : {}),
+      ...(mergedConfig !== undefined ? { config: mergedConfig } : {}),
       createdAt: now,
       updatedAt: now,
     }
@@ -1098,8 +1729,10 @@ export class KnowledgeService extends Service {
     }
     // Only reclaim bytes after the authoritative delete succeeds. A failed
     // metadata write must leave a live library searchable and rebuildable.
+    await this.oneDrive.disconnectBase(id).catch(() => {})
     this.invalidateReviews()
     await store.deleteBase(id)
+    this.access.clear()
     this.invalidateReviews()
     for (const doc of documents) this.clearDocumentStatus(doc.id)
     // The base is already gone. Retry cleanup independently so a locked
@@ -1107,6 +1740,7 @@ export class KnowledgeService extends Service {
     for (const cleanup of [
       () => store.deleteChunksByBase(id),
       () => store.raw?.deleteBase(id),
+      () => this.originalCache.purge(id),
       () => this.artifacts.deleteBase(id),
       () => this.reconcileAfterDelete(),
     ]) {
@@ -1163,6 +1797,7 @@ export class KnowledgeService extends Service {
     }
     this.invalidateReviews()
     await store.putBase(next)
+    if (request.config !== undefined) this.access.clear()
     this.invalidateReviews()
     if (backfill) this.background.run('in-place embedding backfill', this.reindexBase(id))
     return next
@@ -1174,12 +1809,25 @@ export class KnowledgeService extends Service {
     const bases = store.listBases().filter(base => allowed === undefined || allowed.has(base.id))
     if (bases.length === 0) return []
     return bases.map(base => {
+      const summary = store.catalog.summary(base.id)
+      const sharepoint = base.config?.sharepoint
+      const sourceInfo = sharepoint
+        ? [
+          {
+            sourceId: sharepoint.driveId,
+            kind: 'sharepoint' as const,
+            text: sharepoint.target,
+          },
+          ...(summary.sourceInfo ?? []),
+        ]
+        : summary.sourceInfo
       return {
         id: base.id,
         name: base.name,
         description: base.description,
         ...(base.group !== undefined ? { group: base.group } : {}),
-        ...store.catalog.summary(base.id),
+        ...summary,
+        ...(sourceInfo !== undefined ? { sourceInfo } : {}),
         ...(base.config !== undefined ? { config: base.config } : {}),
         createdAt: base.createdAt,
         updatedAt: base.updatedAt,
@@ -4189,18 +4837,20 @@ function compactBaseConfig(config: BaseConfig): BaseConfig {
       if (value.trim().length > 0) next[key] = value
     } else if (typeof value === 'boolean') {
       next[key] = value
-    } else if (value !== undefined && Number.isFinite(value)) {
+    } else if (typeof value === 'number' && Number.isFinite(value)) {
+      next[key] = value
+    } else if (value !== null && typeof value === 'object') {
       next[key] = value
     }
   }
   return next as BaseConfig
 }
 
-/** Merge a per-base config patch; an empty string clears the override (inherit global). */
+/** Merge a per-base config patch; an empty string or null clears the override (inherit global). */
 function mergeBaseConfig(existing: BaseConfig | undefined, patch: BaseConfig): BaseConfig | undefined {
   const merged: Record<string, unknown> = { ...(existing ?? {}) }
   for (const [key, value] of Object.entries(patch)) {
-    if (typeof value === 'string' && value.trim() === '') {
+    if (value === null || value === undefined || (typeof value === 'string' && value.trim() === '')) {
       delete merged[key]
     } else {
       merged[key] = value

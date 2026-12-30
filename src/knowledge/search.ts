@@ -19,7 +19,7 @@ import { attachContextWindows, searchHitOf, type DocumentCheck, type SearchCandi
 import { SearchReranker } from './search-rerank.js'
 import type { Store } from './store.js'
 import type {
-  KnowledgeChunk, KnowledgeConfig, RetrievalStatus, SearchHit, SearchMode, SearchRequest, SearchResult, SearchScoreKind,
+  KnowledgeChunk, KnowledgeConfig, RetrievalStatus, SearchAclStatus, SearchHit, SearchMode, SearchRequest, SearchResult, SearchScoreKind,
 } from './types.js'
 
 /** Per-call execution controls that are deliberately kept out of the public
@@ -29,7 +29,13 @@ export interface SearchExecutionOptions {
   /** Only model-facing searches inherit the live invocation switch and selection. */
   readonly invocation?: boolean
   readonly warmLocalModel?: string
-  readonly rerank?: 'configured' | 'skip'
+  readonly rerank?: 'configured' | 'local-only' | 'skip'
+  /** Force fresh permission probes on reader-scoped searches. */
+  readonly freshPermissions?: boolean
+  /** Pre-authorized document allow-list enforced before ranking and reranking. */
+  readonly allowedDocIds?: ReadonlySet<string>
+  /** Truthful ACL diagnostics attached to the returned SearchResult. */
+  readonly acl?: SearchAclStatus
   /** A consumer rendering whole windows can skip all auxiliary focus work. */
   readonly skipAdaptiveFocus?: boolean
   readonly signal?: AbortSignal
@@ -114,7 +120,7 @@ export class KnowledgeSearch {
   /** Resolve the live scope before any query text can leave this process.
    * A one-element list uses the same overrides as the singular API. A shared
    * query vector requires agreement on both the model and its destination. */
-  private plan(request: SearchRequest): SearchPlan {
+  private plan(request: SearchRequest, allowedDocIds?: ReadonlySet<string>): SearchPlan {
     const store = this.getStore()
     const scope = request.baseId !== undefined
       ? (store.getBase(request.baseId) && (!request.baseIds || request.baseIds.includes(request.baseId)) ? [request.baseId] : [])
@@ -124,13 +130,21 @@ export class KnowledgeSearch {
     const config = this.getConfigFor(scope.length === 1 ? scope[0] : undefined)
     const requestedMode = request.mode ?? config.searchMode
     const selection = resolveSearchFilter(store, request.filter, scope)
+    const excluded = new Set(selection.documentFilter?.excludeDocIds)
+    const scopedDocIds = allowedDocIds === undefined
+      ? selection.documentFilter?.docIds
+      : selection.documentFilter?.docIds !== undefined
+        ? selection.documentFilter.docIds.filter(id => allowedDocIds.has(id) && !excluded.has(id))
+        : [...allowedDocIds].filter(id => !excluded.has(id))
     const documentFilter = {
       ...selection.documentFilter,
+      ...(scopedDocIds !== undefined ? { docIds: scopedDocIds } : {}),
       // Adaptive fusion opts in separately for the two primary lanes.
       includeEmbeddings: config.mmrDiversity > 0 && request.mmr !== false && requestedMode !== 'lexical',
     }
     const requestedBases = new Set(scope)
     const matchesDocument: DocumentCheck = doc => requestedBases.has(doc.baseId)
+      && (allowedDocIds === undefined || allowedDocIds.has(doc.id))
       && (selection.matchesDocument?.(doc) ?? true)
     // Following a reference also permits reading a short continuation in
     // this same document. Honour an explicit zero and the existing token cap.
@@ -201,9 +215,10 @@ export class KnowledgeSearch {
     if (request.adaptive && request.semantic) request = { ...request, semantic: false }
     let focused = false
     const complete = (result: SearchResult): SearchResult => {
-      if (!request.adaptive && !request.requireEvidence && !request.semantic) return result
-      const evidence = request.requireEvidence ? screenEvidence(result) : undefined
-      return { ...result, elapsedMs: Date.now() - startedAt,
+      const withAcl = execution.acl !== undefined ? { ...result, acl: execution.acl } : result
+      if (!request.adaptive && !request.requireEvidence && !request.semantic) return withAcl
+      const evidence = request.requireEvidence ? screenEvidence(withAcl) : undefined
+      return { ...withAcl, elapsedMs: Date.now() - startedAt,
         ...(request.adaptive ? { semanticRoute: focused ? 'focus' : 'base' } as const
           : request.semantic ? { semanticRoute: 'forced' } as const : {}),
         ...(evidence ? { evidenceStatus: evidence.status, hits: evidence.hits } : {}) }
@@ -211,7 +226,7 @@ export class KnowledgeSearch {
     if (query.length === 0) return complete(emptySearchResult(query, request.mode ?? 'lexical', 0))
     if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
     const variants = normalizeQueryVariants(query, request.queries)
-    const plan = this.plan(request)
+    const plan = this.plan(request, execution.allowedDocIds)
     if (request.semantic === true || request.adaptive === true) plan.primaryQuery = query
     const { scope, config, requestedMode, embedding } = plan
     if (!scope.length || plan.documentFilter?.docIds?.length === 0) {
@@ -222,7 +237,9 @@ export class KnowledgeSearch {
       plan.warmLocalModel = execution.warmLocalModel
       this.checkInvocation(plan)
     }
-    const allowRerank = plan.warmLocalModel === undefined && execution.rerank !== 'skip' && this.canRerank(config, scope)
+    const remoteRerankBlocked = execution.rerank === 'local-only'
+      && config.rerankModel.trim() !== '' && !config.rerankModel.trim().startsWith('local:')
+    const allowRerank = plan.warmLocalModel === undefined && execution.rerank !== 'skip' && !remoteRerankBlocked && this.canRerank(config, scope)
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
     const paired = request.multiHop === true && request.adaptive === true && request.groupByDocument === true
       && scope.length === 1 && !embedding && !config.rerankModel.trim() && variants.length === 1

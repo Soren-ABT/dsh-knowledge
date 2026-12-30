@@ -18,7 +18,9 @@ import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
 import { isMetadataWriteFailure, MetadataWriter } from './metadata-write.js'
 import { ChunkDatabase, legacyChunkFilePath, migrateLegacyChunkFile, resolveChunkStorePath } from './chunkdb.js'
-import type { RetrievalLane, StagedDocumentGeneration } from './chunkdb.js'
+import type { AuthEventRecord, ManagedUserRecord, RetrievalLane, StagedDocumentGeneration } from './chunkdb.js'
+import type { DocumentHeader } from './document-header.js'
+export type { AuthEventRecord, ManagedUserRecord } from './chunkdb.js'
 import type {
   KnowledgeBase,
   KnowledgeChunk,
@@ -153,6 +155,10 @@ export interface Store {
 
   /** With no base filter, enumerate the metadata table once (including journal overlays). */
   listDocuments(baseId?: string): KnowledgeDocument[]
+  listDocumentHeaders?(baseId?: string): DocumentHeader[]
+  getDocumentHeader?(id: string): DocumentHeader | undefined
+  getDocumentHeadersByIds?(ids: readonly string[]): DocumentHeader[]
+  headerGeneration?(): string
   getDocument(id: string): KnowledgeDocument | undefined
   putDocument(doc: KnowledgeDocument): Promise<void>
   deleteDocument(id: string): Promise<void>
@@ -237,6 +243,14 @@ export interface Store {
   getEnabledBaseIds(): string[] | null
   setInvocationSettings(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void>
 
+  getAdminPasswordHash(): string | undefined
+  setAdminPasswordHash(hash: string): Promise<void>
+  managedUser(userId: string): ManagedUserRecord | undefined
+  listManagedUsers(): ManagedUserRecord[]
+  setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }): ManagedUserRecord
+  recordAuthEvent(event: AuthEventRecord): void
+  listAuthEvents(limit?: number): AuthEventRecord[]
+
   close(): Promise<void>
 }
 
@@ -250,6 +264,8 @@ export interface OpenStoreOptions {
   chunkStorePath?: string
   /** Legacy JSON unit file to migrate chunks from; default `<DSH_HOME>/storages/knowledge.json`. */
   legacyJsonPath?: string
+  /** Allow in-memory fallback when no storage facility is passed. */
+  allowMemory?: boolean
 }
 
 /** The durable backend exists but could not be opened or healed. Callers must
@@ -788,14 +804,43 @@ class DomainStore implements Store {
     return this.writeGlobal(patch)
   }
 
-  private readGlobal(): { overrides: ConfigOverrides; groups: string[]; enabled: boolean; enabledBaseIds: string[] | null } {
-    const global = this.domain.global.get() as { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] | null }
+  getAdminPasswordHash(): string | undefined {
+    return this.readGlobal().adminPasswordHash
+  }
+
+  setAdminPasswordHash(hash: string): Promise<void> {
+    return this.writeGlobal({ adminPasswordHash: hash })
+  }
+
+  managedUser(userId: string): ManagedUserRecord | undefined {
+    return this.chunkDb.managedUser(userId)
+  }
+
+  listManagedUsers(): ManagedUserRecord[] {
+    return this.chunkDb.listManagedUsers()
+  }
+
+  setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }): ManagedUserRecord {
+    return this.chunkDb.setManagedUser(userId, patch)
+  }
+
+  recordAuthEvent(event: AuthEventRecord): void {
+    this.chunkDb.recordAuthEvent(event)
+  }
+
+  listAuthEvents(limit?: number): AuthEventRecord[] {
+    return this.chunkDb.listAuthEvents(limit)
+  }
+
+  private readGlobal(): { overrides: ConfigOverrides; groups: string[]; enabled: boolean; enabledBaseIds: string[] | null; adminPasswordHash?: string } {
+    const global = this.domain.global.get() as { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] | null; adminPasswordHash?: string }
     return {
       overrides: global.overrides ?? {},
       groups: global.groups ?? [],
       enabled: global.enabled ?? true,
       // `undefined`/absent and `[]` both mean "every base" (back-compat); `null` is the explicit "none" selection.
       enabledBaseIds: global.enabledBaseIds === undefined ? [] : global.enabledBaseIds,
+      ...(typeof global.adminPasswordHash === 'string' ? { adminPasswordHash: global.adminPasswordHash } : {}),
     }
   }
 
@@ -806,7 +851,7 @@ class DomainStore implements Store {
    *  with its own patch). */
   private globalWriteChain: Promise<void> = Promise.resolve()
 
-  private writeGlobal(patch: { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<void> {
+  private writeGlobal(patch: { overrides?: ConfigOverrides; groups?: string[]; enabled?: boolean; enabledBaseIds?: string[] | null; adminPasswordHash?: string }): Promise<void> {
     const next = this.globalWriteChain.then(async () => {
       const current = this.readGlobal()
       const next = { ...current, ...patch, overrides: { ...current.overrides, ...patch.overrides } }

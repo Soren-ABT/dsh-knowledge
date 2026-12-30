@@ -15,6 +15,63 @@ import type {
   KnowledgeDocument,
 } from './types.js'
 
+const sharePointSyncRunSchema = z.object({
+  startedAt: z.number(),
+  finishedAt: z.number(),
+  status: z.enum(['synced', 'unchanged', 'partial', 'failed']),
+  created: z.number().int().gte(0),
+  updated: z.number().int().gte(0),
+  unchanged: z.number().int().gte(0),
+  deleted: z.number().int().gte(0),
+  failed: z.number().int().gte(0),
+  pendingRetries: z.number().int().gte(0).optional(),
+  pendingRetriesLowerBound: z.boolean().optional(),
+  error: z.string().optional(),
+})
+
+const sharePointContinuationSchema = z.object({
+  path: z.string().min(1),
+  offset: z.number().int().gte(0),
+  prefixHash: z.string().optional(),
+  cycle: z.object({
+    anchor: z.string(),
+    distance: z.number().int().gte(0),
+    span: z.number().int().gte(1),
+  }),
+  retry: z.boolean(),
+  directorySids: z.boolean(),
+  folderCheck: z.enum(['empty', 'files', 'required']).optional(),
+  verifiedThrough: z.string().optional(),
+  unresolved: z.array(z.object({ id: z.string(), file: z.boolean() })).optional(),
+})
+
+const sharePointSourceSchema = z.object({
+  target: z.string().min(1),
+  siteId: z.string().optional(),
+  driveId: z.string().min(1),
+  oneDrive: z.boolean().optional(),
+  deltaToken: z.string().optional(),
+  deltaLink: z.string().optional(),
+  reconciliation: z.string().optional(),
+  continuation: sharePointContinuationSchema.optional(),
+  delegated: z.string().optional(),
+  lastSync: sharePointSyncRunSchema.optional(),
+})
+
+const sharePointAclEntrySchema = z.object({
+  kind: z.enum(['user', 'group']),
+  principal: z.string().min(1),
+  permission: z.enum(['read', 'write', 'full']),
+})
+
+const smbConfigSchema = z.object({
+  server: z.string().min(1),
+  share: z.string().min(1),
+  prefix: z.string().optional(),
+  localRoot: z.string().optional(),
+  verifyFiles: z.union([z.boolean(), z.enum(['open', 'digest'])]).optional(),
+})
+
 /** Per-base config overrides, validated at the durable boundary. */
 export const baseConfigSchema = z.object({
   rerankEnabled: z.boolean().optional(),
@@ -63,6 +120,10 @@ export const baseConfigSchema = z.object({
   /** Proactive auto-retrieval on every user message. */
   autoRetrieve: z.boolean().optional(),
   injectUsagePrompt: z.boolean().optional(),
+  shared: z.boolean().optional(),
+  ownerId: z.string().optional(),
+  smb: smbConfigSchema.optional(),
+  sharepoint: sharePointSourceSchema.optional(),
 })
 
 const baseSchema = z.object({
@@ -117,7 +178,23 @@ const documentSchema = z.object({
     error: z.string().optional(),
   }).optional(),
   contentHash: z.string().optional(),
+  sourceHash: z.string().optional(),
+  fileSize: z.number().int().gte(0).optional(),
+  fileMtime: z.number().int().gte(0).optional(),
+  importedBy: z.string().optional(),
+  relocatingSource: z.boolean().optional(),
+  directoryIdentity: z.string().optional(),
+  relocationRoots: z.array(z.string()).optional(),
   rawFilePath: z.string().optional(),
+  externalOriginal: z.boolean().optional(),
+  sharePointDriveId: z.string().optional(),
+  sharePointItemId: z.string().optional(),
+  sharePointPath: z.string().optional(),
+  sharePointWithheld: z.boolean().optional(),
+  sharePointReconciliation: z.string().optional(),
+  sharePointETag: z.string().optional(),
+  sharePointContentUpdatedAt: z.number().int().gte(0).optional(),
+  acl: z.array(sharePointAclEntrySchema).optional(),
   rawText: z.string().optional(),
   processing: documentProcessingInfoSchema.optional(),
   charCount: z.number().int().gte(0),
@@ -179,6 +256,13 @@ export const configOverridesSchema = z.object({
   autoRetrieveWeight: z.number().int().gte(0).lte(5).optional(),
   localModelCacheDir: z.string().optional(),
   localWorkerIdleTimeoutMs: z.number().int().gte(0).optional(),
+  sharepointTenantId: z.string().optional(),
+  sharepointClientId: z.string().optional(),
+  sharepointClientSecret: z.string().optional(),
+  sharepointBaseUrl: z.string().optional(),
+  sharepointTokenUrl: z.string().optional(),
+  externalOriginals: z.boolean().optional(),
+  originalCacheBytes: z.number().int().gte(0).optional(),
 })
 
 /** Partial runtime config stored in the domain global slot. */
@@ -229,6 +313,13 @@ export interface ConfigOverrides {
   autoRetrieveWeight?: number
   localModelCacheDir?: string
   localWorkerIdleTimeoutMs?: number
+  sharepointTenantId?: string
+  sharepointClientId?: string
+  sharepointClientSecret?: string
+  sharepointBaseUrl?: string
+  sharepointTokenUrl?: string
+  externalOriginals?: boolean
+  originalCacheBytes?: number
 }
 
 export const knowledgeDomainSpec = defineDomain({
@@ -240,6 +331,7 @@ export const knowledgeDomainSpec = defineDomain({
       groups: z.array(z.string()).optional(),
       enabled: z.boolean().optional(),
       enabledBaseIds: z.array(z.string()).optional().nullable(),
+      adminPasswordHash: z.string().optional(),
     }),
     initial: { overrides: {} as ConfigOverrides, enabled: true, enabledBaseIds: [] as string[] },
   },

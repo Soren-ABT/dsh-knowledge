@@ -158,6 +158,21 @@ export function validateDocumentGeneration(doc: KnowledgeDocument, chunks: reado
 }
 
 /** The chunk store: bounded SQL reads, single-transaction writes. */
+export interface ManagedUserRecord {
+  readonly userId: string
+  readonly disabled: boolean
+  readonly storageLimitBytes?: number
+  readonly updatedAt: number
+}
+
+export interface AuthEventRecord {
+  readonly userId: string
+  readonly kind: string
+  readonly ok: boolean
+  readonly detail: string
+  readonly at: number
+}
+
 export class ChunkDatabase implements RetrievalLane {
   private readonly db: DatabaseSync
   private readonly vectorScan: VectorScan
@@ -225,6 +240,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateEmbeddingHashColumn()
     this.migrateFtsRowidColumn()
     this.migrateEvidenceColumns()
+    this.migrateAuthTables()
     this.migrateFromBundleLayout()
     this.reader = new LexicalReader(this.db)
     this.dispatch = new LexicalDispatch(this.db, this.reader, workerUrl)
@@ -248,6 +264,84 @@ export class ChunkDatabase implements RetrievalLane {
         doc_id TEXT PRIMARY KEY, base_id TEXT NOT NULL, previous_created_at INTEGER NOT NULL, next_document TEXT NOT NULL
       );
     `)
+  }
+
+  private migrateAuthTables(): void {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS managed_user (
+        user_id TEXT PRIMARY KEY,
+        disabled INTEGER NOT NULL DEFAULT 0,
+        storage_limit_bytes INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS auth_event (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ok INTEGER NOT NULL,
+        detail TEXT NOT NULL,
+        at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS auth_event_at ON auth_event(at DESC);
+    `)
+  }
+
+  managedUser(userId: string): ManagedUserRecord | undefined {
+    const row = this.db.prepare('SELECT user_id AS userId, disabled, storage_limit_bytes AS storageLimitBytes, updated_at AS updatedAt FROM managed_user WHERE user_id = ?')
+      .get(userId) as { userId: string; disabled: number; storageLimitBytes: number | null; updatedAt: number } | undefined
+    if (!row) return undefined
+    return {
+      userId: row.userId,
+      disabled: row.disabled !== 0,
+      ...(row.storageLimitBytes !== null ? { storageLimitBytes: row.storageLimitBytes } : {}),
+      updatedAt: row.updatedAt,
+    }
+  }
+
+  listManagedUsers(): ManagedUserRecord[] {
+    const rows = this.db.prepare('SELECT user_id AS userId, disabled, storage_limit_bytes AS storageLimitBytes, updated_at AS updatedAt FROM managed_user ORDER BY updated_at DESC')
+      .all() as Array<{ userId: string; disabled: number; storageLimitBytes: number | null; updatedAt: number }>
+    return rows.map(row => ({
+      userId: row.userId,
+      disabled: row.disabled !== 0,
+      ...(row.storageLimitBytes !== null ? { storageLimitBytes: row.storageLimitBytes } : {}),
+      updatedAt: row.updatedAt,
+    }))
+  }
+
+  setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }): ManagedUserRecord {
+    const existing = this.managedUser(userId)
+    const disabled = patch.disabled ?? existing?.disabled ?? false
+    const storageLimitBytes = patch.storageLimitBytes === undefined
+      ? existing?.storageLimitBytes ?? null
+      : patch.storageLimitBytes
+    const updatedAt = Date.now()
+    this.db.prepare(`
+      INSERT INTO managed_user(user_id, disabled, storage_limit_bytes, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        disabled = excluded.disabled,
+        storage_limit_bytes = excluded.storage_limit_bytes,
+        updated_at = excluded.updated_at
+    `).run(userId, disabled ? 1 : 0, storageLimitBytes, updatedAt)
+    return {
+      userId,
+      disabled,
+      ...(storageLimitBytes !== null ? { storageLimitBytes } : {}),
+      updatedAt,
+    }
+  }
+
+  recordAuthEvent(event: AuthEventRecord): void {
+    this.db.prepare('INSERT INTO auth_event(user_id, kind, ok, detail, at) VALUES (?, ?, ?, ?, ?)')
+      .run(event.userId, event.kind, event.ok ? 1 : 0, event.detail, event.at)
+  }
+
+  listAuthEvents(limit = 100): AuthEventRecord[] {
+    const clamped = Math.max(1, Math.min(1000, Math.trunc(limit)))
+    const rows = this.db.prepare('SELECT user_id AS userId, kind, ok, detail, at FROM auth_event ORDER BY at DESC, id DESC LIMIT ?')
+      .all(clamped) as Array<{ userId: string; kind: string; ok: number; detail: string; at: number }>
+    return rows.map(row => ({ userId: row.userId, kind: row.kind, ok: row.ok !== 0, detail: row.detail, at: row.at }))
   }
 
   /**

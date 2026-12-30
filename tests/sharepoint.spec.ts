@@ -1,0 +1,289 @@
+/**
+ * SharePoint / OneDrive Microsoft Graph ingestion, ACL mapping, real-world SPO
+ * bug fixes (404 deleted principal skip, siteGroup/siteUser/cloud-only Entra
+ * group support), and on-demand external original cache tests.
+ */
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import type { Domain } from '@deepseek-ai/dsh-storage-domain'
+import { createServer, type Server } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { KnowledgeService } from '../src/knowledge/index.js'
+import { Config } from '../src/knowledge/config.js'
+import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
+import { sharePointAllows } from '../src/knowledge/acl.js'
+import type { SessionUser } from '../src/knowledge/auth/session.js'
+import {
+  aclEntriesFromPermissions,
+  GraphClient,
+  oneDriveUpn,
+  SHAREPOINT_MAX_FILE_BYTES,
+  type GraphPermission,
+} from '../src/knowledge/sharepoint.js'
+import type { KnowledgeDocument } from '../src/knowledge/types.js'
+import { FakeTable } from './helpers/memory-kv-table.js'
+
+const cleanups: Array<() => Promise<void>> = []
+afterEach(async () => {
+  while (cleanups.length > 0) await cleanups.pop()!()
+})
+
+function fakeDomain(): Domain<typeof knowledgeDomainSpec> {
+  const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+  let value: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
+  return {
+    name: 'knowledge',
+    global: { get: () => value, set: async (next: unknown) => { value = next } },
+    table: (name: string) => tables[name as keyof typeof tables],
+    close: async () => {},
+  } as unknown as Domain<typeof knowledgeDomainSpec>
+}
+
+function toUser(id: string, groups: string[] = []): SessionUser {
+  return { id, name: id, kind: 'ad', groups, permissions: ['read'] }
+}
+
+describe('SharePoint GraphClient & ACL mapping', () => {
+  it('skips a deleted user (HTTP 404) during SID resolution with a warning instead of aborting sync', async () => {
+    const deletedUser = '11111111-1111-1111-1111-111111111111'
+    const liveUser = '22222222-2222-2222-2222-222222222222'
+    const root = 'https://graph.test/v1.0'
+    const warnings: string[] = []
+    const client = new GraphClient({
+      tenantId: 'test',
+      clientId: 'test',
+      clientSecret: 'fixture',
+      baseUrl: root,
+      tokenUrl: 'https://graph.test/oauth2/v2.0/token',
+      resolveDirectorySids: true,
+      warn: msg => warnings.push(msg),
+    }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      if (url.endsWith('/permissions')) {
+        return Response.json({
+          value: [
+            { roles: ['read'], grantedToV2: { user: { id: deletedUser } } },
+            { roles: ['write'], grantedToV2: { user: { id: liveUser } } },
+          ],
+        })
+      }
+      if (url.includes(deletedUser)) return new Response(null, { status: 404 })
+      if (url.includes(liveUser)) return Response.json({ id: liveUser, onPremisesSecurityIdentifier: 'S-1-5-21-100-200-300-1002' })
+      return new Response(null, { status: 404 })
+    })
+
+    const acl = await client.permissions('drive', 'item1')
+    expect(acl).toEqual([{ kind: 'user', principal: 'sid:S-1-5-21-100-200-300-1002', permission: 'write' }])
+    expect(warnings.some(msg => msg.includes(deletedUser) && msg.includes('404'))).toBe(true)
+  })
+
+  it('still fails on transient 503 during SID resolution so sync retries later', async () => {
+    const id = '11111111-1111-1111-1111-111111111111', root = 'https://graph.test/v1.0'
+    let tries = 0
+    const client = new GraphClient({
+      tenantId: 'test', clientId: 'test', clientSecret: 'fixture', baseUrl: root,
+      tokenUrl: 'https://graph.test/oauth2/v2.0/token', resolveDirectorySids: true,
+    }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      if (url.endsWith('/permissions')) return Response.json({ value: [{ roles: ['read'], grantedToV2: { user: { id } } }] })
+      return ++tries === 1 ? new Response(null, { status: 503 }) : Response.json({ id, onPremisesSecurityIdentifier: 'S-1-5-21-100-200-300-1002' })
+    })
+    await expect(client.permissions('drive', 'one')).rejects.toThrow()
+    expect((await client.permissions('drive', 'two')).some(entry => entry.principal.includes('S-1-5-21'))).toBe(true)
+    expect(tries).toBe(2)
+  })
+
+  it('recognizes siteGroup, siteUser, and cloud-only Entra group IDs instead of dropping them to empty ACLs', async () => {
+    const cloudGroupId = '33333333-3333-3333-3333-333333333333'
+    const permissions: GraphPermission[] = [
+      { roles: ['read'], grantedToV2: { siteGroup: { id: '5', loginName: 'Project Members' } } },
+      { roles: ['write'], grantedToV2: { siteUser: { id: '12', email: 'dana@contoso.com', loginName: 'i:0#.f|membership|dana@contoso.com' } } },
+      { roles: ['read'], grantedToV2: { siteUser: { id: '99', displayName: 'Local Site User' } } },
+      { roles: ['read'], grantedToV2: { siteGroup: { id: '7', loginName: `c:0t.c|tenant|${cloudGroupId}` } } },
+    ]
+    const entries = aclEntriesFromPermissions(permissions)
+    expect(entries).toEqual(expect.arrayContaining([
+      { kind: 'group', principal: 'sitegroup:5', permission: 'read' },
+      { kind: 'user', principal: 'dana@contoso.com', permission: 'write' },
+      { kind: 'user', principal: 'siteuser:99', permission: 'read' },
+      { kind: 'group', principal: cloudGroupId, permission: 'read' },
+    ]))
+
+    // When resolveDirectorySids is true, a cloud-only Entra group (null onPremisesSecurityIdentifier)
+    // and siteGroup/siteUser principals are preserved rather than silently dropped to [].
+    const root = 'https://graph.test/v1.0'
+    const client = new GraphClient({
+      tenantId: 'test', clientId: 'test', clientSecret: 'fixture', baseUrl: root,
+      tokenUrl: 'https://graph.test/oauth2/v2.0/token', resolveDirectorySids: true,
+    }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'fixture', expires_in: 3600 })
+      if (url.endsWith('/permissions')) {
+        return Response.json({
+          value: [
+            { roles: ['read'], grantedToV2: { group: { id: cloudGroupId, displayName: 'Cloud Only Team' } } },
+            { roles: ['read'], grantedToV2: { siteGroup: { id: '5', loginName: 'Project Members' } } },
+          ],
+        })
+      }
+      if (url.includes(`/groups/${cloudGroupId}`)) {
+        return Response.json({ id: cloudGroupId, onPremisesSecurityIdentifier: null })
+      }
+      return new Response(null, { status: 404 })
+    })
+    const resolved = await client.permissions('drive', 'cloud-item')
+    expect(resolved).toEqual(expect.arrayContaining([
+      { kind: 'group', principal: `entra:${cloudGroupId}`, permission: 'read' },
+      { kind: 'group', principal: 'sitegroup:5', permission: 'read' },
+    ]))
+  })
+
+  it('joins paged user and nested group grants by stable SID across different UPN suffixes', async () => {
+    const user = '11111111-1111-1111-1111-111111111111'
+    const group = '22222222-2222-2222-2222-222222222222'
+    const root = 'https://graph.test/v1.0'
+    const userSid = 'S-1-5-21-100-200-300-1001'
+    const groupSid = 'S-1-5-21-100-200-300-1003'
+    let lookups = 0
+    const client = new GraphClient({
+      tenantId: 'test', clientId: 'test', clientSecret: 'test', baseUrl: root,
+      tokenUrl: 'https://graph.test/oauth2/v2.0/token', resolveDirectorySids: true,
+    }, async input => {
+      const url = String(input)
+      if (url.includes('/oauth2/')) return Response.json({ access_token: 'test', expires_in: 3600 })
+      if (url.endsWith('permissions')) {
+        return Response.json({
+          value: [{ roles: ['read'], grantedToV2: { user: { id: user, userPrincipalName: 'a@cloud.example' } } }],
+          '@odata.nextLink': root + '/next',
+        })
+      }
+      if (url.endsWith('/next')) {
+        return Response.json({ value: [{ roles: ['write'], grantedToV2: { group: { id: group, displayName: 'Readers' } } }] })
+      }
+      lookups++
+      if (url.includes('/users/')) return Response.json({ id: user, onPremisesSecurityIdentifier: userSid })
+      return Response.json({ id: group, onPremisesSecurityIdentifier: groupSid })
+    })
+    const acl = await client.permissions('drive', 'first')
+    expect(await client.permissions('drive', 'second')).toEqual(acl)
+    expect(lookups).toBe(2)
+    const doc: KnowledgeDocument = { id: 'doc', baseId: 'b', sourceType: 'file', title: 't', chunkCount: 1, charCount: 1, createdAt: 1, acl }
+    const account = { ...toUser('a@lab.invalid'), directory: { userSid, groupSids: [] } }
+    const member = { ...toUser('b@lab.invalid'), directory: { userSid: 'other', groupSids: [groupSid] } }
+    expect(sharePointAllows(account, doc)).toBe(true)
+    expect(sharePointAllows(member, doc)).toBe(true)
+    expect(sharePointAllows({ ...toUser('a@cloud.example', ['Readers']), directory: { userSid: 'other', groupSids: [] } }, doc)).toBe(false)
+  })
+
+  it('rejects downloads exceeding the 50 MB limit and cross-cloud token URLs', async () => {
+    const client = new GraphClient(
+      { tenantId: 't', clientId: 'c', clientSecret: 's', baseUrl: 'https://graph.microsoft.us/v1.0', tokenUrl: 'https://login.microsoftonline.com/t/oauth2/v2.0/token' },
+      async () => Response.json({ access_token: 'x', expires_in: 3600 }),
+    )
+    await expect(client.token()).rejects.toThrow(/different Microsoft Graph cloud/)
+    expect(oneDriveUpn('alice@contoso.com')).toBe('alice@contoso.com')
+    expect(oneDriveUpn('https://contoso-my.sharepoint.com/personal/alice')).toBeUndefined()
+
+    const bigClient = new GraphClient(
+      { tenantId: 't', clientId: 'c', clientSecret: 's', baseUrl: 'https://graph.test/v1.0', tokenUrl: 'https://graph.test/oauth2/v2.0/token' },
+      async input => {
+        if (String(input).includes('/oauth2/')) return Response.json({ access_token: 'x', expires_in: 3600 })
+        return new Response(null, { status: 200, headers: { 'content-length': String(SHAREPOINT_MAX_FILE_BYTES + 1) } })
+      },
+    )
+    await expect(bigClient.downloadItem('drive', 'item')).rejects.toThrow(/exceeds the 50 MB limit/)
+  })
+})
+
+describe('SharePoint end-to-end sync & external originals', () => {
+  it('resolves a site, syncs delta pages, persists ACLs, and serves external originals through OriginalCache', async () => {
+    let downloadHits = 0
+    const server: Server = createServer((req, res) => {
+      const url = new URL(req.url ?? '/', 'http://local')
+      const pathname = decodeURIComponent(url.pathname)
+      const origin = `http://${req.headers.host}`
+      const json = (body: unknown) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(body))
+      }
+      if (pathname === '/token') return json({ access_token: 'tok', expires_in: 3600 })
+      if (pathname.startsWith('/sites/contoso.sharepoint.com:/sites/HR:')) return json({ id: 'site-hr' })
+      if (pathname === '/sites/site-hr/drive') return json({ id: 'drive-hr', driveType: 'documentLibrary' })
+      if (pathname === '/drives/drive-hr/root/delta') {
+        if (url.searchParams.get('token') === 'v1') {
+          return json({ value: [], '@odata.deltaLink': `${origin}/drives/drive-hr/root/delta?token=v1` })
+        }
+        return json({
+          value: [
+            { id: 'item1', name: 'policy.md', eTag: '"e1"', size: 42, file: { mimeType: 'text/markdown' }, parentReference: { path: '/drive/root:/HR' } },
+          ],
+          '@odata.deltaLink': `${origin}/drives/drive-hr/root/delta?token=v1`,
+        })
+      }
+      if (pathname === '/drives/drive-hr/items/item1') {
+        return json({ id: 'item1', name: 'policy.md', eTag: '"e1"', size: 42, file: { mimeType: 'text/markdown' }, parentReference: { path: '/drive/root:/HR' } })
+      }
+      if (pathname === '/drives/drive-hr/items/item1/content') {
+        downloadHits++
+        res.writeHead(200, { 'content-type': 'text/markdown' })
+        res.end('# Policy\n\nTravel is reimbursed in 14 days.')
+        return
+      }
+      if (pathname === '/drives/drive-hr/items/item1/permissions') {
+        return json({ value: [{ roles: ['read'], grantedToV2: { user: { id: 'alice', userPrincipalName: 'alice@contoso.com' } } }] })
+      }
+      res.writeHead(404)
+      res.end()
+    })
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+    const addr = server.address()
+    if (!addr || typeof addr === 'string') throw new Error('Missing server address')
+    const graphOrigin = `http://127.0.0.1:${addr.port}`
+    cleanups.push(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections() }))
+
+    const root = await mkdtemp(join(tmpdir(), 'kb-spo-e2e-'))
+    cleanups.push(() => rm(root, { recursive: true, force: true }))
+    const ctx = new Context()
+    ctx.provide('webServer', { host: '127.0.0.1', register: () => () => {} })
+    ctx.provide('storageDomain', { open: async () => fakeDomain() })
+    const fiber = await ctx.plugin(KnowledgeService, {
+      ...Config({} as Config),
+      embeddingProvider: 'none',
+      embeddingModel: '',
+      chunkStorePath: join(root, 'chunks.sqlite'),
+      sharepointTenantId: 'tenant-1',
+      sharepointClientId: 'client-1',
+      sharepointClientSecret: 'secret-1',
+      sharepointBaseUrl: graphOrigin,
+      sharepointTokenUrl: `${graphOrigin}/token`,
+      externalOriginals: true,
+    })
+    cleanups.push(() => fiber.dispose())
+    const service = ctx.get('knowledge') as KnowledgeService
+    await service.whenReady()
+
+    const base = await service.createBase({ name: 'HR SharePoint', sharepoint: { target: 'https://contoso.sharepoint.com/sites/HR' } })
+    expect(base.config?.sharepoint?.driveId).toBe('drive-hr')
+    const first = await service.syncSharePointBase(base.id)
+    expect(first.created).toBe(1)
+    expect(first.deltaCommitted).toBe(true)
+
+    const docs = service.listDocuments(base.id)
+    expect(docs).toHaveLength(1)
+    // On-demand external original is fetched once and served from OriginalCache on the second read!
+    const beforeCache = downloadHits
+    const raw1 = await service.getRawFileFor(undefined, docs[0]!.id)
+    const raw2 = await service.getRawFileFor(undefined, docs[0]!.id)
+    expect(Buffer.from(raw1!.bytes).toString('utf8')).toContain('Travel is reimbursed')
+    expect(Buffer.from(raw2!.bytes).toString('utf8')).toContain('Travel is reimbursed')
+    expect(downloadHits).toBe(beforeCache + 1)
+
+    // Incremental delta sync sees no changes.
+    const second = await service.syncSharePointBase(base.id)
+    expect(second.status).toBe('unchanged')
+  })
+})
