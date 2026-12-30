@@ -996,7 +996,9 @@ export class KnowledgeService extends Service {
         if (updated === undefined) continue
         try {
           await this.runResumedRecord(updated)
-          await this.resumeStore.forget(updated.jobId)
+          if (this.shutdown.signal.aborted) return
+          const latest = await this.resumeStore.owned(updated.jobId)
+          if (!latest?.quotaStopped) await this.resumeStore.forget(updated.jobId)
         } catch (error) {
           if (this.shutdown.signal.aborted) return
           const message = error instanceof Error ? error.message : String(error)
@@ -3373,6 +3375,7 @@ export class KnowledgeService extends Service {
         children = children.filter(candidate => candidate.id !== child.id)
         childrenByParent.set(directory.id, children)
       } catch (error) {
+        this.shutdown.signal.throwIfAborted()
         items.push({
           relativePath: this.relativeSourcePath(rootPath, path),
           kind: expectedKind,
@@ -3420,6 +3423,7 @@ export class KnowledgeService extends Service {
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
           await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
         } catch (error) {
+          this.shutdown.signal.throwIfAborted()
           if (error instanceof Error && error.name === 'AbortError') throw error
           items.push({ relativePath, kind: 'directory', action: 'failed', error: this.directoryItemError(error) })
         }
@@ -3457,6 +3461,7 @@ export class KnowledgeService extends Service {
           ? { relativePath, kind: 'file', documentId: document.id, action: 'failed', error: { code: document.errorCode ?? 'embedding_provider', message: safeIndexingErrorMessage(document.embeddingError) } }
           : { relativePath, kind: 'file', documentId: document.id, action })
       } catch (error) {
+        this.shutdown.signal.throwIfAborted()
         if (error instanceof Error && error.name === 'AbortError') throw error
         items.push({ relativePath, kind: 'file', documentId: resolved.document?.id, action: 'failed', error: this.directoryItemError(error) })
       }
