@@ -178,12 +178,13 @@ export class CitationCatalog {
         const rankMatch = FRAME_LINE_PREFIX.exec(beforeFrame)
         if (!rankMatch) continue
         const rank = rankMatch[1] ? Number(rankMatch[1]) : undefined
-        // While a frame is still open without having closed at its link, do not
-        // allow an unranked `[source: ...]` inside its body to replace it,
-        // unless the prior frame had a verified explicit span that already ended.
+        if (kind === 'context' && rank !== undefined) continue
+        // While a frame is still open without having closed at its link, never
+        // allow a subsequent frame (ranked or unranked) to replace it unless
+        // the prior frame had a verified explicit span/chars boundary that ended.
         if (activeFrame) {
           if (headerIndex < activeFrame.endOffset) continue
-          if (rank === undefined && !activeFrame.explicitSpan) continue
+          if (!activeFrame.explicitSpan) continue
         }
         if (rank !== undefined) {
           if (rank <= lastRank) continue
@@ -193,18 +194,27 @@ export class CitationCatalog {
         const docId = header[1]!
         const chunkId = header[2]!
         const span = /; span=(\d{1,9})-(\d{1,9})\]$/.exec(header[0])
+        const chars = !span ? /; chars=(\d{1,9})\]$/.exec(header[0]) : null
         const start = headerIndex + header[0].length + 1
-        const stop = span && start + Number(span[2]) - Number(span[1])
+        const declaredLength = span
+          ? Number(span[2]) - Number(span[1])
+          : chars
+            ? Number(chars[1])
+            : undefined
         let endOffset = headerIndex + header[0].length
         let explicitSpan = false
-        if (stop && stop >= start && content[start - 1] === '\n' && content[stop] === '\n') {
-          evidenceEnd = stop
-          endOffset = stop
-          explicitSpan = true
-        } else {
-          // Without an explicit span, locate the matching closing link for this
-          // outer frame so any nested `[source: ...]` + link inside the body
-          // between header and closing link is skipped.
+        if (declaredLength !== undefined && declaredLength >= 0 && content[start - 1] === '\n') {
+          const stop = Math.min(content.length, start + declaredLength)
+          if (stop === content.length || content[stop] === '\n') {
+            evidenceEnd = stop
+            endOffset = stop
+            explicitSpan = true
+          }
+        }
+        if (!explicitSpan) {
+          // Without an explicit span/chars boundary, locate the matching closing
+          // link for this outer frame so any nested `[source: ...]` + link inside
+          // the body between header and closing link is skipped.
           const closing = parsedLinks.find(candidate =>
             candidate.offset > headerIndex + header[0].length
             && candidate.target?.documentId === docId
@@ -225,6 +235,7 @@ export class CitationCatalog {
       if (!target?.chunkId || (bodyEnd >= 0 && offset < bodyEnd)) continue
       const frame = activeFrame && activeFrame.docId === target.documentId && activeFrame.chunkId === target.chunkId
         ? activeFrame.header : undefined
+      const frameEnd = activeFrame?.explicitSpan ? activeFrame.endOffset : offset
       const prefix = content.slice(Math.max(0, offset - 100), offset)
       if (!linksOnly) {
         if (kind === 'knowledge_research') {
@@ -234,6 +245,10 @@ export class CitationCatalog {
           if (!/(?:^|\n)\[chunk \d+(?:; span=\d+-\d+(?:; offset=\d+)?)?\] $/.test(prefix)) continue
         } else {
           if (!frame || offset < evidenceEnd || frame.index! + frame[0].length > offset) continue
+          if (activeFrame!.explicitSpan) {
+            if (offset < activeFrame!.endOffset) continue
+            if (!/^\n(?:source: )?$/.test(content.slice(activeFrame!.endOffset, offset))) continue
+          }
           activeFrame = undefined
           evidenceEnd = offset + match[0].length
         }
@@ -254,7 +269,7 @@ export class CitationCatalog {
         }
       }
       if (this.read && (kind === 'knowledge_search' || kind === 'context') && target.processingRevision) {
-        if (frame) noteEvidence(this.sources[index]!, content.slice(frame.index! + frame[0].length, offset), target.processingRevision, this.read)
+        if (frame) noteEvidence(this.sources[index]!, content.slice(frame.index! + frame[0].length, frameEnd), target.processingRevision, this.read)
       }
       if (kind === 'knowledge_get_document' && bodyEnd >= 0 && this.read && target.processingRevision) {
         const source = this.sources[index]!

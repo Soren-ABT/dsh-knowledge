@@ -298,4 +298,24 @@ describe('original-source citation paths', () => {
     expect(tightUnavailable).not.toContain('Use the supplied source link when available.')
     expect(tightUnavailable).not.toContain('[source unavailable]')
   })
+
+  it('strips both chunk and excerpt from the [original] URL emitted by citationOf', () => {
+    const entry = hit({ sourceSpans: [span(2)], processingRevision: 'rev-1' })
+    const base = originalCitationFor(entry, pdfDocument(), ORIGIN)!
+    const withExcerpt = {
+      ...base,
+      href: base.href.replace('#page=3', '&excerpt=0-15#page=3'),
+    }
+    const rendered = citationOf(entry, withExcerpt)
+    const originalHref = /\[original\]\(([^)]+)\)/.exec(rendered)?.[1]
+    expect(originalHref).toBeDefined()
+    expect(originalHref).not.toContain('chunk=')
+    expect(originalHref).not.toContain('excerpt=')
+    expect(originalHref).toContain('#page=3')
+    expect(parseOriginalSourceUrl(originalHref!, ORIGIN)).toEqual({
+      documentId: DOC_ID,
+      processingRevision: 'rev-1',
+      pageIndex: 2,
+    })
+  })
 })

@@ -211,7 +211,9 @@ function renderSearch(
     const share = options.fullContext ? remaining : bridge ? (reserve ? Math.floor(remaining / 2) : remaining)
       : parent ? Math.max(fair, Math.floor(remaining * 0.8)) : Math.max(fair, lead)
     const label = searchLabel(hit, index, baseNameOf(hit.baseId), share, parent?.rank)
-    const labelCost = displayTokens(label)
+    const isSourceFrame = label.includes('[source: ') && label.endsWith(']\n')
+    const stampOverhead = isSourceFrame ? displayTokens('; chars=999999') : 0
+    const labelCost = displayTokens(label) + stampOverhead
     let budget = share - labelCost
     if (budget < 4) continue
     const sourceKey = JSON.stringify([hit.baseId, hit.docId, hit.processingRevision ?? hit.sourceSpans?.[0]?.revision])
@@ -273,15 +275,19 @@ function renderSearch(
     if (!body) continue
     const matches = (hop: NonNullable<SearchHit['hop']>) =>
       cropAnchor === undefined ? proves(hit, ranges, hop) : visibleLink(cropAnchor, hop)
-    let line = label + body
+    let renderedBody = body
     if (hit.hop && !matches(hit.hop)) {
       // A title-only target must show its bridge, even when the ordinary
       // display title is clipped. Never credit generated IDs as evidence.
       const name = bridgeLabel(hit, hit.hop, safeLabelValue)
       if (!name) continue
-      line = label + '[' + name + '] ' + body
+      renderedBody = '[' + name + '] ' + body
     }
-    if (showCitations) {
+    const stampedLabel = isSourceFrame
+      ? `${label.slice(0, -2)}; chars=${renderedBody.length}]\n`
+      : label
+    let line = stampedLabel + renderedBody
+    if (showCitations && isSourceFrame) {
       const citation = options.citationFor!(hit)
       const suffix = citation !== undefined
         ? `\nsource: [${citation.label}](${citation.href})`
@@ -713,6 +719,7 @@ export function citationOf(hit: SearchHit, citation?: OriginalSourceCitation | n
     try {
       const url = new URL(resolved.href)
       url.searchParams.delete('chunk')
+      url.searchParams.delete('excerpt')
       originalHref = url.toString()
     } catch {
       // keep the original href when it is not an absolute URL
