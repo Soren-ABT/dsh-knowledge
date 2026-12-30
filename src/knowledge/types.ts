@@ -382,6 +382,8 @@ export interface KnowledgeDocument {
   readonly fileMtime?: number
   /** Importing account ID for attribution. */
   readonly importedBy?: string
+  /** Reserved storage estimate while a queued upload is still parsing/embedding. */
+  readonly quotaReservedBytes?: number
   /** Relocating source marker while a tracked directory moves. */
   readonly relocatingSource?: boolean
   readonly directoryIdentity?: string

@@ -23,8 +23,8 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
-export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+export { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
 import { ProcessingQueue } from './processing-queue.js'
 import { processingBudget } from './processor-transport.js'
 import { DocumentQueries, reconstructFromChunks, safeIndexingErrorMessage } from './document-queries.js'
@@ -284,6 +284,8 @@ export class KnowledgeService extends Service {
   // group move only holds one base at a time so other edits can proceed.
   private readonly groupWrites = new KeyedSerial(this.shutdown.signal)
   private readonly baseWrites = new KeyedSerial(this.shutdown.signal)
+  private readonly userQuotaLocks = new KeyedSerial(this.shutdown.signal)
+  private readonly inFlightQuotaReservations = new Map<string, { userId: string; bytes: number }>()
   private readonly directorySyncs = new KeyedSerial(this.shutdown.signal)
   private readonly sharepointSyncs = new KeyedSerial(this.shutdown.signal)
   private readonly authService: AuthService
@@ -340,17 +342,25 @@ export class KnowledgeService extends Service {
         if (existing?.config?.sharepoint?.driveId) {
           return { baseId: existing.id, sourceId: existing.config.sharepoint.driveId }
         }
-        this.assertStorageQuota(user, DOCUMENT_ROW_BYTES)
-        const sourceId = delegatedSourceId()
-        const created = await this.createBaseUnlocked({
-          name,
-          description: 'Delegated OneDrive folder',
-          config: {
-            ownerId: user.id,
-            sharepoint: { target: 'Private OneDrive folder', oneDrive: true, driveId: sourceId, delegated: fingerprint },
-          },
-        }, true)
-        return { baseId: created.id, sourceId }
+        return this.withUserQuotaLock(user, async () => {
+          const currentExisting = store.listBases().find(
+            base => base.config?.ownerId === user.id && base.config.sharepoint?.delegated === fingerprint,
+          )
+          if (currentExisting?.config?.sharepoint?.driveId) {
+            return { baseId: currentExisting.id, sourceId: currentExisting.config.sharepoint.driveId }
+          }
+          this.assertStorageQuota(user, DOCUMENT_ROW_BYTES)
+          const sourceId = delegatedSourceId()
+          const created = await this.createBaseUnlocked({
+            name,
+            description: 'Delegated OneDrive folder',
+            config: {
+              ownerId: user.id,
+              sharepoint: { target: 'Private OneDrive folder', oneDrive: true, driveId: sourceId, delegated: fingerprint },
+            },
+          }, true)
+          return { baseId: created.id, sourceId }
+        })
       },
       open: async (baseId, sourceId, user) => {
         const store = this.requireStore()
@@ -749,10 +759,33 @@ export class KnowledgeService extends Service {
     return this.authService.bootstrapToken()
   }
 
-  setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }) {
+  setManagedUser(
+    userId: string,
+    patch: { disabled?: boolean; storageLimitBytes?: number | null },
+    actor?: SessionUser,
+  ) {
+    if (patch.disabled === undefined && patch.storageLimitBytes === undefined) {
+      throw new InvalidRequestError('Specify disabled or storageLimitBytes')
+    }
+    if (userId === 'service') {
+      throw new ConflictError('The internal service principal cannot be modified')
+    }
+    if (patch.disabled === true) {
+      if (userId === 'local-admin' || userId === 'public') {
+        throw new ConflictError('The built-in local administrator cannot be disabled')
+      }
+      if (actor?.id === userId) {
+        throw new ConflictError('An administrator cannot disable their own account')
+      }
+    }
     const updated = this.requireStore().setManagedUser(userId, patch)
     if (updated.disabled) this.authService.revokeUser(userId)
     return updated
+  }
+
+  private withUserQuotaLock<T>(actor: SessionUser | null | undefined, fn: () => Promise<T>): Promise<T> {
+    if (this.authMode === 'none' || !actor || actor.permissions.includes('settings')) return fn()
+    return this.userQuotaLocks.run(actor.id, fn)
   }
 
   private userStorageUsageBytes(userId: string): number {
@@ -762,8 +795,12 @@ export class KnowledgeService extends Service {
       const ownedBase = base.config?.ownerId === userId
       for (const doc of store.listDocuments(base.id)) {
         if (!ownedBase && doc.importedBy !== userId) continue
-        total += storedDocumentBytes(doc.fileSize, doc.charCount, doc.chunkCount)
+        const actual = storedDocumentBytes(doc.fileSize, doc.charCount, doc.chunkCount)
+        total += Math.max(actual, doc.quotaReservedBytes ?? 0)
       }
+    }
+    for (const reservation of this.inFlightQuotaReservations.values()) {
+      if (reservation.userId === userId) total += reservation.bytes
     }
     return total
   }
@@ -2477,14 +2514,16 @@ export class KnowledgeService extends Service {
     if (store.getBase(request.baseId) === undefined) throw new Error(`knowledge base not found: ${request.baseId}`)
     if (request.content.trim().length === 0) throw new Error('document content is empty')
     const byteLength = encodeUtf8(request.content).byteLength
-    this.assertStorageQuota(actor, estimateFileStorageBytes(byteLength, this.getConfigFor(request.baseId).chunkSize))
-    return this.trackImport(() => this.ingestDocument({
-      baseId: request.baseId,
-      title: request.title.trim(),
-      sourceType: 'text',
-      ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
-      ...(actor !== null ? { importedBy: actor.id } : {}),
-      text: request.content,
+    return this.trackImport(() => this.withUserQuotaLock(actor, () => {
+      this.assertStorageQuota(actor, estimateFileStorageBytes(byteLength, this.getConfigFor(request.baseId).chunkSize))
+      return this.ingestDocument({
+        baseId: request.baseId,
+        title: request.title.trim(),
+        sourceType: 'text',
+        ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
+        ...(actor !== null ? { importedBy: actor.id } : {}),
+        text: request.content,
+      })
     }))
   }
 
@@ -2521,7 +2560,7 @@ export class KnowledgeService extends Service {
     // run under the per-base write lock: two concurrent imports of the same
     // file name must not both pass the "taken" check and end up with the same
     // fileName (the rename strategy would silently degrade to keep).
-    const lockResult = await this.withBaseWriteLock(request.baseId, async () => {
+    const lockResult = await this.withUserQuotaLock(actor, () => this.withBaseWriteLock(request.baseId, async () => {
       // Re-run the conflict check against the freshest document list (a
       // concurrent add may have landed since the first pass above).
       if (actor !== null && request.parentDirectoryId !== undefined) {
@@ -2567,13 +2606,17 @@ export class KnowledgeService extends Service {
       }
       if (replacing && !request.contentBase64.trim()) throw new Error('replacement file content is required')
       const rawBytes = decodeBase64(request.contentBase64)
+      const chunkSize = this.getConfigFor(request.baseId).chunkSize
+      const incomingEstimate = estimateFileStorageBytes(rawBytes.byteLength, chunkSize)
+      let quotaDelta = incomingEstimate
       if (actor !== null) {
-        const chunkSize = this.getConfigFor(request.baseId).chunkSize
-        const incomingBytes = estimateFileStorageBytes(rawBytes.byteLength, chunkSize)
         const baseOwnerId = store.getBase(request.baseId)?.config?.ownerId
         const replacedOwned = replacing !== undefined && (baseOwnerId === actor.id || replacing.importedBy === actor.id)
-        const replacedBytes = replacedOwned ? storedDocumentBytes(replacing.fileSize, replacing.charCount, replacing.chunkCount) : 0
-        this.assertStorageQuota(actor, Math.max(0, incomingBytes - replacedBytes))
+        const replacedBytes = replacedOwned
+          ? Math.max(storedDocumentBytes(replacing.fileSize, replacing.charCount, replacing.chunkCount), replacing.quotaReservedBytes ?? 0)
+          : 0
+        quotaDelta = Math.max(0, incomingEstimate - replacedBytes)
+        this.assertStorageQuota(actor, quotaDelta)
       }
       let resolvedFileName = request.fileName
       let resolvedTitle = request.title?.trim() || replacing?.title || request.fileName
@@ -2601,7 +2644,7 @@ export class KnowledgeService extends Service {
         sourceType: 'file',
         fileName: resolvedFileName,
         fileSize: rawBytes.byteLength,
-        ...(actor !== null ? { importedBy: actor.id } : {}),
+        ...(actor !== null ? { importedBy: actor.id, quotaReservedBytes: incomingEstimate } : {}),
         ...(manual ? { sourceDetached: true } : {}),
         ...(mimeType !== undefined ? { mimeType } : {}),
         ...(request.parentDirectoryId !== undefined ? { parentDirectoryId: request.parentDirectoryId } : {}),
@@ -2625,8 +2668,11 @@ export class KnowledgeService extends Service {
         const previous = replacing && store.getDocument(replacing.id)
         if (previous && (previous.rawFilePath !== undefined || previous.chunkCount > 0 || hasCompletedEmptyIndex(previous))) {
           if (this.indexing.has(previous.id)) throw new ConflictError('file is still being indexed')
+          if (actor !== null && !actor.permissions.includes('settings') && quotaDelta > 0) {
+            this.inFlightQuotaReservations.set(previous.id, { userId: actor.id, bytes: quotaDelta })
+          }
           return { fileName: resolvedFileName, title: resolvedTitle, docId: previous.id,
-            rawFilePath: newRawFilePath, stored: previous, previous }
+            rawFilePath: newRawFilePath, fileSize: rawBytes.byteLength, importedBy: actor?.id, stored: previous, previous }
         }
         const stored = { ...placeholder, ...(newRawFilePath !== undefined ? { rawFilePath: newRawFilePath } : {}) }
         await store.putDocument(stored)
@@ -2641,12 +2687,12 @@ export class KnowledgeService extends Service {
           }
         }
         return { fileName: resolvedFileName, title: resolvedTitle, docId: newDocId,
-          rawFilePath: newRawFilePath, stored, previous: undefined }
+          rawFilePath: newRawFilePath, fileSize: rawBytes.byteLength, importedBy: actor?.id, stored, previous: undefined }
       } catch (error) {
         if (newRawFilePath && !store.getDocument(newDocId)) await store.raw?.delete(newRawFilePath)
         throw error
       }
-    })
+    }))
     // keep-strategy skip: the duplicate already exists — report it instead of
     // creating a row (the caller surfaces it as "skipped", not as a failure).
     if (lockResult.skippedDoc) return { ...lockResult.skippedDoc, skipped: true }
@@ -2661,10 +2707,11 @@ export class KnowledgeService extends Service {
    * separate scope, so durable imports can release the entire request. */
   private queueFileImport(input: {
     baseId: string; parentDirectoryId?: string; mimeType?: string; fileName: string
-    title: string; docId: string; rawFilePath?: string; previous?: KnowledgeDocument; fallbackPayload?: string
+    title: string; docId: string; rawFilePath?: string; fileSize?: number; importedBy?: string
+    previous?: KnowledgeDocument; fallbackPayload?: string
   }): void {
     const store = this.requireStore()
-    const { baseId, parentDirectoryId, mimeType, fileName, title, docId, rawFilePath, previous, fallbackPayload } = input
+    const { baseId, parentDirectoryId, mimeType, fileName, title, docId, rawFilePath, fileSize, importedBy, previous, fallbackPayload } = input
     // The task's abort controller: a delete of the row or base aborts the
     // in-flight MinerU batch and embedding requests (Cherry's job cancel).
     const taskController = new AbortController()
@@ -2709,7 +2756,12 @@ export class KnowledgeService extends Service {
         }
         if (previous) {
           handedOff = true
-          await this.commitRebuiltDocument(previous, {
+          const target = {
+            ...previous,
+            ...(fileSize !== undefined ? { fileSize } : {}),
+            ...(previous.importedBy === undefined && importedBy !== undefined ? { importedBy } : {}),
+          }
+          await this.commitRebuiltDocument(target, {
             text, title, upload: { mimeType }, processed: extracted, rawFilePath,
             candidateRawFilePath: rawFilePath, previousRawFilePath: previous.rawFilePath,
           }, taskController.signal)
@@ -2756,11 +2808,13 @@ export class KnowledgeService extends Service {
         })
         if (previous) return
         try {
-          await store.putDocument({ ...current, embeddingError: message, errorCode: 'parse_failed', updatedAt: Date.now() })
+          const { quotaReservedBytes: _qr, ...currentWithoutReservation } = current
+          await store.putDocument({ ...currentWithoutReservation, embeddingError: message, errorCode: 'parse_failed', updatedAt: Date.now() })
         } catch {
           // best-effort: the row already exists; the status flip is cosmetic
         }
       } finally {
+        this.inFlightQuotaReservations.delete(docId)
         this.processingProgress.delete(docId)
         this.indexing.delete(docId)
       }
@@ -2819,12 +2873,14 @@ export class KnowledgeService extends Service {
     }
     const strategy = request.conflict === 'detect' ? 'rename' : request.conflict
     if (actor !== null) {
-      const chunkSize = this.getConfigFor(request.baseId).chunkSize
-      const batchBytes = request.files.reduce(
-        (sum, file) => sum + estimateFileStorageBytes(decodeBase64(file.contentBase64 ?? '').byteLength, chunkSize),
-        0,
-      )
-      this.assertStorageQuota(actor, batchBytes)
+      await this.withUserQuotaLock(actor, async () => {
+        const chunkSize = this.getConfigFor(request.baseId).chunkSize
+        const batchBytes = request.files.reduce(
+          (sum, file) => sum + estimateFileStorageBytes(decodeBase64(file.contentBase64 ?? '').byteLength, chunkSize),
+          0,
+        )
+        this.assertStorageQuota(actor, batchBytes)
+      })
     }
     const accepted: Array<{ id: string; title: string; fileName: string; skipped?: boolean }> = []
     for (const file of request.files) {
@@ -3245,20 +3301,22 @@ export class KnowledgeService extends Service {
 
   async addUrlDocument(request: ImportUrlRequest, signal?: AbortSignal, actor: SessionUser | null = null): Promise<KnowledgeDocument> {
     this.assertDestination(request.baseId, request.parentDirectoryId)
-    this.assertStorageQuota(actor, DOCUMENT_ROW_BYTES)
+    await this.withUserQuotaLock(actor, async () => { this.assertStorageQuota(actor, DOCUMENT_ROW_BYTES) })
     const docId = crypto.randomUUID()
     const result = await this.runUrlTask(docId, request.baseId, request.title ?? request.url, async taskSignal => {
       const active = signal ? AbortSignal.any([taskSignal, signal]) : taskSignal
       const extracted = await fetchUrlDocument(request.url, active)
       const byteLength = encodeUtf8(extracted.text).byteLength
-      this.assertStorageQuota(actor, estimateFileStorageBytes(byteLength, this.getConfigFor(request.baseId).chunkSize))
-      const document = await this.ingestDocument({
-        documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url,
-        title: request.title?.trim() || extracted.title || request.url,
-        urlTitleOverride: Boolean(request.title?.trim()),
-        parentDirectoryId: request.parentDirectoryId, text: extracted.text,
-        ...(actor !== null ? { importedBy: actor.id } : {}),
-      }, active)
+      const document = await this.withUserQuotaLock(actor, () => {
+        this.assertStorageQuota(actor, estimateFileStorageBytes(byteLength, this.getConfigFor(request.baseId).chunkSize))
+        return this.ingestDocument({
+          documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url,
+          title: request.title?.trim() || extracted.title || request.url,
+          urlTitleOverride: Boolean(request.title?.trim()),
+          parentDirectoryId: request.parentDirectoryId, text: extracted.text,
+          ...(actor !== null ? { importedBy: actor.id } : {}),
+        }, active)
+      })
       return { document, changed: true }
     })
     return result.document
@@ -3617,7 +3675,7 @@ export class KnowledgeService extends Service {
         await store.putDocument({ ...document, incomplete: true, updatedAt: Date.now() })
         generationStarted = true
       }
-      const { processing: _staleProcessing, ...documentWithoutProcessing } = document
+      const { processing: _staleProcessing, quotaReservedBytes: _qr, ...documentWithoutProcessing } = document
       if (rebuilt.upload) {
         // Uploading a replacement detaches a prior filesystem source. Do
         // not silently re-read the stale path on the next manual rebuild.
@@ -5187,6 +5245,7 @@ export class KnowledgeService extends Service {
         ...(input.sourceHash !== undefined ? { sourceHash: input.sourceHash } : {}),
         ...(input.fileSize !== undefined ? { fileSize: input.fileSize } : prior?.fileSize !== undefined ? { fileSize: prior.fileSize } : {}),
         ...(input.importedBy !== undefined ? { importedBy: input.importedBy } : prior?.importedBy !== undefined ? { importedBy: prior.importedBy } : {}),
+        ...(prior?.quotaReservedBytes !== undefined ? { quotaReservedBytes: prior.quotaReservedBytes } : {}),
         ...(input.externalOriginal === true ? { externalOriginal: true } : {}),
         ...(input.acl !== undefined ? { acl: input.acl } : {}),
         ...(input.sharePointDriveId !== undefined ? { sharePointDriveId: input.sharePointDriveId } : {}),
@@ -5239,8 +5298,8 @@ export class KnowledgeService extends Service {
       if (embeddingError !== undefined) {
         return await this.saveEmbeddingCheckpoint(half, chunks, embeddingError, embeddingErrorCode)
       }
-      // Drop the resumable marker only when publishing a complete index.
-      const { incomplete: _resumableMarker, ...completed } = half
+      // Drop the resumable marker and placeholder quota reservation when publishing a complete index.
+      const { incomplete: _resumableMarker, quotaReservedBytes: _qr, ...completed } = half
       const document: KnowledgeDocument = {
         ...completed,
         ...completedChunkState(chunks.length),
@@ -5255,7 +5314,8 @@ export class KnowledgeService extends Service {
   }
 
   private async saveEmbeddingCheckpoint(doc: KnowledgeDocument, chunks: KnowledgeChunk[], message: string, code: KnowledgeDocument['errorCode']): Promise<KnowledgeDocument> {
-    const failed: KnowledgeDocument = { ...doc, incomplete: false, chunkCount: chunks.length, embeddingError: safeIndexingErrorMessage(message),
+    const { quotaReservedBytes: _qr, ...baseDoc } = doc
+    const failed: KnowledgeDocument = { ...baseDoc, incomplete: false, chunkCount: chunks.length, embeddingError: safeIndexingErrorMessage(message),
       errorCode: code ?? 'embedding_provider', updatedAt: Date.now(),
       embeddingProgress: { completed: chunks.filter(chunk => chunk.embedding !== undefined).length, total: chunks.length } }
     // The complete text remains searchable. Only staging holds partial vectors.

@@ -1529,6 +1529,34 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
       body: { title: 'post-quota-note', content: 'allowed after clearing quota' },
     })).status).toBe(200)
 
+    // Audit #11A-1: concurrent/queued uploads honor placeholder quotaReservedBytes and per-user serialization.
+    // Compute syncer's current usage and set a limit with headroom for exactly ONE file upload (~5 KiB), not two.
+    const currentUsage = (service as unknown as { userStorageUsageBytes: (id: string) => number }).userStorageUsageBytes('syncer')
+    const oneFileBodyA = Buffer.from('concurrent upload payload alpha', 'utf8').toString('base64')
+    const oneFileBodyB = Buffer.from('concurrent upload payload beta', 'utf8').toString('base64')
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: currentUsage + 6000 } })).status).toBe(200)
+    const [concA, concB] = await Promise.all([
+      call<{ id: string }>('POST', `/bases/${boundShared.id}/documents`, { cookie: syncCookie, body: { fileName: 'conc-a.md', contentBase64: oneFileBodyA } }),
+      call<{ id: string }>('POST', `/bases/${boundShared.id}/documents`, { cookie: syncCookie, body: { fileName: 'conc-b.md', contentBase64: oneFileBodyB } }),
+    ])
+    const statuses = [concA.status, concB.status].sort((a, b) => a - b)
+    expect(statuses).toEqual([200, 413])
+    const rejected = concA.status === 413 ? concA : concB
+    expect(rejected.data?.error?.code).toBe('storage_quota_exceeded')
+    const accepted = concA.status === 200 ? concA : concB
+    await vi.waitFor(() => expect((service as unknown as { indexing: Map<string, unknown> }).indexing.size).toBe(0))
+    const settledDoc = store.getDocument(accepted.data!.value!.id)!
+    expect(settledDoc.quotaReservedBytes).toBeUndefined()
+    expect(settledDoc.importedBy).toBe('syncer')
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: { storageLimitBytes: null } })).status).toBe(200)
+
+    // Audit #11A-2: PUT /admin/users/:userId rejects empty patch (400), service principal (409), built-in local-admin/public disable (409), and self-disable (409).
+    expect((await call('PUT', '/admin/users/syncer', { cookie: bobCookie, body: {} })).status).toBe(400)
+    expect((await call('PUT', '/admin/users/service', { cookie: bobCookie, body: { storageLimitBytes: 100 } })).status).toBe(409)
+    expect((await call('PUT', '/admin/users/local-admin', { cookie: bobCookie, body: { disabled: true } })).status).toBe(409)
+    expect((await call('PUT', '/admin/users/public', { cookie: bobCookie, body: { disabled: true } })).status).toBe(409)
+    expect((await call('PUT', '/admin/users/bob', { cookie: bobCookie, body: { disabled: true } })).status).toBe(409)
+
     const syncReindexJob = await call<{ current: string; errors: unknown[] }>('GET', '/reindex/reindex-eng', { cookie: syncCookie })
     expect(syncReindexJob.status).toBe(200)
     expect(syncReindexJob.data?.value?.current).toBe('')

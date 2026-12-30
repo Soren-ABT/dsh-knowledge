@@ -13,7 +13,8 @@ import { isIP, SocketAddress } from 'node:net'
 import { listingRevisions, sendStoredList } from './http-list-response.js'
 import { isBlockedUrlHost, normalizeHostname, withValidatedHost } from './net.js'
 import type { KnowledgeService } from './index.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+export { InvalidRequestError } from './service-errors.js'
 import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -350,7 +351,7 @@ async function route(
         return service.setManagedUser(userId, {
           ...(body.disabled !== undefined ? { disabled: body.disabled as boolean } : {}),
           ...(body.storageLimitBytes !== undefined ? { storageLimitBytes: body.storageLimitBytes as number | null } : {}),
-        })
+        }, user)
       }
     }
     if (segments[1] === 'auth-events' && segments.length === 2 && method === 'GET') {
@@ -1134,6 +1135,7 @@ function redactDocumentResponse<T extends Record<string, unknown>>(
       || key === 'pendingSourceChildren'
       || key === 'relocationRoots'
       || key === 'graphPublicationPending'
+      || key === 'quotaReservedBytes'
       || key === 'rawText'
       || key.startsWith('sharePoint')
     ) continue
@@ -1478,17 +1480,6 @@ async function handleAuth(
   }
 
   throw new AuthError(404, 'not_found', 'Unknown authentication route')
-}
-
-/** A client mistake: a malformed body, a bad content type, an id-less batch. It
- *  is mapped to 400 so a caller's error is not reported as a server fault (and
- *  does not count as a 5xx in monitoring). */
-export class InvalidRequestError extends Error {
-  readonly code = 'invalid_request'
-  constructor(message: string) {
-    super(message)
-    this.name = 'InvalidRequestError'
-  }
 }
 
 function searchStringList(value: unknown, name: string): void {
