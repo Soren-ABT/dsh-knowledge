@@ -4,6 +4,8 @@
  * @module dsh-knowledge/client/locales
  */
 
+import { citationReasons, MAX_CITATION_PAGE_INDEX } from '../../knowledge/citations.js'
+
 export type KnowledgeKey =
   | 'mineruLocalOption' | 'mineruLocalDesc' | 'mineruLocalUrl' | 'mineruLocalKey'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
@@ -406,6 +408,45 @@ export type KnowledgeKey =
   | 'statusPollFailed'
   | 'rerankLastValidated'
   | 'error'
+  | keyof typeof citationReasons
+  | 'viewerSource'
+  | 'viewerOriginal'
+  | 'viewerDocument'
+  | 'viewerText'
+  | 'viewerNotDocument'
+  | 'viewerSuperseded'
+  | 'viewerChanged'
+  | 'viewerLines'
+  | 'viewerLine'
+  | 'viewerApproximate'
+  | 'viewerReturn'
+  | 'viewerLoadingText'
+  | 'viewerOpenWeb'
+  | 'viewerLiveWeb'
+  | 'viewerWebFailed'
+  | 'viewerSnapshot'
+  | 'viewerOpenOriginal'
+  | 'viewerReload'
+  | 'viewerEmpty'
+  | 'viewerMissing'
+  | 'viewerMissingPage'
+  | 'viewerPage'
+  | 'viewerPageOf'
+  | 'viewerPageTitle'
+  | 'viewerPageTitleFallback'
+  | 'viewerLoadingPage'
+  | 'viewerFailedPage'
+  | 'viewerRetryPage'
+  | 'viewerNoDocument'
+  | 'viewerInvalidPage'
+  | 'viewerLoadingOriginal'
+  | 'viewerLocating'
+  | 'viewerRetryHighlight'
+  | 'viewerRetryOriginal'
+  | 'viewerBack'
+  | 'viewerOpenFile'
+  | 'viewerKnowledgeSource'
+  | 'viewerLink'
 
 /** Bound translate over the knowledge dictionary. */
 export type Translate = (key: KnowledgeKey) => string
@@ -867,6 +908,62 @@ export const zh: Record<KnowledgeKey, string> = {
   captionBaseUrlPlaceholder: 'API 地址（留空用嵌入模型地址）',
   citationSource: '（知识库 {id}）',
   error: '出错了',
+  citationCount: '无法统计 PDF 页数。请重试加载原文或查看提取的文本。',
+  citationUnsupported: '无法在 PDF 查看器中打开原文。请查看提取的文本或下载原文件。',
+  citationLimit: `此 PDF 超出查看器的 ${MAX_CITATION_PAGE_INDEX + 1} 页限制。请查看提取的文本或打开原文件。`,
+  citationRender: '无法渲染此 PDF 页面。',
+  citationEarlier: '段落来自较早的版本。请重新搜索当前文档。',
+  citationVerify: '无法在引用的片段中核实这段引文。',
+  citationBounds: '保存的引用指向此 PDF 范围外的页面。',
+  citationDifferent: '引用的段落位于其他页面。',
+  citationUnique: '无法在文档中唯一确定此段落的位置。',
+  citationOcr: '高亮位置来自 OCR 文字框，识别的文本和边界可能与扫描件有差异。',
+  citationOcrLimit: '此页超出 OCR 字数限制。请在原文中核实引用的段落。',
+  citationMultiple: '此段落出现多次，无法核实确切位置。',
+  citationOcrPaused: 'OCR 已暂停。请恢复处理后重新打开引用以定位段落。',
+  citationScroll: '本页未找到引用的段落。请滚动浏览文档或查看提取的文本。',
+  citationScan: '本页没有文本层，请查看提取的文本。',
+  citationChunk: '未提供引用的片段。',
+  citationRegion: '引用区域的原文中没有匹配项。',
+  citationCheck: '本页未找到引用的段落，请查看提取的文本。',
+  viewerSource: '来源',
+  viewerOriginal: '原文',
+  viewerDocument: '原始文档',
+  viewerText: '提取的文本',
+  viewerNotDocument: '此引用不指向文档。',
+  viewerSuperseded: '请重新搜索以打开最新来源。',
+  viewerChanged: '来源已更改，请重新加载引用。',
+  viewerLines: '第 {from}–{to} 行',
+  viewerLine: '第 {line} 行',
+  viewerApproximate: '已保存的段落 · 无法定位原文位置',
+  viewerReturn: '返回引用位置',
+  viewerLoadingText: '正在加载文本…',
+  viewerOpenWeb: '打开网页',
+  viewerLiveWeb: '当前网页，内容可能与索引副本不同。',
+  viewerWebFailed: '网页无法加载。下方显示索引副本。',
+  viewerSnapshot: '下载索引副本',
+  viewerOpenOriginal: '打开原文',
+  viewerReload: '重新加载引用',
+  viewerEmpty: '此文档没有可预览的已保存文本。',
+  viewerMissing: '未找到引用的段落。',
+  viewerMissingPage: '提取的文本中未找到第 {page} 页，已打开文档开头。',
+  viewerPage: '第 {page} 页',
+  viewerPageOf: '第 {page} 页，共 {total} 页',
+  viewerPageTitle: '《{title}》第 {page} 页',
+  viewerPageTitleFallback: '原始文档',
+  viewerLoadingPage: '正在加载第 {page} 页…',
+  viewerFailedPage: '第 {page} 页加载失败。',
+  viewerRetryPage: '重试此页',
+  viewerNoDocument: '引用中没有文档。',
+  viewerInvalidPage: '页码无效，请输入正整数。',
+  viewerLoadingOriginal: '正在加载原文…',
+  viewerLocating: '正在定位引文…',
+  viewerRetryHighlight: '重试定位引文',
+  viewerRetryOriginal: '重试加载原文',
+  viewerBack: '返回原文',
+  viewerOpenFile: '打开文件',
+  viewerKnowledgeSource: '知识来源',
+  viewerLink: '原文',
 }
 
 export const en: Record<KnowledgeKey, string> = {
@@ -1326,4 +1423,43 @@ export const en: Record<KnowledgeKey, string> = {
   captionBaseUrlPlaceholder: 'API URL (leave empty to use the embedding model URL)',
   citationSource: ' (KB {id})',
   error: 'Error',
+  ...citationReasons,
+  viewerSource: 'Source',
+  viewerOriginal: 'Original',
+  viewerDocument: 'Original document',
+  viewerText: 'Extracted text',
+  viewerNotDocument: 'This citation is not a document source.',
+  viewerSuperseded: 'Search again to open the current source.',
+  viewerChanged: 'The source changed. Reload the citation.',
+  viewerLines: 'Lines {from}–{to}',
+  viewerLine: 'L{line}',
+  viewerApproximate: 'Saved passages · original text positions unavailable',
+  viewerReturn: 'Return to citation',
+  viewerLoadingText: 'Loading text…',
+  viewerOpenWeb: 'Open webpage',
+  viewerLiveWeb: 'Live webpage. Content may differ from the indexed copy.',
+  viewerWebFailed: 'The webpage could not be loaded. Showing the indexed copy.',
+  viewerSnapshot: 'Download indexed copy',
+  viewerOpenOriginal: 'Open original',
+  viewerReload: 'Reload citation',
+  viewerEmpty: 'This document has no stored text to preview.',
+  viewerMissing: 'The cited passage could not be located.',
+  viewerMissingPage: 'Page {page} could not be located in the extracted text. Opened at the beginning.',
+  viewerPage: 'Page {page}',
+  viewerPageOf: 'Page {page} of {total}',
+  viewerPageTitle: 'Page {page} of {title}',
+  viewerPageTitleFallback: 'the original document',
+  viewerLoadingPage: 'Loading page {page}…',
+  viewerFailedPage: 'Page {page} could not load.',
+  viewerRetryPage: 'Retry page',
+  viewerNoDocument: 'The citation did not include a document.',
+  viewerInvalidPage: 'Invalid page number. Use a positive whole number.',
+  viewerLoadingOriginal: 'Loading original page…',
+  viewerLocating: 'Locating passage…',
+  viewerRetryHighlight: 'Retry highlight',
+  viewerRetryOriginal: 'Retry original',
+  viewerBack: 'Back to original',
+  viewerOpenFile: 'Open file',
+  viewerKnowledgeSource: 'Knowledge source',
+  viewerLink: 'original',
 }

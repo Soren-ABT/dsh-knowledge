@@ -1,10 +1,15 @@
 import { existsSync } from 'node:fs'
 import { Worker } from 'node:worker_threads'
 
+export interface PdfParseResult {
+  readonly text: string
+  readonly pages?: readonly string[]
+}
+
 interface Job {
   id: number
   bytes: Uint8Array
-  resolve(text: string): void
+  resolve(result: PdfParseResult): void
   reject(error: unknown): void
   cleanup(): void
 }
@@ -36,6 +41,10 @@ export class PdfParseClient {
   ) {}
 
   parse(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+    return this.parseDetailed(bytes, signal).then(result => result.text)
+  }
+
+  parseDetailed(bytes: Uint8Array, signal?: AbortSignal): Promise<PdfParseResult> {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (this.disposed) return Promise.reject(new PdfParseUnavailable('PDF parser is shutting down'))
     if (this.queue.size >= MAX_PENDING || ((this.active || this.stopping) && this.queuedBytes + bytes.byteLength > MAX_QUEUED_BYTES)) {
@@ -93,13 +102,14 @@ export class PdfParseClient {
     worker.on('error', failed)
     worker.on('exit', () => failed(new Error('pdf-parse worker exited')))
     worker.on('messageerror', failed)
-    worker.on('message', (message: { id: number; ok: boolean; text?: string; error?: string }) => {
+    worker.on('message', (message: { id: number; ok: boolean; text?: string; pages?: string[]; error?: string }) => {
       const job = this.active
       if (this.worker !== worker || !job || message?.id !== job.id) return
       this.active = undefined
       job.cleanup()
-      if (message.ok && typeof message.text === 'string') job.resolve(message.text)
-      else job.reject(new Error(message.error ?? 'pdf-parse worker failed'))
+      if (message.ok && typeof message.text === 'string') {
+        job.resolve({ text: message.text, ...(Array.isArray(message.pages) ? { pages: message.pages } : {}) })
+      } else job.reject(new Error(message.error ?? 'pdf-parse worker failed'))
       this.dispatch()
     })
     this.worker = worker
@@ -160,15 +170,32 @@ export function disposePdfParseWorker(): Promise<void> {
   return client.dispose()
 }
 
-export async function parsePdfInWorker(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+export async function parsePdfPagesInWorker(bytes: Uint8Array, signal?: AbortSignal): Promise<PdfParseResult> {
   if (missing === undefined) {
     missing = !existsSync(workerUrl)
     if (missing) console.warn('[dsh-knowledge] pdf-parse worker bundle is missing; parsing PDFs in-process')
   }
-  if (!missing) return client.parse(bytes, signal)
+  if (!missing) return client.parseDetailed(bytes, signal)
   // Preserve partial installs' existing in-process fallback.
   const mod = await import('pdf-parse')
   signal?.throwIfAborted()
-  const result = await mod.default(Buffer.from(bytes))
-  return typeof result?.text === 'string' ? result.text : ''
+  const pages: string[] = []
+  const pagerender = (pageData: { getTextContent(opts: { normalizeWhitespace: boolean; disableCombineTextItems: boolean }): Promise<{ items: Array<{ str: string; transform: number[] }> }> }) =>
+    pageData.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false }).then(textContent => {
+      let lastY: number | undefined
+      let text = ''
+      for (const item of textContent.items) {
+        if (lastY === item.transform[5] || !lastY) text += item.str
+        else text += '\n' + item.str
+        lastY = item.transform[5]
+      }
+      pages.push(text)
+      return text
+    })
+  const result = await mod.default(Buffer.from(bytes), { pagerender })
+  return { text: typeof result?.text === 'string' ? result.text : '', pages }
+}
+
+export async function parsePdfInWorker(bytes: Uint8Array, signal?: AbortSignal): Promise<string> {
+  return (await parsePdfPagesInWorker(bytes, signal)).text
 }

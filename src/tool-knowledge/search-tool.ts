@@ -145,7 +145,7 @@ export function registerSearchTool(ctx: Context): void {
       },
       render: (args, value: SearchResult & { citations?: string[] }) => {
         const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
-        return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), args) }]
+        return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), { ...args, citationFor: hit => knowledge.citationFor(hit) }) }]
       },
     },
     async execute(args, exec) {
@@ -198,7 +198,7 @@ export function registerSearchTool(ctx: Context): void {
       }
       // Traceable citations: quote blocks + source line, one per top hit —
       // the model can quote them verbatim so answers stay grounded.
-      return toolOutput({ ...value, citations: value.hits.map(hit => citationOf(hit)) })
+      return toolOutput({ ...value, citations: value.hits.map(hit => citationOf(hit, knowledge.citationFor(hit))) })
     },
   }))
 }

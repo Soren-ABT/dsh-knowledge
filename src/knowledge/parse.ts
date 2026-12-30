@@ -6,7 +6,8 @@
  * @module dsh-knowledge/knowledge/parse
  */
 
-import { parsePdfInWorker, PdfParseUnavailable, pdfParseSignal } from './pdf-parse-client.js'
+import { parsePdfPagesInWorker, PdfParseUnavailable, pdfParseSignal } from './pdf-parse-client.js'
+import { createPageToken, pageMarker } from './page-markers.js'
 export { disposePdfParseWorker } from './pdf-parse-client.js'
 
 /**
@@ -69,10 +70,11 @@ export async function parseDocumentBuffer(
   fileName: string,
   mimeType?: string,
   signal?: AbortSignal,
+  options?: { markPages?: boolean },
 ): Promise<string> {
   signal?.throwIfAborted()
   const ext = extensionOf(fileName)
-  if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer, pdfParseSignal(signal))
+  if (mimeType === 'application/pdf' || ext === 'pdf') return parsePdf(buffer, pdfParseSignal(signal), options?.markPages)
   if (mimeType === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' || ext === 'docx') {
     return parseDocx(buffer)
   }
@@ -232,7 +234,7 @@ export function averageLineLength(text: string): number {
  * x within a line — the same line-reassembly Cherry's OCR pipeline applies
  * to detected text boxes.
  */
-async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
+async function extractTextWithLayout(bytes: Uint8Array, markPages = false): Promise<string> {
   const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as unknown as {
     getDocument(input: Record<string, unknown>): {
       promise: Promise<{ numPages: number; getPage(n: number): Promise<unknown> }>
@@ -261,7 +263,7 @@ async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
   })
   try {
     const doc = await loadingTask.promise as { numPages: number; getPage(n: number): Promise<unknown> }
-    const pages: string[] = []
+    const pages: Array<{ pageNumber: number; text: string }> = []
     for (let pageNumber = 1; pageNumber <= doc.numPages; pageNumber += 1) {
       const page = await doc.getPage(pageNumber) as {
         getTextContent(): Promise<{ items?: Array<{ str?: string; transform?: number[] }> }>
@@ -290,9 +292,13 @@ async function extractTextWithLayout(bytes: Uint8Array): Promise<string> {
         .sort((a, b) => a[0] - b[0])
         .map(([, list]) => list.sort((a, b) => a.x - b.x).map(entry => entry.str).join(''))
         .filter(line => line.trim().length > 0)
-      if (lines.length > 0) pages.push(lines.join('\n'))
+      if (lines.length > 0) pages.push({ pageNumber, text: lines.join('\n') })
     }
-    return pages.join('\n\n')
+    if (markPages && pages.length > 0) {
+      const token = createPageToken()
+      return pages.map(page => `${pageMarker(page.pageNumber, token)}\n${page.text}`).join('\n\n')
+    }
+    return pages.map(page => page.text).join('\n\n')
   } finally {
     await loadingTask.destroy().catch(() => {})
   }
@@ -306,7 +312,7 @@ async function ocrFallback(bytes: Uint8Array, signal?: AbortSignal): Promise<str
   return await ocrPdfText(bytes, signal)
 }
 
-async function parsePdf(buffer: Uint8Array, signal: AbortSignal): Promise<string> {
+async function parsePdf(buffer: Uint8Array, signal: AbortSignal, markPages = false): Promise<string> {
   // Primary engine: pdf-parse (pdf.js). On failure or an empty extraction,
   // fall back to @firecrawl/anydoc (Cherry's AnydocReader fallback posture):
   // anydoc detects the format by content signature and returns structured
@@ -314,8 +320,11 @@ async function parsePdf(buffer: Uint8Array, signal: AbortSignal): Promise<string
   // indexed. Only when both engines fail does the import fail.
   let primaryError: Error | null = null
   let text = ''
+  let pages: readonly string[] | undefined
   try {
-    text = await parsePdfInWorker(buffer, signal)
+    const parsed = await parsePdfPagesInWorker(buffer, signal)
+    text = parsed.text
+    pages = parsed.pages
   } catch (error) {
     if (error instanceof PdfParseUnavailable) throw error
     primaryError = error instanceof Error ? error : new Error(String(error))
@@ -327,10 +336,20 @@ async function parsePdf(buffer: Uint8Array, signal: AbortSignal): Promise<string
     // - per-glyph math layout: reassemble true lines from glyph coordinates;
     // - corrupt encoding (reassembly still yields junk): render + OCR.
     const avgLine = averageLineLength(text)
-    if (avgLine >= 5) return text
+    if (avgLine >= 5) {
+      if (markPages && pages && pages.length > 0) {
+        const token = createPageToken()
+        const marked = pages
+          .map((pageText, index) => pageText.trim().length > 0 ? `${pageMarker(index + 1, token)}\n${pageText.trim()}` : '')
+          .filter(Boolean)
+          .join('\n\n')
+        if (marked.length > 0) return marked
+      }
+      return text
+    }
     let reassembled = ''
     try {
-      reassembled = await extractTextWithLayout(buffer)
+      reassembled = await extractTextWithLayout(buffer, markPages)
     } catch {
       // reassembly unavailable — fall through to OCR
     }
@@ -351,6 +370,16 @@ async function parsePdf(buffer: Uint8Array, signal: AbortSignal): Promise<string
       // fallback failed — report the primary engine's error below
     }
     return text
+  }
+  // Modern pdfjs-dist handles valid PDFs that pdf-parse's legacy pdf.js rejects
+  // and preserves per-page boundaries for citation links.
+  try {
+    const layoutText = await extractTextWithLayout(buffer, markPages)
+    signal.throwIfAborted()
+    if (layoutText.trim().length > 0) return layoutText
+  } catch {
+    signal.throwIfAborted()
+    // fall through to anydoc / OCR
   }
   try {
     const anydoc = await loadAnydoc()

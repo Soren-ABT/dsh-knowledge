@@ -79,7 +79,7 @@ function windowOrKeep(blockText: string, size: number, overlap: number, heading:
 }
 
 /** Let users type `\n\n` literally; convert it to real newlines. */
-function normalizeSeparator(separator: string): string {
+export function normalizeSeparator(separator: string): string {
   const decoded = separator.replace(/\\n/g, '\n').replace(/\\t/g, '\t')
   return decoded.length > 0 ? decoded : '\n\n'
 }
@@ -138,7 +138,7 @@ export function mergeSemanticSegments(
     const similar = vec !== undefined && vector !== undefined
       ? cosineSimilarity(vec, vector) >= threshold
       : true
-    if (nextLength <= safeSize && similar) {
+    if (heading === segment.heading && nextLength <= safeSize && similar) {
       text += `\n${segment.text}`
       if (vec !== undefined && vector !== undefined) {
         const newWeight = weight + segment.text.length
@@ -273,11 +273,10 @@ function isSyntaxOnlyBlock(text: string): boolean {
 /** Source offsets keep code recognizable even if a custom separator cuts a line in half. */
 function* codeRanges(text: string, includeIndented: boolean): Generator<{ start: number; end: number }, undefined> {
   let opening: { start: number; marker: string } | undefined
-  let offset = 0
-  for (const line of text.split('\n')) {
-    const start = offset
+  for (const row of text.matchAll(/^[^\r\n]*/gm)) {
+    const line = row[0]
+    const start = row.index!
     const end = start + line.length
-    offset = end + 1
     const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (match !== null) {
       const [, marker, rest] = match
@@ -292,6 +291,37 @@ function* codeRanges(text: string, includeIndented: boolean): Generator<{ start:
     }
   }
   if (opening !== undefined) yield { start: opening.start, end: text.length }
+}
+
+/** The citation viewer replays these boundaries on the original source.
+ * Decode CRLF while matching a delimiter without shifting source ranges. */
+export function* logicalSections(text: string, separator?: string) {
+  const custom = !!separator && separator !== '\n\n'
+  const prose = function* (start: number, end: number) {
+    const value = text.slice(start, end)
+    if (!custom) {
+      yield { text: value, start, code: false, boundary: false }
+      return
+    }
+    const delimiter = separator.includes('\n') && value.includes('\r')
+      ? new RegExp(separator.replace(/[.*+?^{}()|[\]\\$]/g, '\\$&').replace(/\n/g, '(?:\\r\\n|\\r(?!\\n)|(?<!\\r)\\n)'), 'g')
+      : undefined
+    let offset = 0
+    while (offset <= value.length) {
+      const match = delimiter?.exec(value)
+      const at = delimiter ? match?.index ?? -1 : value.indexOf(separator, offset)
+      yield { text: value.slice(offset, at < 0 ? value.length : at), start: start + offset, code: false, boundary: offset > 0 }
+      if (at < 0) break
+      offset = at + (match?.[0].length ?? separator.length)
+    }
+  }
+  let offset = 0
+  for (const range of codeRanges(text, false)) {
+    yield* prose(offset, range.start)
+    yield { text: text.slice(range.start, range.end), start: range.start, code: true, boundary: false }
+    offset = range.end
+  }
+  yield* prose(offset, text.length)
 }
 
 /** Split at every literal separator, retaining markup-looking pieces inside code. */

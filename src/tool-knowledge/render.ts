@@ -1,4 +1,5 @@
 import { configuredCounter, displayTokens } from './token-budget.js'
+import type { OriginalSourceCitation } from '../knowledge/citations.js'
 import type { VerifiedPassage } from '../knowledge/verification.js'
 import { serializeContextWindow, serializeExcerpt } from '../knowledge/context-protocol.js'
 import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan } from '../knowledge/processing-types.js'
@@ -15,6 +16,10 @@ import { titleTargets } from './passage-links.js'
 
 /** Hard ceiling for the complete model-visible native search rendering. */
 export const SEARCH_RENDER_MAX_TOKENS = 8192
+
+/** Resolve a hit to a clickable original-file citation, or undefined when the
+ *  original bytes are unavailable (deleted document, text/URL source). */
+export type CitationResolver = (hit: SearchHit) => OriginalSourceCitation | undefined
 
 const PRIMARY_EXCERPT_TOKENS = 256
 const SECONDARY_EXCERPT_TOKENS = 144
@@ -108,7 +113,7 @@ export function renderKnowledgeReadResult(value: {
 export function renderKnowledgeSearchResult(
   value: SearchResult,
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
-  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] } = {},
+  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[]; citationFor?: CitationResolver } = {},
 ): string {
   const limit = Number.isFinite(options.maxTokens)
     ? Math.max(128, Math.min(SEARCH_RENDER_MAX_TOKENS, Math.trunc(options.maxTokens!))) : SEARCH_RENDER_MAX_TOKENS
@@ -127,7 +132,7 @@ export function renderKnowledgeSearchResult(
 
 function renderSearch(
   value: SearchResult, baseNameOf: (baseId: string) => string | undefined,
-  options: { fullContext?: boolean; extraQueries?: readonly string[] }, limit: number,
+  options: { fullContext?: boolean; extraQueries?: readonly string[]; citationFor?: CitationResolver }, limit: number,
 ): string {
   const exact = !!configuredCounter()
   // `skipped` is not a failure — the reranker was never invoked (a readiness,
@@ -169,7 +174,10 @@ function renderSearch(
   }
   const header = (count: number) => `${warning}${count}/${value.hits.length} hits shown (${value.scoreKind ?? value.mode})\n`
   const continuation = exact && limit < 384
-    ? '\n[More: knowledge_get_document]' : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)]'
+    ? '\n[More: knowledge_get_document]'
+    : '\n[Need more context? knowledge_get_document(documentId=docId, anchorChunkId=chunkId)'
+      + (options.citationFor !== undefined ? ' Use the supplied source link when available. Otherwise cite the source label.' : '')
+      + ']'
   const lines: string[] = []
   let remaining = limit - displayTokens(header(value.hits.length) + continuation)
   const shown = new Map<string, VisibleEvidence>()
@@ -271,6 +279,13 @@ function renderSearch(
       const name = bridgeLabel(hit, hit.hop, safeLabelValue)
       if (!name) continue
       line = label + '[' + name + '] ' + body
+    }
+    if (options.citationFor !== undefined) {
+      const citation = options.citationFor(hit)
+      const suffix = citation !== undefined
+        ? `\nsource: [${citation.label}](${citation.href})`
+        : '\n[source unavailable]'
+      if (displayTokens(line + suffix) <= remaining) line += suffix
     }
     const tokens = displayTokens(line)
     if (tokens > remaining) continue
@@ -669,11 +684,38 @@ export function safeLabelValue(value: string): string {
   return normalized.length > LABEL_VALUE_LIMIT ? `${normalized.slice(0, snapSliceEnd(normalized, LABEL_VALUE_LIMIT - 3))}...` : normalized
 }
 
-/** A Markdown citation block for one search hit: quote + source line. */
-export function citationOf(hit: SearchHit): string {
+/** Keep the offset in the label so the viewer can resolve exact spans
+ *  without embedding document prose in URLs. */
+export function portableEvidence(
+  label: string,
+  text: string,
+  { start, end }: { start: number; end: number },
+  citation?: OriginalSourceCitation,
+  offset = 0,
+): string {
+  return label.slice(0, -1) + '; span=' + (offset + start) + '-' + (offset + end) + ']\n' + text.slice(start, end)
+    + (citation ? '\n[' + citation.label + '](' + citation.href + ')' : '')
+}
+
+/** A Markdown citation block for one search hit: quote + source line, plus a
+ *  clickable original-file link when the document still has its raw bytes. */
+export function citationOf(hit: SearchHit, citation?: OriginalSourceCitation | number): string {
+  const resolved = typeof citation === 'object' && citation !== null ? citation : undefined
   const quote = hit.text.split(/\r\n?|\n/).map(line => `> ${line}`).join('\n')
   const source = hit.heading !== undefined && hit.heading.length > 0
     ? `${safeLabelValue(hit.documentTitle)} / ${safeLabelValue(hit.heading)}`
     : safeLabelValue(hit.documentTitle)
-  return ensureWellFormed(`${quote}\n>\n> — ${sourceSpanLabel(hit.sourceSpans)}${source}（baseId=${hit.baseId}; docId=${hit.docId}; chunkId=${hit.chunkId}${revisionLabel(hit)}）`)
+  let link = ''
+  if (resolved !== undefined) {
+    let originalHref = resolved.href
+    try {
+      const url = new URL(resolved.href)
+      url.searchParams.delete('chunk')
+      originalHref = url.toString()
+    } catch {
+      // keep the original href when it is not an absolute URL
+    }
+    link = ` [${resolved.label}](${resolved.href}) [original](${originalHref})`
+  }
+  return ensureWellFormed(`${quote}\n>\n> — ${sourceSpanLabel(hit.sourceSpans)}${source}（baseId=${hit.baseId}; docId=${hit.docId}; chunkId=${hit.chunkId}${revisionLabel(hit)}）${link}`)
 }

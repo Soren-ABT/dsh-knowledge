@@ -72,9 +72,8 @@ function documentFormat(url: URL, type: string): 'html' | 'markdown' {
   throw new Error(`Expected an HTML page or Markdown document (content-type: ${type})`)
 }
 
-/** Fetch and extract one snapshot for both import and refresh. The time
- * budget covers every redirect, retry and body read. */
-export async function fetchUrlDocument(url: string, external: AbortSignal): Promise<{ title: string; text: string }> {
+/** Read the live document without refreshing or replacing the indexed copy. */
+export async function fetchUrlSource(url: string, external: AbortSignal): Promise<{ format: 'html' | 'markdown'; text: string }> {
   const signal = AbortSignal.any([external, AbortSignal.timeout(FETCH_TIMEOUT_MS)])
   let current: URL
   try { current = new URL(url) } catch { throw new Error('invalid URL') }
@@ -100,14 +99,22 @@ export async function fetchUrlDocument(url: string, external: AbortSignal): Prom
       try { text = new TextDecoder('utf-8', { fatal: format === 'markdown' }).decode(bytes) }
       catch { throw new Error('Markdown URL must contain UTF-8 text') }
       if (format === 'markdown' && text.includes('\0')) throw new Error('Markdown URL contains binary data')
-      const extracted = format === 'markdown' ? { title: '', text } : await extractHtmlDocument(text)
       signal.throwIfAborted()
-      if (!extracted.text.trim()) throw new Error('URL returned no extractable text')
-      return extracted
+      return { format, text }
     } finally {
       // Redirects and rejected MIME/status responses may still own a connection.
       if (!response.bodyUsed) await response.body?.cancel().catch(() => {})
     }
   }
   throw new Error('URL redirect limit exceeded')
+}
+
+/** Fetch and extract one snapshot for both import and refresh. The time
+ * budget covers every redirect, retry and body read. */
+export async function fetchUrlDocument(url: string, external: AbortSignal): Promise<{ title: string; text: string }> {
+  const source = await fetchUrlSource(url, external)
+  const extracted = source.format === 'markdown' ? { title: '', text: source.text } : await extractHtmlDocument(source.text)
+  external.throwIfAborted()
+  if (!extracted.text.trim()) throw new Error('URL returned no extractable text')
+  return extracted
 }

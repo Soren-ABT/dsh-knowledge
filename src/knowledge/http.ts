@@ -10,13 +10,17 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { listingRevisions, sendStoredList } from './http-list-response.js'
 import type { KnowledgeService } from './index.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, DocumentChangedError, NotFoundError } from './service-errors.js'
 import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 import { requireLocalManagement } from './mineru-management-security.js'
+import { isValidDocumentId, MAX_CITATION_PAGE_INDEX } from './citations.js'
+import { OcrCapacityError } from './citation-ocr.js'
+import { PdfViewBusyError } from './pdf-view-workers.js'
+import { documentRevision } from './publication.js'
 import type {
   AddFileDocumentRequest,
   AddFilesItem,
@@ -42,8 +46,8 @@ export function knowledgeRoute(service: KnowledgeService): WebRoute {
 }
 
 async function handleRequest(service: KnowledgeService, req: IncomingMessage, res: ServerResponse): Promise<void> {
-  let search: AbortController | undefined
-  const abortSearch = (): void => search?.abort()
+  let requestAbort: AbortController | undefined
+  const abortRequest = (): void => requestAbort?.abort()
   try {
     await service.whenReady()
     const url = new URL(req.url ?? '/', 'http://dsh.internal')
@@ -76,12 +80,14 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const body = method === 'GET' ? undefined : await readJson(req)
     // A completed POST body closes the request stream even on success.
     // Watch the response instead. Never cancel a write on client disconnect.
-    if (method === 'POST' && segments[0] === 'search') {
+    if ((method === 'POST' && segments[0] === 'search')
+      || (method === 'GET' && segments[0] === 'documents' && segments.length === 3
+        && (segments[2] === 'citation-view' || segments[2] === 'text-window' || segments[2] === 'page-image'))) {
       if (res.destroyed) return
-      search = new AbortController()
-      res.once('close', abortSearch)
+      requestAbort = new AbortController()
+      res.once('close', abortRequest)
     }
-    const value = await route(service, method, segments, body ?? {}, url.searchParams, search?.signal)
+    const value = await route(service, method, segments, body ?? {}, url.searchParams, requestAbort?.signal)
     if (res.destroyed) return
     if (value === undefined) {
       writeJson(res, 404, { ok: false, error: { code: 'not-found', message: `no route for ${method} ${pathname}` } })
@@ -115,6 +121,19 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // Once a streamed success has started, a second JSON envelope would
     // corrupt it. A closed socket tells the caller to discard the fragment.
     if (res.headersSent) { res.destroy(); return }
+    if (error instanceof PdfViewBusyError) {
+      res.setHeader('Retry-After', '1')
+      writeJson(res, 503, { ok: false, error: { code: 'pdf_busy', message: error.message } })
+      return
+    }
+    if (error instanceof SourceUnavailableError || error instanceof DocumentChangedError) {
+      writeSourceUnavailable(req, res, error instanceof DocumentChangedError ? error : undefined)
+      return
+    }
+    if (error instanceof OcrCapacityError) {
+      writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
+      return
+    }
     if (error instanceof DeploymentError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
@@ -160,7 +179,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     const message = error instanceof Error ? error.message : String(error)
     writeJson(res, 500, { ok: false, error: { code: 'error', message } })
   } finally {
-    if (search) res.off('close', abortSearch)
+    if (requestAbort) res.off('close', abortRequest)
   }
 }
 
@@ -512,6 +531,18 @@ async function route(
       return service.reindexDocuments(readIds(body))
     }
     const documentId = segments[1]
+    const processing = query.get('processingRevision')
+    if (method === 'GET' && processing !== null && ['raw', 'citation-view', 'text-window'].includes(segments[2] ?? '')) {
+      if (!processing || service.getDocumentHeader(documentId).processing?.revision !== processing) {
+        throw new DocumentChangedError(true)
+      }
+    }
+    const publication = query.get('publication') ?? undefined
+    if (method === 'GET' && publication !== undefined && (segments.length === 2 || segments[2] === 'chunks' || segments[2] === 'citation-view' || segments[2] === 'raw')) {
+      if (documentRevision(service.getDocumentHeader(documentId)) !== publication) {
+        throw new DocumentChangedError()
+      }
+    }
     if (segments.length === 4 && segments[2] === 'artifacts' && method === 'GET') {
       const revision = query.get('revision')
       if (revision === null || revision === '') throw new InvalidRequestError('evidence revision is required')
@@ -572,9 +603,61 @@ async function route(
       }
       if (segments[2] === 'delete-impact' && method === 'GET') return service.getDeleteImpact(documentId)
       if (segments[2] === 'refresh' && method === 'POST') return service.refreshUrlDocument(documentId)
+      if (segments[2] === 'text-window' && method === 'GET') {
+        const before = strictIntQuery(query, 'before', 0, Number.MAX_SAFE_INTEGER)
+        const after = strictIntQuery(query, 'after', 0, Number.MAX_SAFE_INTEGER)
+        if (before !== undefined && after !== undefined) throw new InvalidRequestError('choose one direction')
+        const chunkId = query.get('chunkId') ?? undefined
+        if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) throw new InvalidRequestError('invalid chunkId')
+        const result = await service.getCitationText(documentId, {
+          page: strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX),
+          chunkId, before, after, revision: query.get('revision') ?? undefined,
+          quoteOnly: query.get('quoteOnly') === '1',
+          quote: exactCitationQuery(query),
+          excerpt: query.get('excerpt') ?? undefined,
+          quoteHint: query.get('quoteHint')?.slice(0, 1_000),
+        }, searchSignal)
+        return { ...result, title: safeSourceText(result.title) }
+      }
+      if (segments[2] === 'citation-view' && method === 'GET') {
+        const chunkId = query.get('chunkId') ?? undefined
+        if (chunkId !== undefined && !/^[A-Za-z0-9_-]{1,160}$/.test(chunkId)) {
+          throw new InvalidRequestError('invalid chunkId')
+        }
+        const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX)
+        const quote = exactCitationQuery(query)
+        if (query.get('original') === '1') {
+          const view = await service.getCitationOriginal(documentId, searchSignal)
+          if (view) return view
+        }
+        return service.getCitationView(
+          documentId,
+          chunkId,
+          page,
+          quote,
+          searchSignal,
+          citationHint(query.get('hint')),
+          query.get('quoteHint')?.slice(0, 1_000),
+          query.get('excerpt') ?? undefined,
+          query.get('quoteOnly') === '1',
+        )
+      }
+      if (segments[2] === 'page-image' && method === 'GET') {
+        const page = strictIntQuery(query, 'page', 0, MAX_CITATION_PAGE_INDEX) ?? 0
+        const image = await service.getDocumentPageImage(documentId, page, query.get('revision') ?? undefined, searchSignal)
+        if (image === undefined) throw new SourceUnavailableError()
+        return {
+          rawDownload: true,
+          inline: true,
+          bytes: image.png,
+          fileName: `page-${String(page + 1)}.png`,
+          mimeType: 'image/png',
+        } satisfies RawDownload
+      }
       if (segments[2] === 'raw' && method === 'GET') {
+        if (!isValidDocumentId(documentId)) throw new SourceUnavailableError()
         const raw = await service.getRawFile(documentId)
-        if (raw === undefined) return undefined
+        if (raw === undefined) throw new SourceUnavailableError()
         // `?inline=1` serves the bytes for in-panel embedding (Cherry's file
         // preview); the default stays an attachment download.
         return { rawDownload: true, inline: query.get('inline') === '1', ...raw }
@@ -695,4 +778,66 @@ function strictIntQuery(query: URLSearchParams, key: string, min: number, max: n
   const value = Number(raw)
   if (raw.trim() === '' || !Number.isInteger(value) || value < min || value > max) throw new InvalidRequestError(`invalid ${key}`)
   return value
+}
+
+function citationHint(raw: string | null): number | undefined {
+  if (raw === null || !/^(?:0|[1-9][0-9]{0,5})$/.test(raw)) return undefined
+  const page = Number(raw)
+  return page <= MAX_CITATION_PAGE_INDEX ? page : undefined
+}
+
+function exactCitationQuery(query: URLSearchParams): string | undefined {
+  const quote = query.get('quote') ?? undefined
+  if (quote && quote.length > 2_000) throw new InvalidRequestError('An exact citation quote cannot exceed 2,000 UTF-16 units')
+  return quote
+}
+
+function safeSourceText(value: string): string {
+  return value.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim()
+}
+
+class SourceUnavailableError extends Error {
+  constructor() {
+    super('source unavailable')
+    this.name = 'SourceUnavailableError'
+  }
+}
+
+/** Browser response for an unavailable or replaced original file. */
+function writeSourceUnavailable(req: IncomingMessage, res: ServerResponse, changed?: DocumentChangedError): void {
+  const acceptsHtml = (req.headers.accept ?? '')
+    .split(',')
+    .some(part => part.trim().toLowerCase().startsWith('text/html'))
+  if (!acceptsHtml) {
+    if (changed) {
+      writeJson(res, 409, {
+        ok: false,
+        error: {
+          code: 'conflict',
+          message: changed.message,
+          ...(changed.supersededCitation ? { reason: 'superseded_citation' } : {}),
+        },
+      })
+    } else {
+      writeJson(res, 404, { ok: false, error: { code: 'not_found', message: 'source unavailable' } })
+    }
+    return
+  }
+  const body = '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+    + '<meta name="color-scheme" content="light dark"><title>Source unavailable</title></head>'
+    + '<body style="font-family:system-ui,sans-serif;line-height:1.5;margin:2rem auto;max-width:40rem;padding:0 1rem">'
+    + '<h1>Source unavailable</h1>'
+    + (changed?.supersededCitation ? '<p>The cited version has changed. Search again to open the current source.</p>'
+      : changed ? '<p>This document changed. Reload the citation or search again to open the current version.</p>'
+      : '<p>The original file for this citation is no longer stored in this knowledge base.</p>'
+        + '<p>Search the knowledge base again, or re-import the document, to restore the source.</p>')
+    + '</body></html>'
+  res.writeHead(changed ? 409 : 404, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-length': String(Buffer.byteLength(body)),
+    'x-content-type-options': 'nosniff',
+    'cache-control': 'private, no-store',
+    'content-security-policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+  })
+  res.end(body)
 }

@@ -4,6 +4,7 @@ import type { Readable } from 'node:stream'
 import JSZip from 'jszip'
 import type { DocumentProcessor, MineruTier, ParsedAsset, ParsedBlock, ParsedBlockType, ProcessingOutput, ProcessingWarning, SourceBox } from './processing-types.js'
 import { checkProcessingAbort, object, ProcessorError } from './processor-transport.js'
+import { splitMarkedPages } from './page-markers.js'
 
 export const MINERU_ARCHIVE_LIMITS = Object.freeze({
   compressedBytes: 128 * 1024 * 1024, expandedBytes: 256 * 1024 * 1024,
@@ -14,9 +15,31 @@ export const MINERU_ARCHIVE_LIMITS = Object.freeze({
 export function processingHash(bytes: Uint8Array | string): string { return createHash('sha256').update(bytes).digest('hex') }
 
 export function parsedTextDocument(text: string, bytes: Uint8Array, provider: DocumentProcessor, optionsFingerprint: string, warnings: readonly ProcessingWarning[] = []): ProcessingOutput {
-  return { document: { schemaVersion: 1, text, sourceHash: processingHash(bytes), provider, optionsFingerprint,
-    completeness: 'unknown', blocks: text ? [{ id: 'text:0', index: 0, type: 'text', text, textStart: 0, textEnd: text.length }] : [],
-    assets: [], warnings }, assets: [] }
+  const pages = splitMarkedPages(text)
+  if (pages === undefined) {
+    return { document: { schemaVersion: 1, text, sourceHash: processingHash(bytes), provider, optionsFingerprint,
+      completeness: 'unknown', blocks: text ? [{ id: 'text:0', index: 0, type: 'text', text, textStart: 0, textEnd: text.length }] : [],
+      assets: [], warnings }, assets: [] }
+  }
+  // Markers are metadata, never content: join the page bodies with a plain
+  // separator so chunk text and rawText cannot show an HTML comment.
+  const blocks: ParsedBlock[] = []
+  const parts: string[] = []
+  let offset = 0
+  for (const page of pages) {
+    if (parts.length > 0) offset += 2
+    const textStart = offset
+    parts.push(page.text)
+    offset += page.text.length
+    blocks.push({
+      id: `page:${blocks.length}`, index: blocks.length, type: 'text', text: page.text,
+      textStart, textEnd: offset,
+      ...(page.pageIndex !== undefined ? { pageIndex: page.pageIndex } : {}),
+    })
+  }
+  const processedPages = [...new Set(blocks.map(block => block.pageIndex).filter((page): page is number => page !== undefined))]
+  return { document: { schemaVersion: 1, text: parts.join('\n\n'), sourceHash: processingHash(bytes), provider, optionsFingerprint,
+    completeness: 'unknown', ...(processedPages.length > 0 ? { processedPages } : {}), blocks, assets: [], warnings }, assets: [] }
 }
 
 /** Reject dangerous names before JSZip can sanitize ../ or collapse duplicates. */

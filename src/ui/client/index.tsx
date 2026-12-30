@@ -14,6 +14,7 @@ import { LocalModelsSection } from './LocalModelsSection.js'
 import { en, zh } from './locales.js'
 import { createKnowledgePanelStore } from './panel-store.js'
 import { createDirectoryActions } from './directory-actions.js'
+import { installKnowledgeSource } from './source-viewer.js'
 
 /** Dictionary namespace owned by this plugin. */
 const NS = 'settings.knowledge'
@@ -39,6 +40,7 @@ export function apply(ctx: Context): void {
 
   ctx.effect(() => locale.register(NS, { zh, en }), 'ui-knowledge: dictionaries')
   const t = locale.bind(NS) as Translate
+  installKnowledgeSource(ctx, t)
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()
 
