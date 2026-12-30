@@ -21,21 +21,34 @@ export interface MarkedPage {
   readonly text: string
 }
 
-const TOKEN_TTL_MS = 10 * 60_000
-const liveTokens = new Map<string, number>()
-let nextPrune = 0
+export const MAX_LIVE_TOKENS = 4096
+const liveTokens = new Set<string>()
 
-function pruneTokens(now: number): void {
-  for (const [token, expiresAt] of liveTokens) if (expiresAt <= now) liveTokens.delete(token)
+function touchToken(token: string): void {
+  liveTokens.delete(token)
+  liveTokens.add(token)
 }
 
-/** Register a marker token for one parse result. */
+function isLiveToken(token: string, expectedToken?: string): boolean {
+  if (expectedToken !== undefined && token !== expectedToken) return false
+  return liveTokens.has(token)
+}
+
+/** Register a marker token for one parse result using bounded LRU retention. */
 export function createPageToken(): string {
   const token = randomUUID()
-  const now = Date.now()
-  if (now >= nextPrune) { pruneTokens(now); nextPrune = now + 60_000 }
-  liveTokens.set(token, now + TOKEN_TTL_MS)
+  while (liveTokens.size >= MAX_LIVE_TOKENS) {
+    const oldest = liveTokens.values().next().value
+    if (oldest === undefined) break
+    liveTokens.delete(oldest)
+  }
+  liveTokens.add(token)
   return token
+}
+
+/** Release a parse token once its marked pages have been consumed. */
+export function releasePageToken(token: string): void {
+  liveTokens.delete(token)
 }
 
 /** Test/cleanup hook: forget every live token. */
@@ -47,22 +60,25 @@ export function clearPageTokens(): void {
 export function pageMarker(page: number, token: string): string {
   if (!Number.isSafeInteger(page) || page < 1) throw new Error('page marker requires a one-based page number')
   if (!liveTokens.has(token)) throw new Error('page marker token is not live')
+  touchToken(token)
   return `<!-- dsh-page:${token}:${String(page)} -->`
 }
 
 // A fixed pattern keeps scanning linear even during a large batch.
 const MARKER = /<!--\s*dsh-page:([a-f0-9-]{36}):(\d+)\s*-->/g
 
-export function stripPageMarkers(text: string): string {
-  return text.replace(MARKER, (match, token) => liveTokens.has(token) ? '' : match)
+export function stripPageMarkers(text: string, expectedToken?: string): string {
+  if (!liveTokens.size || !text.includes('dsh-page:')) return text
+  return text.replace(MARKER, (match, token: string) => isLiveToken(token, expectedToken) ? '' : match)
 }
 
 /**
  * Split marked text into non-empty pages. Returns undefined when the text has
  * no live marker at all, which lets plain text keep its old single-block path.
  */
-export function splitMarkedPages(text: string): MarkedPage[] | undefined {
+export function splitMarkedPages(text: string, expectedToken?: string): MarkedPage[] | undefined {
   if (!liveTokens.size || !text.includes('dsh-page:')) return undefined
+  if (expectedToken !== undefined && !liveTokens.has(expectedToken)) return undefined
   const pages: MarkedPage[] = []
   let found = false
   let cursor = 0
@@ -73,7 +89,8 @@ export function splitMarkedPages(text: string): MarkedPage[] | undefined {
     pages.push({ ...(pageIndex !== undefined ? { pageIndex } : {}), text: value })
   }
   for (const match of text.matchAll(MARKER)) {
-    if (!liveTokens.has(match[1]!)) continue
+    const token = match[1]!
+    if (!isLiveToken(token, expectedToken)) continue
     found = true
     push(text.slice(cursor, match.index))
     const page = Number(match[2])

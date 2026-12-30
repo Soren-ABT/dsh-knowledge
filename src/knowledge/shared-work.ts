@@ -39,7 +39,10 @@ export class Capacity {
 
 export function untilAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return promise
-  if (signal.aborted) return Promise.reject(signal.reason)
+  if (signal.aborted) {
+    void promise.then(() => {}, () => {})
+    return Promise.reject(signal.reason)
+  }
   return new Promise((resolve, reject) => {
     const abort = () => reject(signal.reason)
     signal.addEventListener('abort', abort, { once: true })
