@@ -1,4 +1,4 @@
-/** Optional directory capabilities normalized across DSH client versions. */
+/** Optional directory capabilities of the DSH desktop and web clients. */
 export interface DirectoryActions {
   pickDirectory?: () => Promise<string | null>
   openPath?: (path: string) => Promise<void>
@@ -8,8 +8,7 @@ export interface DirectoryActions {
 interface DirectoryServices {
   nativePicker?: unknown
   uiWorkspace?: unknown
-  remote?: unknown
-  workspaces?: unknown
+  desktopFiles?: unknown
 }
 
 type Method = (...args: unknown[]) => unknown
@@ -25,18 +24,7 @@ function method(owner: unknown, name: string): Method | undefined {
   return typeof value === 'function' ? (value as Method).bind(owner) : undefined
 }
 
-/** Read `.session` defensively: a gated Remote accessor throws instead of
- *  returning when the reading context did not inject `remote.session`
- *  (issue #47); a refused read means "no session namespace", not a crash. */
-function sessionOf(remote: unknown): unknown {
-  try {
-    return record(remote)?.session
-  } catch {
-    return undefined
-  }
-}
-
-/** DSH 0.2 RemoteResult uses ok/value/error directly, without a result wrapper. */
+/** DSH RemoteResult uses ok/value/error directly. */
 function remoteValue(response: unknown): unknown {
   const result = record(response)
   if (result?.ok === true) return result.value
@@ -92,7 +80,6 @@ export function createDirectoryActions(services: DirectoryServices | (() => Dire
   const actions: DirectoryActions = {}
   const pick = method(services.nativePicker, 'pick')
     ?? method(services.uiWorkspace, 'pickDirectory')
-    ?? method(services.workspaces, 'pickDirectory')
   if (pick !== undefined) {
     actions.pickDirectory = async () => {
       const path = await pick()
@@ -102,12 +89,10 @@ export function createDirectoryActions(services: DirectoryServices | (() => Dire
     }
   }
 
-  const session = sessionOf(services.remote)
-  const open = method(session, 'openWorkspacePath')
-  if (open !== undefined) {
-    const canOpen = method(session, 'canOpenWorkspacePath')
+  const open = method(services.desktopFiles, 'open')
+  const canOpen = method(services.desktopFiles, 'canOpen')
+  if (open !== undefined && canOpen !== undefined) {
     actions.canOpenPath = async () => {
-      if (canOpen === undefined) return true
       const available = remoteValue(await canOpen())
       if (typeof available !== 'boolean') throw new Error('DSH returned an invalid directory capability response')
       return available
@@ -115,12 +100,6 @@ export function createDirectoryActions(services: DirectoryServices | (() => Dire
     actions.openPath = async (path) => {
       const result = record(remoteValue(await open({ path })))
       if (result?.opened !== true) throw new Error('DSH did not open the directory')
-    }
-  } else {
-    const legacyOpen = method(services.workspaces, 'openPath')
-    if (legacyOpen !== undefined) {
-      actions.canOpenPath = async () => true
-      actions.openPath = async path => { await legacyOpen(path) }
     }
   }
   return actions

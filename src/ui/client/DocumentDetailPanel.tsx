@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type JSX, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ChunkView, DocumentSummary, KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
 import { C, formatSize, style } from './theme.js'
@@ -27,7 +27,7 @@ function useModeMotion(mode: Mode) {
   const track = useRef<HTMLSpanElement>(null)
   const last = useRef<HTMLElement | null>(null)
   const slide = useRef<Animation | null>(null)
-  const preference = useRef<MediaQueryList>()
+  const preference = useRef<MediaQueryList | undefined>(undefined)
   useLayoutEffect(() => {
     const motion = window.matchMedia?.('(prefers-reduced-motion: no-preference)')
     preference.current = motion

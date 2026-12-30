@@ -10,14 +10,14 @@ body:
     id: version
     attributes:
       label: dsh-knowledge version
-      placeholder: 0.6.1
+      placeholder: 0.6.2
     validations:
       required: true
   - type: input
     id: dsh
     attributes:
       label: DSH version or commit
-      placeholder: 0.2.2-rc.5 or commit SHA
+      placeholder: 0.4.0-rc.2 or commit SHA
     validations:
       required: true
   - type: input
@@ -31,7 +31,7 @@ body:
     id: node
     attributes:
       label: Node.js version
-      placeholder: 24.18.0
+      placeholder: 24.24.0
     validations:
       required: true
   - type: dropdown

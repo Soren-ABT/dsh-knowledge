@@ -221,17 +221,21 @@ function doctor() {
 }
 
 function selfTest() {
-  assert.equal(satisfies('22.18.9', '^22.19.0 || >=24.0.0'), false)
-  assert.equal(satisfies('22.19.0', '^22.19.0 || >=24.0.0'), true)
-  assert.equal(satisfies('23.10.0', '^22.19.0 || >=24.0.0'), false)
-  assert.equal(satisfies('26.0.0', '^22.19.0 || >=24.0.0'), true)
-  assert.equal(satisfies('0.2.2-rc.10', '^0.2.2-rc.5'), true)
-  assert.equal(satisfies('0.1.1-rc.2', '^0.2.2-rc.5'), false)
-  assert.equal(satisfies('0.3.0', '^0.2.2-rc.5'), false)
-  assert.equal(satisfies('18.4.0', '~18.3.1'), false)
+  const nodeRange = '^24.22.3 || >=26.13.1'
+  assert.equal(satisfies('24.22.2', nodeRange), false)
+  assert.equal(satisfies('24.22.3', nodeRange), true)
+  assert.equal(satisfies('25.10.0', nodeRange), false)
+  assert.equal(satisfies('26.13.0', nodeRange), false)
+  assert.equal(satisfies('26.13.1', nodeRange), true)
+  assert.equal(satisfies('0.4.0-rc.10', '^0.4.0-rc.2'), true)
+  assert.equal(satisfies('0.4.0-rc.1', '^0.4.0-rc.2'), false)
+  assert.equal(satisfies('0.3.0', '^0.4.0-rc.2'), false)
+  assert.equal(satisfies('0.5.0', '^0.4.0-rc.2'), false)
+  assert.equal(satisfies('4.3.0', '~4.3.0'), true)
+  assert.equal(satisfies('4.4.0', '~4.3.0'), false)
   const commit = 'a'.repeat(40)
-  const pins = 'env:\n  DSH_CLI_VERSION: "0.2.2-rc.5"\n  DSH_COMMIT: ' + commit + '\njobs:\n  DSH_CLI_VERSION: 0.0.0'
-  assert.deepEqual(readPins(pins), { version: '0.2.2-rc.5', commit })
+  const pins = 'env:\n  DSH_CLI_VERSION: "0.4.0-rc.2"\n  DSH_COMMIT: ' + commit + '\njobs:\n  DSH_CLI_VERSION: 0.0.0'
+  assert.deepEqual(readPins(pins), { version: '0.4.0-rc.2', commit })
   assert.throws(() => readPins('env:\n  DSH_CLI_VERSION: unknown'))
   assert.equal(checkPackage('dsh-knowledge', join(root, 'package.json'), []).length, 1)
   const checks = []

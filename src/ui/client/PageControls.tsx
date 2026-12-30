@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { type JSX, useLayoutEffect, useRef } from 'react'
 import type { Translate } from './locales.js'
 
 export const PAGE_SIZE = 100

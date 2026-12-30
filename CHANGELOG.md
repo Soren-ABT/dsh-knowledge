@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.6.2 — 2026-12-30 — DeepSeek Harness 0.4
+
+See the [bilingual upgrade notes](./docs/releases/v0.6.2.md).
+
+- Target DSH `0.4.0-rc.2`, Node.js `^24.22.3 || >=26.13.1`, Cordis 4.3 and the host React 19 provider. Users on older hosts should keep their existing plugin version.
+- Open local model directories through `remote:desktopFiles`. Keep the native and workspace folder pickers available independently of the desktop opener.
+- Exercise the native tool registry, the authenticated web module graph, document import and scoped search during release checks. Retain the 0.6.1 storage format, retrieval defaults and citation budgets.
+
 ## 0.6.1 — 2026-12-30 — Search evidence, token budgets and large libraries
 
 See the [bilingual release notes](./docs/releases/v0.6.1.md) and [four-suite comparison with 0.6.0](./benchmarks/v0.6.1.md).

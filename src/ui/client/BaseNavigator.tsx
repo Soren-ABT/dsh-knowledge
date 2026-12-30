@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { type JSX, memo, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { avatarColor, formatSize, style } from './theme.js'
 import type { Translate } from './locales.js'
 import { IconBook, IconFolder, IconPlus, IconSearch, IconX } from './icons.js'
@@ -21,7 +21,7 @@ interface NavigatorProps {
   selectedBaseId: string | null
   busy: boolean
   navWidth: number
-  paneRef: React.RefObject<HTMLElement>
+  paneRef: React.RefObject<HTMLElement | null>
   setDialog: (dialog: BaseDialog) => void
   selectBase: (id: string) => Promise<void>
   moveBase: (base: BaseSummary, group?: string) => Promise<void>

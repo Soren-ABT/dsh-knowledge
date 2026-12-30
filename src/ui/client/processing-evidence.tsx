@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { type JSX, useEffect, useState } from 'react'
 import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan, KnowledgeApi, ProcessingProgress } from './api.js'
 import type { KnowledgeKey, Translate } from './locales.js'
 import { C, style } from './theme.js'

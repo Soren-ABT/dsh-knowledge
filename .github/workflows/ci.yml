@@ -31,9 +31,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  DSH_CLI_VERSION: 0.2.2-rc.5
+  DSH_CLI_VERSION: 0.4.0-rc.2
   # Matching source commit for the public CLI above.
-  DSH_COMMIT: 9c2670d3bce5275e0d1610272958121af87787bb
+  DSH_COMMIT: 29eacede0b60be1d4943f53ab40854d55a207ffd
   DSH_TELEMETRY_DISABLED: '1'
   # These runners use CPU inference; ONNX Runtime ships the CPU binaries.
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
@@ -46,7 +46,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22.19.0, 24.x, 26.x]
+        node: [24.22.3, 24.x, 26.x]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: pnpm/action-setup@v6.1.1
@@ -165,7 +165,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        node: [22.19.0, 24.x, 26.x]
+        node: [24.22.3, 24.x, 26.x]
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: pnpm/action-setup@v6.1.1

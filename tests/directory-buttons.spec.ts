@@ -49,18 +49,18 @@ class RemoteRoot extends Service {
   constructor(ctx: Context) { super(ctx, 'remote') }
 }
 
-class DirectorySession extends Service {
+class DesktopFiles extends Service {
   readonly requests: Array<{ path: string }> = []
   readonly callers: string[] = []
 
-  constructor(ctx: Context) { super(ctx, 'remote.session') }
+  constructor(ctx: Context) { super(ctx, 'remote:desktopFiles') }
 
-  async canOpenWorkspacePath() {
+  async canOpen() {
     this.callers.push(this.ctx.fiber.name)
     return { ok: true, value: true }
   }
 
-  async openWorkspacePath(request: { path: string }) {
+  async open(request: { path: string }) {
     this.callers.push(this.ctx.fiber.name)
     this.requests.push(request)
     return { ok: true, value: { opened: true } }
@@ -217,9 +217,9 @@ async function localFixture(directoryActions?: DirectoryActions, api = apiFixtur
 }
 
 describe('directory button callbacks (#42)', () => {
-  it('picks a cache path through the DSH 0.2 service without saving or migrating files', async () => {
+  it('picks a cache path through the DSH 0.4 service without saving or migrating files', async () => {
     const picker = vi.fn(async () => 'D:\\new-cache')
-    const actions = createDirectoryActions({ uiWorkspace: { pickDirectory: picker }, workspaces: {} })
+    const actions = createDirectoryActions({ uiWorkspace: { pickDirectory: picker } })
     const { panel, api } = await localFixture(actions)
 
     await click(button(panel.render(), 'cacheDirBrowse'))
@@ -264,7 +264,7 @@ describe('directory button callbacks (#42)', () => {
   })
 
   it('reports independent missing capabilities while keeping manual cache entry available', async () => {
-    const { panel, api } = await localFixture(createDirectoryActions({ workspaces: {} }))
+    const { panel, api } = await localFixture(createDirectoryActions({}))
     await click(button(panel.render(), 'cacheDirBrowse'))
     expect(text(panel.render())).toContain('cacheDirPickUnavailable')
     await click(button(panel.render(), 'cacheDirOpen'))
@@ -335,11 +335,10 @@ describe('directory action injection (#42)', () => {
     const registrations: Array<{ options: Record<string, unknown>; component: unknown }> = []
     const nativePicker = { pick: vi.fn(async () => 'C:\\native') }
     const uiWorkspace = { pickDirectory: vi.fn(async () => 'C:\\ui') }
-    const session = { openWorkspacePath: vi.fn(async () => ({ ok: true, value: { opened: true } })), canOpenWorkspacePath: vi.fn(async () => ({ ok: true, value: true })) }
+    const desktopFiles = { open: vi.fn(async () => ({ ok: true, value: { opened: true } })), canOpen: vi.fn(async () => ({ ok: true, value: true })) }
     const services: Record<string, unknown> = {
       slots: { inject: (_name: string, callback: () => void) => callback(), register: (options: Record<string, unknown>, component: unknown) => registrations.push({ options, component }) },
       locale: { register: () => () => {}, bind: () => translate },
-      workspaces: {},
     }
     const get = vi.fn((name: string) => services[name])
     const entry = load('index.tsx', {
@@ -355,19 +354,19 @@ describe('directory action injection (#42)', () => {
     // Optional host services may appear after registration, before the user
     // enters the settings section. Injection must resolve them at that point.
     services.uiWorkspace = uiWorkspace
-    // The scoped namespace is looked up directly (`remote.session`): reading
-    // `.session` off the `remote` service object is inject-gated and crashed
+    // The scoped namespace is looked up directly (`remote:desktopFiles`): reading
+    // `.desktopFiles` off the `remote` service object is inject-gated and crashed
     // the settings slot (issue #47).
-    services['remote.session'] = session
+    services['remote:desktopFiles'] = desktopFiles
     const registration = registrations.find(item => item.options.id === 'local-models')!
     const props = (registration.options.inject as () => { directoryActions: DirectoryActions })()
     expect(registration.component).toBe(mineruPlaceholder)
     await expect(props.directoryActions.pickDirectory?.()).resolves.toBe('C:\\native')
     await expect(props.directoryActions.canOpenPath?.()).resolves.toBe(true)
     await props.directoryActions.openPath?.('C:\\absolute-cache')
-    expect(session.openWorkspacePath).toHaveBeenCalledExactlyOnceWith({ path: 'C:\\absolute-cache' })
+    expect(desktopFiles.open).toHaveBeenCalledExactlyOnceWith({ path: 'C:\\absolute-cache' })
     expect(get).toHaveBeenCalledWith('uiWorkspace')
-    expect(get).toHaveBeenCalledWith('remote.session')
+    expect(get).toHaveBeenCalledWith('remote:desktopFiles')
     expect(get).not.toHaveBeenCalledWith('remote')
     expect(uiWorkspace.pickDirectory).not.toHaveBeenCalled()
   })
@@ -375,51 +374,39 @@ describe('directory action injection (#42)', () => {
 
 describe('Cordis directory service integration (#47)', () => {
   it('opens through a real scoped service even when the Remote property is inject-gated', async () => {
-    let session!: DirectorySession
+    let desktopFiles!: DesktopFiles
     const fixture = await cordisClientFixture({}, async ctx => {
       // api-gateway creates each remote namespace in a separate provider
       // fiber. A root-provided mock would grant every descendant access and
       // never exercise the missing-inject failure.
       await ctx.plugin({
-        name: 'directory-session-provider',
-        apply: (provider: Context) => { session = new DirectorySession(provider) },
+        name: 'desktop-files-provider',
+        apply: (provider: Context) => { desktopFiles = new DesktopFiles(provider) },
       })
     })
 
     // Reproduce the actual Cordis associate proxy path. The plugin only
-    // injects slots/locale; ctx.get('remote') does not authorize .session.
-    expect(() => fixture.plugin.ctx.get('remote').session)
-      .toThrow('cannot get property "remote.session" without inject')
-    expect(fixture.plugin.ctx.get('remote.session')).toBeDefined()
+    // injects slots/locale; ctx.get('remote') does not authorize .desktopFiles.
+    expect(() => fixture.plugin.ctx.get('remote').desktopFiles)
+      .toThrow('cannot get property "remote:desktopFiles" without inject')
+    expect(fixture.plugin.ctx.get('remote:desktopFiles')).toBeDefined()
 
     const { directoryActions } = fixture.props()
     await expect(directoryActions.canOpenPath?.()).resolves.toBe(true)
     await expect(directoryActions.openPath?.('E:\\cache with spaces')).resolves.toBeUndefined()
-    expect(session.requests).toEqual([{ path: 'E:\\cache with spaces' }])
+    expect(desktopFiles.requests).toEqual([{ path: 'E:\\cache with spaces' }])
     // Cordis tracing must retain the calling plugin context, not rebind to
     // the namespace provider's root context when the adapter binds methods.
-    expect(session.callers).toEqual(['knowledge-directory-client-test', 'knowledge-directory-client-test'])
+    expect(desktopFiles.callers).toEqual(['knowledge-directory-client-test', 'knowledge-directory-client-test'])
   })
 
-  it('discovers later legacy and uiWorkspace services at props injection without requiring remote.session', async () => {
+  it('discovers uiWorkspace after props injection without requiring remote:desktopFiles', async () => {
     const fixture = await cordisClientFixture()
     const { directoryActions } = fixture.props()
-    expect(fixture.plugin.ctx.get('remote.session')).toBeUndefined()
+    expect(fixture.plugin.ctx.get('remote:desktopFiles')).toBeUndefined()
     expect(directoryActions.pickDirectory).toBeUndefined()
     expect(directoryActions.openPath).toBeUndefined()
     expect(directoryActions.canOpenPath).toBeUndefined()
-
-    const workspaces = {
-      selected: 'C:\\legacy',
-      opened: [] as string[],
-      async pickDirectory(this: { selected: string }) { return this.selected },
-      async openPath(this: { opened: string[] }, path: string) { this.opened.push(path) },
-    }
-    fixture.ctx.provide('workspaces', workspaces)
-    await expect(directoryActions.pickDirectory?.()).resolves.toBe('C:\\legacy')
-    await expect(directoryActions.canOpenPath?.()).resolves.toBe(true)
-    await directoryActions.openPath?.('D:\\legacy-cache')
-    expect(workspaces.opened).toEqual(['D:\\legacy-cache'])
 
     const uiWorkspace = { pickDirectory: vi.fn(async () => 'C:\\ui') }
     fixture.ctx.provide('uiWorkspace', uiWorkspace)
@@ -428,7 +415,7 @@ describe('Cordis directory service integration (#47)', () => {
     expect(fixture.registrations.map(item => item.options.id)).toEqual(['knowledge', 'knowledge', 'local-models'])
   })
 
-  it('keeps the native picker usable on a host without a session namespace or workspace picker', async () => {
+  it('keeps the native picker usable on a host without desktopFiles or workspace picker', async () => {
     const nativePicker = {
       selected: 'D:\\native-models',
       async pick(this: { selected: string }) { return this.selected },
@@ -462,23 +449,23 @@ describe('Cordis directory service integration (#47)', () => {
     const { directoryActions } = fixture.props()
     expect(directoryActions.openPath).toBeUndefined()
 
-    let first!: DirectorySession
+    let first!: DesktopFiles
     const provider = await fixture.ctx.plugin({
-      name: 'first-directory-session',
-      apply: (ctx: Context) => { first = new DirectorySession(ctx) },
+      name: 'first-desktop-files',
+      apply: (ctx: Context) => { first = new DesktopFiles(ctx) },
     })
     const retainedOpen = directoryActions.openPath!
     await retainedOpen('C:\\first-cache')
     expect(first.requests).toEqual([{ path: 'C:\\first-cache' }])
 
     await provider.dispose()
-    expect(fixture.plugin.ctx.get('remote.session')).toBeUndefined()
+    expect(fixture.plugin.ctx.get('remote:desktopFiles')).toBeUndefined()
     expect(directoryActions.openPath).toBeUndefined()
 
-    let replacement!: DirectorySession
+    let replacement!: DesktopFiles
     await fixture.ctx.plugin({
-      name: 'replacement-directory-session',
-      apply: (ctx: Context) => { replacement = new DirectorySession(ctx) },
+      name: 'replacement-desktop-files',
+      apply: (ctx: Context) => { replacement = new DesktopFiles(ctx) },
     })
     expect(directoryActions.openPath).toBe(retainedOpen)
     await retainedOpen('C:\\replacement-cache')

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { type JSX, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { serializeContextWindow } from '../../knowledge/context.js'
 import type { KnowledgeApi, SearchHit, SearchMode, SearchResult } from './api.js'
 import { IconBook, IconCheck, IconSearch } from './icons.js'

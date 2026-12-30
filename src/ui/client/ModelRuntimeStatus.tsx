@@ -1,3 +1,4 @@
+import type { JSX } from 'react'
 import type { LocalModelStatus } from './api.js'
 import type { Translate } from './locales.js'
 import { C } from './theme.js'

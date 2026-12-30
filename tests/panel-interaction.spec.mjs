@@ -40,7 +40,7 @@ beforeAll(async () => {
         window.openModels = () => flushSync(() => root.render(<LocalModelsSection api={api} t={t} close={() => {}} />))
       `,
     },
-    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/web/node_modules/', import.meta.url))],
+    nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/ui-react/node_modules/', import.meta.url))],
     bundle: true, write: false, jsx: 'automatic', platform: 'browser',
     define: { 'process.env.NODE_ENV': '"production"' },
   })

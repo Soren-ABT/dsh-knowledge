@@ -5,7 +5,7 @@ import {
   runSupervised,
   verifyUninstallOutcome,
 } from '../scripts/smoke-packed-lifecycle.mjs'
-import { waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
+import { redactLaunch, smokeClient, waitForKnowledge } from '../scripts/smoke-packed-install.mjs'
 
 class FakeChild extends EventEmitter {
   pid = 4321
@@ -17,6 +17,37 @@ const removedManifest = {
   dependencies: {},
   dsh: { profile: { bundles: ['@deepseek-ai/dsh-base'] } },
 }
+
+describe('DSH web packed smoke client', () => {
+  const origin = 'http://127.0.0.1:31879'
+  const route = origin + '/knowledge/bases'
+  const launch = 'dsh web: ' + origin + '/?token=fixture-only'
+  it('uses the temporary host launch once and keeps diagnostics clean', async () => {
+    const request = vi.fn(async () => Response.json({ ok: true, value: [] }))
+    request.mockResolvedValueOnce(new Response(null, {
+      status: 303, headers: { location: './', 'set-cookie': 'sample=fixture; HttpOnly; SameSite=Strict' },
+    }))
+    const client = smokeClient(31879, () => launch, request)
+    await client(route)
+    await client(route, { method: 'POST', headers: { 'content-type': 'application/json' } })
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(request.mock.calls[0][1].redirect).toBe('manual')
+    const post = request.mock.calls[2][1]
+    expect(post.redirect).toBe('error')
+    expect(post.headers.get('cookie')).toBe('sample=fixture')
+    expect(post.headers.get('origin')).toBe(origin)
+    expect(post.headers.get('content-type')).toBe('application/json')
+    expect(redactLaunch(launch + '\n' + launch)).not.toContain('fixture-only')
+  })
+  it('waits for its own CLI and restricts requests to the smoke origin', async () => {
+    const request = vi.fn()
+    const client = smokeClient(31879, () => launch, request)
+    await expect(client('http://127.0.0.1:31999/knowledge/bases')).rejects.toThrow('destination')
+    await expect(smokeClient(31999, () => launch, request)('http://127.0.0.1:31999/knowledge/bases')).rejects.toThrow('launch URL')
+    await expect(smokeClient(31879, () => '', request)(route)).rejects.toThrow('readiness')
+    expect(request).not.toHaveBeenCalled()
+  })
+})
 
 describe('packed smoke process lifecycle', () => {
   it('rejects a host that exits just after serving a successful route', async () => {

@@ -11,11 +11,11 @@
 [![License](https://img.shields.io/badge/license-AGPL--3.0-48576a)](./LICENSE)
 
 [![Awesome DSH Plugin](https://awesome-dsh-plugin.com/badge.svg)](https://awesome-dsh-plugin.com/)
-[![DSH CLI · Node.js 24.9+](https://img.shields.io/badge/Node.js-24.9%2B-39734b?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![DSH CLI · Node.js 24.22.3 to 24.x or 26.13.1+](https://img.shields.io/badge/Node.js-24.22.3%20to%2024.x%20%7C%2026.13.1%2B-39734b?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.1.md)
+[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.2.md)
 
 Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. For semantic retrieval, choose an on-device model, Ollama or an OpenAI-compatible endpoint per library.
 
@@ -31,7 +31,9 @@ Connect local folders, web pages and notes to [DeepSeek Harness](https://github.
 - **Find the passage.** Combine keyword, identifier and vector search across Chinese and English text. Use local OCR for scans or [MinerU](./docs/mineru-self-hosted.md) for complex tables and equations.
 - **Choose the scope.** Select libraries for the conversation. Fifteen tools let agents search, read on, check sources and manage documents.
 
-## v0.6.1 highlights
+## v0.6.2 highlights
+
+- **Upgrade DSH.** Version 0.6.2 targets DSH `0.4.0-rc.2`. Keep the same profile and `DSH_HOME` to reopen your 0.6.1 libraries. Keep your current plugin version if you are staying on an older host.
 
 - **Set a search budget.** Use `maxTokens` with `knowledge_search` to prioritize relevant passages and citations. Request `fullContext: true` or follow a citation for more context.
 - **Follow references.** Try adaptive hybrid ranking, local reference tracking or weak-evidence screening in the recall panel. Large libraries can use the compact vector cache.
@@ -40,6 +42,8 @@ Connect local folders, web pages and notes to [DeepSeek Harness](https://github.
 [Evidence verification](./docs/architecture.md#opt-in-evidence-verification) is off by default. Enabling it sends the current question and candidate passages from approved libraries to a configured provider and may incur charges. Optional [Rust vector acceleration](./docs/architecture.md#adaptive-ranking-and-native-vectors) requires a local build.
 
 ## Benchmarks
+
+The table records the 0.6.1 gains over 0.6.0. With identical fixture document IDs, versions 0.6.1 and 0.6.2 produced matching search results, visible citations and token counts on all 103 questions. [Upgrade checks](./docs/releases/v0.6.2.md)
 
 | Four synthetic regression suites | 0.6.0 | 0.6.1 |
 | --- | ---: | ---: |
@@ -73,7 +77,7 @@ Across 22,812 T2Retrieval development queries, lexical P50 rose from 13.01 to 16
 
 ## Install and try it
 
-Use Node.js 24.9.0 or later with DSH `0.2.2-rc.5`. Start the target profile once, then quit DSH. Merge these entries into its `pnpm-workspace.yaml`. The `web` profile defaults to `~/.dsh/profiles/web/pnpm-workspace.yaml`. If you set `DSH_HOME`, use that path in place of `~/.dsh`.
+Use DSH `0.4.0-rc.2` and Node.js `^24.22.3 || >=26.13.1`. Start the target profile once, then quit DSH. Merge these entries into its `pnpm-workspace.yaml`. The `web` profile defaults to `~/.dsh/profiles/web/pnpm-workspace.yaml`. If you set `DSH_HOME`, use that path in place of `~/.dsh`.
 
 ```yaml
 allowBuilds:
@@ -87,13 +91,13 @@ allowBuilds:
 Install the pinned version from npm. Replace `web` with your profile.
 
 ```sh
-dsh plugin --profile web add dsh-knowledge@0.6.1
+dsh plugin --profile web add dsh-knowledge@0.6.2
 ```
 
-Alternatively, download the [0.6.1 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.1/dsh-knowledge-0.6.1.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.1/dsh-knowledge-0.6.1.tgz.sha256). Verify the checksum and run the command in the download directory.
+Alternatively, download the [0.6.2 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz.sha256). Verify the checksum and run the command in the download directory.
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.1.tgz
+dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
 ```
 
 Restart the DSH web service and refresh the page after installation.
@@ -221,7 +225,7 @@ Set `requireEvidence: true` to screen weak evidence. This can miss indirect answ
 - Large folders display 100 entries per page. Bulk selection only affects the current page and clears on navigation or filtering. Preview tabs load on demand and polling pauses when the window is hidden. For idle, persistent libraries, the panel can reuse an unchanged document list without downloading it again.
 - Larger SQLite collections can build Chinese and English auxiliary indexes on demand. Searches remain available while a background build runs. Rankings can change once the index is ready. Allow extra disk space and a one-time document position index update when opening older stores. See [architecture and lifetimes](./docs/architecture.md).
 - In a source checkout run `node scripts/doctor.mjs` first. The [contributing guide](./CONTRIBUTING.md) covers isolated checks when a desktop installation already occupies the sibling DSH path.
-- Packed-install CI boots the plugin on Windows and Ubuntu with DSH `0.2.2-rc.5`. On Intel Macs, use keyword search or a remote model.
+- Packed-install CI boots the plugin on Windows and Ubuntu with DSH `0.4.0-rc.2`. On Intel Macs, use keyword search or a remote model.
 - Back up DSH storage-domain metadata, the SQLite chunk database, `knowledge-raw` originals, and the `knowledge-artifacts` processing outputs together.
 - Restoring to a new base preserves the folder hierarchy, available original files, and structured parsing evidence. Disk path bindings and sync schedules are omitted. To resume syncing, bind the path and set the interval in the new base.
 - The [retrieval benchmark](./benchmarks/README.md) tests keyword search on 24 synthetic documents with both the in-memory and SQLite backends. Each run covers 41 questions in Chinese and English, 21 Chinese paraphrases and 16 negative prompts, including four with misleading word or identifier overlap. These tests measure retrieval on this corpus and cannot predict model answer quality on your documents.

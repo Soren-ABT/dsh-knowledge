@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Exercise the RC5 linked-root peer gate with real app-boot interception (#104).
+// Exercise the DSH 0.4 linked-root peer gate with real app-boot interception (#104).
 // The source checkout's devDependencies would hide undeclared peers, so copy
 // only distributable files and link ordinary dependencies into a temporary root.
 import assert from 'node:assert/strict'
@@ -56,8 +56,11 @@ try {
   const { KnowledgeService, tools } = await import(pathToFileURL(entry).href)
   const routes = []
   ctx.provide('webServer', { register(route) { routes.push(route); return () => {} } })
+  fibers.push(await ctx.plugin((await import('@deepseek-ai/dsh-session-data-persisted')).default))
+  fibers.push(await ctx.plugin((await import('@deepseek-ai/dsh-session-projection')).default))
   fibers.push(await ctx.plugin((await import('@deepseek-ai/dsh-system-prompt')).default))
   fibers.push(await ctx.plugin((await import('@deepseek-ai/dsh-tools')).default))
+  fibers.push(await ctx.plugin(await import('@deepseek-ai/dsh-tool-registry-native')))
   fibers.push(await ctx.plugin(KnowledgeService, {}))
   fibers.push(await ctx.plugin(tools))
   await ctx.knowledge.whenReady()
@@ -73,7 +76,7 @@ try {
     await new Promise(resolve => server.close(resolve))
   }
   assert.ok(ctx.tools.get('knowledge_search'))
-  const names = [...ctx.tools.view().visible.keys()].filter(name => name.startsWith('knowledge_'))
+  const names = ctx.tools.getAll().map(tool => tool.name).filter(name => name.startsWith('knowledge_'))
   assert.equal(names.length, 15)
   console.log('Linked bundle resolved via DSH app-boot, /knowledge and 15 tools registered')
 } finally {

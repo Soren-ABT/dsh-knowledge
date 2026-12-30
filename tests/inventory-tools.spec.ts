@@ -1,9 +1,7 @@
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
-import ToolRuntime from '@deepseek-ai/dsh-tools'
+import { mountNativeTools } from './helpers/native-tools.js'
 import { Config } from '../src/knowledge/config.js'
 import { estimateContextTokens } from '../src/knowledge/context-protocol.js'
 import { KnowledgeService } from '../src/knowledge/index.js'
@@ -16,9 +14,7 @@ async function mount() {
   const ctx = new Context()
   ctx.provide('webServer', { register: () => () => {} })
   onTestFinished(async () => { await ctx.fiber.dispose() })
-  await ctx.plugin(SystemPrompt)
-  await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await mountNativeTools(ctx)
   await ctx.plugin(KnowledgeService, Config({} as Config))
   await ctx.plugin(ToolKnowledge)
   const service = ctx.get('knowledge') as KnowledgeService

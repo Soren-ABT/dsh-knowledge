@@ -8,7 +8,7 @@
 
 import { startVisiblePoll } from './visible-poll.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { CSSProperties } from 'react'
+import type { JSX, CSSProperties } from 'react'
 import { KnowledgeApi } from './api.js'
 import type { LocalModelSummary } from './api.js'
 import { C, progressFill, style } from './theme.js'
@@ -164,8 +164,8 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         setNotice(t('cacheDirOpenUnavailable'))
         return
       }
-      // The backend resolves DSH_HOME, the configured default, and '~'. DSH 0.2's
-      // opener expects an absolute path, and a first-time cache may not exist.
+      // desktopFiles.open expects an existing absolute path. The backend
+      // resolves DSH_HOME, the configured default and '~', then creates it.
       const { path } = await api.prepareLocalModelCacheDirectory(cacheDir.trim())
       await directoryActions.openPath(path)
     } catch (err) {
