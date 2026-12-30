@@ -737,6 +737,11 @@ export class KnowledgeService extends Service {
     return this.requireStore().listManagedUsers()
   }
 
+  /** One-time first-run local admin setup token (if generated and still pending). */
+  bootstrapSetupToken(): string | undefined {
+    return this.authService.bootstrapToken()
+  }
+
   setManagedUser(userId: string, patch: { disabled?: boolean; storageLimitBytes?: number | null }) {
     const updated = this.requireStore().setManagedUser(userId, patch)
     if (updated.disabled) this.authService.revokeUser(userId)
@@ -3315,7 +3320,7 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     const document = store.getDocument(id)
     if (document === undefined) throw new Error(`document not found: ${id}`)
-    if (options.mode !== 'rechunk') this.assertSourceBindingReady(document)
+    if (options.mode !== 'rechunk' && options.allowHostSource !== false) this.assertSourceBindingReady(document)
     // A directory container has no content of its own: reindexing it means
     // reindexing its whole subtree (Cherry's reindex-subtree semantics).
     // In-flight leaves are skipped (Cherry's REINDEX_ALLOWED_STATUSES), not
