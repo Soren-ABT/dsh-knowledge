@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 
 export const CHAT_PROMPT_PATH = '/api/session/prompt'
 export const CHAT_READER_COOKIE = 'dsh_kb_chat_reader'
@@ -8,12 +8,6 @@ export const chatReaderPattern = /^[A-Za-z0-9_-]{43}$/
 
 export const splitChatReaderRequired = () => process.env.DSH_KNOWLEDGE_REQUIRE_READER === '1'
 export const splitChatReaderEnabled = () => splitChatReaderRequired() || process.env.DSH_KNOWLEDGE_CHAT_READERS === '1'
-
-declare module '@deepseek-ai/cordis' {
-  interface Events {
-    'connection/request'(request: IncomingMessage, response: ServerResponse, next: () => Promise<void>): Promise<void>
-  }
-}
 
 /** Parse a single named cookie value, trimming whitespace around `=` and rejecting duplicates. */
 export function singleCookieValue(header: string | undefined, name: string): string | undefined {
@@ -38,7 +32,7 @@ export function promptReaderCookie(header: string | undefined): string | undefin
 export function observeChatReader(ctx: Context, origin: string, renew?: (id: string, ticket: string) => void) {
   const credential = new AsyncLocalStorage<string>()
   const readers = new WeakMap<object, { session: string; token: string }>()
-  ctx.on('connection/request', (request, response, next) => {
+  ctx.on('webserver/request', (request, response, next) => {
     if (renew && request.method === 'POST' && request.url === CHAT_PROMPT_PATH + '/research-reader') {
       const session = request.headers['x-knowledge-session']
       const ticket = promptReaderCookie(request.headers.cookie)

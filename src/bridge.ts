@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { foldBackground, userTextOf, type AutoRetrieveBackground } from './tool-knowledge/auto-retrieve.js'
 import { registerPublicViewer } from './tool-knowledge/bridge-viewer.js'
@@ -502,14 +503,18 @@ const researchOutput = {
 
 function registerBridgeModeRoute(ctx: Context, bridge: { publicOrigin: string; chatReaders: boolean } | undefined) {
   const researchOnly = process.env.DSH_KNOWLEDGE_RESEARCH_ONLY === '1'
-  ctx.on('connection/request', (req, res, next) => {
+  ctx.on('webserver/request', (req, res, next) => {
     if (req.method !== 'GET' || req.url?.split('?')[0] !== '/api/knowledge/research-mode') return next()
     res.writeHead(200, {
       'content-type': 'application/json',
       'cache-control': 'no-store',
       'x-content-type-options': 'nosniff',
     })
-    res.end(JSON.stringify({ researchOnly, ...(bridge ? { bridge, chatReaders: bridge.chatReaders } : {}) }))
+    res.end(JSON.stringify({
+      researchOnly,
+      ...(bridge ? { bridge, chatReaders: bridge.chatReaders } : {}),
+      ...(!bridge && splitChatReaderEnabled() ? { chatReaders: true } : {}),
+    }))
     return Promise.resolve()
   })
 }

@@ -4,6 +4,9 @@ import { exchange, untilAbort } from '../src/tool-knowledge/index-channel.js'
 import { indexHandler, type IndexHostServiceExtension, type IndexReaderUser } from '../src/tool-knowledge/index-host.js'
 import { readerSearchPolicy } from '../src/tool-knowledge/reader-policy.js'
 import { registerBridge, researchOutputSchema } from '../src/bridge.js'
+import { apply as applyToolKnowledge } from '../src/tool-knowledge/index.js'
+import { registerPublicViewer } from '../src/tool-knowledge/bridge-viewer.js'
+import { observeChatReader } from '../src/tool-knowledge/chat-reader-admission.js'
 import { mountNativeTools } from './helpers/native-tools.js'
 
 const READER_TOKEN = 'A'.repeat(43)
@@ -649,6 +652,123 @@ describe('Carbon Audit #1 backport regressions', () => {
     } finally {
       await ctx.fiber.dispose()
       fixture.cleanup()
+    }
+  })
+
+  it('registers HTTP hooks on webserver/request (never connection/request) and exposes chatReaders for in-process reader mode', async () => {
+    const prevReqReader = process.env.DSH_KNOWLEDGE_REQUIRE_READER
+    const prevChatReaders = process.env.DSH_KNOWLEDGE_CHAT_READERS
+    const prevGrounded = process.env.DSH_KNOWLEDGE_GROUNDED
+    const prevOrigin = process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
+    try {
+      process.env.DSH_KNOWLEDGE_REQUIRE_READER = '1'
+      delete process.env.DSH_KNOWLEDGE_CHAT_READERS
+      delete process.env.DSH_KNOWLEDGE_GROUNDED
+      delete process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
+
+      // 1. tool-knowledge/index.ts throws when reader-required/grounded mode lacks a public origin.
+      const makeCtx = (citationOrigin?: string) => {
+        const events = new Map<string, Array<(...args: any[]) => any>>()
+        const toolNames: string[] = []
+        const ctx = {
+          knowledge: {
+            isEnabled: () => true,
+            whenReady: async () => {},
+            ...(citationOrigin ? { citationOrigin: () => citationOrigin } : {}),
+          },
+          on(event: string, listener: (...args: any[]) => any) {
+            const list = events.get(event) ?? []
+            list.push(listener)
+            events.set(event, list)
+            return () => {}
+          },
+          effect() {},
+          systemPrompt: { section() {} },
+          tools: { register(tool: { name: string }) { toolNames.push(tool.name) } },
+          get() { return undefined },
+        }
+        return { ctx, events, toolNames }
+      }
+
+      const missingOrigin = makeCtx(undefined)
+      expect(() => applyToolKnowledge(missingOrigin.ctx as never)).toThrow(/public origin/i)
+
+      // 2. With citationOrigin present, combined tool-knowledge delegates to registerBridge(ctx, indexHandler(ctx), origin),
+      //    registers middlewares on 'webserver/request' (not 'connection/request'), and reports chatReaders: true on /api/knowledge/research-mode.
+      const combined = makeCtx(ORIGIN)
+      applyToolKnowledge(combined.ctx as never)
+      expect(combined.events.has('connection/request')).toBe(false)
+      const webHandlers = combined.events.get('webserver/request') ?? []
+      expect(webHandlers.length).toBeGreaterThanOrEqual(2) // research-mode + observeChatReader
+      expect(combined.toolNames).toContain('knowledge_research')
+      expect(combined.toolNames).not.toContain('knowledge_create_base')
+
+      // Invoke /api/knowledge/research-mode through the registered webserver/request middleware chain.
+      let statusCode = 0
+      let bodyText = ''
+      const res = {
+        writeHead(code: number) { statusCode = code; return res },
+        end(chunk?: string) { if (chunk) bodyText += chunk },
+      }
+      const dispatch = async (req: Record<string, unknown>) => {
+        statusCode = 0
+        bodyText = ''
+        let idx = 0
+        const next = async (): Promise<void> => {
+          const fn = webHandlers[idx++]
+          if (fn) await fn(req, res, next)
+        }
+        await next()
+      }
+      await dispatch({ method: 'GET', url: '/api/knowledge/research-mode', headers: {} })
+      expect(statusCode).toBe(200)
+      expect(JSON.parse(bodyText)).toEqual({ researchOnly: false, chatReaders: true })
+
+      // 3. observeChatReader listens on webserver/request for /api/session/prompt/research-reader.
+      const renewed: Array<[string, string]> = []
+      const readerCtx = makeCtx(ORIGIN)
+      observeChatReader(readerCtx.ctx as never, ORIGIN, (id, ticket) => renewed.push([id, ticket]))
+      expect(readerCtx.events.has('connection/request')).toBe(false)
+      const renewHandler = readerCtx.events.get('webserver/request')?.[0]
+      expect(renewHandler).toBeTypeOf('function')
+      await renewHandler!(
+        {
+          method: 'POST',
+          url: '/api/session/prompt/research-reader',
+          headers: { origin: ORIGIN, 'x-knowledge-session': 'sess-1', cookie: `dsh_kb_chat_reader=${READER_TOKEN}` },
+        },
+        res,
+        async () => {},
+      )
+      expect(statusCode).toBe(204)
+      expect(renewed).toEqual([['sess-1', READER_TOKEN]])
+
+      // 4. registerPublicViewer listens on webserver/request and rejects non-loopback peers with 403.
+      const viewerCtx = makeCtx(ORIGIN)
+      registerPublicViewer(viewerCtx.ctx as never, 'http://127.0.0.1:8780')
+      expect(viewerCtx.events.has('connection/request')).toBe(false)
+      const viewerHandler = viewerCtx.events.get('webserver/request')?.[0]
+      expect(viewerHandler).toBeTypeOf('function')
+      await viewerHandler!(
+        {
+          method: 'GET',
+          url: '/api/knowledge/viewer/documents/doc-1/text-window',
+          headers: { host: 'evil.example' },
+          socket: { remoteAddress: '203.0.113.10' },
+        },
+        res,
+        async () => {},
+      )
+      expect(statusCode).toBe(403)
+    } finally {
+      if (prevReqReader === undefined) delete process.env.DSH_KNOWLEDGE_REQUIRE_READER
+      else process.env.DSH_KNOWLEDGE_REQUIRE_READER = prevReqReader
+      if (prevChatReaders === undefined) delete process.env.DSH_KNOWLEDGE_CHAT_READERS
+      else process.env.DSH_KNOWLEDGE_CHAT_READERS = prevChatReaders
+      if (prevGrounded === undefined) delete process.env.DSH_KNOWLEDGE_GROUNDED
+      else process.env.DSH_KNOWLEDGE_GROUNDED = prevGrounded
+      if (prevOrigin === undefined) delete process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
+      else process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN = prevOrigin
     }
   })
 })

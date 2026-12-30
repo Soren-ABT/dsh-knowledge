@@ -7,12 +7,14 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import { registerBridge } from '../bridge.js'
 import { registerToolAccess } from './tool-access.js'
 import { registerAutoRetrieve } from './auto-retrieve.js'
 import { registerSearchTool } from './search-tool.js'
 import { registerLibraryTools } from './library-tools.js'
 import { registerDocumentTools } from './document-tools.js'
-import { registerIndexHost } from './index-host.js'
+import { splitChatReaderRequired } from './chat-reader-admission.js'
+import { indexHandler, registerIndexHost } from './index-host.js'
 
 export { knowledgeDestructiveApprovalReason } from './tool-access.js'
 export type { AnswerCheck, AnswerDecision, AnswerPrompt, GroundedAnswer } from './answer-check.js'
@@ -29,10 +31,19 @@ export { indexHandler, registerIndexHost } from './index-host.js'
 export const inject = ['knowledge', 'tools', 'systemPrompt']
 
 export function apply(ctx: Context): void {
+  registerIndexHost(ctx)
+  if (splitChatReaderRequired() || process.env.DSH_KNOWLEDGE_GROUNDED === '1') {
+    const ext = ctx.knowledge as typeof ctx.knowledge & { citationOrigin?(): string | undefined }
+    const origin = ext.citationOrigin?.() ?? process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN
+    if (!origin) {
+      throw new Error('Configure a public origin before enabling reader-required or grounded knowledge mode.')
+    }
+    registerBridge(ctx, indexHandler(ctx), origin)
+    return
+  }
   registerToolAccess(ctx)
   registerSearchTool(ctx)
   registerLibraryTools(ctx)
   registerDocumentTools(ctx)
   registerAutoRetrieve(ctx)
-  registerIndexHost(ctx)
 }

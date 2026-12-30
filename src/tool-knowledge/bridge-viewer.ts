@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { ReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
 
@@ -8,7 +9,7 @@ import { pipeline } from 'node:stream/promises'
 const viewerPath = /^\/api\/knowledge\/viewer\/(documents\/[\w-]+\/(citation-view|text-window|page-image|raw))$/
 
 export function registerPublicViewer(ctx: Context, origin: string) {
-  ctx.on('connection/request', async (req, res, next) => {
+  ctx.on('webserver/request', async (req, res, next) => {
     if (req.method !== 'GET' || !req.url?.startsWith('/api/knowledge/viewer/')) return next()
     const parsedUrl = new URL(req.url, origin)
     const match = viewerPath.exec(parsedUrl.pathname)
