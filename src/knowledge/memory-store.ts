@@ -227,6 +227,23 @@ export class MemoryStore implements Store {
     return counts
   }
 
+  private readonly researchRuns = new Map<string, { userId: string | null; at: number }>()
+
+  recordResearch(runId: string, userId: string | null, at: number): void {
+    if (!this.researchRuns.has(runId)) this.researchRuns.set(runId, { userId, at })
+  }
+
+  researchUsage(): Array<{ userId: string | null; runs: number; lastAt: number }> {
+    const counts = new Map<string | null, { userId: string | null; runs: number; lastAt: number }>()
+    for (const { userId, at } of this.researchRuns.values()) {
+      const row = counts.get(userId) ?? { userId, runs: 0, lastAt: 0 }
+      row.runs++
+      row.lastAt = Math.max(row.lastAt, at)
+      counts.set(userId, row)
+    }
+    return [...counts.values()].sort((a, b) => b.lastAt - a.lastAt)
+  }
+
   async recoverInterruptedImports(startedAt: number): Promise<{ removed: number; resume: string[] }> {
     const withChunks = new Set<string>()
     for (const chunk of this.chunks.values()) withChunks.add(chunk.docId)

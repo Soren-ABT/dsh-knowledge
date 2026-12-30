@@ -80,7 +80,7 @@ async function main() {
   const errors = []
   // Linked roots only receive host resolution for declared peers (#104).
   // Keep npm from installing private copies of Cordis and the host services.
-  for (const name of ['zod', '@deepseek-ai/cordis', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-storage-domain']) {
+  for (const name of ['zod', '@deepseek-ai/cordis', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-tools', '@deepseek-ai/dsh-storage-domain']) {
     if (!pkg.peerDependencies?.[name]) errors.push(`host-provided runtime import ${name} must be declared as a peer dependency`)
     if (pkg.dependencies?.[name] || pkg.optionalDependencies?.[name]) errors.push(`bundled host dependency: ${name}`)
     if (!pkg.peerDependenciesMeta?.[name]?.optional) errors.push(`auto-installing host peer: ${name}`)

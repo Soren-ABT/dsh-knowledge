@@ -13,6 +13,7 @@ import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, Model
 import { accentSoft, C, progressFill, style } from './theme.js'
 import { IconRefresh } from './icons.js'
 import { ModelRuntimeStatus } from './ModelRuntimeStatus.js'
+import { WORKING_CONFIG_EVENT } from './working-collapse-model.js'
 import type { KnowledgeKey, Translate } from './locales.js'
 
 const SEARCH_MODE_LABEL: Record<SearchMode, KnowledgeKey> = {
@@ -269,7 +270,12 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         if (values[key] !== initial[key]) patch[key] = values[key]
       }
       try {
-        await api.setConfig(patch as Partial<KnowledgeConfig>)
+        const next = await api.setConfig(patch as Partial<KnowledgeConfig>)
+        if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+          window.dispatchEvent(new CustomEvent(WORKING_CONFIG_EVENT, {
+            detail: { collapseWorking: next?.collapseWorking === true },
+          }))
+        }
         onSaved()
       } catch (err) {
         setSaveError(err instanceof Error ? err.message : String(err))
@@ -280,7 +286,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     if (rerankEnabled !== initial.rerankEnabled) overrides.rerankEnabled = rerankEnabled
     const current = (base.config ?? {}) as Record<string, unknown>
     for (const key of Object.keys(settings) as Array<keyof KnowledgeConfig>) {
-      if (key === 'vectorIndex') continue
+      if (key === 'vectorIndex' || key === 'collapseWorking' || key === 'researchPlacement' || key === 'researchDisconnectSeconds') continue
       const value = values[key]
       // Toggling reranking alone must leave every stored override intact,
       // even a pinned model whose name happens to match the global default.
@@ -859,6 +865,42 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                   onChange={(e) => patch({ injectUsagePrompt: e.target.checked })}
                 />
               </FieldRow>
+              {scope === 'global' && (
+                <>
+                  <FieldRow label={t('researchPlacement')} hint={t('researchPlacementHint')}>
+                    <select
+                      style={style.input}
+                      aria-label={t('researchPlacement')}
+                      value={values.researchPlacement ?? 'indexer'}
+                      onChange={(e) => patch({ researchPlacement: e.target.value === 'harness' ? 'harness' : 'indexer' })}
+                    >
+                      <option value="indexer">{t('researchIndexer')}</option>
+                      <option value="harness">{t('researchHarness')}</option>
+                    </select>
+                  </FieldRow>
+                  {values.researchPlacement === 'harness' && (
+                    <FieldRow label={t('researchDisconnect')} hint={t('researchDisconnectHint')}>
+                      <input
+                        type="number"
+                        style={{ ...style.input, width: 100 }}
+                        aria-label={t('researchDisconnect')}
+                        min={0}
+                        max={300}
+                        value={values.researchDisconnectSeconds ?? 15}
+                        onChange={(e) => patch({ researchDisconnectSeconds: Math.min(300, Math.max(0, Math.trunc(Number(e.target.value) || 0))) })}
+                      />
+                    </FieldRow>
+                  )}
+                  <FieldRow label={t('collapseWorking')} hint={t('collapseWorkingHint')}>
+                    <input
+                      type="checkbox"
+                      aria-label={t('collapseWorking')}
+                      checked={values.collapseWorking === true}
+                      onChange={(e) => patch({ collapseWorking: e.target.checked })}
+                    />
+                  </FieldRow>
+                </>
+              )}
               <FieldRow label={t('chunkSeparator')} hint={t('chunkSeparatorHint')}>
                 <input
                   style={{ ...style.input, width: 140 }}

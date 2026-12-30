@@ -8,6 +8,7 @@
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
 import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
+import type { ResearchPage } from '../../knowledge/research-work.js'
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
@@ -285,6 +286,9 @@ export interface KnowledgeConfig {
   /** Ask the model to cite auto-retrieve source labels (default true). */
   autoRetrieveCitation?: boolean
   injectUsagePrompt?: boolean
+  researchPlacement?: 'indexer' | 'harness'
+  researchDisconnectSeconds?: number
+  collapseWorking?: boolean
   autoRetrieveWeight: number
   /** Local-model worker idle timeout in ms (0 = never release; keeps the
    *  model hot and avoids an onnxruntime binding reload on respawn). */
@@ -486,6 +490,12 @@ export class KnowledgeApi {
 
   getConfig(signal?: AbortSignal): Promise<KnowledgeConfig> {
     return this.call('GET', '/config', undefined, undefined, signal)
+  }
+
+  researchRuns(userId: string, before?: string, signal?: AbortSignal): Promise<ResearchPage> {
+    const params = new URLSearchParams({ userId })
+    if (before !== undefined) params.set('before', before)
+    return this.call('GET', `/usage/research?${params.toString()}`, undefined, undefined, signal)
   }
 
   planMineruDeployment(root: string, existingModels?: string, pythonExecutable?: string): Promise<MineruDeploymentPlan> {

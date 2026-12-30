@@ -14,6 +14,9 @@ import { LocalModelsSection } from './LocalModelsSection.js'
 import { en, zh } from './locales.js'
 import { createKnowledgePanelStore } from './panel-store.js'
 import { createDirectoryActions } from './directory-actions.js'
+import { ResearchConfirmation, selectCredit } from './ResearchConfirmation.js'
+import { ResearchRow } from './ResearchRow.js'
+import { installWorkingCollapse } from './working-collapse.js'
 
 /** Dictionary namespace owned by this plugin. */
 const NS = 'settings.knowledge'
@@ -42,6 +45,8 @@ export function apply(ctx: Context): void {
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()
 
+  installWorkingCollapse(ctx, t)
+
   slots.inject('sidebar.footer.action', () => slots.register({
     name: 'sidebar.footer.action',
     id: 'knowledge',
@@ -49,6 +54,19 @@ export function apply(ctx: Context): void {
     label: () => t('nav'),
     inject: () => ({ store, t }),
   }, SidebarKnowledgeAction))
+
+  slots.inject('conversation.composer', () => slots.register({
+    name: 'conversation.composer',
+    order: -100,
+    select: selectCredit,
+    inject: () => ({ t }),
+  }, ResearchConfirmation))
+
+  slots.inject('tool.call.toolview', () => slots.register({
+    name: 'tool.call.toolview',
+    key: 'knowledge_research',
+    inject: () => ({ t }),
+  }, ResearchRow))
 
   slots.inject('shell.overlay', () => slots.register({
     name: 'shell.overlay',

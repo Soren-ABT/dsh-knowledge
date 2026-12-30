@@ -153,6 +153,7 @@
   },
   "peerDependencies": {
     "@deepseek-ai/cordis": "~4.3.0",
+    "@deepseek-ai/dsh-llm": "*",
     "@deepseek-ai/dsh-storage-domain": "^0.4.0-rc.2",
     "@deepseek-ai/dsh-tools": "^0.4.0-rc.2",
     "zod": "^4.6.6"
@@ -160,6 +161,7 @@
   "peerDependenciesMeta": {
     "zod": { "optional": true },
     "@deepseek-ai/cordis": { "optional": true },
+    "@deepseek-ai/dsh-llm": { "optional": true },
     "@deepseek-ai/dsh-storage-domain": { "optional": true },
     "@deepseek-ai/dsh-tools": { "optional": true }
   },

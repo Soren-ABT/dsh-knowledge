@@ -306,7 +306,8 @@ async function prepareBackground(
           warmLocalModel = plan.model
         }
       }
-      const options = { rerank: 'skip' as const, signal: executionSignal, deadlineAt, ...(warmLocalModel || verify ? { invocation: true } : {}) }
+      const omitted = knowledge.omittedFor?.(agent.id)
+      const options = { rerank: 'skip' as const, signal: executionSignal, deadlineAt, ...(omitted?.size ? { omitted } : {}), ...(warmLocalModel || verify ? { invocation: true } : {}) }
       const lexical = () => awaitWithSignal(knowledge.search(searchRequest, options), executionSignal)
       if (warmLocalModel) {
         try {

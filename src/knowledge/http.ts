@@ -10,7 +10,8 @@ import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { listingRevisions, sendStoredList } from './http-list-response.js'
 import type { KnowledgeService } from './index.js'
-import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
+import { ConflictError, DirectorySourceError, InvalidRequestError, NotFoundError } from './service-errors.js'
+export { InvalidRequestError } from './service-errors.js'
 import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
@@ -220,9 +221,33 @@ async function route(
       if (body.vectorIndex !== undefined && body.vectorIndex !== 'exact' && body.vectorIndex !== 'int8' && body.vectorIndex !== 'compact') {
         throw new InvalidRequestError('vectorIndex must be exact, compact or int8')
       }
+      if (body.researchPlacement !== undefined && body.researchPlacement !== 'indexer' && body.researchPlacement !== 'harness') {
+        throw new InvalidRequestError('researchPlacement must be indexer or harness')
+      }
+      if (body.researchDisconnectSeconds !== undefined && (typeof body.researchDisconnectSeconds !== 'number'
+        || !Number.isInteger(body.researchDisconnectSeconds) || body.researchDisconnectSeconds < 0 || body.researchDisconnectSeconds > 300)) {
+        throw new InvalidRequestError('researchDisconnectSeconds must be an integer from 0 to 300')
+      }
+      if (body.collapseWorking !== undefined && typeof body.collapseWorking !== 'boolean') {
+        throw new InvalidRequestError('collapseWorking must be a boolean')
+      }
       return service.setConfig(body as ConfigOverrides)
     }
     return undefined
+  }
+
+  if (segments[0] === 'usage' && segments[1] === 'research' && segments.length === 2 && method === 'GET') {
+    const userId = query.get('userId')
+    const before = query.get('before') ?? undefined
+    if (!userId || userId.length > 512 || (before !== undefined && !/^[a-f0-9]{64}$/.test(before))) {
+      throw new InvalidRequestError('Provide a user ID and a valid research cursor.')
+    }
+    return service.researchJournal?.researchRuns(userId, before) ?? { items: [] }
+  }
+
+  if (segments[0] === 'chat-view' && segments.length === 1 && method === 'POST') {
+    await service.chatPresence.observe(body, null, searchSignal ?? new AbortController().signal)
+    return { ok: true }
   }
 
   if (segments[0] === 'processors' && segments[1] === 'check' && segments.length === 2 && method === 'POST') {
@@ -622,17 +647,6 @@ async function route(
   }
 
   return undefined
-}
-
-/** A client mistake: a malformed body, a bad content type, an id-less batch. It
- *  is mapped to 400 so a caller's error is not reported as a server fault (and
- *  does not count as a 5xx in monitoring). */
-export class InvalidRequestError extends Error {
-  readonly code = 'invalid_request'
-  constructor(message: string) {
-    super(message)
-    this.name = 'InvalidRequestError'
-  }
 }
 
 function searchStringList(value: unknown, name: string): void {

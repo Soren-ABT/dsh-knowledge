@@ -44,6 +44,7 @@ function renderer(exportName: string, props: Record<string, unknown>) {
     './icons.js': { IconRefresh: () => null },
     './use-local-model-status.js': { useLocalModelStatus: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
+    './working-collapse-model.js': { WORKING_CONFIG_EVENT: 'dsh-knowledge:config-changed' },
   }
   runInNewContext(compiled.get('rag-config')!, {
     module,

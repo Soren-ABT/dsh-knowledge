@@ -170,6 +170,7 @@ export function registerSearchTool(ctx: Context): void {
       if (args.sourceTypes !== undefined) filter.sourceTypes = args.sourceTypes
       if (args.updatedAfter !== undefined) filter.updatedAfter = args.updatedAfter
       if (args.updatedBefore !== undefined) filter.updatedBefore = args.updatedBefore
+      const omitted = knowledge.omittedFor?.(exec.agent?.id)
       const value = await knowledge.search({
         query: args.query,
         ...(args.extraQueries !== undefined && args.extraQueries.length > 0
@@ -186,7 +187,7 @@ export function registerSearchTool(ctx: Context): void {
         ...(args.exactVector !== undefined ? { exactVector: args.exactVector } : {}),
         ...(args.mode !== undefined ? { mode: args.mode } : {}),
         ...(Object.keys(filter).length > 0 ? { filter } : {}),
-      }, { invocation: true, signal: exec.signal,
+      }, { invocation: true, signal: exec.signal, ...(omitted?.size ? { omitted } : {}),
         ...(args.adaptive === true && (args.fullContext === true || ((args.maxTokens ?? 8192) >= 384 && !!configuredCounter()))
           ? { skipAdaptiveFocus: true } : {}) })
       // Search can await a remote embedding or rerank. The user may have

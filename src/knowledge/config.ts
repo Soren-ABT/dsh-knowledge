@@ -101,6 +101,16 @@ export interface Config {
   autoRetrieveCitation?: boolean
   /** Include the short available-base list in the system prompt. */
   injectUsagePrompt?: boolean
+  /** Where deep research planner steps execute (`indexer` or `harness`). */
+  researchPlacement?: 'indexer' | 'harness'
+  /** Grace period (0–300 seconds) before pausing Harness research when the last viewer leaves. */
+  researchDisconnectSeconds?: number
+  /**
+   * Collapse per-turn working rows (context injections, thinking, tool calls
+   * and progress lines) into one small non-expandable `Working` row. Browser
+   * rendering preference; default false.
+   */
+  collapseWorking?: boolean
   /**
    * Auto-retrieve seat cap per base (0–5, default 3; 0 excludes a base):
    * how many of THIS base's chunks may enter one injection.
@@ -169,6 +179,9 @@ export const Config: Schema<Config> = Schema.object({
   evidenceVerifierReviewMissing: Schema.boolean().default(false),
   autoRetrieveCitation: Schema.boolean().default(true),
   injectUsagePrompt: Schema.boolean().default(true),
+  researchPlacement: Schema.union(['indexer', 'harness']).default('indexer'),
+  researchDisconnectSeconds: Schema.number().min(0).max(300).step(1).default(15),
+  collapseWorking: Schema.boolean().default(false),
   autoRetrieveWeight: Schema.number().default(3),
   localWorkerIdleTimeoutMs: Schema.number().default(60000),
 })
@@ -232,6 +245,9 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     autoRetrieve: overrides.autoRetrieve ?? config.autoRetrieve,
     autoRetrieveCitation: overrides.autoRetrieveCitation ?? config.autoRetrieveCitation ?? true,
     injectUsagePrompt: overrides.injectUsagePrompt ?? config.injectUsagePrompt ?? true,
+    researchPlacement: overrides.researchPlacement ?? config.researchPlacement ?? 'indexer',
+    researchDisconnectSeconds: clampInt(overrides.researchDisconnectSeconds ?? config.researchDisconnectSeconds ?? 15, 0, 300, 15),
+    collapseWorking: overrides.collapseWorking ?? config.collapseWorking ?? false,
     autoRetrieveWeight: clampInt(overrides.autoRetrieveWeight ?? config.autoRetrieveWeight, 0, 5, 3),
     localWorkerIdleTimeoutMs: clampInt(overrides.localWorkerIdleTimeoutMs ?? config.localWorkerIdleTimeoutMs, 0, 24 * 3600 * 1000, 60000),
     localModelCacheDir: overrides.localModelCacheDir ?? config.localModelCacheDir,
@@ -291,6 +307,9 @@ export function resolveConfigFor(config: Config, overrides: ConfigOverrides, bas
     autoRetrieve: baseConfig.autoRetrieve ?? resolved.autoRetrieve,
     autoRetrieveCitation: resolved.autoRetrieveCitation,
     injectUsagePrompt: baseConfig.injectUsagePrompt ?? resolved.injectUsagePrompt,
+    researchPlacement: resolved.researchPlacement,
+    researchDisconnectSeconds: resolved.researchDisconnectSeconds,
+    collapseWorking: resolved.collapseWorking,
     autoRetrieveWeight: clampInt(baseConfig.autoRetrieveWeight ?? resolved.autoRetrieveWeight, 0, 5, 3),
   }
 }
