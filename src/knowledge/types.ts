@@ -95,6 +95,8 @@ export interface BaseConfig {
   readonly autoRetrieveWeight?: number
   /** Whether interrupted imports in this base resume when the service starts. */
   readonly resumeInterruptedOnStartup?: boolean
+  /** Optional webhook URL to forward operation notifications as JSON POSTs. */
+  readonly notificationWebhookUrl?: string
 }
 
 /** One knowledge base (a namespace of documents). */
@@ -224,6 +226,8 @@ export interface DeleteImpact {
   readonly rawSnapshots: number
   /** True only when an explicit recursive confirmation is required. */
   readonly requiresRecursive: boolean
+  /** Structural snapshot digest so stale selections are rejected before delete. */
+  readonly revision?: string
 }
 
 /** One imported document inside a knowledge base. */
@@ -262,6 +266,12 @@ export interface KnowledgeDocument {
   readonly lastDirectorySync?: DirectorySyncRun
   /** SHA-256 of the source text, for duplicate detection. */
   readonly contentHash?: string
+  /** SHA-256 of the original source bytes, when retained. */
+  readonly sourceHash?: string
+  /** Byte length of the retained original file, when known. */
+  readonly fileSize?: number
+  /** True when the original lives in an external source outside raw storage. */
+  readonly externalOriginal?: boolean
   /**
    * Base-relative path of the document's original source bytes in the raw
    * store (`<baseId>/<docId><ext>`, under `<chunkStoreDir>/knowledge-raw`).
@@ -394,6 +404,44 @@ export interface KnowledgeConfig {
   readonly autoRetrieveWeight: number
   /** Local-model worker idle timeout in ms (0 = never release; see Config). */
   readonly localWorkerIdleTimeoutMs: number
+  /** Optional webhook URL for outbound operation notifications. */
+  readonly notificationWebhookUrl?: string
+}
+
+export interface ProcessingState {
+  readonly paused: boolean
+  readonly phase: 'running' | 'draining' | 'stop_failed' | 'released' | 'resuming'
+}
+
+export interface ProcessingStatus extends ProcessingState {
+  readonly pausedAt?: number
+  readonly exporting?: { readonly done: number; readonly total: number; readonly cancellable: boolean }
+  readonly active: { readonly imports: number; readonly reindexes: number; readonly documents: number }
+}
+
+export interface KnowledgeNotification {
+  readonly id: string
+  readonly userId: string
+  readonly kind: string
+  readonly title: string
+  readonly body: string
+  readonly at: number
+  readonly read: boolean
+}
+
+export interface BaseExportResult {
+  readonly path: string
+  readonly bytes: number
+  readonly tarBytes: number
+  readonly tarSha256: string
+  readonly cleanupPending: boolean
+  readonly documents: number
+  readonly chunks: number
+  readonly vectors: number
+  readonly originals: number
+  readonly external: number
+  readonly incomplete: number
+  readonly resumeFailed?: boolean
 }
 
 /** One file of a batch import (content optional for the detect round). */

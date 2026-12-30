@@ -115,6 +115,8 @@ export interface Config {
    * 0 keeps the models hot forever (fastest, at the cost of resident memory).
    */
   localWorkerIdleTimeoutMs: number
+  /** Optional webhook URL to forward operation notifications as JSON POSTs. */
+  notificationWebhookUrl?: string
 }
 
 export const Config: Schema<Config> = Schema.object({
@@ -171,6 +173,7 @@ export const Config: Schema<Config> = Schema.object({
   injectUsagePrompt: Schema.boolean().default(true),
   autoRetrieveWeight: Schema.number().default(3),
   localWorkerIdleTimeoutMs: Schema.number().default(60000),
+  notificationWebhookUrl: Schema.string(),
 })
 
 /** Resolve a full config from deployment defaults plus runtime overrides. */
@@ -235,6 +238,9 @@ export function resolveConfig(config: Config, overrides: ConfigOverrides): Knowl
     autoRetrieveWeight: clampInt(overrides.autoRetrieveWeight ?? config.autoRetrieveWeight, 0, 5, 3),
     localWorkerIdleTimeoutMs: clampInt(overrides.localWorkerIdleTimeoutMs ?? config.localWorkerIdleTimeoutMs, 0, 24 * 3600 * 1000, 60000),
     localModelCacheDir: overrides.localModelCacheDir ?? config.localModelCacheDir,
+    ...((overrides.notificationWebhookUrl ?? config.notificationWebhookUrl) !== undefined
+      ? { notificationWebhookUrl: overrides.notificationWebhookUrl ?? config.notificationWebhookUrl }
+      : {}),
   }
 }
 
@@ -292,6 +298,9 @@ export function resolveConfigFor(config: Config, overrides: ConfigOverrides, bas
     autoRetrieveCitation: resolved.autoRetrieveCitation,
     injectUsagePrompt: baseConfig.injectUsagePrompt ?? resolved.injectUsagePrompt,
     autoRetrieveWeight: clampInt(baseConfig.autoRetrieveWeight ?? resolved.autoRetrieveWeight, 0, 5, 3),
+    ...((baseConfig.notificationWebhookUrl ?? resolved.notificationWebhookUrl) !== undefined
+      ? { notificationWebhookUrl: baseConfig.notificationWebhookUrl ?? resolved.notificationWebhookUrl }
+      : {}),
   }
 }
 

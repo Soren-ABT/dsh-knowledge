@@ -3,7 +3,7 @@ import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan, Know
 import type { KnowledgeKey, Translate } from './locales.js'
 import { C, style } from './theme.js'
 
-const stageKeys: Record<ProcessingProgress['stage'], KnowledgeKey> = {
+export const stageKeys: Record<ProcessingProgress['stage'], KnowledgeKey> = {
   queued: 'stageQueued', checking: 'stageChecking', uploading: 'stageUploading', parsing: 'stageParsing',
   downloading: 'stageDownloading', normalizing: 'stageNormalizing', indexing: 'stageIndexing',
   completed: 'stageCompleted', failed: 'stageFailed', canceled: 'stageCanceled',

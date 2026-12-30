@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import type { ArtifactRepository, ProcessingJobRecord } from './artifacts.js'
+import type { ProcessingGate } from './processing-gate.js'
 import type { KnowledgeConfig } from './types.js'
 import type { DocumentProcessingInfo, ParsedDocument, ProcessingOutput, ProcessingProgress, ProcessingWarning } from './processing-types.js'
 import { extensionOf, parseDocumentBuffer } from './parse.js'
@@ -51,6 +52,7 @@ export interface ProcessFileInput {
   readonly config: KnowledgeConfig
   readonly artifacts: ArtifactRepository
   readonly signal?: AbortSignal
+  readonly gate?: ProcessingGate
   readonly onProgress?: (progress: ProcessingProgress) => void
   /** Startup-only recovery, never silently reuse artifacts for explicit reparse. */
   readonly resume?: boolean
@@ -126,7 +128,9 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
       if (remoteFailure !== undefined) warnings.push({ code: 'processor_fallback', message: `${processorErrorMessage(remoteFailure)}; used built-in local parsing` })
       progress({ stage: 'parsing' })
       try {
-        const text = await parseDocumentBuffer(bytes, input.fileName, input.mimeType, input.signal)
+        const text = input.gate
+          ? await input.gate.parse(baseId, input.signal, attempt => parseDocumentBuffer(bytes, input.fileName, input.mimeType, attempt))
+          : await parseDocumentBuffer(bytes, input.fileName, input.mimeType, input.signal)
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {
