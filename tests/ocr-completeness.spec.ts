@@ -38,7 +38,9 @@ vi.mock('../src/knowledge/ocr-process-client.js', () => ({
 }))
 
 import { setLocalModelCacheDir } from '../src/knowledge/embed.js'
+import { withNativeOwner } from '../src/knowledge/native-scope.js'
 import { MAX_PAGE_RASTER_BYTES, ocrPdfText, ocrRenderScale, renderPdfPages } from '../src/knowledge/ocr.js'
+import { splitMarkedPages } from '../src/knowledge/page-markers.js'
 const dirs: string[] = []
 beforeEach(() => {
   vi.clearAllMocks()
@@ -46,6 +48,7 @@ beforeEach(() => {
   mock.recognize.mockReset().mockResolvedValue('recognized page')
 })
 afterEach(async () => {
+  vi.unstubAllEnvs()
   setLocalModelCacheDir(undefined)
   for (const dir of dirs.splice(0)) await rm(dir, { recursive: true, force: true })
 })
@@ -123,5 +126,29 @@ describe('complete and bounded OCR rasters (#37)', () => {
     expect(mock.recognize).toHaveBeenCalledTimes(2)
     expect(mock.pixmapDestroyed).toHaveBeenCalledTimes(2)
     expect(mock.documentDestroyed).toHaveBeenCalledOnce()
+  })
+
+  it('honors includePageMarkers on the PaddleOCR fallback path', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dsh-ocr-markers-')); dirs.push(dir)
+    await mkdir(join(dir, 'ocr'))
+    for (const name of ['ppocrv5_det.onnx', 'ppocrv5_rec.onnx', 'ppocrv5_dict.txt']) await writeFile(join(dir, 'ocr', name), 'test')
+    vi.stubEnv('DSH_HOME', dir)
+    setLocalModelCacheDir(dir)
+    mock.pages = 2
+    await withNativeOwner(new Map(), async () => {
+      mock.recognize.mockResolvedValueOnce('中 文 第一页').mockResolvedValueOnce('Second page')
+      const plain = await ocrPdfText(new Uint8Array([1]))
+      expect(plain).toBe('中文第一页\n\nSecond page')
+      expect(plain).not.toContain('<!-- dsh-page:')
+      expect(splitMarkedPages(plain)).toBeUndefined()
+
+      mock.recognize.mockResolvedValueOnce('中 文 第一页').mockResolvedValueOnce('Second page')
+      const marked = await ocrPdfText(new Uint8Array([1]), undefined, undefined, undefined, { includePageMarkers: true })
+      expect(marked).toContain('<!-- dsh-page:')
+      expect(splitMarkedPages(marked)).toEqual([
+        { pageIndex: 0, text: '中文第一页' },
+        { pageIndex: 1, text: 'Second page' },
+      ])
+    })
   })
 })
