@@ -948,7 +948,7 @@ function CitationDocument({ params }: { params: OriginalParams }): React.JSX.Ele
 
 export function installKnowledgeSource(ctx: Context, t: Translate = english): void {
   const parseLink = (href: string) => parseTarget(href)
-  ctx.inject(['sidebarRight', 'sidebarRightTabs'], scope => {
+  ctx.inject?.(['sidebarRight', 'sidebarRightTabs'], scope => {
     const sidebar = (scope as unknown as { sidebarRight: { active?(): { id: string } | undefined; openTab(kind: string, options: { params: { href: string; title: string } }): void } }).sidebarRight
     const tabs = (scope as unknown as { sidebarRightTabs: { register(value: unknown): () => void } }).sidebarRightTabs
     const slots = (scope as unknown as { slots: { inject(name: string, callback: () => void): void; register(options: unknown, component: unknown): unknown } }).slots
