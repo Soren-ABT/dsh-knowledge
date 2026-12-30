@@ -312,6 +312,23 @@ async function route(
     return undefined
   }
 
+  // /embeddings/status, /embeddings/main-gpu, /embeddings/interactive —
+  // multi-lane local embedding pool status and GPU/interactive coordination.
+  if (segments[0] === 'embeddings' && segments.length === 2) {
+    if (segments[1] === 'status' && method === 'GET') {
+      return service.embeddingStatus()
+    }
+    if (segments[1] === 'main-gpu' && method === 'POST') {
+      if (typeof body.allowed !== 'boolean') throw new InvalidRequestError('allowed must be a boolean')
+      return service.setEmbeddingMainGpuAllowed(body.allowed)
+    }
+    if (segments[1] === 'interactive' && method === 'POST') {
+      if (typeof body.active !== 'boolean') throw new InvalidRequestError('active must be a boolean')
+      return body.active ? service.beginInteractiveEmbedding() : service.endInteractiveEmbedding()
+    }
+    return undefined
+  }
+
   // /ocr/install-status, /ocr/install, /ocr/install/cancel, /ocr/remove —
   // managed OvisOCR3 installation (strictly opt-in alongside /local-ocr).
   if (segments[0] === 'ocr') {
