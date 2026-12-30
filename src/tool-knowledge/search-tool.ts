@@ -144,7 +144,7 @@ export function registerSearchTool(ctx: Context): void {
         },
       },
       render: (args, value: SearchResult & { citations?: string[] }) => {
-        const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
+        const baseNames = new Map(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => [base.id, base.name]))
         return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), args) }]
       },
     },
@@ -158,10 +158,14 @@ export function registerSearchTool(ctx: Context): void {
         throw new Error('updatedAfter must be less than or equal to updatedBefore')
       }
       if (args.baseId !== undefined && args.baseIds !== undefined) throw new Error('use either baseId or baseIds')
-      const scope = knowledge.resolveInvocationScope(args.baseIds).baseIds
-      if (args.baseId !== undefined && scope !== undefined && !scope.includes(args.baseId)) {
-        throw new Error(`knowledge base "${args.baseId}" is not enabled`)
+      const scope = knowledge.resolveInvocationScope(args.baseIds, true).baseIds
+      if (args.baseId !== undefined) {
+        if (!knowledge.baseVisibleToService(args.baseId) || (scope !== undefined && !scope.includes(args.baseId))) {
+          throw new Error(`knowledge base "${args.baseId}" is not enabled`)
+        }
       }
+      const targetBaseIds = args.baseId !== undefined ? [args.baseId] : (scope ?? [])
+      const allowedDocIds = knowledge.serviceAllowedDocIds(targetBaseIds)
       const filter: Record<string, unknown> = {}
       if (args.docIds !== undefined) filter.docIds = args.docIds
       if (args.excludeDocIds !== undefined) filter.excludeDocIds = args.excludeDocIds
@@ -187,13 +191,15 @@ export function registerSearchTool(ctx: Context): void {
         ...(args.mode !== undefined ? { mode: args.mode } : {}),
         ...(Object.keys(filter).length > 0 ? { filter } : {}),
       }, { invocation: true, signal: exec.signal,
+        ...(allowedDocIds !== undefined ? { allowedDocIds } : {}),
         ...(args.adaptive === true && (args.fullContext === true || ((args.maxTokens ?? 8192) >= 384 && !!configuredCounter()))
           ? { skipAdaptiveFocus: true } : {}) })
       // Search can await a remote embedding or rerank. The user may have
       // deselected a base in the meantime. Withhold the entire stale result,
       // including the structured hits, rather than redacting only its labels.
-      const allowed = new Set(knowledge.resolveInvocationScope(args.baseIds).enabled.map(base => base.id))
-      if (!knowledge.isEnabled() || value.hits.some(hit => !allowed.has(hit.baseId))) {
+      const allowed = new Set(knowledge.resolveInvocationScope(args.baseIds, true).enabled.map(base => base.id))
+      const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
+      if (!knowledge.isEnabled() || value.hits.some(hit => !allowed.has(hit.baseId) || (enforceDoc && !knowledge.documentVisibleToService(hit.docId)))) {
         throw new Error('knowledge invocation scope changed during search; search again')
       }
       // Traceable citations: quote blocks + source line, one per top hit —

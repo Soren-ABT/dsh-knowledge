@@ -79,7 +79,10 @@ export function registerLibraryTools(ctx: Context): void {
       inventoryOffset(args.offset)
       if (args.baseId !== undefined) {
         requireBaseEnabled(knowledge, args.baseId)
-        return knowledge.listBaseOutline(args.baseId)
+        const outline = knowledge.listBaseOutline(args.baseId)
+        const filterDocs = knowledge.authMode !== 'none' || knowledge.serviceAllowedDocIds([args.baseId]) !== undefined
+        const nodes = filterDocs ? outline.nodes.filter(node => knowledge.documentVisibleToService(node.docId)) : outline.nodes
+        return { ...outline, totalItems: nodes.length, nodes }
       }
       return {
         bases: knowledge.enabledBases()
@@ -201,15 +204,18 @@ export function registerLibraryTools(ctx: Context): void {
     async execute(args) {
       inventoryOffset(args.offset)
       requireBaseEnabled(knowledge, args.baseId)
+      const filterDocs = knowledge.authMode !== 'none' || knowledge.serviceAllowedDocIds([args.baseId]) !== undefined
+      const docs = knowledge.listDocuments(args.baseId)
       return {
-        documents: knowledge.listDocuments(args.baseId).map(doc => ({
-          id: doc.id,
-          title: doc.title,
-          chunkCount: doc.chunkCount,
-          charCount: doc.charCount,
-          sourceType: doc.sourceType,
-          ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
-        })),
+        documents: (filterDocs ? docs.filter(doc => knowledge.documentVisibleToService(doc.id)) : docs)
+          .map(doc => ({
+            id: doc.id,
+            title: doc.title,
+            chunkCount: doc.chunkCount,
+            charCount: doc.charCount,
+            sourceType: doc.sourceType,
+            ...(doc.sourcePath !== undefined ? { sourcePath: doc.sourcePath } : {}),
+          })),
       }
     },
   }))
@@ -318,7 +324,7 @@ export function registerLibraryTools(ctx: Context): void {
       if (args.baseId !== undefined) requireBaseEnabled(knowledge, args.baseId)
       const stats = args.baseId !== undefined
         ? knowledge.stats(args.baseId)
-        : aggregateStats(knowledge.resolveInvocationScope().enabled.map(base => knowledge.stats(base.id)))
+        : aggregateStats(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => knowledge.stats(base.id)))
       return {
         documentCount: stats.documentCount,
         chunkCount: stats.chunkCount,

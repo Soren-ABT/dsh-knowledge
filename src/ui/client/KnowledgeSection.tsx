@@ -506,7 +506,7 @@ function KnowledgeWorkspace(props: {
 
   const { documentIndex, stats, listError, progress, resetSnapshot, loadBase, reloadDocuments, setPollKick,
     remote, navigate, changingPage } =
-    useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan)
+    useDocumentSnapshot(api, selectedBaseId, selectedBaseRef, refreshSummaries, watchScan, canSync)
   const busy = pendingActions > 0 || (selectedBaseId !== null && stats === null && listError === null)
 
   const refreshBases = useCallback(async (): Promise<void> => {
@@ -2195,10 +2195,12 @@ function BaseMetrics({ stats, updatedAt, lexicalOnly, t, openSettings }: {
             <path d="m3 4.5 3 3 3-3" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
         </button>
-        {!stats.embedded && lexicalOnly && openSettings !== undefined && (
+        {!stats.embedded && lexicalOnly && (openSettings !== undefined ? (
           <button type="button" className="kb-row kb-lexical-settings" onClick={openSettings}
             aria-label={`${t('lexicalOnly')} · ${t('settings')}`} title={t('embeddingNotConfigured')}>{t('lexicalOnly')}</button>
-        )}
+        ) : (
+          <span className="kb-lexical-settings" title={t('embeddingNotConfigured')}>{t('lexicalOnly')}</span>
+        ))}
       </div>
       {expanded && (
         <div className="kb-metrics-detail" role="group" aria-label={t('baseStatistics')}>

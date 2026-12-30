@@ -10,7 +10,8 @@ import { startVisiblePoll } from './visible-poll.js'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { JSX, CSSProperties } from 'react'
 import { KnowledgeApi } from './api.js'
-import type { LocalModelSummary } from './api.js'
+import type { AuthStatus, LocalModelSummary } from './api.js'
+import { watchSession } from './session-events.js'
 import { C, progressFill, style } from './theme.js'
 import { IconBot, IconBox, IconDownload, IconFolderInput, IconFolderOpen, IconFolderSearch, IconRefresh, IconScanText, IconTrash, IconX } from './icons.js'
 import type { Translate } from './locales.js'
@@ -26,8 +27,58 @@ export interface LocalModelsSectionProps {
   directoryActions?: DirectoryActions
 }
 
+const TRUSTED_LOCAL_AUTH: AuthStatus = {
+  mode: 'none',
+  signedIn: true,
+  canConfigure: true,
+  bootstrap: false,
+}
+
 export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element {
-  const { api, t, directoryActions } = props
+  const { api, t } = props
+  const [access, setAccess] = useState<{ status: AuthStatus; epoch: number } | undefined>(() =>
+    typeof api.authStatus === 'function' ? undefined : { status: TRUSTED_LOCAL_AUTH, epoch: 0 },
+  )
+  const [failure, setFailure] = useState('')
+  useEffect(() => {
+    if (typeof api.authStatus !== 'function') {
+      setAccess({ status: TRUSTED_LOCAL_AUTH, epoch: 0 })
+      return
+    }
+    let epoch = 0
+    let active: AbortController | null = null
+    const load = (): void => {
+      active?.abort()
+      const controller = new AbortController()
+      active = controller
+      const request = ++epoch
+      setAccess(undefined)
+      setFailure('')
+      void api.authStatus(controller.signal).then(status => {
+        if (request === epoch && !controller.signal.aborted) setAccess({ status, epoch: request })
+      }).catch((err: unknown) => {
+        if (request === epoch && !controller.signal.aborted) {
+          setFailure(err instanceof Error ? err.message : String(err))
+        }
+      })
+    }
+    const stop = watchSession(load)
+    load()
+    return () => { epoch += 1; active?.abort(); stop() }
+  }, [api])
+  if (!access) return <p>{failure || t('authLoading')}</p>
+  const { status } = access
+  if (status.mode !== 'none' && !status.signedIn) return <p>{t('signIn')}</p>
+  const allowed = (permission: 'read' | 'settings' | 'models') =>
+    status.mode === 'none' || status.user?.permissions.includes(permission) === true
+  const canConfigure = allowed('read') && allowed('settings')
+  const canModels = allowed('models')
+  if (!canModels && !canConfigure) return <p role="alert">{t('modelAccessRequired')}</p>
+  return <LocalModelsControls key={access.epoch} {...props} canModels={canModels} canConfigure={canConfigure} />
+}
+
+function LocalModelsControls(props: LocalModelsSectionProps & { canModels: boolean; canConfigure: boolean }): JSX.Element {
+  const { api, t, directoryActions, canModels, canConfigure } = props
   const [models, setModels] = useState<LocalModelSummary[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   /** Success/info line from the last action. Kept apart from `error` so the two
@@ -61,46 +112,53 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   const [pollVersion, setPollVersion] = useState(0)
   const refresh = useCallback((): void => setPollVersion(version => version + 1), [])
   const working = busyId !== null || ocrBusy
-  useEffect(() => startVisiblePoll(async signal => {
-    try {
-      const [inventory, ocrState] = await Promise.allSettled([api.listLocalModels(signal), api.getOcrStatus(signal)])
-      if (signal.aborted) return null
-      if (inventory.status === 'rejected') throw inventory.reason
-      if (ocrState.status === 'rejected') throw ocrState.reason
-      const next = inventory.value
-      const ocr = ocrState.value
-      setModels(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
-      setOcrStatus(current => JSON.stringify(current) === JSON.stringify(ocr) ? current : ocr)
-      // A successful background poll must never erase an action's error.
-      setPollError(null)
-      const active = working || ocr.status === 'downloading' || next.some(model =>
-        model.status === 'downloading' || model.status === 'validating' || model.health === 'checking' || model.runtimeState === 'loading')
-      return active ? 1000 : 10_000
-    } catch (err) {
-      if (!signal.aborted) setPollError(err instanceof Error ? err.message : String(err))
-      return 3000
-    }
-  }), [api, pollVersion, working])
+  useEffect(() => {
+    if (!canModels) return
+    return startVisiblePoll(async signal => {
+      try {
+        const [inventory, ocrState] = await Promise.allSettled([api.listLocalModels(signal), api.getOcrStatus(signal)])
+        if (signal.aborted) return null
+        if (inventory.status === 'rejected') throw inventory.reason
+        if (ocrState.status === 'rejected') throw ocrState.reason
+        const next = inventory.value
+        const ocr = ocrState.value
+        setModels(current => JSON.stringify(current) === JSON.stringify(next) ? current : next)
+        setOcrStatus(current => JSON.stringify(current) === JSON.stringify(ocr) ? current : ocr)
+        // A successful background poll must never erase an action's error.
+        setPollError(null)
+        const active = working || ocr.status === 'downloading' || next.some(model =>
+          model.status === 'downloading' || model.status === 'validating' || model.health === 'checking' || model.runtimeState === 'loading')
+        return active ? 1000 : 10_000
+      } catch (err) {
+        if (!signal.aborted) setPollError(err instanceof Error ? err.message : String(err))
+        return 3000
+      }
+    })
+  }, [api, canModels, pollVersion, working])
 
   // Load the current mirror + cache-dir settings once.
   useEffect(() => {
     const request = new AbortController()
-    void api.getConfig(request.signal).then(config => {
-      if (request.signal.aborted) return
-      setMirror(config.hfEndpoint)
-      setCacheDir(config.localModelCacheDir)
-      setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
-      setMirrorLoaded(true)
-    }).catch(() => { if (!request.signal.aborted) setMirrorLoaded(true) })
-    void api.getModelSuggestions(request.signal).then(suggestions => {
-      if (request.signal.aborted) return
-      setOllamaSuggestions({
-        ollamaEmbedding: suggestions.ollamaEmbedding ?? [],
-        ollamaVision: suggestions.ollamaVision ?? [],
-      })
-    }).catch(() => {})
+    if (canConfigure) {
+      void api.getConfig(request.signal).then(config => {
+        if (request.signal.aborted) return
+        setMirror(config.hfEndpoint)
+        setCacheDir(config.localModelCacheDir)
+        setWorkerIdleTimeoutMs(config.localWorkerIdleTimeoutMs)
+        setMirrorLoaded(true)
+      }).catch(() => { if (!request.signal.aborted) setMirrorLoaded(true) })
+    }
+    if (canModels) {
+      void api.getModelSuggestions(request.signal).then(suggestions => {
+        if (request.signal.aborted) return
+        setOllamaSuggestions({
+          ollamaEmbedding: suggestions.ollamaEmbedding ?? [],
+          ollamaVision: suggestions.ollamaVision ?? [],
+        })
+      }).catch(() => {})
+    }
     return () => request.abort()
-  }, [api])
+  }, [api, canConfigure, canModels])
 
   const saveMirror = useCallback(async (): Promise<void> => {
     setError(null)
@@ -239,6 +297,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   }, [api, pullingModels, refreshOllamaTags])
 
   useEffect(() => {
+    if (!canModels) return
     const request = new AbortController()
     void api.listActiveOllamaPulls(request.signal).then(({ pulls }) => {
       if (!request.signal.aborted && pulls.length) {
@@ -246,7 +305,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       }
     }).catch(() => {})
     return () => request.abort()
-  }, [api])
+  }, [api, canModels])
 
   // Two-step delete: the first click arms the chip, the second executes.
   const [pendingDelete, setPendingDelete] = useState<string | null>(null)
@@ -259,6 +318,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
   // Debounce edits and retire the previous server's model list and delete
   // confirmation immediately when the endpoint changes.
   useEffect(() => {
+    if (!canModels) return
     setOllamaInstalled([])
     setTagsError(null)
     setPendingDelete(null)
@@ -268,7 +328,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
       window.clearTimeout(timer)
       tagRequest.current?.abort()
     }
-  }, [refreshOllamaTags])
+  }, [canModels, refreshOllamaTags])
 
   const deleteOllama = useCallback(async (model: string): Promise<void> => {
     if (pendingDelete !== model) {
@@ -418,9 +478,11 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
     <div style={{ minWidth: 0 }}>
       <h2 style={{ fontSize: 17, fontWeight: 650, color: C.text, margin: '0 0 6px' }}>{t('localModelsTitle')}</h2>
       <p style={{ marginTop: 0, marginBottom: 16, fontSize: 13, color: C.muted, lineHeight: 1.65, maxWidth: 760 }}>{t('localModelsDesc')}</p>
-      <MineruDeploymentSection api={api} t={t} pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined} />
+      {canConfigure && (
+        <MineruDeploymentSection api={api} t={t} pickDirectory={typeof directoryActions?.pickDirectory === 'function' ? directoryActions.pickDirectory.bind(directoryActions) : undefined} />
+      )}
 
-      {mirrorLoaded && (
+      {canConfigure && mirrorLoaded && (
         <div style={{ marginBottom: 14, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
           <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('hfMirror')}</label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -436,7 +498,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         </div>
       )}
 
-      {mirrorLoaded && (
+      {canConfigure && mirrorLoaded && (
         <div style={{ marginBottom: 14, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
           <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('cacheDirTitle')}</label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -459,7 +521,7 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         </div>
       )}
 
-      {mirrorLoaded && (
+      {canConfigure && mirrorLoaded && (
         <div style={{ marginBottom: 14, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
           <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('localWorkerIdleTimeoutMs')}</label>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
@@ -498,8 +560,10 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
         <div style={{ ...style.error, marginBottom: 12 }}>{t('statusPollFailed')}: {pollError}</div>
       )}
 
-      <div style={{ marginBottom: 16, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
-        <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('customRerankTitle')}</label>
+      {canModels && (
+        <>
+          <div style={{ marginBottom: 16, padding: 16, border: `1px solid ${C.border}`, borderRadius: 12, background: C.surface }}>
+            <label style={{ display: 'block', fontSize: 14, fontWeight: 600, marginBottom: 8 }}>{t('customRerankTitle')}</label>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <input
             style={{ ...style.input, flex: '1 1 260px', minWidth: 0 }}
@@ -732,6 +796,8 @@ export function LocalModelsSection(props: LocalModelsSectionProps): JSX.Element 
           </div>
         ))}
       </div>
+        </>
+      )}
     </div>
   )
 }

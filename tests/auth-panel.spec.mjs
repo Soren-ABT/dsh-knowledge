@@ -17,6 +17,8 @@ beforeAll(async () => {
         import { createRoot } from 'react-dom/client'
         import { flushSync } from 'react-dom'
         import { KnowledgePanel } from './src/ui/client/KnowledgeSection'
+        import { LocalModelsSection } from './src/ui/client/LocalModelsSection'
+        import { MineruDeploymentSection } from './src/ui/client/MineruDeploymentSection'
         import { createKnowledgePanelStore } from './src/ui/client/panel-store'
         import { sessionChanged } from './src/ui/client/session-events'
         window.mountPanel = (api) => {
@@ -24,6 +26,18 @@ beforeAll(async () => {
           store.toggle()
           const root = createRoot(document.getElementById('root'))
           flushSync(() => root.render(<KnowledgePanel store={store} api={api} t={key => key} />))
+          window.unmount = () => root.unmount()
+          window.triggerSessionClear = () => sessionChanged('clear')
+        }
+        window.mountLocalModels = (api) => {
+          const root = createRoot(document.getElementById('root'))
+          flushSync(() => root.render(<LocalModelsSection api={api} t={key => key} close={() => {}} />))
+          window.unmount = () => root.unmount()
+          window.triggerSessionClear = () => sessionChanged('clear')
+        }
+        window.mountMineru = (api) => {
+          const root = createRoot(document.getElementById('root'))
+          flushSync(() => root.render(<MineruDeploymentSection api={api} t={key => key} />))
           window.unmount = () => root.unmount()
           window.triggerSessionClear = () => sessionChanged('clear')
         }
@@ -166,11 +180,13 @@ describe('KnowledgePanel auth gate and read-only UX', () => {
     // No create-base or settings buttons rendered for read-only users.
     expect(doc.querySelector('.kb-base-actions')).toBeNull()
 
-    // Select base -> recall test button is present, settings gear and add-source button are hidden.
+    // Select base -> recall test button is present, settings gear and add-source button are hidden,
+    // and getIndexingStatus is NOT polled for read-only users (!canSync).
     doc.querySelector('.kb-card').click()
     await vi.waitFor(() => expect(api.stats).toHaveBeenCalledWith('b1', expect.anything()))
     expect(doc.querySelector('button[aria-label="settings"]')).toBeNull()
     expect(doc.querySelector('.kb-add-source')).toBeNull()
+    expect(api.getIndexingStatus).not.toHaveBeenCalled()
 
     // Simulated 401 session clear event re-gates to SignInScreen.
     signedIn = false
@@ -197,5 +213,55 @@ describe('KnowledgePanel auth gate and read-only UX', () => {
     await vi.waitFor(() => expect(doc.querySelector('[role="alert"]')?.textContent).toBe('panelNeedsRead'))
     expect(doc.body.textContent).toContain('signOut')
     expect(listBases).not.toHaveBeenCalled()
+  })
+
+  it('gates LocalModelsSection on authStatus models/settings permissions without firing unauthorized requests', async () => {
+    const listLocalModels = vi.fn(async () => [])
+    const getConfig = vi.fn(async () => ({ hfEndpoint: '', localModelCacheDir: '', localWorkerIdleTimeoutMs: 60000 }))
+    const api = {
+      authStatus: vi.fn(async () => ({
+        mode: 'ad',
+        signedIn: true,
+        canConfigure: false,
+        bootstrap: false,
+        user: { id: 'alice', name: 'alice', kind: 'ad', groups: ['KB-Readers'], permissions: ['read'] },
+      })),
+      listLocalModels,
+      getOcrStatus: vi.fn(async () => ({ status: 'idle', progress: 0, message: '' })),
+      getConfig,
+      getModelSuggestions: vi.fn(async () => ({ ollamaEmbedding: [], ollamaVision: [] })),
+      listActiveOllamaPulls: vi.fn(async () => ({ pulls: [] })),
+      listOllamaModels: vi.fn(async () => []),
+    }
+    page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only',
+      url: 'http://localhost/',
+      pretendToBeVisual: true,
+    })
+    page.window.eval(bundleCode)
+    page.window.mountLocalModels(api)
+    const doc = page.window.document
+
+    await vi.waitFor(() => expect(doc.querySelector('[role="alert"]')?.textContent).toBe('modelAccessRequired'))
+    expect(listLocalModels).not.toHaveBeenCalled()
+    expect(getConfig).not.toHaveBeenCalled()
+  })
+
+  it('clears MinerU localStorage draft when session clears', async () => {
+    const draftKey = 'dsh-knowledge:mineru-deployment-draft:v1'
+    page = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', {
+      runScripts: 'outside-only',
+      url: 'http://localhost/',
+      pretendToBeVisual: true,
+    })
+    page.window.localStorage.setItem(draftKey, JSON.stringify({ root: '/srv/mineru-secret', python: '/usr/bin/python3' }))
+    page.window.eval(bundleCode)
+    page.window.mountMineru({
+      mineruDeploymentStatus: vi.fn(async () => ({ phase: 'absent', active: false, service: 'stopped' })),
+      getConfig: vi.fn(async () => ({ mineruPythonIndexUrl: 'https://pypi.org/simple' })),
+    })
+    await vi.waitFor(() => expect(page.window.localStorage.getItem(draftKey)).toContain('/srv/mineru-secret'))
+    page.window.triggerSessionClear()
+    await vi.waitFor(() => expect(page.window.localStorage.getItem(draftKey)).toBeNull())
   })
 })

@@ -211,8 +211,8 @@ async function prepareBackground(
     // Resolve an explicit base against the complete registry BEFORE enabled
     // scope and auto-retrieve switches/weights. Naming an inaccessible or
     // opted-out base must fail closed instead of searching other bases.
-    const scope = knowledge.resolveInvocationScope()
-    const namedBase = findNamedBase(scope.all, text)
+    const scope = knowledge.resolveInvocationScope(undefined, true)
+    const namedBase = findNamedBase(knowledge.resolveInvocationScope().all, text)
     const bases = scope.enabled.filter(base => {
       if (namedBase && base.id !== namedBase.id) return false
       const config = knowledge.getConfigFor(base.id)
@@ -298,6 +298,7 @@ async function prepareBackground(
     const currentPlan = () => !executionSignal.aborted && retrievalHistories.get(knowledge)?.get(agent.id) === history
       && plan?.current()
     let warmLocalModel: string | undefined
+    const allowedDocIds = knowledge.serviceAllowedDocIds?.(baseIds)
     try {
       if (plan) {
         const status = await awaitWithSignal(knowledge.getLocalModelStatus(plan.model), executionSignal).catch(() => undefined)
@@ -306,7 +307,13 @@ async function prepareBackground(
           warmLocalModel = plan.model
         }
       }
-      const options = { rerank: 'skip' as const, signal: executionSignal, deadlineAt, ...(warmLocalModel || verify ? { invocation: true } : {}) }
+      const options = {
+        rerank: 'skip' as const,
+        signal: executionSignal,
+        deadlineAt,
+        ...(allowedDocIds !== undefined ? { allowedDocIds } : {}),
+        ...(warmLocalModel || verify ? { invocation: true } : {}),
+      }
       const lexical = () => awaitWithSignal(knowledge.search(searchRequest, options), executionSignal)
       if (warmLocalModel) {
         try {
@@ -409,7 +416,9 @@ async function prepareBackground(
     function stillEnabled(): boolean {
       if (signal?.aborted || retrievalHistories.get(knowledge)?.get(agent.id) !== history
         || !knowledge.isEnabled() || !knowledge.getConfig().autoRetrieve) return false
-      const current = new Set(knowledge.resolveInvocationScope().enabled.map(base => base.id))
+      const current = new Set(knowledge.resolveInvocationScope(undefined, true).enabled.map(base => base.id))
+      const enforceDoc = (knowledge.authMode !== undefined && knowledge.authMode !== 'none') || allowedDocIds !== undefined
+      if (enforceDoc && scored.some(candidate => !knowledge.documentVisibleToService(candidate.hit.docId))) return false
       return participating.every(({ id }) => {
         if (!current.has(id)) return false
         const config = knowledge.getConfigFor(id)

@@ -7,9 +7,11 @@
  */
 
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import { lookup } from 'node:dns/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { isIP } from 'node:net'
+import { isIP, SocketAddress } from 'node:net'
 import { listingRevisions, sendStoredList } from './http-list-response.js'
+import { isBlockedUrlHost, normalizeHostname, withValidatedHost } from './net.js'
 import type { KnowledgeService } from './index.js'
 import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 import { StorageUnavailableError } from './store.js'
@@ -49,8 +51,10 @@ import type {
 } from './types.js'
 
 /** Headroom for a base64 file upload plus envelope. */
-const MAX_BODY_BYTES = 32 * 1024 * 1024
-/** Auth routes are unauthenticated; keep their request body strictly bounded. */
+const UPLOAD_BODY_BYTES = 32 * 1024 * 1024
+/** General JSON routes never carry file uploads. */
+const JSON_BODY_BYTES = 256 * 1024
+/** Auth and OneDrive routes stay strictly bounded. */
 const AUTH_BODY_BYTES = 16 * 1024
 const SECRET_MASK_SENTINEL = '********'
 
@@ -143,7 +147,8 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       if (res.destroyed) return
       if (mode !== 'none' && service.listDocumentsFor) {
         const docs = await service.listDocumentsFor(user, segments[1], service.auth?.requestSignal?.(req))
-        await sendStoredList(res, docs, req.headers['accept-encoding'])
+        const payload = user?.permissions.includes('settings') === true ? docs : docs.map(redactDocumentSummary)
+        await sendStoredList(res, payload, req.headers['accept-encoding'])
         return
       }
       const condition = req.headers['if-none-match']
@@ -154,7 +159,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       return
     }
 
-    const body = method === 'GET' ? undefined : await readJson(req)
+    const body = method === 'GET' ? undefined : await readJson(req, bodyLimitFor(segments))
     // A completed POST body closes the request stream even on success.
     // Watch the response instead. Never cancel a write on client disconnect.
     if ((method === 'POST' && segments[0] === 'search') || segments[0] === 'onedrive') {
@@ -422,7 +427,11 @@ async function route(
   }
 
   // /stats
-  if (segments[0] === 'stats' && method === 'GET') return service.stats()
+  if (segments[0] === 'stats' && method === 'GET') {
+    return authMode !== 'none' && service.statsFor
+      ? service.statsFor(user, undefined, searchSignal)
+      : service.stats()
+  }
 
   // /local-model-status?model=...
   if (segments[0] === 'local-model-status' && method === 'GET') {
@@ -432,12 +441,12 @@ async function route(
   // /probe-embedding-dimensions — embed one probe text and return the vector
   // width (Cherry's dimension probe, run before a config save).
   if (segments[0] === 'probe-embedding-dimensions' && method === 'POST') {
-    return service.probeEmbeddingDimensions({
+    return withModelEndpoint(body.baseUrl, user, authMode, baseUrl => service.probeEmbeddingDimensions({
       ...(typeof body.provider === 'string' ? { provider: body.provider as EmbeddingProvider } : {}),
-      ...(typeof body.baseUrl === 'string' ? { baseUrl: body.baseUrl } : {}),
+      ...(baseUrl ? { baseUrl } : {}),
       ...(typeof body.model === 'string' ? { model: body.model } : {}),
       ...(typeof body.apiKey === 'string' ? { apiKey: body.apiKey } : {}),
-    })
+    }))
   }
 
   // /local-models (list) and /local-models/download|remove|cancel?model=...
@@ -479,15 +488,17 @@ async function route(
   // /local-ollama (pull/tags/status) — Ollama model management
   if (segments[0] === 'local-ollama') {
     if (segments[1] === 'tags' && method === 'GET') {
-      return { models: await service.listOllamaModels(typeof query.get('baseUrl') === 'string' ? query.get('baseUrl')! : '') }
+      const tagsUrl = query.get('baseUrl') ?? ''
+      return { models: await withModelEndpoint(tagsUrl, user, authMode, url => service.listOllamaModels(url)) }
     }
     if (segments[1] === 'pull' && method === 'POST') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
       // Fire-and-forget with status polling (same posture as local models).
-      const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl : ''
-      void service.pullOllamaModel(model, baseUrl).catch(() => {})
-      return { started: true }
+      return withModelEndpoint(body.baseUrl, user, authMode, url => {
+        void service.pullOllamaModel(model, url).catch(() => {})
+        return { started: true }
+      })
     }
     if (segments[1] === 'pull' && method === 'DELETE') {
       const model = query.get('model') ?? ''
@@ -498,8 +509,7 @@ async function route(
     if (segments[1] === 'delete' && method === 'DELETE') {
       const model = typeof body.model === 'string' ? body.model.trim() : ''
       if (model === '') throw new Error('ollama model name is empty')
-      const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl : ''
-      await service.deleteOllamaModel(model, baseUrl)
+      await withModelEndpoint(body.baseUrl, user, authMode, url => service.deleteOllamaModel(model, url))
       return { deleted: true }
     }
     if (segments[1] === 'status' && method === 'GET') {
@@ -585,6 +595,7 @@ async function route(
         if (typeof body.name !== 'string' || body.name.trim() === '') {
           throw new InvalidRequestError('createBase requires a non-empty "name"')
         }
+        validateBaseConfigInput(body.config, authMode, 'create')
         return service.createBase(body as unknown as CreateBaseRequest)
       }
       return undefined
@@ -611,10 +622,7 @@ async function route(
         }
       }
       if (method === 'PATCH') {
-        const cfg = body.config
-        if (authMode !== 'none' && typeof cfg === 'object' && cfg !== null && 'ownerId' in cfg) {
-          throw new InvalidRequestError('base ownerId cannot be changed')
-        }
+        validateBaseConfigInput(body.config, authMode, 'patch')
         return service.renameBase(
           baseId,
           body as unknown as UpdateBaseRequest,
@@ -632,16 +640,27 @@ async function route(
       if (authMode !== 'none' && service.canAccessBase && !await service.canAccessBase(user, baseId, searchSignal, isRestore)) {
         throw new NotFoundError(`knowledge base not found: ${baseId}`)
       }
-      if (segments[2] === 'stats' && method === 'GET') return service.stats(baseId)
+      if (segments[2] === 'stats' && method === 'GET') {
+        return authMode !== 'none' && service.statsFor
+          ? service.statsFor(user, baseId, searchSignal)
+          : service.stats(baseId)
+      }
       if (segments[2] === 'document-page' && method === 'GET') {
         const pageRequest = {
           parent: query.get('parent') ?? undefined, query: query.get('query') ?? '',
           page: strictIntQuery(query, 'page', 0, Number.MAX_SAFE_INTEGER) ?? 0,
           size: strictIntQuery(query, 'size', 1, 100) ?? 100,
         }
-        return authMode !== 'none' && service.documentPageFor
-          ? service.documentPageFor(user, baseId, pageRequest, searchSignal)
-          : service.documentPage(baseId, pageRequest)
+        if (authMode !== 'none' && service.documentPageFor) {
+          const page = await service.documentPageFor(user, baseId, pageRequest, searchSignal)
+          if (user?.permissions.includes('settings') === true) return page
+          return {
+            ...page,
+            documents: page.documents.map(redactDocumentSummary),
+            context: page.context.map(redactDocumentSummary),
+          }
+        }
+        return service.documentPage(baseId, pageRequest)
       }
       if (segments[2] === 'reindex' && method === 'POST') return service.startReindexBase(baseId)
       if (segments[2] === 'files-batch' && method === 'POST') {
@@ -668,12 +687,7 @@ async function route(
         })
       }
       if (segments[2] === 'restore' && method === 'POST') {
-        if (authMode !== 'none' && typeof body.config === 'object' && body.config !== null && 'ownerId' in body.config) {
-          throw new InvalidRequestError('base ownerId cannot be changed')
-        }
-        const config = typeof body.config === 'object' && body.config !== null
-          ? body.config as BaseConfig
-          : undefined
+        const config = validateBaseConfigInput(body.config, authMode, 'restore')
         return service.restoreBase(
           baseId,
           typeof body.name === 'string' ? body.name : '',
@@ -788,9 +802,13 @@ async function route(
           includeChunks,
           ...(rawTextLimit !== undefined ? { rawTextLimit } : {}),
         }
-        return authMode !== 'none' && service.getDocumentFor
-          ? service.getDocumentFor(user, documentId, opts, searchSignal)
+        const detail = authMode !== 'none' && service.getDocumentFor
+          ? await service.getDocumentFor(user, documentId, opts, searchSignal)
           : service.getDocument(documentId, opts)
+        if (authMode !== 'none' && user?.permissions.includes('settings') !== true && detail) {
+          return redactDocumentSummary(detail)
+        }
+        return detail
       }
       if (method === 'PATCH') return service.renameDocument(documentId, typeof body.title === 'string' ? body.title : '')
       if (method === 'DELETE') {
@@ -938,18 +956,104 @@ function redactSharePointSource(source: SharePointSource): SharePointSource {
   return safeSp
 }
 
+function redactDocumentSummary<T extends { sourcePath?: string }>(doc: T): T {
+  if (doc.sourcePath === undefined) return doc
+  const { sourcePath: _sp, ...rest } = doc
+  return rest as T
+}
+
 function redactBasesForUser(bases: BaseSummary[], user: SessionUser | undefined): BaseSummary[] {
   const isAdmin = user?.permissions.includes('settings') === true
   if (isAdmin) return bases
   return bases.map(base => {
-    if (!base.config) return base
-    const cfg: Record<string, unknown> = { ...base.config }
-    for (const secret of BASE_SECRET_KEYS) delete cfg[secret]
-    if (base.config.sharepoint) {
-      cfg.sharepoint = redactSharePointSource(base.config.sharepoint)
+    const next: BaseSummary = { ...base }
+    if (base.config) {
+      const cfg: Record<string, unknown> = { ...base.config }
+      for (const secret of BASE_SECRET_KEYS) delete cfg[secret]
+      if (base.config.sharepoint) {
+        cfg.sharepoint = redactSharePointSource(base.config.sharepoint)
+      }
+      ;(next as { config?: BaseConfig }).config = cfg as BaseConfig
     }
-    return { ...base, config: cfg as BaseConfig }
+    if (base.sourceInfo) {
+      ;(next as { sourceInfo?: BaseSummary['sourceInfo'] }).sourceInfo = base.sourceInfo.map(item => {
+        if (item.sourcePath === undefined) return item
+        const { sourcePath, ...rest } = item
+        const safeText = rest.text === sourcePath
+          ? (sourcePath.split(/[\\/]/).filter(Boolean).pop() ?? rest.kind)
+          : rest.text
+        return { ...rest, text: safeText }
+      })
+    }
+    return next
   })
+}
+
+function validateBaseConfigInput(
+  raw: unknown,
+  authMode: AuthMode,
+  mode: 'create' | 'patch' | 'restore',
+): BaseConfig | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new InvalidRequestError('config must be a JSON object')
+  }
+  const cfg = raw as Record<string, unknown>
+  if (authMode !== 'none' && 'ownerId' in cfg) {
+    throw new InvalidRequestError('base ownerId cannot be changed')
+  }
+  if ('sharepoint' in cfg) {
+    const sp = cfg.sharepoint
+    if (sp !== undefined && sp !== null && (typeof sp !== 'object' || Array.isArray(sp))) {
+      throw new InvalidRequestError('config.sharepoint must be a JSON object')
+    }
+    if ((mode === 'create' || mode === 'restore') && sp && typeof sp === 'object' && 'delegated' in (sp as Record<string, unknown>)) {
+      throw new InvalidRequestError('Create a delegated OneDrive base through the OneDrive connector.')
+    }
+  }
+  return cfg as BaseConfig
+}
+
+async function withModelEndpoint<T>(
+  raw: unknown,
+  user: SessionUser | undefined,
+  authMode: AuthMode,
+  run: (endpoint: string) => T,
+): Promise<Awaited<T>> {
+  const label = 'baseUrl'
+  if (raw === undefined || raw === null || raw === '') return await run('')
+  if (typeof raw !== 'string') throw new InvalidRequestError('baseUrl must be a string')
+  if (!raw.trim()) return await run('')
+  let url: URL
+  try { url = new URL(raw) } catch { throw new InvalidRequestError(`${label} must be an http(s) URL`) }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new InvalidRequestError(`${label} must be an http(s) URL`)
+  if (url.username || url.password || url.search || url.hash || raw.includes('?') || raw.includes('#')) {
+    throw new InvalidRequestError('baseUrl cannot contain userinfo, query, or fragment')
+  }
+  const privileged = authMode === 'none' || user?.permissions.includes('settings') === true
+  const host = normalizeHostname(url.hostname)
+  if (isBlockedUrlHost(host)) {
+    if (!privileged) throw new AuthError(403, 'forbidden', `${label} requires the settings permission for local or private addresses`)
+    return await run(url.toString())
+  }
+  if (!privileged) {
+    let addresses: Array<{ address: string; family: number }>
+    try {
+      addresses = await lookup(host, { all: true, verbatim: true })
+    } catch {
+      throw new InvalidRequestError(`${label} host could not be resolved`)
+    }
+    if (addresses.length === 0) throw new InvalidRequestError(`${label} host could not be resolved`)
+    if (addresses.some(entry => isBlockedUrlHost(entry.address))) {
+      throw new AuthError(403, 'forbidden', `${label} resolves to a local or private address; the settings permission is required`)
+    }
+    return await withValidatedHost(
+      url.toString(),
+      addresses.map(entry => ({ address: entry.address, family: entry.family === 6 ? 6 as const : 4 as const })),
+      () => run(url.toString()),
+    )
+  }
+  return await run(url.toString())
 }
 
 function requiredPermission(method: string, segments: string[]): Permission | undefined {
@@ -958,6 +1062,9 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   if (root === 'config' || root === 'processors' || root === 'sharepoint') return 'settings'
   if (root === 'import-directory' || root === 'reindex' || root === 'indexing-status') return 'sync'
   if (root === 'local-model-status') return method === 'GET' ? 'read' : 'models'
+  if (root === 'local-models' && (segments[1] === 'cache-directory' || segments[1] === 'migrate')) {
+    return 'settings'
+  }
   if (root === 'local-models' || root === 'local-ocr' || root === 'local-ollama'
     || root === 'model-suggestions' || root === 'probe-embedding-dimensions') {
     return 'models'
@@ -980,25 +1087,58 @@ function requiredPermission(method: string, segments: string[]): Permission | un
   return method === 'GET' ? 'read' : 'sync'
 }
 
+function bodyLimitFor(segments: string[]): number {
+  const first = segments[0] ?? ''
+  if (first === 'auth' || first === 'onedrive') return AUTH_BODY_BYTES
+  if (first === 'bases' && (segments[2] === 'files-batch' || segments[2] === 'documents')) return UPLOAD_BODY_BYTES
+  return JSON_BODY_BYTES
+}
+
+function normalizeIpAddress(address: string | undefined): string {
+  const trimmed = (address ?? '').trim()
+  if (isIP(trimmed) === 4) return trimmed
+  if (trimmed.includes('%') || isIP(trimmed) !== 6) return ''
+  return new SocketAddress({ address: trimmed, family: 'ipv6' }).address.replace(/^::ffff:(?=\d+\.)/, '')
+}
+
 function isLoopbackAddress(address: string | undefined): boolean {
   if (!address) return false
   const normalized = address.startsWith('::ffff:') ? address.slice('::ffff:'.length) : address
-  return normalized === '127.0.0.1' || normalized === '::1'
+  return normalized === '::1' || normalized === '127.0.0.1' || normalized.startsWith('127.')
 }
 
-function requestIsSecure(req: IncomingMessage): boolean {
+function isTrustedLoginProxy(remoteAddress: string | undefined): boolean {
+  const remote = normalizeIpAddress(remoteAddress)
+  if (!remote) return false
+  const configured = process.env.DSH_KNOWLEDGE_TRUSTED_PROXIES?.trim()
+  if (configured) {
+    const allowed = configured.split(',').map(entry => normalizeIpAddress(entry)).filter(Boolean)
+    return allowed.includes(remote)
+  }
+  return Boolean(process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN?.startsWith('https://')) && isLoopbackAddress(remote)
+}
+
+export function requestIsSecure(req: IncomingMessage): boolean {
   if ((req.socket as { encrypted?: boolean } | undefined)?.encrypted === true) return true
-  const proto = req.headers['x-forwarded-proto']
-  const first = (Array.isArray(proto) ? proto[0] : proto)?.split(',')[0]?.trim().toLowerCase()
-  return first === 'https' && isLoopbackAddress(req.socket?.remoteAddress)
+  if (process.env.DSH_KNOWLEDGE_PUBLIC_ORIGIN?.startsWith('https://')) return true
+  const peer = req.socket?.remoteAddress ?? ''
+  if (!isLoopbackAddress(peer) && !isTrustedLoginProxy(peer)) return false
+  const forwardedHeader = req.headers['x-forwarded-proto']
+  const forwardedValue = Array.isArray(forwardedHeader) ? forwardedHeader[0] ?? '' : forwardedHeader ?? ''
+  const forwarded = forwardedValue.split(',').at(-1)?.trim().toLowerCase()
+  return forwarded === 'https'
 }
 
-function loginPeerAddress(req: IncomingMessage): string {
-  const remote = req.socket?.remoteAddress ?? ''
-  if (isLoopbackAddress(remote)) {
-    const forwarded = req.headers['x-forwarded-for']
-    const raw = (Array.isArray(forwarded) ? forwarded[0] : forwarded)?.split(',')[0]?.trim()
-    if (raw && isIP(raw) !== 0) return raw
+export function loginPeerAddress(req: IncomingMessage): string {
+  const remote = normalizeIpAddress(req.socket?.remoteAddress)
+  if (!isTrustedLoginProxy(remote)) return remote
+  const header = req.headers['x-forwarded-for']
+  const raw = Array.isArray(header) ? header.join(',') : header ?? ''
+  // Walk only the trusted suffix right-to-left; earlier hops can be client-supplied.
+  for (const part of raw.split(',').reverse()) {
+    const hop = normalizeIpAddress(part)
+    if (!hop) return remote
+    if (!isTrustedLoginProxy(hop)) return hop
   }
   return remote
 }
@@ -1131,20 +1271,27 @@ function optionalStringList(value: unknown, name: string): string[] | null | und
   return value
 }
 
-async function readJson(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, maxBytes = JSON_BODY_BYTES): Promise<Record<string, unknown>> {
   const mediaType = (req.headers['content-type'] ?? '').split(';', 1)[0]?.trim().toLowerCase()
   if (mediaType === '') return {}
   if (mediaType !== 'application/json') throw new InvalidRequestError('content type must be application/json')
+  const declared = Number(req.headers['content-length'])
+  if (Number.isFinite(declared) && declared > maxBytes) throw new InvalidRequestError('request body too large')
   const text = await readBody(req, maxBytes)
   if (text.trim().length === 0) return {}
+  let body: unknown
   try {
-    return JSON.parse(text) as Record<string, unknown>
+    body = JSON.parse(text)
   } catch {
     throw new InvalidRequestError('body is not valid JSON')
   }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    throw new InvalidRequestError('body must be a JSON object')
+  }
+  return body as Record<string, unknown>
 }
 
-async function readBody(req: IncomingMessage, maxBytes = MAX_BODY_BYTES): Promise<string> {
+async function readBody(req: IncomingMessage, maxBytes = JSON_BODY_BYTES): Promise<string> {
   let size = 0
   const chunks: Buffer[] = []
   for await (const chunk of req) {

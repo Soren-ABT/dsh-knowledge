@@ -31,7 +31,7 @@ it('keeps a standalone host alive for inference and shutdown, then lets it exit'
       plugins: [{ name: 'no-network', setup(builder) {
         builder.onResolve({ filter: /^\.\/net\.js$/ }, () => ({ path: 'net', namespace: 'fixture' }))
         builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({
-          contents: 'export function applyGlobalProxy() {} export function httpFetch() { throw Error("unexpected network") }',
+          contents: 'export function applyGlobalProxy() {} export function httpFetch() { throw Error("unexpected network") } export function httpFetchPinnedNoRedirect() { throw Error("unexpected network") } export async function errorBodyText() { return "" }',
         }))
       } }],
     })

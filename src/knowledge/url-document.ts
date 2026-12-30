@@ -1,68 +1,9 @@
-import { isIP } from 'node:net'
-import { httpFetch } from './net.js'
+import { httpFetch, isBlockedUrlHost } from './net.js'
 import { extractHtmlDocument } from './parse.js'
 import { readResponseBytes } from './response-body.js'
 
 const MAX_URL_BYTES = 8 * 1024 * 1024
 const FETCH_TIMEOUT_MS = 30_000
-
-/** The URL policy checks names and literal addresses at every redirect.
- * Resolution of allowed names uses the host's resolver. */
-const BLOCKED_URL_HOSTS = new Set([
-  'localhost',
-  '0.0.0.0',
-  'metadata.google.internal',
-])
-
-/** Private, loopback, link-local, CGNAT, benchmarking, multicast and reserved
- *  IPv4 space: none of it is a legitimate target for a document-supplied URL. */
-function isBlockedIpv4(host: string): boolean {
-  const parts = host.split('.').map(part => Number(part))
-  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return true
-  const a = parts[0]!
-  const b = parts[1]!
-  if (a === 0 || a === 10 || a === 127) return true
-  if (a === 169 && b === 254) return true
-  if (a === 172 && b >= 16 && b <= 31) return true
-  if (a === 192 && b === 168) return true
-  if (a === 100 && b >= 64 && b <= 127) return true
-  if (a === 192 && b === 0) return true
-  if (a === 198 && (b === 18 || b === 19)) return true
-  if (a >= 224) return true
-  return false
-}
-
-/** Loopback, unspecified, unique-local, link-local and multicast IPv6, plus the
- *  forms that reach the IPv4 stack (IPv4-mapped, in both notations). */
-function isBlockedIpv6(host: string): boolean {
-  if (host === '::' || host === '::1') return true
-  const mappedDotted = /^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/.exec(host)
-  if (mappedDotted !== null) return isBlockedIpv4(mappedDotted[1]!)
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(host)
-  if (mappedHex !== null) {
-    const high = Number.parseInt(mappedHex[1]!, 16)
-    const low = Number.parseInt(mappedHex[2]!, 16)
-    return isBlockedIpv4(`${high >> 8}.${high & 0xff}.${low >> 8}.${low & 0xff}`)
-  }
-  const firstGroup = host.split(':').find(part => part.length > 0)
-  const first = firstGroup === undefined ? 0 : Number.parseInt(firstGroup, 16)
-  if (Number.isNaN(first)) return true
-  if ((first & 0xfe00) === 0xfc00) return true // fc00::/7 unique local
-  if ((first & 0xffc0) === 0xfe80) return true // fe80::/10 link local
-  if ((first & 0xff00) === 0xff00) return true // ff00::/8 multicast
-  return false
-}
-
-function isBlockedUrlHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '')
-  if (BLOCKED_URL_HOSTS.has(host) || host.endsWith('.localhost')) return true
-  const family = isIP(host)
-  if (family === 4) return isBlockedIpv4(host)
-  if (family === 6) return isBlockedIpv6(host)
-  // Named hosts keep the documented posture: the resolver is trusted, so only
-  // the explicit deny-list above applies.
-  return false
-}
 
 function documentFormat(url: URL, type: string): 'html' | 'markdown' {
   if (type === 'text/html' || type === 'application/xhtml+xml') return 'html'

@@ -80,6 +80,7 @@ import { AuthError, AuthService } from './auth/service.js'
 export { AuthError } from './auth/service.js'
 import type { AuthStatus, Permission, SessionUser } from './auth/session.js'
 import { documentHeader, documentHeaders } from './document-header.js'
+import { baseSourceLines } from './document-catalog.js'
 import { delegatedSourceId, OneDriveConnector } from './onedrive.js'
 import { OriginalCache } from './original-cache.js'
 import { sameAcl } from './publication.js'
@@ -759,6 +760,61 @@ export class KnowledgeService extends Service {
     return this.oneDrive.sync(user, signal)
   }
 
+  /** Synchronous visibility for sessionless model-facing tools (no browser session). */
+  baseVisibleToService(baseId: string): boolean {
+    const base = this.store?.getBase(baseId)
+    if (!base) return false
+    if (base.config?.sharepoint?.delegated !== undefined) return false
+    if (this.authMode !== 'none' && base.config?.ownerId !== undefined) return false
+    if (this.authMode !== 'ad') return true
+    if (base.config?.shared === true) return true
+    if (base.config?.sharepoint) return false
+    return base.config?.smb == null
+  }
+
+  documentVisibleToService(id: string): boolean {
+    const store = this.requireStore()
+    const doc = store.getDocument(id)
+    return !!doc && this.baseVisibleToService(doc.baseId) && !graphPublicationPending(store.getBase(doc.baseId), doc)
+  }
+
+  /** Verified directory users can use source ACLs. Local users can only use
+   *  internal libraries, explicitly shared libraries, and owner-bound OneDrive. */
+  baseEligibleForReaderTools(baseId: string): boolean {
+    const base = this.requireStore().getBase(baseId)
+    const config = base?.config
+    return base !== undefined && (this.authMode === 'ad' || config?.shared === true
+      || (config?.smb == null && (!config?.sharepoint || config.sharepoint.delegated !== undefined)))
+  }
+
+  /** Document IDs visible to sessionless tools in `baseIds` (excludes graphPublicationPending). */
+  serviceAllowedDocIds(baseIds: readonly string[]): Set<string> | undefined {
+    const store = this.requireStore()
+    const needsFilter = baseIds.some(baseId => store.getBase(baseId)?.config?.sharepoint !== undefined)
+    if (!needsFilter) return undefined
+    const allowed = new Set<string>()
+    for (const baseId of baseIds) {
+      if (!this.baseVisibleToService(baseId)) continue
+      const base = store.getBase(baseId)
+      for (const doc of documentHeaders(store, baseId)) {
+        if (!graphPublicationPending(base, doc)) allowed.add(doc.id)
+      }
+    }
+    return allowed
+  }
+
+  private async assertFullBaseAccess(actor: SessionUser, baseId: string, signal?: AbortSignal): Promise<void> {
+    const store = this.requireStore()
+    if (!await this.canAccessBase(actor, baseId, signal, true)) {
+      throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    }
+    const headers = documentHeaders(store, baseId)
+    const allowed = await this.access.allowedRows(actor, headers, signal, true)
+    if (allowed.size !== headers.length) {
+      throw new AuthError(403, 'forbidden', 'This action requires access to every document in the knowledge base')
+    }
+  }
+
   async canAccessBase(user: SessionUser | undefined, baseId: string, signal?: AbortSignal, fresh = false): Promise<boolean> {
     const base = this.requireStore().getBase(baseId)
     if (!base) return false
@@ -782,9 +838,41 @@ export class KnowledgeService extends Service {
 
   async listBasesFor(user: SessionUser | undefined, baseIds?: readonly string[], signal?: AbortSignal): Promise<BaseSummary[]> {
     const all = this.listBases(baseIds)
+    const store = this.requireStore()
     const visible: BaseSummary[] = []
     for (const summary of all) {
-      if (await this.canAccessBase(user, summary.id, signal)) visible.push(summary)
+      if (!await this.canAccessBase(user, summary.id, signal)) continue
+      const headers = documentHeaders(store, summary.id)
+      const allowed = await this.access.allowedRows(user, headers, signal)
+      if (allowed.size === headers.length) {
+        visible.push(summary)
+        continue
+      }
+      const docs = store.listDocuments(summary.id).filter(doc => allowed.has(doc.id))
+      let storedDocCount = 0, chunkCount = 0, charCount = 0, tokenCount = 0
+      const roots: KnowledgeDocument[] = []
+      for (const doc of docs) {
+        if (doc.rawFilePath !== undefined) storedDocCount += 1
+        chunkCount += doc.chunkCount
+        charCount += doc.charCount
+        tokenCount += doc.tokenCount ?? 0
+        if (doc.parentDirectoryId === undefined && roots.length < 4) roots.push(doc)
+      }
+      const rootLines = baseSourceLines(roots)
+      const sharepoint = summary.config?.sharepoint
+      const sourceInfo = sharepoint
+        ? [{ sourceId: sharepoint.driveId, kind: 'sharepoint' as const, text: sharepoint.target }, ...rootLines]
+        : (rootLines.length ? rootLines : undefined)
+      const { sourceInfo: _prevSources, ...rest } = summary
+      visible.push({
+        ...rest,
+        documentCount: docs.length,
+        storedDocCount,
+        chunkCount,
+        charCount,
+        tokenCount,
+        ...(sourceInfo !== undefined ? { sourceInfo } : {}),
+      })
     }
     return visible
   }
@@ -805,27 +893,72 @@ export class KnowledgeService extends Service {
     signal?: AbortSignal,
   ) {
     if (!await this.canAccessBase(user, baseId, signal)) throw new NotFoundError(`knowledge base not found: ${baseId}`)
-    const page = this.documentPage(baseId, request)
-    if (this.authMode !== 'ad' && !this.isDelegatedOneDriveBase(baseId)) return page
     const store = this.requireStore()
     const headers = documentHeaders(store, baseId)
     const allowed = await this.access.allowedRows(user, headers, signal)
-    const documents = page.documents.filter(doc => allowed.has(doc.id))
-    const context = page.context.filter(doc => allowed.has(doc.id))
-    const active = page.active.filter(id => allowed.has(id))
-    const importing = page.importing.filter(id => allowed.has(id))
-    const failed = page.failed.filter(id => allowed.has(id))
-    const scans = page.scans.filter(scan => allowed.has(scan.sourceId))
+    this.browsingUntil = performance.now() + 1000
+    const result = store.catalog.page(
+      baseId,
+      request,
+      ids => store.docChunkStatus(baseId, ids),
+      this.indexing,
+      this.directoryScans.keys(),
+      (id, title) => this.activeDirectoryScan(id, title),
+      allowed,
+    )
+    const failed: string[] = []
+    for (const [id, entry] of this.indexingFailures) {
+      if (entry.baseId === baseId && !this.indexing.has(id) && allowed.has(id)) failed.push(id)
+    }
+    return { ...result, failed }
+  }
+
+  async statsFor(user: SessionUser | undefined, baseId?: string, signal?: AbortSignal): Promise<BaseStats> {
+    const store = this.requireStore()
+    const bases = baseId !== undefined ? [store.getBase(baseId)].filter((b): b is KnowledgeBase => b !== undefined) : store.listBases()
+    if (baseId !== undefined && bases.length === 0) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    const visibleBases: KnowledgeBase[] = []
+    for (const base of bases) {
+      if (await this.canAccessBase(user, base.id, signal)) visibleBases.push(base)
+    }
+    if (baseId !== undefined && visibleBases.length === 0) throw new NotFoundError(`knowledge base not found: ${baseId}`)
+    let allFull = true
+    const allowedByBase = new Map<string, Set<string>>()
+    for (const base of visibleBases) {
+      const headers = documentHeaders(store, base.id)
+      const allowed = await this.access.allowedRows(user, headers, signal)
+      allowedByBase.set(base.id, allowed)
+      if (allowed.size !== headers.length) allFull = false
+    }
+    if (allFull && visibleBases.length === bases.length) {
+      return this.stats(baseId)
+    }
+    let documentCount = 0, storedDocCount = 0, chunkCount = 0, charCount = 0, tokenCount = 0
+    let embedded = false
+    for (const base of visibleBases) {
+      const allowed = allowedByBase.get(base.id)!
+      if (allowed.size === 0) continue
+      const docs = store.listDocuments(base.id).filter(doc => allowed.has(doc.id))
+      for (const doc of docs) {
+        documentCount += 1
+        if (doc.rawFilePath !== undefined) storedDocCount += 1
+        chunkCount += doc.chunkCount
+        charCount += doc.charCount
+        tokenCount += doc.tokenCount ?? 0
+      }
+      const coverage = store.docChunkStatus(base.id, [...allowed])
+      if (coverage.withChunks.size > 0 && coverage.missingEmbedding.size < coverage.withChunks.size) {
+        embedded = true
+      }
+    }
     return {
-      ...page,
-      count: documents.length,
-      total: documents.length,
-      documents,
-      context,
-      active,
-      importing,
-      failed,
-      scans,
+      ...(baseId !== undefined ? { baseId } : {}),
+      documentCount,
+      storedDocCount,
+      chunkCount,
+      charCount,
+      tokenCount,
+      embedded,
     }
   }
 
@@ -1528,12 +1661,16 @@ export class KnowledgeService extends Service {
    * Persisted scope encodes three states: `[]`/absent = every base, `null` =
    * explicitly none, a non-empty array = an allow-list.
    */
-  resolveInvocationScope(requestedBaseIds?: readonly string[]): InvocationScope {
+  resolveInvocationScope(requestedBaseIds?: readonly string[], forTools = false): InvocationScope {
     const store = this.requireStore()
-    const all = store.listBases().map(({ id, name }) => ({ id, name }))
+    const all = store.listBases()
+      .filter(base => !forTools || this.baseVisibleToService(base.id))
+      .map(({ id, name }) => ({ id, name }))
     const saved = store.getEnabledBaseIds()
     if (saved === null) return { all, enabled: [], baseIds: [] }
-    if (saved.length === 0 && requestedBaseIds === undefined) return { all, enabled: all, baseIds: undefined }
+    if (saved.length === 0 && requestedBaseIds === undefined) {
+      return { all, enabled: all, baseIds: forTools ? all.map(base => base.id) : undefined }
+    }
     const existing = new Set(all.map(base => base.id))
     const requested = requestedBaseIds === undefined ? undefined : new Set(requestedBaseIds)
     const baseIds = (saved.length > 0 ? saved : Array.from(requested ?? []))
@@ -1548,7 +1685,7 @@ export class KnowledgeService extends Service {
 
   /** Existing bases inside the strict model-invocation scope. */
   enabledBases(): BaseSummary[] {
-    return this.listBases(this.enabledScope())
+    return this.listBases(this.resolveInvocationScope(undefined, true).baseIds)
   }
 
   // ── bases ─────────────────────────────────────────────────────────────────
@@ -1635,14 +1772,7 @@ export class KnowledgeService extends Service {
         throw new ConflictError('Delegated OneDrive bases cannot be restored')
       }
       if (actor !== null) {
-        if (!await this.canAccessBase(actor, sourceBaseId, signal, true)) {
-          throw new NotFoundError(`knowledge base not found: ${sourceBaseId}`)
-        }
-        const headers = documentHeaders(store, sourceBaseId)
-        const allowed = await this.access.allowedRows(actor, headers, signal, true)
-        if (allowed.size !== headers.length) {
-          throw new AuthError(403, 'forbidden', 'Cannot restore a knowledge base containing documents you cannot access')
-        }
+        await this.assertFullBaseAccess(actor, sourceBaseId, signal)
       }
       const snapshot = restoreOrder(store.listDocuments(sourceBaseId))
       if (snapshot.some(doc => this.indexing.has(doc.id) || this.processingControllers.has(doc.id))) {
@@ -1760,9 +1890,7 @@ export class KnowledgeService extends Service {
       if (existing.config?.sharepoint?.delegated !== undefined && (existing.config.ownerId !== actor.id || !this.oneDrive.allowsBase(actor, id))) {
         throw new NotFoundError(`knowledge base not found: ${id}`)
       }
-      if (!await this.canAccessBase(actor, id, signal, true)) {
-        throw new NotFoundError(`knowledge base not found: ${id}`)
-      }
+      await this.assertFullBaseAccess(actor, id, signal)
     }
     const documents = store.listDocuments(id)
     for (const doc of documents) {
@@ -1832,14 +1960,17 @@ export class KnowledgeService extends Service {
       if (!await this.canAccessBase(actor, id, signal, true)) {
         throw new NotFoundError(`knowledge base not found: ${id}`)
       }
-      if (request.config !== undefined && 'ownerId' in request.config && request.config.ownerId !== existing.config?.ownerId) {
-        throw new ConflictError('base ownerId cannot be changed')
-      }
-      if (existing.config?.sharepoint?.delegated !== undefined && request.config?.sharepoint !== undefined) {
-        throw new ConflictError('Delegated OneDrive base settings are managed by the OneDrive connector')
-      }
-      if (existing.config?.sharepoint?.delegated === undefined && request.config?.sharepoint?.delegated !== undefined) {
-        throw new ConflictError('Create a delegated OneDrive base through the OneDrive connector.')
+      if (request.config !== undefined) {
+        if ('ownerId' in request.config && request.config.ownerId !== existing.config?.ownerId) {
+          throw new ConflictError('base ownerId cannot be changed')
+        }
+        const hasSharepointPatch = 'sharepoint' in request.config
+        if (existing.config?.sharepoint?.delegated !== undefined && hasSharepointPatch) {
+          throw new ConflictError('Delegated OneDrive base settings are managed by the OneDrive connector')
+        }
+        if (existing.config?.sharepoint?.delegated === undefined && request.config.sharepoint?.delegated !== undefined) {
+          throw new ConflictError('Create a delegated OneDrive base through the OneDrive connector.')
+        }
       }
     }
     const next: KnowledgeBase = {
@@ -1853,6 +1984,14 @@ export class KnowledgeService extends Service {
         ? { config: mergeBaseConfig(existing.config, request.config) }
         : {}),
       updatedAt: Date.now(),
+    }
+    if (actor !== null && request.config !== undefined) {
+      const relaxesShared = existing.config?.shared !== true && next.config?.shared === true
+      const changesSmb = !isDeepStrictEqual(existing.config?.smb, next.config?.smb)
+      const changesSharepoint = !isDeepStrictEqual(existing.config?.sharepoint, next.config?.sharepoint)
+      if (relaxesShared || changesSmb || changesSharepoint) {
+        await this.assertFullBaseAccess(actor, id, signal)
+      }
     }
     // Cherry's embedding-model change routes (resolveEmbeddingModelChangeRoute):
     // an empty base saves directly; a BM25-only base gaining a model backfills
@@ -4160,11 +4299,18 @@ export class KnowledgeService extends Service {
       const descriptor = LOCAL_MODELS.find(entry => entry.kind === 'embedding' && entry.id === model)
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions
     }
+    const targetBaseUrl = options.baseUrl ?? config.embeddingBaseUrl
+    const normalizeUrl = (value: string): string => value.trim().replace(/\/+$/, '')
+    const sameSavedEndpoint = provider === config.embeddingProvider
+      && normalizeUrl(targetBaseUrl) === normalizeUrl(config.embeddingBaseUrl)
+    const apiKey = options.apiKey !== undefined
+      ? options.apiKey
+      : (sameSavedEndpoint ? config.embeddingApiKey : '')
     const [vector] = await embedTexts(
       provider,
-      options.baseUrl ?? config.embeddingBaseUrl,
+      targetBaseUrl,
       model,
-      options.apiKey ?? config.embeddingApiKey,
+      apiKey,
       ['test'],
     )
     if (vector === undefined || vector.length === 0) throw new Error('embedding returned an empty vector')
@@ -4348,9 +4494,9 @@ export class KnowledgeService extends Service {
     const store = this.requireStore()
     if (reference !== undefined && store.getDocument(reference)) return
     const chunk = store.getChunk(chunkId, false)
-    if (!chunk || chunk.id !== chunkId || !this.resolveInvocationScope().enabled.some(base => base.id === chunk.baseId)) return
+    if (!chunk || chunk.id !== chunkId || !this.resolveInvocationScope(undefined, true).enabled.some(base => base.id === chunk.baseId)) return
     const doc = store.getDocument(chunk.docId)
-    if (!doc || doc.baseId !== chunk.baseId || doc.id !== chunk.docId) return
+    if (!doc || doc.baseId !== chunk.baseId || doc.id !== chunk.docId || !this.documentVisibleToService(doc.id)) return
     const revision = chunk.processingRevision ?? chunk.sourceSpans?.[0]?.revision
     if (revision !== doc.processing?.revision || chunk.sourceSpans?.some(span => span.revision !== revision)) return
     return doc.id

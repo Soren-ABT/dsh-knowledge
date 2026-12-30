@@ -15,7 +15,7 @@ export type KnowledgeKey =
   | 'signIn' | 'signOut' | 'authLoading' | 'panelNeedsRead' | 'username' | 'password'
   | 'confirmPassword' | 'passwordMismatch' | 'setAdminPassword' | 'adminPasswordHint'
   | 'setupToken' | 'setupTokenHint' | 'signInHintSetup' | 'signInHintLocal'
-  | 'signInHintAd' | 'adSignInHint' | 'signInFailed'
+  | 'signInHintAd' | 'adSignInHint' | 'signInFailed' | 'modelAccessRequired'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
   | 'processorCheck' | 'processorChecking' | 'processorCheckSaved' | 'processorCheckSuccess'
   | 'processingTimeout' | 'structuredChunking' | 'structuredChunkingHint'
@@ -920,6 +920,7 @@ export const zh: Record<KnowledgeKey, string> = {
   signInHintAd: '使用域账号登录；每个文档的读取权限会用你自己的 Kerberos 票据校验。',
   adSignInHint: '需要 Samba/Kerberos 环境；登录会话在服务重启后失效。',
   signInFailed: '登录失败',
+  modelAccessRequired: '此页面需要 models 或 settings 权限。请联系管理员。',
   error: '出错了',
 }
 
@@ -1423,5 +1424,6 @@ export const en: Record<KnowledgeKey, string> = {
   signInHintAd: 'Sign in with your domain account. Each document is checked with your own Kerberos ticket.',
   adSignInHint: 'Requires Samba/Kerberos. Sessions are cleared when the server restarts.',
   signInFailed: 'Sign-in failed',
+  modelAccessRequired: 'Managing local models requires models or settings permission. Contact your administrator.',
   error: 'Error',
 }

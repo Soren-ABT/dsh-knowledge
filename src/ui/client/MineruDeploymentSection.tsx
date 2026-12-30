@@ -1,6 +1,7 @@
 import { type JSX, useEffect, useId, useRef, useState } from 'react'
 import type { KnowledgeApi, MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery } from './api.js'
 import { startVisiblePoll } from './visible-poll.js'
+import { watchSession } from './session-events.js'
 import type { Translate, KnowledgeKey } from './locales.js'
 import { C, accentSoft, style } from './theme.js'
 
@@ -20,7 +21,16 @@ function readDraft(): Draft {
   } catch { return {} }
 }
 function saveDraft(draft: Draft): void {
-  try { window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)) } catch { /* Storage may be disabled; the current form remains usable. */ }
+  try {
+    if (!draft.root && !draft.existing && !draft.python && !draft.manualPython) {
+      window.localStorage.removeItem(DRAFT_KEY)
+      return
+    }
+    window.localStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+  } catch { /* Storage may be disabled; the current form remains usable. */ }
+}
+function clearDraft(): void {
+  try { window.localStorage.removeItem(DRAFT_KEY) } catch { /* Storage may be disabled. */ }
 }
 function capacity(bytes: number): string { return `${(bytes / 1024 ** 2).toFixed(1)} MiB` }
 const phases: Record<MineruDeploymentStatus['phase'], KnowledgeKey> = { absent: 'mineruPhaseAbsent', preparing_environment: 'mineruPhaseEnvironment', downloading: 'stageDownloading', probing: 'mineruPhaseProbe', ready: 'mineruPhaseReady', failed: 'stageFailed', canceled: 'stageCanceled', interrupted: 'mineruPhaseInterrupted' }
@@ -53,6 +63,15 @@ export function MineruDeploymentSection({ api, t, pickDirectory }: { api: Knowle
   const statusRevision = useRef(0)
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   useEffect(() => { saveDraft({ root, existing, python, manualPython }) }, [root, existing, python, manualPython])
+  useEffect(() => watchSession(change => {
+    if (change !== 'clear') return
+    clearDraft()
+    setRoot('')
+    setExisting('')
+    setPython('')
+    setManualPython('')
+    setPlan(null)
+  }), [])
   useEffect(() => startVisiblePoll(async signal => {
     const revision = statusRevision.current
     try {
@@ -76,7 +95,13 @@ export function MineruDeploymentSection({ api, t, pickDirectory }: { api: Knowle
     }).catch(() => { if (!request.signal.aborted) setPythonIndexSaved(false) })
     return () => request.abort()
   }, [api])
-  useEffect(() => { if (confirming) dialog.current?.showModal(); else dialog.current?.close() }, [confirming])
+  useEffect(() => {
+    if (confirming) {
+      if (typeof dialog.current?.showModal === 'function') dialog.current.showModal()
+    } else if (typeof dialog.current?.close === 'function') {
+      dialog.current.close()
+    }
+  }, [confirming])
   const locked = busy || status?.active === true || status?.service === 'running'
   function invalidatePlan(): void { setPlan(null); setError(null) }
   async function action(operation: 'prepare' | 'start' | 'stop' | 'cancel' | 'use') {

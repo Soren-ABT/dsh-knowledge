@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
-import { httpFetch } from './net.js'
+import { errorBodyText, httpFetchPinnedNoRedirect } from './net.js'
 
 export interface OllamaPullStatus {
   status: 'idle' | 'pulling' | 'ready' | 'error'
@@ -57,8 +57,11 @@ export interface OllamaModelInfo {
 
 /** List models already installed in the Ollama server (with sizes when reported). */
 export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo[]> {
-  const response = await httpFetch(`${ollamaBase(baseUrl)}/api/tags`, { timeoutMs: 30000 })
-  if (!response.ok) throw new Error(`ollama tags failed: HTTP ${response.status}`)
+  const response = await httpFetchPinnedNoRedirect(`${ollamaBase(baseUrl)}/api/tags`, {
+    timeoutMs: 30000,
+    allowPrivateProvider: true,
+  })
+  if (!response.ok) throw new Error(`ollama tags failed: HTTP ${response.status} ${await errorBodyText(response)}`.trim())
   const json = (await response.json()) as { models?: Array<{ name?: string; size?: number }> }
   return (json.models ?? [])
     .map(model => ({
@@ -70,14 +73,15 @@ export async function listOllamaModels(baseUrl: string): Promise<OllamaModelInfo
 
 /** Delete an installed model (Ollama refuses models that are currently running). */
 export async function deleteOllamaModel(model: string, baseUrl: string): Promise<void> {
-  const response = await httpFetch(`${ollamaBase(baseUrl)}/api/delete`, {
+  const response = await httpFetchPinnedNoRedirect(`${ollamaBase(baseUrl)}/api/delete`, {
     method: 'DELETE',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ model }),
     timeoutMs: 120000,
+    allowPrivateProvider: true,
   })
   if (!response.ok) {
-    throw new Error(`ollama delete failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
+    throw new Error(`ollama delete failed: HTTP ${response.status} ${await errorBodyText(response, 200)}`.trim())
   }
 }
 
@@ -103,14 +107,17 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
       controller.abort()
     }, PULL_TIMEOUT_MS)
     try {
-      const response = await fetch(`${ollamaBase(baseUrl)}/api/pull`, {
+      const response = await httpFetchPinnedNoRedirect(`${ollamaBase(baseUrl)}/api/pull`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, stream: true }),
+        timeoutMs: PULL_TIMEOUT_MS,
+        retries: 0,
         signal: controller.signal,
+        allowPrivateProvider: true,
       })
       if (!response.ok) {
-        throw new Error(`ollama pull failed: HTTP ${response.status} ${(await response.text()).slice(0, 200)}`)
+        throw new Error(`ollama pull failed: HTTP ${response.status} ${await errorBodyText(response, 200)}`.trim())
       }
       // NDJSON stream: { status: 'pulling'|'success'|..., total, completed }.
       // TextDecoder streaming avoids re-encoding each chunk; cancellation

@@ -11,7 +11,8 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { KnowledgeService } from '../src/knowledge/index.js'
-import { knowledgeRoute } from '../src/knowledge/http.js'
+import { knowledgeRoute, loginPeerAddress, requestIsSecure } from '../src/knowledge/http.js'
+import type { IncomingMessage } from 'node:http'
 import { Config } from '../src/knowledge/config.js'
 import { knowledgeDomainSpec } from '../src/knowledge/domain.js'
 import { promptReaderCookie, verifyChatReader } from '../src/knowledge/auth/chat-reader.js'
@@ -643,5 +644,198 @@ describe('HTTP authentication, secret masking, and session lifecycle', () => {
     expect((await call('GET', '/local-ocr', { cookie: bobCookie })).status).toBe(200)
     expect((await call('GET', '/model-suggestions', { cookie: bobCookie })).status).toBe(200)
     expect((await call('GET', '/local-ollama/pulls', { cookie: bobCookie })).status).toBe(200)
+  })
+
+  it('enforces sessionless tool visibility, blocks API key exfiltration and model SSRF, hardens proxy/body parsing, and filters pagination/stats/sourcePath', async () => {
+    // 1. Proxy header right-to-left walk & requestIsSecure checks.
+    vi.stubEnv('DSH_KNOWLEDGE_TRUSTED_PROXIES', '10.0.0.1, 10.0.0.2')
+    const mkReq = (remoteAddress: string, headers: Record<string, string> = {}) =>
+      ({ socket: { remoteAddress }, headers }) as unknown as IncomingMessage
+    expect(loginPeerAddress(mkReq('10.0.0.1', { 'x-forwarded-for': '198.51.100.9, 203.0.113.5, 10.0.0.2' }))).toBe('203.0.113.5')
+    expect(loginPeerAddress(mkReq('192.0.2.7', { 'x-forwarded-for': '203.0.113.5' }))).toBe('192.0.2.7')
+    expect(requestIsSecure(mkReq('10.0.0.1', { 'x-forwarded-proto': 'http, https' }))).toBe(true)
+    expect(requestIsSecure(mkReq('192.0.2.7', { 'x-forwarded-proto': 'https' }))).toBe(false)
+    vi.stubEnv('DSH_KNOWLEDGE_PUBLIC_ORIGIN', 'https://kb.example.com')
+    expect(requestIsSecure(mkReq('192.0.2.7'))).toBe(true)
+    vi.unstubAllEnvs()
+
+    // 2. Setup AD fixture with reader, models-only user, partial-access settings admin, and full admin.
+    const dir = await mkdtemp(join(tmpdir(), 'kb-ad-audit3a-'))
+    cleanups.push(() => rm(dir, { recursive: true, force: true }))
+    const usersFile = join(dir, 'users.json')
+    const policyFile = join(dir, 'policy.json')
+    await writeFile(usersFile, JSON.stringify({
+      users: {
+        alice: { password: 'alice-password', groups: ['KB-Readers'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        modeler: { password: 'modeler-password', groups: ['KB-Readers', 'KB-Models'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        engadmin: { password: 'engadmin-password', groups: ['KB-Readers', 'KB-Settings'], paths: ['Engineering', 'Engineering/allowed.md'] },
+        bob: { password: 'bob-password', groups: ['KB-Readers', 'KB-Admins'], paths: ['**'] },
+      },
+    }))
+    await writeFile(policyFile, JSON.stringify({
+      read: ['KB-Readers'],
+      settings: ['KB-Admins', 'KB-Settings'],
+      sync: ['KB-Admins', 'KB-Settings'],
+      models: ['KB-Admins', 'KB-Models'],
+      policy: ['KB-Admins'],
+    }))
+    const { service, call } = await startFixture({
+      authMode: 'ad',
+      adBackend: 'mock',
+      adMockFile: usersFile,
+      adGroupPolicyFile: policyFile,
+    })
+
+    const eng = await service.createBase({
+      name: 'Engineering',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'Engineering', localRoot: '/srv/kb', verifyFiles: 'open' } },
+    })
+    const hr = await service.createBase({
+      name: 'HR',
+      config: { smb: { server: 'dc1.corp', share: 'Data', prefix: 'HR', localRoot: '/srv/hr', verifyFiles: 'open' } },
+    })
+    const shared = await service.createBase({
+      name: 'SharedSP',
+      config: { shared: true, sharepoint: { target: 'https://contoso.sharepoint.com/sites/pub', driveId: 'drive-pub' } },
+    })
+    const store = (service as unknown as { store: import('../src/knowledge/store.js').Store }).store
+    await store.putBase({
+      id: 'private-owner-base',
+      name: 'PrivateOwner',
+      description: 'Private',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      config: { ownerId: 'alice' },
+    })
+    await store.putBase({
+      id: 'delegated-od-base',
+      name: 'DelegatedOD',
+      description: 'OneDrive',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      config: {
+        ownerId: 'alice',
+        sharepoint: { target: 'Private OneDrive folder', oneDrive: true, driveId: 'onedrive:x', delegated: 'fp-x' },
+      },
+    })
+
+    // Seed denied docs BEFORE allowed doc so page=0&size=1 tests pre-ACL pagination.
+    const denied1 = await service.addTextDocument({ baseId: eng.id, title: 'denied-1.md', content: 'top secret alpha' })
+    const denied2 = await service.addTextDocument({ baseId: eng.id, title: 'denied-2.md', content: 'top secret beta' })
+    const allowedDoc = await service.addTextDocument({ baseId: eng.id, title: 'allowed.md', content: 'public engineering note' })
+    const hrDoc = await service.addTextDocument({ baseId: hr.id, title: 'hr.md', content: 'hr confidential' })
+    const pendingSpDoc = await service.addTextDocument({ baseId: shared.id, title: 'pending-sp.md', content: 'unpublished graph item' })
+    const publishedSpDoc = await service.addTextDocument({ baseId: shared.id, title: 'published-sp.md', content: 'published graph item' })
+    const hash = createHash('sha256').update('x').digest('hex')
+    await store.putDocument({ ...store.getDocument(denied1.id)!, sourceType: 'file', sourcePath: '/srv/kb/denied-1.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(denied2.id)!, sourceType: 'file', sourcePath: '/srv/kb/denied-2.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(allowedDoc.id)!, sourceType: 'file', sourcePath: '/srv/kb/allowed.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(hrDoc.id)!, sourceType: 'file', sourcePath: '/srv/hr/hr.md', sourceHash: hash })
+    await store.putDocument({ ...store.getDocument(pendingSpDoc.id)!, sharePointWithheld: true })
+
+    // 3. Sessionless tool visibility checks (Fix 1).
+    expect(service.baseVisibleToService(eng.id)).toBe(false)
+    expect(service.baseVisibleToService(hr.id)).toBe(false)
+    expect(service.baseVisibleToService('private-owner-base')).toBe(false)
+    expect(service.baseVisibleToService('delegated-od-base')).toBe(false)
+    expect(service.baseVisibleToService(shared.id)).toBe(true)
+    expect(service.documentVisibleToService(pendingSpDoc.id)).toBe(false)
+    expect(service.documentVisibleToService(publishedSpDoc.id)).toBe(true)
+    expect(service.documentVisibleToService(allowedDoc.id)).toBe(false)
+    expect(service.baseEligibleForReaderTools(eng.id)).toBe(true)
+    expect(service.resolveInvocationScope(undefined, true).baseIds).toEqual([shared.id])
+
+    // 4. Stored embeddingApiKey exfiltration guard (Fix 2).
+    await service.setConfig({
+      embeddingProvider: 'openai',
+      embeddingBaseUrl: 'http://127.0.0.1:19999/v1',
+      embeddingApiKey: 'sk-super-secret-embed-key',
+      embeddingModel: 'text-embedding-3-small',
+    })
+    let seenAuthHeader: string | undefined
+    const probeServer = createServer((req, res) => {
+      seenAuthHeader = req.headers.authorization
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ data: [{ index: 0, embedding: [1, 0, 0] }] }))
+    })
+    await new Promise<void>(resolve => probeServer.listen(0, '127.0.0.1', resolve))
+    cleanups.push(() => new Promise<void>(resolve => { probeServer.close(() => resolve()); probeServer.closeAllConnections() }))
+    const probePort = (probeServer.address() as { port: number }).port
+    // Different baseUrl must NOT receive stored embeddingApiKey.
+    const dims = await service.probeEmbeddingDimensions({
+      provider: 'openai',
+      baseUrl: `http://127.0.0.1:${probePort}/v1`,
+      model: 'text-embedding-3-small',
+    })
+    expect(dims).toBe(3)
+    expect(seenAuthHeader).toBeUndefined()
+
+    const aliceCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'alice', password: 'alice-password' } })).headers)
+    const modelerCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'modeler', password: 'modeler-password' } })).headers)
+    const engAdminCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'engadmin', password: 'engadmin-password' } })).headers)
+    const bobCookie = extractCookie((await call('POST', '/auth/login', { body: { username: 'bob', password: 'bob-password' } })).headers)
+
+    // Modeler without 'settings' cannot target loopback/private endpoints or manage cache-directory/migrate.
+    expect((await call('GET', `/local-ollama/tags?baseUrl=${encodeURIComponent(`http://127.0.0.1:${probePort}`)}`, { cookie: modelerCookie })).status).toBe(403)
+    expect((await call('POST', '/probe-embedding-dimensions', { cookie: modelerCookie, body: { provider: 'openai', baseUrl: 'http://169.254.169.254/latest' } })).status).toBe(403)
+    expect((await call('POST', '/local-models/cache-directory', { cookie: modelerCookie, body: { path: '/tmp/x' } })).status).toBe(403)
+    expect((await call('POST', '/local-models/migrate', { cookie: modelerCookie, body: { to: '/tmp/x' } })).status).toBe(403)
+
+    // 5. Base PATCH/DELETE/POST ACL tampering & config validation (Fix 3).
+    expect((await call('POST', '/bases', { cookie: bobCookie, body: { name: 'BadArr', config: [] } })).status).toBe(400)
+    expect((await call('POST', '/bases', { cookie: bobCookie, body: { name: 'BadOwner', config: { ownerId: 'bob' } } })).status).toBe(400)
+    expect((await call('POST', '/bases', { cookie: bobCookie, body: { name: 'BadOD', config: { sharepoint: { target: 'x', driveId: 'd', delegated: 'fp' } } } })).status).toBe(400)
+    expect((await call('PATCH', `/bases/${eng.id}`, { cookie: engAdminCookie, body: { config: [] } })).status).toBe(400)
+    // Partial-access admin cannot flip shared=true, clear smb coordinates, or delete base with denied docs!
+    expect((await call('PATCH', `/bases/${eng.id}`, { cookie: engAdminCookie, body: { config: { shared: true } } })).status).toBe(403)
+    expect((await call('PATCH', `/bases/${eng.id}`, { cookie: engAdminCookie, body: { config: { smb: null } } })).status).toBe(403)
+    expect((await call('DELETE', `/bases/${eng.id}`, { cookie: engAdminCookie })).status).toBe(403)
+    expect(store.getBase(eng.id)?.config?.shared).not.toBe(true)
+    expect(store.getBase(eng.id)?.config?.smb?.prefix).toBe('Engineering')
+
+    // 6. readJson plain-object + bodyLimitFor enforcement (Fix 4).
+    expect((await call('POST', '/search', { cookie: aliceCookie, body: [] })).status).toBe(400)
+    expect((await call('POST', '/search', { cookie: aliceCookie, body: 'not-an-object' })).status).toBe(400)
+    expect((await call('POST', '/search', { cookie: aliceCookie, body: { query: 'a'.repeat(300_000) } })).status).toBe(400)
+
+    // 7. Pre-ACL pagination, ACL-filtered stats/listBases, and sourcePath redaction (Fix 5).
+    const page0 = await call<{ page: number; count: number; total: number; documents: Array<{ id: string; sourcePath?: string }> }>(
+      'GET', `/bases/${eng.id}/document-page?page=0&size=1`, { cookie: aliceCookie },
+    )
+    expect(page0.status).toBe(200)
+    expect(page0.data?.value?.count).toBe(1)
+    expect(page0.data?.value?.total).toBe(1)
+    expect(page0.data?.value?.documents.map(d => d.id)).toEqual([allowedDoc.id])
+    expect(page0.data?.value?.documents[0]?.sourcePath).toBeUndefined()
+    expect(page0.text).not.toContain('/srv/kb/')
+
+    const aliceDocs = await call<Array<{ id: string; sourcePath?: string }>>('GET', `/bases/${eng.id}/documents`, { cookie: aliceCookie })
+    expect(aliceDocs.status).toBe(200)
+    expect(aliceDocs.data?.value?.[0]?.sourcePath).toBeUndefined()
+    expect(aliceDocs.text).not.toContain('/srv/kb/')
+
+    const aliceDocDetail = await call<{ id: string; sourcePath?: string }>('GET', `/documents/${allowedDoc.id}`, { cookie: aliceCookie })
+    expect(aliceDocDetail.status).toBe(200)
+    expect(aliceDocDetail.data?.value?.sourcePath).toBeUndefined()
+
+    const aliceBases = await call<Array<{ id: string; documentCount: number; sourceInfo?: Array<{ sourcePath?: string; text: string }> }>>('GET', '/bases', { cookie: aliceCookie })
+    expect(aliceBases.status).toBe(200)
+    const aliceEng = aliceBases.data?.value?.find(b => b.id === eng.id)
+    expect(aliceEng?.documentCount).toBe(1)
+    expect(aliceEng?.sourceInfo?.every(s => s.sourcePath === undefined)).toBe(true)
+    expect(aliceBases.text).not.toContain('/srv/kb/')
+
+    const aliceBaseStats = await call<{ documentCount: number }>('GET', `/bases/${eng.id}/stats`, { cookie: aliceCookie })
+    expect(aliceBaseStats.status).toBe(200)
+    expect(aliceBaseStats.data?.value?.documentCount).toBe(1)
+
+    const aliceGlobalStats = await call<{ documentCount: number }>('GET', '/stats', { cookie: aliceCookie })
+    expect(aliceGlobalStats.status).toBe(200)
+    // Alice sees only allowed.md (1) + published-sp.md (1) = 2 (NOT denied1, denied2, hrDoc, pendingSpDoc).
+    expect(aliceGlobalStats.data?.value?.documentCount).toBe(2)
+
+    const bobBaseStats = await call<{ documentCount: number }>('GET', `/bases/${eng.id}/stats`, { cookie: bobCookie })
+    expect(bobBaseStats.status).toBe(200)
+    expect(bobBaseStats.data?.value?.documentCount).toBe(3)
   })
 })
