@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Record the initial URL fetch time so local edits to a newly imported document no longer delay its first scheduled refresh.
+
 ## 0.6.2 — 2026-12-30 — DeepSeek Harness 0.4
 
 See the [bilingual upgrade notes](./docs/releases/v0.6.2.md).

@@ -1967,6 +1967,7 @@ export class KnowledgeService extends Service {
       const document = await this.ingestDocument({
         documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url,
         title: request.title?.trim() || extracted.title || request.url,
+        urlCheckedAt: Date.now(),
         urlTitleOverride: Boolean(request.title?.trim()),
         parentDirectoryId: request.parentDirectoryId, text: extracted.text,
       }, active)
@@ -3748,6 +3749,7 @@ export class KnowledgeService extends Service {
     fileName?: string
     mimeType?: string
     url?: string
+    urlCheckedAt?: number
     urlTitleOverride?: boolean
     parentDirectoryId?: string
     text: string
@@ -3801,6 +3803,7 @@ export class KnowledgeService extends Service {
         ...(input.fileName !== undefined ? { fileName: input.fileName } : {}),
         ...(input.mimeType !== undefined ? { mimeType: input.mimeType } : {}),
         ...(input.url !== undefined ? { url: input.url } : {}),
+        ...(input.urlCheckedAt !== undefined ? { urlCheckedAt: input.urlCheckedAt } : {}),
         ...(input.urlTitleOverride ? { urlTitleOverride: true } : {}),
         ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
