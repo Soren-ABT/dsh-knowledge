@@ -10,6 +10,8 @@ export interface MineruLocalOptions {
   onProgress?: (progress: ProcessingProgress) => void
   /** Only resume a persisted job bound by the caller to these source bytes/options. */
   resumeJobId?: string
+  /** Persist a recovery guard before the non-idempotent parse request. */
+  beforeSubmit?: () => Promise<void>
 }
 const statuses = new Set(['queued', 'running', 'completed', 'partial', 'failed', 'canceled'])
 const tiers = new Set(['flash', 'basic', 'standard', 'advanced'])
@@ -119,6 +121,8 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
       if (upload.status !== 'completed') throw new ProcessorError('invalid_response', 'MinerU upload did not complete.')
       if (upload.sha256sum !== undefined && upload.sha256sum !== null && upload.sha256sum !== sourceHash) throw new ProcessorError('invalid_response', 'MinerU upload hash does not match the source.')
       const sourceId = fileId(upload, bytes.byteLength)
+      checkProcessingAbort(budget.signal)
+      await options.beforeSubmit?.()
       result = await transport.json('/v1/parse/jobs', { method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ files: [{ source: { type: 'file_id', file_id: sourceId }, page_range: 'all' }], tier, output_formats: ['zip'] }), ambiguousSubmission: true })
       try { jobId = job(result).id }
@@ -166,6 +170,7 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
     }
     progress(canceled ? 'canceled' : 'failed')
     if (canceled) throw new DOMException('Processing canceled.', 'AbortError')
+    if (error instanceof ProcessorError && error.code === 'submission_unknown') throw error
     if (budget.signal.aborted) throw budget.signal.reason
     throw error
   } finally { budget.dispose() }

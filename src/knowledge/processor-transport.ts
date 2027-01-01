@@ -83,9 +83,11 @@ export class ProcessorTransport {
           body: options.body as BodyInit | undefined, redirect: 'manual', signal: this.signal,
         })
       } catch {
+        // A preflight abort above is safe. Once fetch has started, canceling
+        // the response cannot establish that the server did not accept a POST.
+        if (options.ambiguousSubmission) throw new ProcessorError('submission_unknown', 'MinerU submission outcome is unknown; it was not retried automatically.')
         checkProcessingAbort(this.signal)
-        throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'network_error',
-          options.ambiguousSubmission ? 'MinerU submission outcome is unknown; it was not retried automatically.' : 'The MinerU service could not be reached.')
+        throw new ProcessorError('network_error', 'The MinerU service could not be reached.')
       }
       if ([301, 302, 303, 307, 308].includes(response.status)) {
         const location = response.headers.get('location')
@@ -106,9 +108,10 @@ export class ProcessorTransport {
       }
       try { return await readProcessorBytes(response, options.maxBytes ?? 2 * 1024 * 1024, this.signal) }
       catch (error) {
+        if (options.ambiguousSubmission) throw new ProcessorError('submission_unknown', 'The MinerU submission response could not be read completely.')
         checkProcessingAbort(this.signal)
         if (error instanceof ProcessorError) throw error
-        throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'network_error', 'The MinerU response body could not be read completely.')
+        throw new ProcessorError('network_error', 'The MinerU response body could not be read completely.')
       }
     }
     throw new ProcessorError('invalid_response', 'Too many artifact redirects.')
@@ -116,10 +119,8 @@ export class ProcessorTransport {
 
   async json(path: string, options: ProcessorRequest = {}): Promise<Record<string, unknown>> {
     const bytes = await this.bytes(this.endpoint(path), options)
-    let result: unknown
-    try { result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) }
+    try { return object(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))) }
     catch { throw new ProcessorError(options.ambiguousSubmission ? 'submission_unknown' : 'invalid_response', 'MinerU returned invalid JSON.') }
-    return object(result)
   }
 }
 

@@ -44,6 +44,7 @@ const REQUIRED_FILES = [
   'lib/index.js',
   'lib/knowledge/index.js',
   'lib/knowledge/lexical-worker.mjs',
+  'lib/knowledge/sqlite-checkpoint.mjs',
   'lib/knowledge/local-tokenizer-worker.mjs',
   'lib/knowledge/mineru-deployment.mjs',
   'lib/knowledge/mineru-device.py',
