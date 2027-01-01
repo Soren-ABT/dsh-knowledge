@@ -1,5 +1,6 @@
 import { Context } from '@deepseek-ai/cordis'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
+import { randomInt } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -53,8 +54,18 @@ async function mount(firstTransfer?: ReadableStream<Uint8Array>) {
   }
   let host = await start()
   const server = createServer((req, res) => { void host.route.handler(req, res) })
-  server.listen(0, '127.0.0.1')
-  await once(server, 'listening')
+  // OS-assigned ports can overlap Fetch's blocked ports on Windows. Bind
+  // directly in the dynamic range and retry only a busy or reserved port.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      server.listen(randomInt(49152, 65536), '127.0.0.1')
+      await once(server, 'listening')
+      break
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (attempt >= 15 || (code !== 'EADDRINUSE' && code !== 'EACCES')) throw error
+    }
+  }
   onTestFinished(async () => {
     const closed = once(server, 'close')
     server.close()
