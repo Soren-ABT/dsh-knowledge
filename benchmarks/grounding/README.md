@@ -13,6 +13,18 @@ Run from a development checkout with the host SDK and test dependencies installe
 npm test -- benchmarks/grounding tests/grounding-integration.spec.ts --reporter verbose --silent=false
 ```
 
+## Topic inventory
+
+The [topic fixtures from averyjohnkucan-arch's #128](https://github.com/Soren-ABT/dsh-knowledge/commit/2a270cd837dee7648e9b6980165d4612c69a5038)
+pair 12 questions with passages from a 39-article inventory. Run the inventory
+check with `npm test -- benchmarks/grounding/topics.test.mjs`. It checks the
+rubrics and references offline without downloading any articles.
+
+For a local copy of the matching Markdown files, call `verifyArticles(directory)`
+from `topics.mjs` to verify each file digest and locate the expected passages.
+The article text is not bundled. A passing inventory check alone does not
+measure retrieval or answer accuracy.
+
 ## What the counts mean
 
 The importer sees 96 short source paragraphs and their relative file names. It
