@@ -168,7 +168,7 @@ Multi-base search shares a query vector only when the embedding provider, model,
 <details>
 <summary>Import progress, interrupted indexing and replacement</summary>
 
-With **URL auto-refresh** enabled, the first interval starts when the page is fetched. Renaming the page or reindexing its saved text keeps that first check on schedule.
+With **URL auto-refresh** enabled, the first interval starts when the page is fetched. Renaming the page or reindexing its saved text keeps that first check on schedule. Thanks to [InfiniteScope for the fix in #129](https://github.com/Soren-ABT/dsh-knowledge/pull/129).
 
 A file upload returns `indexingStatus: "queued"` and the document `id`. Poll `GET /knowledge/documents/:id` for a durable error and `embeddingProgress` with completed and total chunks if embedding stops. The complete text remains searchable. SQLite keeps the finished vector batches in staging. Reindexing reuses matching model and text hashes and publishes the complete vector index atomically.
 

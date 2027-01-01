@@ -168,7 +168,7 @@ dsh plugin --profile web add dsh-knowledge@0.6.3
 <details>
 <summary>导入进度、中断恢复与同名替换</summary>
 
-启用「URL 自动刷新」后，新导入的网页从首次抓取时算起。修改标题或用已有正文重新分块不会推迟首次自动检查。
+启用「URL 自动刷新」后，首次检查的间隔从抓取网页时算起。修改标题或用已有正文重新分块不会推迟首次检查。感谢 [InfiniteScope 在 #129 中提交的修复](https://github.com/Soren-ABT/dsh-knowledge/pull/129)。
 
 文件上传响应中的 `indexingStatus: "queued"` 表示已入队，响应的 `id` 可用于查询 `GET /knowledge/documents/:id`。嵌入中断时，文档和状态接口会给出失败原因；文档的 `embeddingProgress` 记录已完成块数和总数。全文仍可检索，已完成的向量批次保存在 SQLite 暂存区。重建同一文档会复用相同模型和文本的向量，完整索引一次发布。
 
