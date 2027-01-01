@@ -11,7 +11,7 @@ const passage = 'Handover on May 10.\n\nCedar clearance takes effect on May 16.'
 const first = { baseId: 'kb', docId: 'a', chunkId: 'a1', title: 'Handover.pdf', index: 0, rank: 1,
   start: 7, end: 7 + passage.length, revision: 'r1', fingerprint: 'a'.repeat(64) }
 const second = { ...first, docId: 'b', chunkId: 'b1', title: 'Clearance.pdf', rank: 2, fingerprint: 'b'.repeat(64) }
-const excerpt = { title: 'Current title', before: '', passage, after: '', hasPdf: true, pages: [0, 2] }
+const excerpt = { title: 'Current title', index: 0, before: '', passage, after: '', hasPdf: true, pages: [0, 2] }
 const image = (page = 2) => ({ page, count: 4, png: 'AA==', match: page === 2 ? 'text' : 'none',
   boxes: page === 2 ? [[0.1, 0.2, 0.7, 0.3]] : [] })
 let fixture, page
@@ -93,6 +93,111 @@ function quoteFixture({ two = true, locale = zh } = {}) {
   const marked = text => vi.waitFor(() => expect(reader.get('mark')?.textContent).toBe(text))
   return { ...reader, short, long, marked }
 }
+
+function crossDocuments() {
+  const quote = 'Handover on May 10.'
+  const other = 'The permit expires at noon.'
+  const refs = [
+    { ...first, displayStart: 0 },
+    { ...second, title: 'Further reading.pdf' },
+    { ...first, start: 200, end: 239, rank: 3, fingerprint: 'c'.repeat(64) },
+    { ...first, baseId: 'other', title: 'handover.PDF', rank: 4, fingerprint: 'd'.repeat(64),
+      displayStart: passage.length + 1, end: first.start + other.length },
+    { ...second, baseId: 'old', title: 'Other archive.pdf', rank: 5, fingerprint: 'e'.repeat(64) },
+  ]
+  const ui = render({ refs, locale: zh, delivered: passage + '\n' + other, reply: '“' + quote + '” and “' + other + '”' })
+  const jump = n => {
+    const selector = ui.get('.kb-source-jump select')
+    selector.focus()
+    selector.value = String(n)
+    selector.dispatchEvent(new ui.window.Event('change', { bubbles: true }))
+  }
+  const groups = () => [...ui.doc.querySelectorAll('optgroup')].map(g => g.label)
+  const marked = text => vi.waitFor(() => expect(ui.get('mark')?.textContent).toBe(text))
+  ui.api.sourceWindow.mockImplementation(async ref => ({
+    ...excerpt, title: ref.title, passage: ref.focus ? (ref.baseId === 'other' ? other : quote) : ref.title,
+  }))
+  return { ...ui, quote, other, groups, jump, marked }
+}
+
+it('jumps between quoted documents with the same name without loading intervening results', async () => {
+  const { doc, get, api, opener, quote, other, groups, jump, marked } = crossDocuments()
+  const openers = [...doc.querySelectorAll('.kb-quote-open')]
+  expect(openers.map(b => b.querySelector('.kb-literal-doc').textContent)).toEqual(['文档 1 · Handover.pdf', '文档 3 · handover.PDF'])
+  expect(openers[1].getAttribute('aria-label')).toContain('文档 3')
+  expect(api.sourceWindow).not.toHaveBeenCalled()
+  opener.click()
+  await marked(quote)
+  const select = get('.kb-source-jump select')
+  expect(groups()).toEqual(['文档 1 · Handover.pdf', 'Further reading.pdf', '文档 3 · handover.PDF', 'Other archive.pdf'])
+  expect([...select.options].map(o => o.value)).toEqual(['0', '2', '1', '3', '4'])
+  expect(select.options[0].text).toBe('索引块 1 · 片段 1 · 回答中的引文')
+  expect(select.options[1].text).toBe('索引块 1 · 片段 2 · 检索片段')
+  expect(select.options[3].getAttribute('aria-label')).toContain('文档 3')
+  expect(select.textContent).not.toContain(quote)
+  expect(select.outerHTML).not.toContain(first.fingerprint)
+  jump(0)
+  jump(3)
+  await marked(other)
+  expect(get('h3').textContent).toBe('文档 3 · handover.PDF')
+  expect(get('.kb-source-steps span').textContent).toBe('本轮 4 / 5')
+  expect(doc.activeElement).toBe(select)
+  expect(get('.kb-source-open[aria-current=true]')).toBe(openers[1])
+  expect(api.sourceWindow.mock.calls.map(([ref]) => ref.baseId)).toEqual(['kb', 'other'])
+  expect(api.sourcePage).not.toHaveBeenCalled()
+  get('.kb-source-return').click()
+  await vi.waitFor(() => expect(doc.activeElement).toBe(opener))
+})
+
+it('changes documents during a pending page, hides revoked choices and skips stale ranges without refetching', async () => {
+  const { doc, get, api, opener, quote, other, groups, jump, marked, window } = crossDocuments()
+  const delayed = Promise.withResolvers()
+  api.sourcePage.mockImplementationOnce(() => delayed.promise)
+  opener.click()
+  await marked(quote)
+  get('.kb-source-original').click()
+  await vi.waitFor(() => expect(api.sourcePage).toHaveBeenCalledOnce())
+  jump(3)
+  await marked(other)
+  expect(api.sourcePage.mock.calls[0][1].aborted).toBe(true)
+  delayed.resolve(image())
+  window.fetch = vi.fn(async () => Response.json({ ok: true, value: { enabled: true, enabledBaseIds: ['kb', 'other'] } }))
+  await api.setKnowledgeToggle({ enabled: true })
+  await vi.waitFor(() => expect(groups()).not.toContain('Other archive.pdf'))
+  expect(get('mark').textContent).toBe(other)
+  expect(get('img')).toBeNull()
+  expect(api.sourceWindow).toHaveBeenCalledTimes(2)
+  api.sourceWindow.mockRejectedValueOnce(new window.SourceReadError(409))
+  jump(2)
+  await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toContain(zh.readerStale))
+  expect(groups()).toEqual(['Further reading.pdf', '文档 3 · handover.PDF'])
+  expect(doc.activeElement).toBe(get('.kb-source-return'))
+  expect(get('h3').textContent).toBe(zh.readerUntitled)
+  expect(get('.kb-source-scopes')).toBeNull()
+  jump(3)
+  await marked(other)
+  get('.kb-source-steps button:last-child').click()
+  await marked('Further reading.pdf')
+  expect(api.sourceWindow.mock.calls.map(([ref]) => ref.rank)).toEqual([1, 4, 3, 4, 2])
+})
+
+it('keeps the lightweight single-document reader and returns to the local disclosure if its opener disappears', async () => {
+  const refs = ['a', 'b', 'c', 'd'].map((token, index) => ({
+    ...first, index, rank: index + 1, chunkId: token, fingerprint: token.repeat(64),
+  }))
+  const { doc, window, get } = render({ refs })
+  const more = get('.kb-source-more')
+  more.click()
+  await vi.waitFor(() => expect(doc.querySelectorAll('.kb-source-open')).toHaveLength(4))
+  const last = doc.querySelectorAll('.kb-source-open')[3]
+  last.click()
+  await vi.waitFor(() => expect(get('mark')).toBeTruthy())
+  expect(get('.kb-source-jump')).toBeNull()
+  more.click()
+  await vi.waitFor(() => expect(last.isConnected).toBe(false))
+  get('.kb-source-return').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await vi.waitFor(() => expect(doc.activeElement).toBe(more))
+})
 
 it('distinguishes quoted ranges with a shared start, preserves the selected range per passage and restores the opener', async () => {
   const { short, long, marked, doc, get, api, atPage } = quoteFixture()
@@ -349,4 +454,54 @@ it('retries a busy preview on the requested page but stops on a changed revision
   expect(api.sourcePage.mock.calls.map(([, , n]) => n)).toEqual([2, 2])
   expect(get('.kb-source-error button')).toBeNull()
   expect(get('.kb-source-original')).toBeNull()
+})
+
+it('keeps exact excerpt offsets when previewing Markdown and never executes embedded markup', async () => {
+  const before = '# Notes\n\n'
+  const text = '## Setup\n\n<img src="x"> & example'
+  const { get, open, api } = render({ locale: zh, data: { ...excerpt, title: 'Notes.md', index: 1,
+    before, passage: text, after: '\n\n## Next', hasPdf: false, pages: [] } })
+  await open()
+  expect(get('.kb-source-text [role=heading]').textContent).toBe('# Notes')
+  expect(get('mark [role=heading]').getAttribute('aria-level')).toBe('2')
+  expect(get('mark').textContent).toBe(text)
+  expect(get('img')).toBeNull()
+  get('.kb-source-modes button:last-child').click()
+  await vi.waitFor(() => expect(get('.kb-source-text').dataset.format).toBe('raw'))
+  expect(get('.kb-source-text').textContent).toBe(before + text + '\n\n## Next')
+  expect(get('.kb-source-text [role=heading]')).toBeNull()
+  expect(api.sourceWindow).toHaveBeenCalledOnce()
+})
+
+it('copies only the visible selection and reports denied clipboard access', async () => {
+  const { window, get, open } = render({ data: { ...excerpt, before: 'Earlier. ', after: ' Later.', index: 0 } })
+  const writeText = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('denied'))
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText } })
+  await open()
+  expect(writeText).not.toHaveBeenCalled()
+  get('.kb-source-copy').click()
+  await vi.waitFor(() => expect(get('[role=status]').textContent).toBe(en.readerCopied))
+  expect(writeText).toHaveBeenCalledWith(passage)
+  get('.kb-source-copy').click()
+  await vi.waitFor(() => expect(get('[role=status]').textContent).toBe(en.readerCopyError))
+  expect(get('mark').textContent).toBe(passage)
+})
+
+it('accepts only valid one-based PDF jumps and lets Escape cancel an edit before closing', async () => {
+  const { get, window, open, atPage, api } = render()
+  await open()
+  get('.kb-source-original').click()
+  await atPage(3)
+  const input = get('.kb-source-paginator input')
+  const submit = () => input.form.dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }))
+  input.value = '99'
+  submit()
+  expect(api.sourcePage).toHaveBeenCalledOnce()
+  input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  expect(input.value).toBe('3')
+  input.value = '1'
+  submit()
+  await atPage(1)
+  expect(api.sourcePage.mock.calls[1][2]).toBe(0)
+  expect(get('.kb-source-prev').disabled).toBe(true)
 })

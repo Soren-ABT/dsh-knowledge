@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState, type JSX } from 'react'
+import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
 import type { SourcePage, SourceReference, SourceWindow } from '../../knowledge/source-reference.js'
 import { MAX_SOURCE_REFS } from '../../knowledge/source-reference.js'
 import { type KnowledgeApi, SourceReadError } from './api.js'
 import type { KnowledgeKey, Translate } from './locales.js'
-import { C, accentSoft } from './theme.js'
+import { C } from './theme.js'
 import { pageChoices, type Paragraph } from './reader-paragraphs.js'
-import { sourceKey } from './source-records.js'
+import { readerDocuments, sourceKey } from './source-records.js'
 
 export interface TurnLinks {
   items: readonly SourceReference[]
@@ -21,57 +21,204 @@ export interface ReaderProps {
   back(): void
 }
 
+// The host can resize the right dock independently of the browser viewport.
 const css = `
 .kb-source-viewer {
-  display:flex; flex-direction:column; box-sizing:border-box; min-width:0; width:100%; height:100%;
-  max-height:100dvh; color:${C.text}; background:${C.surface}; text-align:start;
-  font-size:13px; line-height:1.55; overflow:hidden; -webkit-user-select:text; user-select:text;
+  --ink:${C.text}; --paper:${C.surface}; --sub:${C.muted};
+  --line:color-mix(in srgb,var(--ink) 10%,transparent);
+  --hover:color-mix(in srgb,var(--ink) 5%,transparent);
+  --selected:color-mix(in srgb,var(--ink) 8%,transparent);
+  --gutter:clamp(14px,3cqi,24px); --target:34px;
+  display:flex; flex-direction:column; container:reader / inline-size; box-sizing:border-box;
+  width:100%; height:100%; max-height:100dvh; min-width:0; overflow:hidden;
+  background:var(--paper); color:var(--ink); text-align:start; font:inherit; font-size:13px;
+  line-height:1.5; -webkit-user-select:text; user-select:text;
 }
 .kb-source-viewer * { box-sizing:border-box; min-width:0 }
-.kb-source-viewer header { padding:14px 16px 12px; border-bottom:1px solid ${C.border}; overflow:auto; max-height:46%; flex:none }
-.kb-source-viewer h3 { font-size:17px; line-height:1.4; font-weight:600; margin:12px 0 4px; overflow-wrap:anywhere }
-.kb-source-viewer .kb-source-meta { color:${C.muted}; font-size:12px; overflow-wrap:anywhere; margin:0 }
-.kb-source-viewer .kb-source-inline { display:flex; align-items:center; gap:6px; flex-wrap:wrap }
-.kb-source-viewer button {
-  font:inherit; font-weight:500; color:${C.text}; min-height:32px; padding:4px 9px; cursor:pointer;
-  background:transparent; border:1px solid ${C.border}; border-radius:7px; overflow-wrap:anywhere;
+.kb-source-viewer svg { display:block; flex:none }
+.kb-source-viewer :is(button,summary) {
+  display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:var(--target);
+  padding:0 10px; border-radius:999px; cursor:pointer; color:var(--sub); font:inherit; font-weight:500;
+  background:transparent; border:0; user-select:none; overflow-wrap:anywhere; -webkit-tap-highlight-color:transparent;
 }
-.kb-source-viewer button:hover:not(:disabled),.kb-source-viewer button[aria-pressed=true] {
-  background:${accentSoft}; border-color:color-mix(in srgb,${C.accent} 50%,${C.border});
+.kb-source-viewer button:disabled { opacity:.36; cursor:default }
+.kb-source-viewer :is(button,summary):hover:not(:disabled) { background:var(--hover); color:var(--ink) }
+.kb-source-viewer button[aria-pressed=true] { background:var(--selected); color:var(--ink); font-weight:600 }
+.kb-source-viewer :is(button,summary,input,.kb-source-viewport):focus-visible { outline:2px solid ${C.accent}; outline-offset:-2px }
+.kb-source-viewer .kb-source-icon { padding:0; flex:none; width:var(--target); height:var(--target) }
+.kb-source-viewer header {
+  flex:none; max-height:45%; padding:8px 10px; overflow:auto; border-bottom:1px solid var(--line);
+  display:flex; align-items:center; flex-wrap:wrap; gap:7px 8px; overscroll-behavior:contain;
 }
-.kb-source-viewer button:focus-visible { outline:2px solid ${C.accent}; outline-offset:2px }
-.kb-source-viewer button:disabled { cursor:default; opacity:0.44 }
-.kb-source-viewer .kb-source-return { padding:3px 6px; margin-left:-6px; border-color:transparent }
-.kb-source-viewer .kb-source-steps { display:flex; flex:none; align-items:center; gap:5px; margin-inline-start:auto }
-.kb-source-viewer .kb-source-steps span { min-width:64px; text-align:center; font-size:12px; font-variant-numeric:tabular-nums }
-.kb-source-viewer .kb-source-steps button { display:grid; place-items:center; min-width:32px; padding:0 }
-.kb-source-viewer .kb-source-steps button:last-child svg { transform:rotate(180deg) }
-.kb-source-viewer .kb-source-body { padding:16px; overflow:auto; overscroll-behavior:contain; flex:1; min-height:0; overflow-wrap:anywhere }
-.kb-source-viewer .kb-source-text { font-size:15px; line-height:1.9; white-space:pre-wrap; color:${C.muted}; margin:16px 0 }
-.kb-source-viewer .kb-source-find { margin-top:14px; border-top:1px solid ${C.border}; padding-top:10px }
-.kb-source-viewer .kb-source-find summary { cursor:pointer; font-weight:500; padding:5px 0 }
-.kb-source-viewer .kb-source-find summary:focus-visible { outline:2px solid ${C.accent}; outline-offset:1px }
-.kb-source-viewer .kb-source-find button { display:block; margin-top:7px; width:100%; padding:7px 9px; text-align:start }
-.kb-source-viewer .kb-source-find b { margin-inline-end:7px; font-variant-numeric:tabular-nums }
-.kb-source-viewer .kb-recorded-pages { margin-top:8px; font-size:12px; font-variant-numeric:tabular-nums }
-.kb-source-viewer .kb-recorded-pages summary { cursor:pointer; padding:4px 0 }
-.kb-source-viewer .kb-recorded-pages summary:focus-visible { outline:2px solid ${C.accent} }
+.kb-source-viewer .kb-source-inline { display:flex; align-items:center; gap:4px; flex-wrap:wrap }
+.kb-source-viewer .kb-source-pill {
+  display:flex; align-items:center; gap:1px; padding:1px; max-width:100%;
+  background:var(--paper); border:1px solid var(--line); border-radius:22px;
+  box-shadow:0 2px 7px #00000006,0 1px 2px #00000003;
+}
+.kb-source-viewer .kb-source-identity { display:flex; align-items:center; flex:1 1 230px; gap:7px }
+.kb-source-viewer button.kb-source-return { border:1px solid var(--line); color:var(--ink); box-sizing:border-box }
+.kb-source-viewer .kb-source-path {
+  position:relative; min-height:calc(var(--target) + 2px); padding-inline:12px; gap:7px; color:var(--sub); max-width:100%;
+}
+.kb-source-viewer .kb-source-path:has(select:hover) { background:var(--hover) }
+.kb-source-viewer .kb-source-path:has(select:focus-visible) { outline:2px solid ${C.accent}; outline-offset:-2px }
+.kb-source-viewer .kb-source-jump { display:flex; flex:none }
+.kb-source-viewer .kb-source-jump svg { transform:rotate(90deg) }
+.kb-source-viewer .kb-source-jump select {
+  position:absolute; inset:0; width:100%; height:100%; color:var(--ink); background:var(--paper);
+  font:inherit; opacity:0; cursor:pointer; border-radius:inherit;
+}
+.kb-source-viewer h3 {
+  margin:0; color:var(--ink); font-size:13px; line-height:1.5; font-weight:600;
+  text-overflow:ellipsis; white-space:nowrap; overflow:hidden;
+}
+.kb-source-viewer .kb-source-root { flex:none; font-size:12px }
+.kb-source-viewer .kb-source-root::after { content:'/'; margin-inline-start:7px; opacity:.5 }
+.kb-source-viewer .kb-source-steps { flex:none; font-variant-numeric:tabular-nums; color:var(--sub) }
+.kb-source-viewer .kb-source-steps span { font-size:12px; white-space:nowrap }
+.kb-source-viewer .kb-source-steps span[aria-hidden] { display:none }
+.kb-source-viewer .kb-source-switches { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:6px }
+.kb-source-viewer .kb-source-switches button { font-size:12px; min-height:calc(var(--target) - 2px) }
+.kb-source-viewer .kb-source-switches .kb-source-pill { flex-wrap:wrap }
+.kb-source-viewer .kb-source-scopes { font-variant-numeric:tabular-nums }
+.kb-source-viewer .kb-source-body {
+  flex:1; min-height:0; overflow:auto; overflow-wrap:anywhere; overscroll-behavior:contain;
+  scrollbar-width:thin; scrollbar-color:color-mix(in srgb,var(--ink) 22%,transparent) transparent;
+}
+.kb-source-viewer .kb-source-meta { margin:0; color:var(--sub); font-size:12px; overflow-wrap:anywhere }
+.kb-source-viewer .kb-source-provenance {
+  display:flex; align-items:center; gap:4px; margin:7px var(--gutter) 0;
+  color:var(--sub); font-size:12px; font-variant-numeric:tabular-nums;
+}
+.kb-source-viewer .kb-source-copy { margin-inline-start:auto; flex:none }
+.kb-source-viewer .kb-recorded-pages { flex:1 }
+.kb-source-viewer .kb-recorded-pages summary { justify-content:start }
+.kb-source-viewer .kb-recorded-pages summary svg,.kb-source-viewer .kb-source-find summary svg { transform:rotate(90deg) }
+.kb-source-viewer details[open]>summary svg { transform:rotate(270deg) }
+.kb-source-viewer .kb-source-article {
+  width:min(100%,76ch); padding:0 var(--gutter) 24px; font-size:15px; line-height:1.75;
+}
+.kb-source-viewer .kb-source-text {
+  margin:10px 0 22px; white-space:pre-wrap; color:color-mix(in srgb,var(--ink) 86%,var(--paper)); overflow-wrap:anywhere;
+}
 .kb-source-viewer mark {
-  display:inline; color:${C.text}; background:color-mix(in srgb,#f1b948 29%,${C.surface});
-  -webkit-box-decoration-break:clone; box-decoration-break:clone; padding:2px 0; border-radius:2px;
+  display:inline; color:var(--ink); background:color-mix(in srgb,#f8c44b 28%,var(--paper));
+  -webkit-box-decoration-break:clone; box-decoration-break:clone; padding:2px 0; border-radius:3px;
 }
+.kb-source-viewer .kb-source-meta[data-copy=done] {
+  position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%);
+}
+.kb-source-viewer .kb-source-text[data-format=raw] { font:13px/1.7 ui-monospace,Consolas,monospace; tab-size:4 }
+.kb-source-viewer .kb-source-heading { color:var(--ink); font-size:17px; line-height:1.5; font-weight:600 }
+.kb-source-viewer .kb-source-heading[aria-level="1"] { font-size:24px; letter-spacing:-.02em }
+.kb-source-viewer .kb-source-heading[aria-level="2"] { font-size:20px; letter-spacing:-.01em }
+.kb-source-viewer .kb-source-hint {
+  display:flex; align-items:flex-start; gap:8px; margin-top:10px; padding:13px 0; line-height:1.7;
+  border-top:1px solid var(--line); font-size:12px; color:var(--sub);
+}
+.kb-source-viewer .kb-source-hint svg { margin-top:3px }
+.kb-source-viewer .kb-source-find { margin:0 var(--gutter) 16px }
+.kb-source-viewer .kb-source-find summary { justify-content:flex-start; padding-inline:5px 10px; font-size:13px }
+.kb-source-viewer .kb-source-find button {
+  display:flex; width:100%; align-items:baseline; justify-content:start;
+  gap:10px; padding:8px; border-radius:9px; font-size:13px; text-align:start; color:var(--ink);
+}
+.kb-source-viewer .kb-source-find b { flex:none; color:var(--sub); font-variant-numeric:tabular-nums }
+.kb-source-viewer .kb-source-state { display:flex; flex-direction:column; align-items:center; text-align:center; gap:12px; padding:14% var(--gutter); color:var(--sub) }
+.kb-source-viewer .kb-source-state p { margin:0; max-width:35ch }
+.kb-source-viewer .kb-source-state button { background:var(--hover); color:var(--ink) }
 .kb-source-viewer .kb-source-body:has(.kb-source-page) { display:flex; flex-direction:column }
-.kb-source-viewer .kb-source-viewport { overflow:auto; margin-top:12px; padding:1px; min-height:100px; overscroll-behavior:contain }
-.kb-source-viewer .kb-source-page { position:relative; box-shadow:0 0 0 1px ${C.border}; background:white }
+.kb-source-viewer .kb-source-pdf-tools {
+  flex:none; display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between;
+  padding:5px 10px; gap:4px; background:var(--paper); font-size:12px; border-bottom:1px solid var(--line);
+}
+.kb-source-viewer .kb-source-paginator { display:flex; align-items:center; color:var(--sub); gap:4px; font-variant-numeric:tabular-nums }
+.kb-source-viewer .kb-source-paginator input {
+  width:clamp(34px,5ch,68px); min-height:28px; border:1px solid var(--line); border-radius:7px; padding:0 3px;
+  background:var(--hover); font:inherit; color:var(--ink); text-align:center; appearance:textfield;
+}
+.kb-source-viewer .kb-source-paginator input::-webkit-inner-spin-button { appearance:none }
+.kb-source-viewer .kb-source-status { display:flex; align-items:center; gap:7px; flex:none; padding:9px 14px; border-top:1px solid var(--line) }
+.kb-source-viewer .kb-source-viewport {
+  flex:1; min-height:110px; overflow:auto; overscroll-behavior:contain; padding:clamp(8px,2.6cqi,24px);
+  background:color-mix(in srgb,var(--ink) 4%,var(--paper)); scrollbar-width:thin;
+}
+.kb-source-viewer .kb-source-page { position:relative; box-shadow:0 0 0 1px var(--line),0 2px 8px #0000000a; background:white }
 .kb-source-viewer .kb-source-page img { display:block; width:100%; max-width:none; height:auto }
-.kb-source-viewer .kb-source-box { position:absolute; pointer-events:none; background:rgba(255,201,38,.38); mix-blend-mode:multiply; outline:1px solid #c68b19 }
-.kb-source-page[data-match=block] .kb-source-box { outline:2px dashed #997121; background:rgba(255,201,38,.1) }
-.kb-source-dialog { padding:0; width:min(540px,96vw); height:min(740px,91dvh); max-width:96vw; max-height:91dvh; margin:auto;
-  border:1px solid ${C.border}; border-radius:14px; background:${C.surface}; box-shadow:0 16px 52px #10141c33; overflow:hidden }
-.kb-source-dialog::backdrop { background:#0b11264d }
-@media (pointer:coarse), (max-width:600px) { .kb-source-viewer button, .kb-source-viewer .kb-source-steps button { min-height:44px; min-width:44px } }
-@media (forced-colors:active) { .kb-source-viewer mark { outline:1px solid Highlight } }
+.kb-source-viewer .kb-source-box {
+  position:absolute; pointer-events:none; background:rgba(255,205,57,.39); mix-blend-mode:multiply;
+  box-shadow:0 1px #bb8518; border-radius:2px;
+}
+.kb-source-viewer .kb-source-page[data-match=block] .kb-source-box { outline:2px dashed #997121; background:rgba(255,201,38,.1); box-shadow:none }
+.kb-source-dialog {
+  padding:0; width:min(580px,96vw); height:min(800px,94dvh); max-width:96vw; max-height:94dvh; margin:auto;
+  border:1px solid ${C.border}; border-radius:16px; background:${C.surface}; box-shadow:0 18px 60px #11182730; overflow:hidden;
+}
+.kb-source-dialog::backdrop { background:#0b112646 }
+@container reader (max-width:860px) {
+  .kb-source-viewer .kb-source-switches:has(.kb-source-scopes) { flex-basis:100% }
+  .kb-source-viewer .kb-source-root { display:none }
+}
+@container reader (max-width:585px) {
+  .kb-source-viewer .kb-source-switches { flex-basis:100% }
+}
+@container reader (max-width:470px) {
+  .kb-source-viewer header { padding:6px; gap:6px }
+  .kb-source-viewer .kb-source-identity { flex:1 1 80px; gap:4px }
+  .kb-source-viewer .kb-source-path { padding-inline:8px; gap:5px }
+  .kb-source-viewer h3 {
+    display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; line-height:1.3; white-space:normal; overflow-wrap:anywhere;
+  }
+  .kb-source-viewer .kb-source-steps span[aria-live] { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+  .kb-source-viewer .kb-source-steps span[aria-hidden] { display:inline }
+  .kb-source-viewer .kb-source-switches button { padding-inline:8px }
+  .kb-source-viewer .kb-source-modes:has(+ .kb-source-scopes) span,.kb-source-viewer .kb-source-zoom span { display:none }
+  .kb-source-viewer .kb-source-modes:has(+ .kb-source-scopes) button,.kb-source-viewer .kb-source-zoom { width:var(--target); padding:0 }
+  .kb-source-viewer .kb-source-pdf-tools { padding-inline:6px }
+  .kb-source-viewer .kb-source-article { line-height:1.8 }
+}
+@container reader (max-width:380px) {
+  .kb-source-viewer .kb-source-path>svg { display:none }
+  .kb-source-viewer .kb-source-scopes button { padding-inline:5px; max-width:80px; line-height:1.25 }
+}
+@container reader (max-width:355px) {
+  .kb-source-viewer .kb-source-relocate span { display:none }
+  .kb-source-viewer .kb-source-relocate { min-width:var(--target) }
+}
+@media (pointer:coarse), (max-width:600px) {
+  .kb-source-viewer { --target:44px }
+  .kb-source-viewer .kb-source-switches button,.kb-source-viewer .kb-source-paginator input { min-height:44px; min-width:44px }
+}
+@media (prefers-reduced-motion:no-preference) {
+  .kb-source-viewer button { transition:background-color 110ms ease,color 110ms ease }
+}
+@media (forced-colors:active) {
+  .kb-source-viewer mark,.kb-source-viewer button[aria-pressed=true],.kb-source-viewer .kb-source-box { outline:1px solid Highlight }
+}
 `
+
+const paths = {
+  back: 'M17 10H3m6-6-6 6 6 6',
+  previous: 'm12 5-5 5 5 5',
+  next: 'm8 5 5 5-5 5',
+  file: 'M11.5 2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7.5L11.5 2Zm0 0v4a1.5 1.5 0 0 0 1.5 1.5h4',
+  code: 'm6 5-4 5 4 5m8-10 4 5-4 5M12 3l-4 14',
+  excerpt: 'M3 4h14M3 8h10M3 12h14M3 16h8',
+  page: 'M4 2h12a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V3a1 1 0 0 1 1-1ZM7 6h6m-6 4h6m-6 4h3',
+  jump: 'M5 15 15 5M6 5h9v9',
+  copy: 'M6 8a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2ZM12 3V2H4a2 2 0 0 0-2 2v8h1',
+  ok: 'm3 10 4.5 4.5L17 5',
+  info: 'M18 10a8 8 0 1 1-16 0 8 8 0 1 1 16 0ZM10 9v5m0-8v.3',
+  locate: 'M16.5 10a6.5 6.5 0 1 1-13 0 6.5 6.5 0 1 1 13 0ZM10 1v4m0 10v4M1 10h4m10 0h4M10 10h.1',
+  zoom: 'M14.5 8.5a6 6 0 1 1-12 0 6 6 0 1 1 12 0ZM13 13l4.5 4.5M6 8.5h5m-2.5-2.5v5',
+  fit: 'M2 4v12M18 4v12M5 10h10M8 7l-3 3 3 3m4-6 3 3-3 3',
+}
+
+function Glyph({ name }: { name: keyof typeof paths }): JSX.Element {
+  return <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+    strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name]}/></svg>
+}
 
 function failure(error: unknown): KnowledgeKey {
   if (error instanceof SourceReadError) {
@@ -95,17 +242,70 @@ function reveal(element: HTMLElement | null): void {
   if (target.left < region.left || target.right > region.right) viewport.scrollLeft += target.left - region.left - 14
 }
 
-function Excerpt({ view, t, literal }: { view: SourceWindow; t: Translate; literal: boolean }): JSX.Element {
+// Style complete Markdown headings only. Keep the original strings and mark
+// boundaries in the DOM and never interpret embedded HTML, images or links.
+function passageText(text: string, atStart: boolean, atEnd: boolean) {
+  const lines = text.split('\n')
+  return lines.map((line, i) => {
+    const complete = (i > 0 || atStart) && (i + 1 < lines.length || atEnd)
+    const heading = complete && /^(#{1,6})[ \t]+(?=\S)/u.exec(line)
+    const end = i + 1 < lines.length ? '\n' : ''
+    if (!heading) return line + end
+    return <span key={i}><span role="heading" aria-level={heading[1].length} className="kb-source-heading">
+      <span hidden>{heading[0]}</span>{line.slice(heading[0].length)}
+    </span>{end}</span>
+  })
+}
+
+function Excerpt({ view, t, literal, open, part, format }: {
+  part?: string; format: 'plain' | 'markdown' | 'raw'
+  view: SourceWindow; t: Translate; literal: boolean; open(n: number): void
+}): JSX.Element {
   const mark = useRef<HTMLElement>(null)
-  useEffect(() => { reveal(mark.current) }, [])
+  const [copy, setCopy] = useState<'idle' | 'pending' | 'done' | 'error'>('idle')
+  useEffect(() => { reveal(mark.current) }, [format])
+  useEffect(() => {
+    if (copy !== 'done') return
+    const timer = setTimeout(() => setCopy('idle'), 1800)
+    return () => clearTimeout(timer)
+  }, [copy])
+  const copyPassage = async () => {
+    if (copy === 'pending') return
+    setCopy('pending')
+    try {
+      await navigator.clipboard.writeText(view.passage)
+      setCopy('done')
+    } catch { setCopy('error') }
+  }
+  const formatLine = format === 'markdown' && !/^ {0,3}(?:`{3}|~{3})/mu.test(view.before + view.passage + view.after)
+    ? passageText : (text: string) => text
+  const start = view.before ? view.before.endsWith('\n') : !view.clippedBefore
+  const end = view.after ? view.after.startsWith('\n') : !view.clippedAfter
+  const copyLabel = t(copy === 'done' ? 'readerCopied' : 'readerCopyPassage')
+  const hint = literal ? t('readerLiteralHint') : view.before || view.after ? t('readerContext') : undefined
   return <>
-    {literal ? <p className="kb-source-meta">{t('readerLiteralHint')}</p>
-      : (view.before || view.after) && <p className="kb-source-meta">{t('readerContext')}</p>}
-    <div className="kb-source-text" dir="auto">
-      {view.clippedBefore && '…'}{view.before}<mark ref={mark}>{view.passage}</mark>{view.after}{view.clippedAfter && '…'}
+    <div className="kb-source-provenance">
+      <span>{t('readerChunk').replace('{n}', String(view.index + 1))}{part}</span>
+      <RecordedPages view={view} t={t} open={open}/>
+      <button type="button" className="kb-source-copy kb-source-icon" onClick={copyPassage}
+        aria-disabled={copy === 'pending'} aria-label={copyLabel} title={copyLabel}>
+        <Glyph name={copy === 'done' ? 'ok' : 'copy'}/>
+      </button>
     </div>
-    {view.partial && <p>{t('readerPartial')}</p>}
-    <p className="kb-source-meta">{t('readerHint')}</p>
+    <div className="kb-source-article">
+      <div role="status" className="kb-source-meta" data-copy={copy}>
+        {copy === 'error' ? t('readerCopyError') : copy === 'done' ? copyLabel : ''}
+      </div>
+      <div className="kb-source-text" data-format={format} dir="auto">
+        {view.clippedBefore && '…'}{formatLine(view.before, !view.clippedBefore, view.passage.startsWith('\n'))}
+        <mark ref={mark}>{formatLine(view.passage, start, end)}</mark>
+        {formatLine(view.after, view.passage.endsWith('\n'), !view.clippedAfter)}{view.clippedAfter && '…'}
+      </div>
+      {view.partial && <p>{t('readerPartial')}</p>}
+      <div className="kb-source-hint">
+        <Glyph name="info"/><span>{hint && <>{hint} </>}{t('readerHint')}</span>
+      </div>
+    </div>
   </>
 }
 
@@ -119,12 +319,12 @@ function RecordedPages({ view, t, open }: { view: SourceWindow; t: Translate; op
     {pages.map(n => {
       const page = t('sourcePage').replace('{page}', String(n + 1))
       return view.hasPdf
-        ? <button type="button" key={n} onClick={() => open(n)}>{page}</button>
+        ? <button type="button" key={n} onClick={() => open(n)}>{page}<Glyph name="jump"/></button>
         : <span className="kb-source-meta" key={n}>{page}</span>
     })}
   </div>
   return pages.length > 3
-    ? <details className="kb-recorded-pages"><summary>{label}</summary>{list}</details>
+    ? <details className="kb-recorded-pages"><summary><Glyph name="next"/>{label}</summary>{list}</details>
     : <div className="kb-recorded-pages">{list}</div>
 }
 
@@ -137,18 +337,41 @@ function Page({ page, t, select, zoom, setZoom, manual, literal }: {
   const first = useRef<HTMLSpanElement>(null)
   const locate = () => { reveal(first.current) }
   useEffect(locate, [zoom])
+  const zoomLabel = t(zoom ? 'readerFit' : 'readerZoom')
+  const locateLabel = t(literal ? 'readerBackToQuote' : 'readerBackToPassage')
   return <>
-    <div className="kb-source-inline">
-      <button type="button" className="kb-source-prev" aria-label={t('readerPrev')} title={t('readerPrev')}
-        disabled={!page.page} onClick={() => select(page.page - 1)}>←</button>
-      <span aria-live="polite" style={{ fontVariantNumeric: 'tabular-nums' }}>{numbers}</span>
-      <button type="button" className="kb-source-next" aria-label={t('readerNext')} title={t('readerNext')}
-        disabled={page.page + 1 >= page.count} onClick={() => select(page.page + 1)}>→</button>
-      <button type="button" aria-pressed={zoom} onClick={() => setZoom(!zoom)}>{t(zoom ? 'readerFit' : 'readerZoom')}</button>
-      {(manual || page.boxes.length > 0) && <button type="button" className="kb-source-relocate"
-        onClick={() => manual ? select() : locate()}>{t(literal ? 'readerBackToQuote' : 'readerBackToPassage')}</button>}
+    <div className="kb-source-pdf-tools">
+      <form className="kb-source-paginator" aria-label={numbers} onSubmit={e => {
+        e.preventDefault()
+        const input = e.currentTarget.elements.namedItem('page') as HTMLInputElement
+        if (input.checkValidity() && input.valueAsNumber !== page.page + 1) select(input.valueAsNumber - 1)
+      }}>
+        <button type="button" className="kb-source-prev kb-source-icon" aria-label={t('readerPrev')} title={t('readerPrev')}
+          disabled={!page.page} onClick={() => select(page.page - 1)}><Glyph name="previous"/></button>
+        <input name="page" type="number" inputMode="numeric" enterKeyHint="go" required min={1} max={page.count}
+          defaultValue={page.page + 1} aria-label={t('readerJumpPage')} title={t('readerJumpPage')}
+          onFocus={e => e.currentTarget.select()} onBlur={e => { e.currentTarget.value = String(page.page + 1) }}
+          onKeyDown={e => {
+            if (e.key !== 'Escape' || e.currentTarget.valueAsNumber === page.page + 1) return
+            e.stopPropagation()
+            e.preventDefault()
+            e.currentTarget.value = String(page.page + 1)
+          }}/>
+        <span aria-live="polite" aria-atomic="true" aria-label={numbers}>/ {page.count}</span>
+        <button type="button" className="kb-source-next kb-source-icon" aria-label={t('readerNext')} title={t('readerNext')}
+          disabled={page.page + 1 >= page.count} onClick={() => select(page.page + 1)}><Glyph name="next"/></button>
+      </form>
+      <div className="kb-source-inline">
+        <button type="button" className="kb-source-zoom" aria-label={zoomLabel} title={zoomLabel}
+          aria-pressed={zoom} onClick={() => setZoom(!zoom)}>
+          <Glyph name={zoom ? 'fit' : 'zoom'}/><span>{zoomLabel}</span>
+        </button>
+        {(manual || page.boxes.length > 0) && <button type="button" className="kb-source-relocate"
+          aria-label={locateLabel} title={locateLabel} onClick={() => manual ? select() : locate()}>
+          <Glyph name="locate"/><span>{locateLabel}</span>
+        </button>}
+      </div>
     </div>
-    <p className="kb-source-meta" style={{ marginTop: 10 }} role="status">{t(status[page.match])}</p>
     <div className="kb-source-viewport" role="region" aria-label={numbers} tabIndex={0}>
       <div className="kb-source-page" data-page={page.page + 1} data-match={page.match} style={{ width: zoom ? '200%' : '100%' }}>
         <img src={'data:image/png;base64,' + page.png} alt={numbers} onLoad={locate}/>
@@ -156,6 +379,9 @@ function Page({ page, t, select, zoom, setZoom, manual, literal }: {
           className="kb-source-box" style={{ left: x0 * 100 + '%', top: y0 * 100 + '%', width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%' }}/>)}
       </div>
     </div>
+    <p className="kb-source-meta kb-source-status" role="status">
+      <Glyph name={page.match === 'text' ? 'ok' : 'info'}/>{t(status[page.match])}
+    </p>
   </>
 }
 
@@ -180,9 +406,14 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   })
   const [index, setIndex] = useState(() => turn.findIndex(item => item.source === initial))
   const { source, quotes } = turn[index]
+  const documents = useMemo(() => readerDocuments(turn.map(item => item.source), t), [turn, t])
+  const [hidden, setHidden] = useState<ReadonlySet<number>>(() => new Set())
+  const positions = turn.map((_, i) => i).filter(i => i === index || !hidden.has(i))
+  const position = positions.indexOf(index)
   const [request, setRequest] = useState<Request>({ mode: 'excerpt' })
   const [response, setResponse] = useState<View>()
   const [zoom, setZoom] = useState(false)
+  const [raw, setRaw] = useState(false)
   const [header, setHeader] = useState({ title: source.title, hasPdf: false })
   const close = useRef<HTMLButtonElement>(null)
   const original = useRef<HTMLButtonElement>(null)
@@ -202,11 +433,13 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
     setZoom(false)
     read({ mode: 'excerpt' })
   }
-  const move = (delta: number) => {
-    const next = (index + turn.length + delta) % turn.length
+  const jump = (next: number) => {
+    if (next === index || !positions.includes(next)) return
+    setRaw(false)
     setIndex(next)
     showExcerpt(turn[next].source)
   }
+  const move = (delta: number) => jump(positions[(position + positions.length + delta) % positions.length])
   // Keep one navigation stop per retrieved passage, retaining only the selected
   // locator when switching away. Every range is re-read through the scoped API.
   const chooseScope = (quote?: SourceReference) => {
@@ -221,11 +454,32 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
     links?.deref()?.select(source)
     return () => links?.deref()?.select()
   }, [links, source])
+  // A picker exposes titles beyond the current source. Scope changes must
+  // also remove inactive destinations, without requesting those excerpts.
+  useEffect(() => {
+    if (turn.length < 2) return
+    const bases = new Set(turn.map(item => item.source.baseId))
+    const stop = Array.from(bases, base => api.watchSource(base, () => {
+      setHidden(previous => {
+        const removed = new Set(previous)
+        turn.forEach((item, i) => { if (item.source.baseId === base) removed.add(i) })
+        return removed
+      })
+    }))
+    return () => stop.forEach(unsubscribe => unsubscribe())
+  }, [api, turn])
   useEffect(() => {
     const controller = new AbortController()
     const signal = controller.signal
     function unavailable(error: 'readerMissing' | 'readerStale') {
       if (close.current?.closest('.kb-source-viewer')?.matches(':focus-within')) close.current.focus({ preventScroll: true })
+      setHidden(previous => {
+        const removed = new Set(previous)
+        turn.forEach(({ source: other }, i) => {
+          if (other.baseId === source.baseId && other.docId === source.docId && other.revision === source.revision) removed.add(i)
+        })
+        return removed
+      })
       setHeader({ title: '', hasPdf: false })
       setZoom(false)
       setResponse({ request, error })
@@ -257,49 +511,90 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
     }
     void load()
     return () => { unwatch(); controller.abort() }
-  }, [api, source, request])
+  }, [api, source, request, turn])
 
   const choices = view?.window?.hasPdf ? pageChoices(source, view.window.passage) : []
   const hasScopes = quotes.length > 1 || quotes.some(q => q.focus && (q.focus.start !== source.start || q.focus.end !== source.end))
+  const detail = !hidden.has(index) ? documents.labels.get(source.fingerprint) : undefined
+  const title = (detail?.prefix ?? '') + (header.title || t('readerUntitled'))
+  const markdown = !!view?.window && !header.hasPdf && /\.(?:md|markdown)$/i.test(header.title)
+  const scopes = hasScopes && view?.error !== 'readerMissing' && view?.error !== 'readerStale'
   return <section className="kb-source-viewer" aria-label={t('readerTitle')} onKeyDown={e => {
     if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); back() }
   }}>
     <style>{css}</style>
     <header>
-      <div className="kb-source-inline" style={{ justifyContent: 'space-between' }}>
-        <button ref={close} type="button" onClick={back} className="kb-source-return">← {t('backToReply')}</button>
-        {turn.length === 1 ? <span className="kb-source-meta">{t('readerChunk').replace('{n}', String(source.index + 1))}</span>
-          : <div className="kb-source-steps" role="group" aria-label={t('retrievedPassages')}>
-            <button type="button" aria-label={t('readerEarlier')} title={t('readerEarlier')} onClick={() => move(-1)}>
-              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden><path d="m10 3-5 5 5 5"/></svg>
-            </button>
-            <span aria-live="polite" aria-atomic="true">{t('readerSetPosition').replace('{n}', String(index + 1)).replace('{count}', String(turn.length))}</span>
-            <button type="button" aria-label={t('readerLater')} title={t('readerLater')} onClick={() => move(1)}>
-              <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden><path d="m10 3-5 5 5 5"/></svg>
-            </button>
-          </div>}
+      <div className="kb-source-identity">
+        <button ref={close} type="button" onClick={back} className="kb-source-icon kb-source-return"
+          title={t('backToReply')} aria-label={t('backToReply')}><Glyph name="back"/></button>
+        <div className="kb-source-pill kb-source-path" title={title}>
+          <Glyph name="file"/><span className="kb-source-root">{t('readerTitle')}</span>
+          <h3 dir="auto">{title}</h3>
+          {positions.length > 1 && documents.groups.length > 1 && <label className="kb-source-jump" title={t('readerJump') + ' · ' + title}>
+            <Glyph name="next"/>
+            <select aria-label={t('readerJump')} value={index} onChange={event => jump(Number(event.currentTarget.value))}>
+              {hidden.has(index) && <option value={index} disabled>{t('readerUntitled')}</option>}
+              {documents.groups.map(group => {
+                const available = group.positions.filter(i => !hidden.has(i))
+                if (!available.length) return null
+                return <optgroup key={group.positions[0]} label={group.title}>
+                  {available.map(i => {
+                    const ref = turn[i].source
+                    const label = documents.labels.get(ref.fingerprint)!
+                    const detail = t('readerChunk').replace('{n}', String(ref.index + 1)) + label.part
+                      + ' · ' + t(ref.focus ? 'readerLiteral' : 'readerPassage')
+                    return <option key={i} value={i} aria-label={label.title + ' · ' + detail}>{detail}</option>
+                  })}
+                </optgroup>
+              })}
+            </select>
+          </label>}
+        </div>
       </div>
-      <h3 dir="auto">{header.title || t('readerUntitled')}</h3>
-      {turn.length > 1 && <p className="kb-source-meta">{t('readerChunk').replace('{n}', String(source.index + 1))}</p>}
-      {hasScopes && view?.error !== 'readerMissing' && view?.error !== 'readerStale' &&
-        <div className="kb-source-inline kb-source-scopes" style={{ marginTop: 8 }} role="group" aria-label={t('readerScope')}>
+      {positions.length > 1 && <div className="kb-source-pill kb-source-steps" role="group" aria-label={t('retrievedPassages')}>
+        <button type="button" className="kb-source-icon" aria-label={t('readerEarlier')} title={t('readerEarlier')} onClick={() => move(-1)}>
+          <Glyph name="previous"/>
+        </button>
+        <span aria-live="polite" aria-atomic="true">{t('readerSetPosition').replace('{n}', String(position + 1)).replace('{count}', String(positions.length))}</span>
+        <span aria-hidden="true">{position + 1} / {positions.length}</span>
+        <button type="button" className="kb-source-icon" aria-label={t('readerLater')} title={t('readerLater')} onClick={() => move(1)}>
+          <Glyph name="next"/>
+        </button>
+      </div>}
+      {(header.hasPdf || markdown || scopes) && <div className="kb-source-switches">
+        {header.hasPdf && <div className="kb-source-pill kb-source-modes" role="group" aria-label={t('readerTitle')}>
+          <button type="button" className="kb-source-excerpt" aria-pressed={request.mode === 'excerpt'}
+            title={t('readerExcerpt')} aria-label={t('readerExcerpt')}
+            onClick={() => { if (request.mode !== 'excerpt') read({ mode: 'excerpt' }) }}>
+            <Glyph name="excerpt"/><span>{t('readerExcerpt')}</span>
+          </button>
+          <button ref={original} type="button" className="kb-source-original" aria-pressed={request.mode === 'pdf'}
+            title={t('readerPdf')} aria-label={t('readerPdf')}
+            onClick={() => { if (request.mode !== 'pdf') showPage() }}>
+            <Glyph name="page"/><span>{t('readerPdf')}</span>
+          </button>
+        </div>}
+        {markdown && <div className="kb-source-pill kb-source-modes" role="group" aria-label={t('readerTitle')}>
+          <button type="button" aria-pressed={!raw} title={t('preview')} aria-label={t('preview')} onClick={() => setRaw(false)}>
+            <Glyph name="page"/><span>{t('preview')}</span>
+          </button>
+          <button type="button" aria-pressed={raw} title={t('readerRaw')} aria-label={t('readerRaw')} onClick={() => setRaw(true)}>
+            <Glyph name="code"/><span>{t('readerRaw')}</span>
+          </button>
+        </div>}
+        {scopes && <div className="kb-source-pill kb-source-scopes" role="group" aria-label={t('readerScope')}>
           <button type="button" aria-pressed={!source.focus} onClick={() => chooseScope()}>{t('readerPassage')}</button>
           {quotes.map((quote, i) => <button type="button" key={sourceKey(quote)}
             aria-pressed={sourceKey(quote) === sourceKey(source)} onClick={() => chooseScope(quote)}>
             {quotes.length === 1 ? t('readerLiteral') : t('readerQuoteNumber').replace('{n}', String(i + 1))}
           </button>)}
         </div>}
-      {header.hasPdf && <div className="kb-source-inline" style={{ marginTop: 12 }}>
-        <button type="button" className="kb-source-excerpt" aria-pressed={request.mode === 'excerpt'}
-          onClick={() => { if (request.mode !== 'excerpt') read({ mode: 'excerpt' }) }}>{t('readerExcerpt')}</button>
-        <button ref={original} type="button" className="kb-source-original" aria-pressed={request.mode === 'pdf'}
-          onClick={() => { if (request.mode !== 'pdf') showPage() }}>{t('readerPdf')}</button>
       </div>}
-      {view?.window && <RecordedPages view={view.window} t={t} open={showPage}/>}
     </header>
     <div className="kb-source-body" key={sourceKey(source) + '-' + request.mode} aria-busy={!view}>
-      {!view && <p role="status">{t('readerLoading')}</p>}
-      {view?.error && <div className="kb-source-error" role="alert">
+      {!view && <p className="kb-source-state" role="status">{t('readerLoading')}</p>}
+      {view?.error && <div className="kb-source-state kb-source-error" role="alert">
+        <Glyph name="info"/>
         <p>{t(view.error)}</p>
         {!['readerMissing', 'readerLimit', 'readerStale'].includes(view.error)
           && <button type="button" onClick={() => {
@@ -307,9 +602,10 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
             read({ ...request })
           }}>{t('readerRetry')}</button>}
       </div>}
-      {view?.window && <Excerpt view={view.window} t={t} literal={!!source.focus}/>}
+      {view?.window && <Excerpt view={view.window} t={t} open={showPage} literal={!!source.focus} part={detail?.part}
+        format={markdown ? (raw ? 'raw' : 'markdown') : 'plain'}/>}
       {choices.length > 0 && <details className="kb-source-find">
-        <summary>{t('readerFindPart')}</summary>
+        <summary><Glyph name="next"/>{t('readerFindPart')}</summary>
         {choices.map(piece => <button type="button" key={piece.start} onClick={() => showPage(undefined, piece)}>
           <b>{piece.n}</b> <bdi>{piece.label}</bdi>
         </button>)}

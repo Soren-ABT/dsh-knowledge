@@ -5,7 +5,7 @@ import type { KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
 import { CompactReader, SourceReader, type TurnLinks } from './source-reader.js'
 import { C, accentSoft } from './theme.js'
-import { turnSources, literalMatches, readerItems, sourceKey, type Call, type Background, type Closing } from './source-records.js'
+import { turnSources, literalMatches, readerDocuments, readerItems, sourceKey, type Call, type Background, type Closing } from './source-records.js'
 
 type Data<T> = { subscribe(fn: () => void): () => void; getSnapshot(): readonly T[] }
 interface Nodes {
@@ -59,12 +59,22 @@ const tailCss = `
 @media (pointer:coarse), (max-width:600px) { .kb-turn-sources > button { min-height:44px } }
 `
 
-function restore(button?: HTMLButtonElement) {
-  if (!button) return
+function origin(button: HTMLButtonElement) {
+  const turn = button.closest<HTMLElement>('.kb-turn-sources')
+  return { button: new WeakRef(button), turn: turn && new WeakRef(turn) }
+}
+
+function restore(from?: ReturnType<typeof origin>) {
+  if (!from) return
   requestAnimationFrame(() => {
-    if (!button.isConnected) return
-    button.focus({ preventScroll: true })
-    button.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    const button = from.button.deref()
+    const turn = from.turn?.deref()
+    // A long list can have been collapsed while its dock was open.
+    const target = button?.isConnected ? button : turn?.querySelector<HTMLButtonElement>('.kb-source-more')
+      ?? turn?.querySelector<HTMLButtonElement>('.kb-source-open')
+    if (!target?.isConnected || target.ownerDocument.activeElement?.closest('.kb-source-viewer,.kb-source-dialog[open]')) return
+    target.focus({ preventScroll: true })
+    target.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   })
 }
 
@@ -98,8 +108,9 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
   const quotes = useMemo(() => literalMatches(calls, injected, settled)
     .filter(q => retrieved.some(r => r.fingerprint === q.source.fingerprint)), [calls, injected, settled, retrieved])
   const [expanded, setExpanded] = useState(false)
-  const [local, setLocal] = useState<{ source: SourceReference; button: HTMLButtonElement }>()
+  const [local, setLocal] = useState<{ source: SourceReference; from: ReturnType<typeof origin> }>()
   const [active, setActive] = useState<SourceReference>()
+  const { labels } = useMemo(() => readerDocuments(retrieved, t), [retrieved, t])
   const refs = useMemo(() => retrieved.filter(item => !quotes.some(q =>
     q.source.fingerprint === item.fingerprint)), [retrieved, quotes])
   const turn = useMemo<TurnLinks>(() => ({
@@ -111,6 +122,9 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
     },
   }), [retrieved, quotes, refs])
   const links = useMemo(() => new WeakRef(turn), [turn])
+  const show = (source: SourceReference, button: HTMLButtonElement) => {
+    if (!open(source, button, links)) setLocal({ source, from: origin(button) })
+  }
   const activeKey = active && sourceKey(active)
   const extra = refs.length - 3
   const caption = retrieved.length === MAX_SOURCE_REFS ? t('readerBound').replace('{n}', String(MAX_SOURCE_REFS)) : t('readerHint')
@@ -121,12 +135,12 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
       <span style={{ color: C.muted }}>{t('readerLiteralHint')}</span>
     </span>}
     {quotes.map(({ text, source }) => {
-      const title = source.title || t('readerUntitled')
-      const label = t('openPassage').replace('{n}', String(source.index + 1)).replace('{title}', () => title) + ' · ' + text
+      const { title, part } = labels.get(source.fingerprint)!
+      const label = t('openPassage').replace('{n}', String(source.index + 1)).replace('{title}', () => title) + part + ' · ' + text
       return <button type="button" className="kb-source-open kb-quote-open" key={sourceKey(source)}
         data-doc-id={source.docId} data-chunk-id={source.chunkId} title={label} aria-label={label}
         aria-current={activeKey === sourceKey(source) ? true : undefined}
-        onClick={e => { if (!open(source, e.currentTarget, links)) setLocal({ source, button: e.currentTarget }) }}>
+        onClick={e => show(source, e.currentTarget)}>
         <Book/><bdi className="kb-literal">“{text}”</bdi><bdi className="kb-literal-doc">{title}</bdi>
       </button>
     })}
@@ -134,29 +148,25 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
       {t(quotes.length ? 'readerOthers' : 'retrievedPassages')}
     </span>}
     {(expanded ? refs : refs.slice(0, 3)).map(source => {
-      const title = source.title || t('readerUntitled')
+      const { title, detail, part } = labels.get(source.fingerprint)!
       const n = String(source.index + 1)
-      const same = retrieved.filter(item => item.baseId === source.baseId && item.docId === source.docId)
-      const ranges = same.filter(item => item.chunkId === source.chunkId)
-      const part = ranges.length > 1 ? t('readerPart').replace('{n}', String(ranges.indexOf(source) + 1)) : ''
-      const detail = same.length > 1 ? [t('readerChunk').replace('{n}', n), part].filter(Boolean).join(' · ') : ''
-      const label = t('openPassage').replace('{n}', n).replace('{title}', () => title) + (part ? ' · ' + part : '')
+      const label = t('openPassage').replace('{n}', n).replace('{title}', () => title) + part
       return <button type="button" key={source.fingerprint} className="kb-source-open"
         data-doc-id={source.docId} data-chunk-id={source.chunkId} title={label} aria-label={label}
         aria-current={active?.fingerprint === source.fingerprint ? true : undefined}
-        onClick={e => { if (!open(source, e.currentTarget, links)) setLocal({ source, button: e.currentTarget }) }}>
+        onClick={e => show(source, e.currentTarget)}>
         <Book/>
         <bdi style={{ whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{title}</bdi>
         {detail && <span aria-hidden style={{ flexShrink: 0, color: C.muted, fontVariantNumeric: 'tabular-nums' }}>{detail}</span>}
       </button>
     })}
-    {extra > 0 && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
+    {extra > 0 && <button className="kb-source-more" type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}
       style={{ background: 'transparent', color: C.text, cursor: 'pointer', border: 0, font: 'inherit', padding: 6, minHeight: 32 }}>
       {expanded ? t('fewerPassages') : t('morePassages').replace('{n}', String(extra))}
     </button>}
     {expanded && retrieved.length === MAX_SOURCE_REFS && <span style={{ color: C.muted }}>{caption}</span>}
     {local && <CompactReader api={api} t={t} source={local.source} links={links}
-      back={() => { setLocal(undefined); restore(local.button) }}/>}
+      back={() => { setLocal(undefined); restore(local.from) }}/>}
   </section>
 }
 
@@ -184,7 +194,7 @@ export function installTurnSources(ctx: Context, slots: Slots, api: KnowledgeApi
     }
     // Only the selected locator belongs to host navigation. Do not duplicate
     // a turn's metadata in the session or keep unmounted turns alive.
-    const buttons = new Map<number, { button: WeakRef<HTMLButtonElement>; links: WeakRef<TurnLinks> }>()
+    const buttons = new Map<number, { from: ReturnType<typeof origin>; links: WeakRef<TurnLinks> }>()
     let serial = 0
     scope.effect(() => sidebarRightTabs.register({ id: TAB, kind: TAB, title: () => t('readerTitle'), guide: [] }))
     localSlots.inject('sidebar.right.pane.tab', () => localSlots.register({ name: 'sidebar.right.pane.tab', key: TAB },
@@ -195,13 +205,13 @@ export function installTurnSources(ctx: Context, slots: Slots, api: KnowledgeApi
         const entry = n === undefined ? undefined : buttons.get(n)
         return <SourceReader key={n} api={api} t={t} source={source} links={entry?.links} back={() => {
           tab.actions?.close()
-          if (n !== undefined) { restore(entry?.button.deref()); buttons.delete(n) }
+          if (n !== undefined) { restore(entry?.from); buttons.delete(n) }
         }}/>
       }))
     scope.effect(() => {
       dock = (source, button, links) => {
         const n = ++serial
-        buttons.set(n, { button: new WeakRef(button), links })
+        buttons.set(n, { from: origin(button), links })
         buttons.delete(n - 32)
         sidebarRight.openTab(TAB, { params: { source, serial: n } })
         return true

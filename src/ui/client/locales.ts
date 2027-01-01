@@ -12,9 +12,11 @@ export type KnowledgeKey =
   | 'mineruNoConnection' | 'mineruProbeTimeout' | 'mineruProbeFailed' | 'mineruBadProbeResult' | 'mineruStartTimeout' | 'mineruPrepFailed' | 'mineruPrepCanceled'
   | 'readerLiteral' | 'readerLiteralHint' | 'readerOthers'
   | 'readerScope' | 'readerPassage' | 'readerQuoteNumber'
+  | 'readerCopyPassage' | 'readerCopied' | 'readerCopyError' | 'readerJumpPage' | 'readerRaw'
   | 'retrievedPassages' | 'openPassage' | 'morePassages' | 'fewerPassages' | 'backToReply' | 'readerTitle'
   | 'readerHint' | 'readerExcerpt' | 'readerPdf' | 'readerChunk' | 'readerPartial' | 'readerMissing'
   | 'readerSetPosition' | 'readerEarlier' | 'readerLater'
+  | 'readerDocument' | 'readerJump'
   | 'readerStale' | 'readerLimit' | 'readerBusy' | 'readerFailed' | 'readerLoading' | 'readerNoPage'
   | 'readerText' | 'readerHeading' | 'readerBlock' | 'readerPageOnly' | 'readerPrev' | 'readerNext' | 'readerZoom'
   | 'readerFindPart' | 'readerFindingPart'
@@ -467,8 +469,11 @@ export const zh: Record<KnowledgeKey, string> = {
   mineruPrepCanceled: '操作已取消。已保留校验通过的模型和部分下载。',
   readerLiteral: '回答中的引文', readerLiteralHint: '引文与检索片段逐字匹配，请结合原文核对结论。', readerOthers: '其他检索片段',
   readerScope: '查看范围', readerPassage: '检索片段', readerQuoteNumber: '引文 {n}',
+  readerCopyPassage: '复制高亮文字', readerCopied: '已复制', readerCopyError: '复制失败，请选中文字手动复制。',
+  readerJumpPage: '输入页码，按回车跳转', readerRaw: '查看源码',
   retrievedPassages: '本轮检索', openPassage: '查看《{title}》索引块 {n}', morePassages: '另 {n} 段',
   readerSetPosition: '本轮 {n} / {count}', readerEarlier: '上一条检索结果', readerLater: '下一条检索结果',
+  readerDocument: '文档 {n}', readerJump: '切换来源',
   fewerPassages: '收起', backToReply: '返回回答', readerTitle: '知识库来源', readerUntitled: '未命名材料',
   readerHint: '检索结果可能包含反例或旧版本，请对照原文判断。', readerExcerpt: '摘录', readerPdf: 'PDF 原页',
   readerChunk: '索引块 {n}', readerPartial: '这份文件仅完成了部分解析。', readerMissing: '当前无法查看，资料可能已移除或不在启用范围内。',
@@ -996,8 +1001,11 @@ export const en: Record<KnowledgeKey, string> = {
   mineruPrepCanceled: 'Operation canceled. Verified models and partial downloads were retained.',
   readerLiteral: 'Quoted in the reply', readerLiteralHint: 'The words match a retrieved passage exactly. Check the claim in context.', readerOthers: 'Other retrieved passages',
   readerScope: 'Reading scope', readerPassage: 'Retrieved passage', readerQuoteNumber: 'Quote {n}',
+  readerCopyPassage: 'Copy highlighted text', readerCopied: 'Copied', readerCopyError: 'Select the text and copy it manually.',
+  readerJumpPage: 'Enter a page number and press Enter to go', readerRaw: 'Source',
   retrievedPassages: 'Retrieved this turn', openPassage: 'View {title}, chunk {n}', morePassages: '{n} more',
   readerSetPosition: 'Source {n} of {count}', readerEarlier: 'Previous result this turn', readerLater: 'Next result this turn',
+  readerDocument: 'Document {n}', readerJump: 'Switch source',
   fewerPassages: 'Show less', backToReply: 'Back to reply', readerTitle: 'Knowledge sources', readerUntitled: 'Untitled',
   readerHint: 'Results may include counterexamples or older versions. Check the source before relying on a claim.',
   readerExcerpt: 'Excerpt', readerPdf: 'Original PDF', readerChunk: 'Chunk {n}', readerPartial: 'Only part of this file was parsed.',
