@@ -32,6 +32,8 @@ export interface SearchExecutionOptions {
   readonly rerank?: 'configured' | 'skip'
   /** A consumer rendering whole windows can skip all auxiliary focus work. */
   readonly skipAdaptiveFocus?: boolean
+  /** Internal lookup consumers read the canonical anchor, never a sibling. */
+  readonly anchorsOnly?: boolean
   readonly signal?: AbortSignal
   /** Absolute deadline for synchronous retrieval lanes. Internal callers use
    * this alongside signal so SQLite can interrupt itself while JS is blocked. */
@@ -215,6 +217,7 @@ export class KnowledgeSearch {
     if (query.length > 2000) throw new Error('search query must not exceed 2000 characters')
     const variants = normalizeQueryVariants(query, request.queries)
     const plan = this.plan(request)
+    if (execution.anchorsOnly) plan.radius = 0
     if (request.semantic === true || request.adaptive === true) plan.primaryQuery = query
     const { scope, config, requestedMode, embedding } = plan
     if (!scope.length || plan.documentFilter?.docIds?.length === 0) {

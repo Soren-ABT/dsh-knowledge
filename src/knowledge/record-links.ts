@@ -42,6 +42,27 @@ function declaredLabels(text: string) {
   return [...labels]
 }
 
+// Only derive keys from the highlighted text or a verified short record
+// that will itself be shown as evidence for the link.
+export function selectionKeys(text: string, title: string) {
+  const statement = currentStatement(text)
+  if (historical.test(title) || historical.test(statement)) return []
+  const ids = extractStrictIdentifiers(statement).filter(isRecordKey)
+  return ids.length ? ids.map(id => id.value.toLowerCase()) : declaredLabels(statement)
+}
+
+export function matchesSelection(text: string, title: string, key: string) {
+  const statement = currentStatement(text)
+  if (historical.test(title) || historical.test(statement)) return false
+  const codes = extractStrictIdentifiers(statement).filter(isRecordKey)
+  return (codes.length === 0 || (codes.length === 1 && codes[0].value.toLowerCase() === key))
+    && containsStrictIdentifier(statement, { kind: 'compound', value: key })
+}
+
+export function currentRecord(text: string, title: string) {
+  return !historical.test(title) && !historical.test(currentStatement(text))
+}
+
 const filler = /^(?:the|what|where|which|when|does|how|for|can|you|this|and|was|with|from|are|has|about|that|will|who|whose|our|should|would|could|please|give|find|name|show|tell|have|been|were|their|your|request|document)$/u
 function subjectScore(query: string, text: string) {
   const parts = words(text)
@@ -166,6 +187,14 @@ export class RecordLinks {
       }
     }
     this.declarations.clear()
+  }
+
+  selection(id: string, keys: readonly string[]) {
+    const row = this.byId.get(id)
+    return keys.map(key => {
+      if (!isRecordKey({ kind: 'compound', value: key }) && !row?.codes.includes(key)) return []
+      return this.groups.get(key)?.filter(member => member !== id) ?? []
+    })
   }
 
   find(query: string, candidates: readonly Candidate[] = []) {

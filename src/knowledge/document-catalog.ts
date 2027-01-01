@@ -159,6 +159,7 @@ class BaseIndex {
  * generation that has not yet been acknowledged by the metadata store. */
 export class DocumentCatalog {
   private bases?: Map<string, BaseIndex>
+  private readonly lastTitle = new WeakMap<object, { title: string; id?: string; ambiguous: boolean }>()
   // One browsed folder, bounded independently of the number of libraries.
   private search?: {
     rows: KnowledgeDocument[]; term: string; matches: KnowledgeDocument[]
@@ -215,6 +216,30 @@ export class DocumentCatalog {
   list(baseId: string): KnowledgeDocument[] {
     const rows = this.get(baseId)?.rows
     return rows ? Array.from(rows.values(), copyDocument) : []
+  }
+
+  /** A native reader quote carries a title, not a document ID. Compare
+   * catalog metadata without cloning every document or reading raw files. */
+  uniqueTitle(baseIds: readonly string[], title: string): string | undefined {
+    let found: string | undefined
+    for (const baseId of baseIds) {
+      const base = this.get(baseId)
+      if (!base) continue
+      const version = base.epoch()
+      let cached = this.lastTitle.get(version)
+      if (cached?.title !== title) {
+        cached = { title, ambiguous: false }
+        for (const doc of base.rows.values()) {
+          if (doc.title !== title || !doc.chunkCount) continue
+          if (cached.id !== undefined) { cached.ambiguous = true; break }
+          cached.id = doc.id
+        }
+        this.lastTitle.set(version, cached)
+      }
+      if (cached.ambiguous || (found !== undefined && cached.id !== undefined)) return
+      found ??= cached.id
+    }
+    return found
   }
 
   listingRevision(baseId: string, coverage: string): string | undefined {

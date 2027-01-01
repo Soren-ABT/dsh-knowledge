@@ -23,6 +23,7 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { resolveSource, SourcePreview } from './source-reader.js'
+import { readerEvidence } from './reader-evidence.js'
 import type { SourceReference, SourceTextRequest } from './source-reference.js'
 import { sourceTextSlice } from './source-text.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
@@ -3664,6 +3665,27 @@ export class KnowledgeService extends Service {
 
   getSourceWindow(ref: SourceReference) {
     return this.currentSource(ref).window
+  }
+
+  async readerEvidence(baseIds: readonly string[], title: string, selection: string, question: string, signal: AbortSignal, deadlineAt: number) {
+    const store = this.requireStore()
+    const allowed = () => {
+      if (signal.aborted || Date.now() >= deadlineAt || !this.isEnabled() || !this.getConfig().autoRetrieve || this.requireStore() !== store) return false
+      const enabled = new Set(this.resolveInvocationScope().enabled.map(base => base.id))
+      return baseIds.every(id => {
+        if (!enabled.has(id) || this.evidenceVerifierFor([id])) return false
+        const config = this.getConfigFor(id)
+        return config.autoRetrieve && config.autoRetrieveWeight > 0
+      })
+    }
+    if (!allowed()) return
+    const results = await readerEvidence(store, baseIds, title, selection, question, signal, async (baseId, key) => {
+      if (!allowed() || (!store.retrievalLane && store.catalog.summary(baseId).chunkCount > 256)) return []
+      const result = await this.search({ baseId, mode: 'lexical', query: key, topK: 12 },
+        { invocation: true, rerank: 'skip', signal, deadlineAt, anchorsOnly: true })
+      return result.hits
+    })
+    if (allowed() && results?.current()) return results.hits
   }
 
   getSourceText(ref: SourceReference, options: SourceTextRequest) {

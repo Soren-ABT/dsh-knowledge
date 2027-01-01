@@ -23,8 +23,9 @@ export async function mountGrounding() {
     finally { await rm(home, { force: true, recursive: true }) }
   })
   const tables = { bases: new FakeTable<string, unknown>(), documents: new FakeTable<string, unknown>() }
+  let settings: unknown = { overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }
   ctx.provide('storageDomain', { open: async () => ({
-    name: 'knowledge', global: { get: () => ({ overrides: {}, groups: [], enabled: true, enabledBaseIds: [] }), set: async () => {} },
+    name: 'knowledge', global: { get: () => settings, set: async (value: unknown) => { settings = value } },
     table: (name: keyof typeof tables) => tables[name], close: async () => {},
   }) })
   ctx.provide('webServer', { register: () => () => {} })

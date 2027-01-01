@@ -1,0 +1,84 @@
+import { currentRecord, recordRelevance } from './record-links.js'
+import { terms } from './title-index.js'
+import type { SearchHit } from './types.js'
+
+const weekdays = /星期[日天一二三四五六]|周[日天一二三四五六]|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b/giu
+const ignore = /^(?:this|that|these|those|there|after|before|only|other|also|first|when|while|then|next|have|some|made|time|need|from|last|about|again|under)$/iu
+
+// Compare literal names and phrases only on a bounded local shortlist.
+// Field words in the question are tie breakers, never the bridge itself.
+function affinity(source: string, text: string, question: string, focus: string) {
+  const days = source.match(weekdays)
+  if (days?.length && text.match(weekdays)?.some(day => !days.includes(day))) return 0
+  const books = [...focus.matchAll(/《[^》\n]{2,64}》/gu)]
+  if (books.length && text.includes('《') && !books.some(m => text.includes(m[0]))) return 0
+  const tokens = (s: string) => terms(s.replace(/([a-z]{3,}e)s\b/giu, '$1'))
+    .filter(t => t.key.length >= 3 && /^[a-z]+$/u.test(t.key) && !ignore.test(t.word))
+  const target = new Set(tokens(text).map(t => t.key))
+  const shared = new Map(tokens(source).filter(t => target.has(t.key)).map(t => [t.key, t.proper]))
+  const proper = [...shared.values()].filter(Boolean).length
+  const english = shared.size >= 2 ? shared.size * 2 + proper : 0
+  const pairs = new Set<string>()
+  let longest = 0
+  for (const [run] of source.matchAll(/\p{Script=Han}{2,}/gu)) {
+    for (let i = 0; i + 1 < run.length; i++) {
+      const pair = run.slice(i, i + 2)
+      if (!text.includes(pair)) continue
+      pairs.add(pair)
+      let n = 2
+      while (n < 16 && i + n < run.length && text.includes(run.slice(i, i + n + 1))) n++
+      longest = Math.max(n, longest)
+    }
+  }
+  const chinese = longest >= 3 || pairs.size >= 3 ? longest + pairs.size : 0
+  const bridge = Math.max(chinese, english)
+  if (!bridge) return 0
+  const local = [...pairs].filter(pair => focus.includes(pair)).length
+  // A locally named entity often reappears beside other entities in a
+  // directory. Prefer names repeated in the sentence with the selection.
+  const repeated = [...pairs].some(pair => focus.includes(pair) && source.indexOf(pair) !== source.lastIndexOf(pair))
+  return bridge + Math.min(4, local) + (repeated ? 3 : 0) + Math.min(3, recordRelevance(question, text))
+}
+
+// A secondary hop requires an explicit named entity in the destination or
+// an explicit handoff, never a recursive expansion of arbitrary neighbors.
+function destinations(text: string) {
+  const names = [...text.matchAll(/\b[A-Z][a-z]{2,}(?: [A-Z][a-z]{2,}){1,2}\b/gu)].map(m => m[0])
+  for (const match of text.matchAll(/(?:交给|转交|移交|委托|转至|负责方为)(?:了)?[「“《]?(\p{Script=Han}{2,10})(?=[」”》。！；，\s]|$)/gu)) names.push(match[1])
+  return [...new Set(names)].slice(0, 3)
+}
+
+export async function relatedPassages(source: SearchHit, selection: string, question: string,
+  lookup: (query: string) => Promise<readonly SearchHit[]>) {
+  const { text } = source
+  if (text.length > 512 || !currentRecord(text, source.documentTitle)) return []
+  const eligible = (hit: SearchHit) => hit.baseId === source.baseId && hit.docId !== source.docId
+    && hit.text.length <= 1024 && hit.text !== text && currentRecord(hit.text, hit.documentTitle)
+  // Prefer the sentence containing the selected words. A warning such as
+  // "do not confuse with …" must not become a stronger link than the name.
+  const topic = text.replace(/(?:别|不要|请勿)(?:混|误|错)[^。；！\n]+|\b(?:not to be confused with|do not confuse with) [^.!?\n]+/giu, '')
+  const sentence = text.split(/[。！？!?]|\.\s/u).find(s => s.includes(selection)) ?? selection
+  const clues = topic.replace(/\b\d{1,4}\b/gu, ' ')
+  const candidates = await lookup(clues + '\n' + question.slice(0, 160))
+  const place = /^([A-Z][a-z]{2,}) (?:[A-Z][a-z]{2,})(?: [A-Z][a-z]{2,})?$/u.exec(selection)
+  const ranked = candidates.filter(eligible).map(hit => {
+    // Sharing the first word of a proper name does not identify a place.
+    if (place && hit.text.includes(place[1] + ' ') && !hit.text.includes(selection)) return { hit, value: 0 }
+    // A named source is stronger than an incidental title word. A label
+    // alone must never create a relationship absent from the body.
+    const value = affinity(topic, hit.text, question, sentence)
+    const title = hit.documentTitle.replace(/\.[a-z0-9]{1,6}$/iu, '')
+    const named = value && title.length >= 3 && (topic.includes(title)
+      || terms(title).some(t => t.proper && t.key.length >= 4 && !t.word.match(weekdays)
+        && topic.includes(t.word[0].toUpperCase() + t.word.slice(1))))
+    return { hit, value: value + (named ? 3 : 0) }
+  })
+    .filter(x => x.value >= 5).sort((a, b) => b.value - a.value)
+  if (!ranked.length || ranked[1]?.value === ranked[0].value) return []
+  const best = ranked[0].hit
+  const next = destinations(best.text).filter(name => !text.includes(name))
+  if (!next.length || !/\b(?:who|which|where|whose)\b|谁|哪[位里儿]|何处/iu.test(question)) return [best]
+  const linked = (await lookup(next.join(' ') + ' ' + question.slice(0, 128)))
+    .filter(hit => eligible(hit) && hit.docId !== best.docId && next.some(name => hit.text.includes(name)))
+  return linked.length === 1 ? [best, linked[0]] : [best]
+}

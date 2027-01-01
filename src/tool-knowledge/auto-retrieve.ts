@@ -4,6 +4,7 @@ import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
 import type { SourceReference } from '../knowledge/source-reference.js'
 import { VisibleSources } from './visible-sources.js'
+import { readerFollowup, readerKey, renderReaderEvidence } from './reader-followup.js'
 import { configuredCounter } from './token-budget.js'
 import { measureDisplay } from './display-scope.js'
 import {
@@ -34,6 +35,10 @@ export function registerAutoRetrieve(ctx: Context): void {
     // Search only the admitted text of messages from this claim.
     const ids = new Set(messages.map(message => message.id))
     const admitted = decision.messages.filter(message => ids.has(message.id))
+    // Flattening two text blocks can move a quote marker away from the
+    // line start. Never reinterpret such a batch as an ordinary remote query.
+    const blocks = admitted.filter(m => m.source?.kind === 'user').flatMap(m => m.content.filter(p => p.type === 'text'))
+    if (blocks.length > 1 && blocks.some(p => p.type === 'text' && /^> /mu.test(p.text))) return decision
     const text = userTextOf(admitted)
     if (text.length === 0) return decision
     // Bind to the history selected by this request, even for a search with
@@ -43,7 +48,7 @@ export function registerAutoRetrieve(ctx: Context): void {
     const binding = turn.binding
     if (signal.aborted || !binding || retrievalHistories.get(knowledge)?.get(agent.id) !== binding.history) return decision
     const { history, order } = binding
-    const remembered = cleanRetrieveQuery(text)
+    const remembered = cleanRetrieveQuery(binding.question)
     if (remembered) {
       // A slow request must not evict a more recent turn or reverse the
       // priority of the two bounded, cleaned follow-up queries.
@@ -146,7 +151,7 @@ interface RetrievalHistory {
 }
 
 interface AdmittedTurn {
-  binding?: { history: RetrievalHistory; order: number }
+  binding?: { history: RetrievalHistory; order: number; question: string }
 }
 
 const retrievalHistories = new WeakMap<KnowledgeService, Map<string, RetrievalHistory>>()
@@ -215,6 +220,9 @@ async function prepareBackground(
     // Resolve an explicit base against the complete registry BEFORE enabled
     // scope and auto-retrieve switches/weights. Naming an inaccessible or
     // opted-out base must fail closed instead of searching other bases.
+    const quote = readerFollowup(text)
+    if (quote === null) return
+    if (quote) text = quote.question
     const scope = knowledge.resolveInvocationScope()
     const namedBase = findNamedBase(scope.all, text)
     const bases = scope.enabled.filter(base => {
@@ -232,14 +240,14 @@ async function prepareBackground(
     const baseIds = bases.map(base => base.id)
     const history = retrievalHistory(knowledge, agent.id, JSON.stringify([...baseIds].sort()))
     const order = ++history.sequence
-    if (turn) turn.binding = { history, order }
+    if (turn) turn.binding = { history, order, question: text }
     const now = Date.now()
-    const queryPlan = planAutoRetrieveQueries(text, contextText ?? history.recent.map(entry => entry.text))
+    const queryPlan = planAutoRetrieveQueries(text, quote ? [] : contextText ?? history.recent.map(entry => entry.text))
     const currentQuery = queryPlan.primary
     if (currentQuery.length === 0) return undefined
     const throttled = now - history.lastInjection < AUTO_RETRIEVE_MIN_INTERVAL_MS
     const prevKeywords = history.keywords
-    const intent = retrievalIntent(text, queryPlan)
+    const intent = retrievalIntent(text, queryPlan) ?? (quote && /[?？]/u.test(text) ? { topicSignal: [], identifiers: [] } : undefined)
     if (!intent) return undefined
     const { topicSignal } = intent
     // The named library is already enforced by scope. Codes in that name
@@ -293,6 +301,20 @@ async function prepareBackground(
     const deadlineAt = Date.now() + AUTO_RETRIEVE_RERANK_TIMEOUT_MS
     const budgetSignal = AbortSignal.timeout(AUTO_RETRIEVE_RERANK_TIMEOUT_MS)
     const executionSignal = signal !== undefined ? AbortSignal.any([signal, budgetSignal]) : budgetSignal
+    if (quote) {
+      // The selection is untrusted data. Never send it to a reranker or
+      // widen the lookup to a different base on a stale or ambiguous match.
+      const evidence = await awaitWithSignal(
+        knowledge.readerEvidence(baseIds, quote.title, quote.selected, text, executionSignal, deadlineAt), executionSignal)
+      if (!evidence || executionSignal.aborted || retrievalHistories.get(knowledge)?.get(agent.id) !== history) return
+      const fresh = evidence.filter(hit => !history.chunks.has(hit.chunkId) && !history.chunks.has(readerKey(hit)))
+      if (!fresh.length) return
+      const cap = Math.min(AUTO_RETRIEVE_TOP_K, knowledge.getConfigFor(fresh[0].baseId).autoRetrieveWeight)
+      const hits = fresh.slice(0, throttled && sameTopic ? Math.min(1, cap) : cap)
+      const rendered = measureDisplay(configuredCounter(), () =>
+        renderReaderEvidence(hits, text, quote.selected, knowledge.getConfig().autoRetrieveCitation !== false))
+      return rendered && background(rendered, hits)
+    }
     const searchRequest = {
       query: currentQuery,
       ...(queryPlan.enhanced !== undefined ? { queries: [queryPlan.enhanced] } : {}),
