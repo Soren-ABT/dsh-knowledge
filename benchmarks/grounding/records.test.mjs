@@ -4,6 +4,31 @@ import { expect, test } from 'vitest'
 import { mountGrounding } from '../../tests/helpers/grounding.js'
 import { sourceBlocks } from '../../scripts/benchmark-source-references.mjs'
 
+test('a provisional field does not conceal the later update or a known fact', async () => {
+  const { home, service, baseId, search } = await mountGrounding()
+  for (const [title, body] of [
+    ['通知', '海滨公园朗读会报名费待确认，联系人林老师。'],
+    ['补录', '海滨公园朗读会报名费已确认为十五元。'],
+    ['别处', '春晖广场朗读会报名费为十元。'],
+  ]) {
+    const path = join(home, title + '.txt')
+    await writeFile(path, body)
+    await service.importFileFromPath(baseId, path)
+  }
+  const query = '海滨公园朗读会报名费多少？'
+  const { text, hits, refs } = await search(query, 640, true)
+  expect(text).toContain('有待确认的事项')
+  expect(text).toContain('林老师')
+  expect(text).toContain('十五元')
+  expect(text).toContain('[补录.txt]')
+  expect(text).not.toContain('对应信息')
+  const blocks = sourceBlocks(text, hits, { service })
+  expect(blocks).toHaveLength(hits.length)
+  expect(blocks.every(b => b.short)).toBe(true)
+  expect(refs).toHaveLength(hits.length)
+  expect((await search(query, 640)).text).not.toContain('有待确认的事项')
+})
+
 test('imported plain records expose both current revisions and reopen each compact citation', async () => {
   const { home, service, baseId, search } = await mountGrounding()
   const load = async (file, body) => {

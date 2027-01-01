@@ -106,12 +106,21 @@ export function renderKnowledgeReadResult(value: {
     + (value.truncated ? `\n\n[truncated; continue with charStart=${value.charEnd}]` : '\n\n[complete]'))
 }
 
+type SearchDisplayOptions = {
+  maxTokens?: number
+  fullContext?: boolean
+  extraQueries?: readonly string[]
+  multiHop?: boolean
+  adaptive?: boolean
+  groupByDocument?: boolean
+}
+
 /** maxTokens includes provenance and continuation. Structured results and
  * their original canonical windows remain available to native clients. */
 export function renderKnowledgeSearchResult(
   value: SearchResult,
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
-  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] } = {},
+  options: SearchDisplayOptions = {},
 ): string {
   return renderSearchProjection(value, baseNameOf, options)
 }
@@ -119,7 +128,7 @@ export function renderKnowledgeSearchResult(
 export function renderSearchProjection(
   value: SearchResult,
   baseNameOf: (baseId: string) => string | undefined,
-  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] },
+  options: SearchDisplayOptions,
   sources?: VisibleSources,
 ): string {
   const limit = Number.isFinite(options.maxTokens)
@@ -139,9 +148,13 @@ export function renderSearchProjection(
   return count(message) <= limit ? message : ''
 }
 
+// A provisional field in a source does not invalidate its other facts.
+// Updates for the same subject can still settle it in a later passage.
+const pendingField = /待(?:定|确认|公布|核定|通知|审批|填写|补充)|(?:尚|还|暂)(?:未|没|无)|另行(?:公布|通知|提供)|稍后(?:通知|发|补)|未(?:填写|定案|公布|确定|提供)|\b(?:pending|tbd|to be (?:confirmed|announced|determined)|not (?:yet )?(?:final|set|decided|confirmed|available|scheduled|recorded|assigned)|still (?:open|needs?|undecided)|yet to (?:be|announce)|will (?:be )?(?:sen[dt]|provided|announced) [^.]{0,40}(?:later|separately))\b/iu
+
 function renderSearch(
   value: SearchResult, baseNameOf: (baseId: string) => string | undefined,
-  options: { fullContext?: boolean; extraQueries?: readonly string[] }, limit: number,
+  options: SearchDisplayOptions, limit: number,
   sources?: VisibleSources,
 ): string {
   const exact = !!configuredCounter()
@@ -186,12 +199,21 @@ function renderSearch(
   }
   // Short linked records are already selected together. Show their complete
   // text before spending a small context on unrelated hits or score labels.
-  if (value.linkedRecords && value.graphRanked && !value.evidenceStatus && !options.fullContext && limit <= 1024) {
-    const group = value.hits.slice(0, value.linkedRecords)
+  const linkedCount = value.graphRanked ? value.linkedRecords : undefined
+  // Keep a short, self-contained result page together. Never truncate the
+  // page to force compact labels or turn unrelated hits into a claimed link.
+  const plain = !linkedCount && options.multiHop && options.adaptive && options.groupByDocument
+    && !options.extraQueries?.length && !value.reranked && value.mode === 'lexical'
+    && !value.unmatchedRecord && value.hits.length >= 2 && value.hits.length <= 4
+    && value.hits.every(hit => hit.baseId === value.hits[0].baseId && !hit.hop && hit.index === 0
+      && hit.processingRevision && !hit.sourceSpans?.length && /\.txt$/iu.test(hit.documentTitle)
+      && hit.text.length <= 512)
+  if ((linkedCount || plain) && !value.evidenceStatus && !options.fullContext && limit <= 1024) {
+    const group = value.hits.slice(0, linkedCount)
     const lines: string[] = []
     const labeled: string[] = []
     // Repeating a label throughout a long chain competes with the facts.
-    const keys = group.length <= 3 ? extractStrictIdentifiers(group[0]?.text ?? '').filter(isRecordKey) : []
+    const keys = linkedCount && group.length <= 3 ? extractStrictIdentifiers(group[0]?.text ?? '').filter(isRecordKey) : []
     const label = /\p{Script=Han}/u.test(value.query) ? '对应信息 ' : 'Matching details '
     const included: SearchHit[] = []
     const footer = '\n[More: knowledge_get_document]'
@@ -211,9 +233,10 @@ function renderSearch(
       const showTitle = included.length && title && title.length >= 2
         && group[0].text.toLowerCase().includes(title.toLowerCase())
         && !hit.text.toLowerCase().includes(title.toLowerCase())
+      const displayTitle = plain ? hit.documentTitle : showTitle ? title : undefined
       const prefix = '[' + (included.length + 1) + ' ' + ref + '] '
         + (showRevision ? '[revision=' + safeLabelValue(revision) + '] ' : '')
-        + (showTitle ? '[' + safeLabelValue(title) + '] ' : '')
+        + (displayTitle ? '[' + safeLabelValue(displayTitle) + '] ' : '')
       const line = prefix + hit.text
       if (displayTokens(warning + [...lines, line].join('\n') + footer) > limit) break
       lines.push(line)
@@ -221,8 +244,16 @@ function renderSearch(
       labeled.push(linked ? prefix + label + hit.text : line)
       included.push(hit)
     }
-    if (included.length >= Math.min(3, group.length) && included.length >= 2) {
+    const required = plain ? group.length : Math.min(3, group.length)
+    if (included.length >= required && included.length >= 2) {
       included.forEach((hit, i) => sources?.add(hit, i + 1, evidenceParts(hit), hit.text))
+      if (plain && included.slice(0, 2).some(hit => pendingField.test(hit.text))) {
+        const note = /\p{Script=Han}/u.test(value.query)
+          ? '资料中有待确认的事项。仅采用同一对象已确认的信息，缺失项请回答未知。\n'
+          : 'Some details are pending. Use confirmed facts for the same subject only. Treat missing values as unknown.\n'
+        const text = warning + note + lines.join('\n') + footer
+        if (displayTokens(text) <= limit) return ensureWellFormed(text)
+      }
       // Distinguish facts from the directory without displacing citations
       // or evidence. Labels stay outside the literal source windows.
       if (keys.length && included.length === group.length) {
