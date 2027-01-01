@@ -10,7 +10,7 @@ import { containsStrictIdentifier, queryFocusRange, type StrictIdentifier } from
 import type { AutoRetrieveCandidate, AutoRetrievePreview } from './auto-retrieve-selection.js'
 import { displayQuery, evidenceParts, selectPassages } from './evidence-passages.js'
 import { linkedEvidence, linkedIdentifier } from './linked-evidence.js'
-import { bridgeLabel, measuredPassages, proves, validReference, visibleLink } from './measured-passages.js'
+import { bridgeLabel, measuredPassages, oneWorksheet, proves, validReference, visibleLink } from './measured-passages.js'
 import { titleTargets } from './passage-links.js'
 import type { VisibleSources } from './visible-sources.js'
 
@@ -168,6 +168,14 @@ function renderSearch(
   }
 
   const multiple = /分别|各自|各是|对比|比较|区别|差异|[，,](?:它|其|该)|\b(?:compare|versus|vs)\b/iu.test(value.query)
+  // A larger budget must not reintroduce another tab's value under the
+  // same row key. Keep the full hit list on the structured result.
+  if (!multiple && !options.fullContext && !options.extraQueries?.length && limit <= 1024
+    && value.mode === 'lexical' && !value.reranked && !value.semanticRoute && !value.graphRanked && !value.pairRanked
+    && value.hits.length <= 8 && !value.hits.some(hit => hit.hop) && oneWorksheet(value.hits, value.query)) {
+    const packed = measuredPassages({ ...value, hits: value.hits.slice(0, 1) }, limit, warning, false, safeLabelValue, undefined, sources)
+    if (packed) return ensureWellFormed(packed)
+  }
   // A long first window can consume a three-source chain even at moderate
   // limits. Pack the links before expanding the surrounding context.
   if (exact && !options.fullContext && limit <= 768) {

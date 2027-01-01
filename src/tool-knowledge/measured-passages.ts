@@ -122,6 +122,35 @@ function namedSource(query: string, hits: SearchHit[]) {
   }
 }
 
+/** When the same row key occurs on two tabs, a second seat can leave only
+ * the heading for the requested tab and the values for its neighbour.
+ * Require actual, revision-bound rectangular rows as well as the filename. */
+export function oneWorksheet(hits: readonly SearchHit[], query: string) {
+  const first = hits[0]
+  if (!first?.processingRevision || !first.heading || !/\.xlsx$/i.test(first.documentTitle)
+    || !first.text.includes('\t') || hits.length < 2) return false
+  const keys = passageIdentifiers(query)
+  if (keys.length !== 1 || keys[0].kind !== 'compound') return false
+  const match = scorer(query)
+  if (!match(first.heading).score) return false
+  let other = false, found = false
+  for (const hit of hits) {
+    if (hit.baseId !== first.baseId || hit.docId !== first.docId || hit.processingRevision !== first.processingRevision
+      || !hit.heading || hit.text.length > 8192 || hit.semanticFocus !== undefined) return false
+    if (hit.heading !== first.heading && match(hit.heading).score) return false
+    const rows = hit.text.split('\n')
+    const columns = rows[0].split('\t').length
+    for (const row of rows.slice(1)) {
+      const fields = row.split('\t')
+      if (columns < 3 || fields.length !== columns || fields[0].trim().toLowerCase() !== keys[0].value.toLowerCase()) continue
+      if (hit.heading !== first.heading) other = true
+      else if (found || hit !== first) return false
+      else found = true
+    }
+  }
+  return found && other
+}
+
 /** Pack complete source sentences first, then put spare space back into
  * context and citations. All decisions charge the whole joined reply. */
 export function measuredPassages(

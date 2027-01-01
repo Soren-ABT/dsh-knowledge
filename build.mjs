@@ -88,6 +88,7 @@ const hostExternal = [
   'pdf-parse',
   'mammoth',
   'jszip',
+  'saxes',
   'word-extractor',
   '@firecrawl/anydoc',
   '@huggingface/tokenizers',
