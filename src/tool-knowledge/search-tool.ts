@@ -85,6 +85,7 @@ export function registerSearchTool(ctx: Context): void {
           pairRanked: { type: 'boolean' },
           graphRanked: { type: 'boolean' },
           linkedRecords: { type: 'number' },
+          unmatchedRecord: { type: 'boolean' },
           graphReader: { type: 'boolean' },
           graphContextual: { type: 'boolean' },
           evidenceReader: { type: 'boolean' },

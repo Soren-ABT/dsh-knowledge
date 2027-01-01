@@ -21,6 +21,8 @@ test('unrelated attributes, ambiguous subjects and historical queries do not cre
   expect(conflictingRecord('AB-1234 价格 9', 'ab-12')).toBe(true)
   expect(conflictingRecord('AB-12 价格 9', 'ab-12')).toBe(false)
   expect(conflictingRecord('XX-12 价格 9', 'ab-12')).toBe(false)
+  expect(conflictingRecord('AB-21 设备型号 C50', 'ab-12')).toBe(true)
+  expect(conflictingRecord('AB-21 与 AB-22 是同一批交付', 'ab-12')).toBe(false)
 })
 
 test('an amendment never follows the links or the key of the superseded draft', () => {
@@ -32,6 +34,108 @@ test('an amendment never follows the links or the key of the superseded draft', 
 test('a directory with a missing branch cannot bridge two groups', () => {
   const index = records(['a', '青龙两机 AB-12、AB-13。'], ['b', 'AB-12 单价 6 元。'])
   expect(index.find('青龙两机分别多少钱？')).toBeUndefined()
+})
+
+test('the subject can follow a code, but a shared field cannot override a stronger direct answer', () => {
+  const docs = [
+    ['note', 'Dispatch KX-672 was issued for the Millbank ferry service.'],
+    ['fact', 'KX-672 leaves from pier 7.'],
+    ['memo', '注意。凭证 RM-010 已下发，供东湖音乐节志愿者使用。'],
+    ['time', 'RM-010 请在下午四点签到。'],
+    ['other', '青龙采购价格参见 DT-35。'], ['irrelevant', 'DT-35 单价三元。'],
+    ['direct', '玄武采购价格为八百元。'],
+  ]
+  const index = records(...docs)
+  const hits = docs.map(([docId, text]) => ({ docId, text }))
+  expect(index.find('Where does the Millbank ferry service leave from?', hits))
+    .toMatchObject({ anchor: 'note', members: ['fact'] })
+  expect(index.find('哪天需要为东湖音乐节志愿者签到？', hits))
+    .toMatchObject({ anchor: 'memo', members: ['time'] })
+  expect(index.find('玄武采购价格多少？', hits.reverse())).toBeUndefined()
+  expect(index.find('Which pier is used for KX-672 on the current timetable?', hits)).toBeUndefined()
+})
+
+test('current references do not reintroduce a cancelled booking or a withdrawn value', () => {
+  const docs = [['notice', 'The Greenway recital uses MP-132 instead of the cancelled booking NE-141.'],
+    ['booked', 'MP-132 reserves studio eight.'], ['old', 'NE-141 reserved studio five.'],
+    ['cancelled', 'MP-132 reserved studio four. This booking was canceled.']]
+  const index = records(...docs)
+  expect(index.find('Which studio for the Greenway recital?', docs.map(([docId, text]) => ({ docId, text }))))
+    .toMatchObject({ anchor: 'notice', codes: ['mp-132'], members: ['booked'] })
+})
+
+test('match full mixed-format keys without joining measurements or adjacent keys', () => {
+  for (const code of ['47-RNG', 'M2R8', 'VM.100', 'PO:039']) {
+    const index = records(['a', '雪山索道索引 ' + code], ['b', code + ' 票价五十元。'],
+      ['c', code + '9 票价三十元。'], ['d', '34.2 公斤，14:20 开始。'])
+    expect(index.find('雪山索道票价多少？')).toMatchObject({ members: ['b'] })
+  }
+  expect(conflictingRecord('48-RNG 票价七十元', '47-rng')).toBe(true)
+  expect(conflictingRecord('47-RNG 票价三十元', '47-rng')).toBe(false)
+})
+
+test('declared aliases need one live destination and no competing owner', () => {
+  const query = 'Where do I return the Westmere theatre costumes?'
+  const hit = { docId: 'a', text: 'The Westmere theatre uses the alias Blue Wing for costumes.' }
+  const entries = [['a', hit.text], ['b', 'Blue Wing must be returned to reception.'],
+    ['c', 'Blue Wings can be returned by mail.']]
+  const build = (docs: string[][]) => {
+    const index = records(...docs)
+    index.bindLabels(new Map(docs.map(([id, text]) => [id, text])))
+    return index.find(query, [hit])
+  }
+  expect(build(entries)).toMatchObject({ members: ['b'] })
+  expect(build([entries[0], ['b', 'Blue Wing South returns by mail.']])?.members).toEqual([])
+  expect(build([...entries, ['d', 'Blue Wing also has a night deposit box.']])).toBeUndefined()
+  expect(build([...entries, ['d', 'Our clinic uses the alias Blue Wing.']])).toBeUndefined()
+  expect(conflictingRecord('今天我们在北海湾附近考察。', '北海路')).toBe(false)
+  expect(conflictingRecord('北海湾的营业时间。', '北海路')).toBe(true)
+})
+
+test('do not choose one attribute from a multi-field question', () => {
+  const facts = [{ text: 'AS-71 采购单价 20 元。' }, { text: 'AS-71 数量 5 件。' }]
+  for (const join of ['及', '与', '或', '、'])
+    expect(focusedRecord('产品采购单价' + join + '数量', facts)).toBe(false)
+})
+
+test('only explicit unambiguous document titles can provide a keyless link', async () => {
+  const { service, baseId, search } = await mountGrounding()
+  await service.addTextDocument({ baseId, title: '流程', content: '白鹤计划审批时间详见《晨光说明》。' })
+  await service.addTextDocument({ baseId, title: '晨光说明.txt', content: '审批时间为三月十五日。' })
+  const result = await search('白鹤计划审批时间是什么时候？', 256, true)
+  expect(result.text).toContain('[晨光说明] 审批时间为三月十五日。')
+  expect(result.refs).toHaveLength(2)
+  await service.addTextDocument({ baseId, title: '另一目录/晨光说明.txt', content: '审批时间为四月十五日。' })
+  await service.waitForIdle()
+  const duplicate = await service.search({ query: '白鹤计划审批时间是什么时候？', baseId, mode: 'lexical',
+    multiHop: true, adaptive: true, groupByDocument: true, topK: 4 })
+  expect(duplicate.linkedRecords).toBeUndefined()
+})
+
+test('an unresolved link preserves the known fact and never borrows a neighbouring code', async () => {
+  const { service, baseId, search } = await mountGrounding()
+  for (const [title, content] of [['卡片', '新林社区活动登记为 BN-348，联系人是赵工。'],
+    ['报价', 'BN-384 活动押金需要九十元。'], ...Array.from({ length: 7 }, (_, i) => ['备忘' + i, '运动与日常作息 ' + i])])
+    await service.addTextDocument({ baseId, title, content })
+  const missing = await search('新林社区活动押金需要多少元？', 256, true)
+  expect(missing.text).toContain('未检索到同编号')
+  expect(missing.text).toContain('赵工')
+  expect(missing.text).not.toContain('九十元')
+  expect((await search('BN-384 活动押金', 256, true)).text).toContain('九十元')
+  const correct = await service.addTextDocument({ baseId, title: '补录', content: 'BN-348 活动押金为三十元。' })
+  const found = await search('新林社区活动押金需要多少元？', 256, true)
+  expect(found.text).not.toContain('未检索到同编号')
+  expect(found.refs.some(r => r.docId === correct.id)).toBe(true)
+  const long = await service.addTextDocument({ baseId, title: '随笔', content: '普通长文。'.repeat(3500) })
+  await service.waitForIdle()
+  expect(service.getDocument(long.id)?.chunkCount).toBeGreaterThan(1)
+  const mixed = await search('新林社区活动押金需要多少元？', 256, true)
+  expect(mixed.text).toContain('三十元')
+  expect(mixed.text).not.toContain('九十元')
+  await service.deleteDocument(correct.id)
+  const removed = await search('新林社区活动押金需要多少元？', 256, true)
+  expect(removed.text).not.toContain('三十元')
+  expect(removed.text).not.toContain('未检索到同编号')
 })
 
 test('only a single unambiguous fact may shorten the visible group', () => {

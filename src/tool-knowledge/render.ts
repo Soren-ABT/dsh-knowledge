@@ -1,4 +1,5 @@
 import { configuredCounter, displayTokens } from './token-budget.js'
+import { extractStrictIdentifiers, isRecordKey } from '../knowledge/identifier.js'
 import type { VerifiedPassage } from '../knowledge/verification.js'
 import { serializeContextWindow, serializeExcerpt } from '../knowledge/context-protocol.js'
 import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan } from '../knowledge/processing-types.js'
@@ -161,6 +162,11 @@ function renderSearch(
   }
   const warning = (unavailable.length ? `Retrieval incomplete (${unavailable.join(', ')} unavailable).\n` : '')
     + (rerankWarning ? fitPrefixToTokens(safeLabelValue(rerankWarning), limit < 512 ? 12 : 48) + '\n' : '')
+    + (value.unmatchedRecord && !value.evidenceStatus
+      ? /\p{Script=Han}/u.test(value.query)
+        ? '未检索到同编号或同别名的配套记录。相似名称或编号不能作为依据，缺失的值请回答未知。\n'
+        : 'No matching companion record found. Treat absent values as unknown. A similar name or ID is not evidence.\n'
+      : '')
   if (!value.hits.length) {
     const message = value.evidenceStatus === 'insufficient'
       ? 'Insufficient evidence in the selected sources. Try a different query or report the gap.'
@@ -183,6 +189,10 @@ function renderSearch(
   if (value.linkedRecords && value.graphRanked && !value.evidenceStatus && !options.fullContext && limit <= 1024) {
     const group = value.hits.slice(0, value.linkedRecords)
     const lines: string[] = []
+    const labeled: string[] = []
+    // Repeating a label throughout a long chain competes with the facts.
+    const keys = group.length <= 3 ? extractStrictIdentifiers(group[0]?.text ?? '').filter(isRecordKey) : []
+    const label = /\p{Script=Han}/u.test(value.query) ? '对应信息 ' : 'Matching details '
     const included: SearchHit[] = []
     const footer = '\n[More: knowledge_get_document]'
     for (const hit of group) {
@@ -192,14 +202,33 @@ function renderSearch(
       const parts = evidenceParts(hit)
       if (!ref || !validReference(hit, safeLabelValue) || hit.sourceSpans?.some(s => s.pageIndex !== undefined) ||
         parts.length !== 1 || parts[0].text !== hit.text || hit.text.length > 512) break
-      const line = '[' + (included.length + 1) + ' ' + ref + '] '
-        + (hit.processingRevision ? '[revision=' + safeLabelValue(hit.processingRevision) + '] ' : '') + hit.text
+      // For plain text the chunk UUID already pins the exact revision and
+      // resolveChunkDocumentId checks it on every read. Keep the full version
+      // in source metadata and on non-UUID, page or block-backed records.
+      const revision = hit.processingRevision
+      const showRevision = revision && (hit.sourceSpans?.length || !compactCitation(revision))
+      const title = hit.documentTitle.split(/[/\\]/u).pop()?.replace(/\.[a-z0-9]{1,6}$/iu, '').trim()
+      const showTitle = included.length && title && title.length >= 2
+        && group[0].text.toLowerCase().includes(title.toLowerCase())
+        && !hit.text.toLowerCase().includes(title.toLowerCase())
+      const prefix = '[' + (included.length + 1) + ' ' + ref + '] '
+        + (showRevision ? '[revision=' + safeLabelValue(revision) + '] ' : '')
+        + (showTitle ? '[' + safeLabelValue(title) + '] ' : '')
+      const line = prefix + hit.text
       if (displayTokens(warning + [...lines, line].join('\n') + footer) > limit) break
       lines.push(line)
+      const linked = included.length && keys.some(key => containsStrictIdentifier(hit.text, key))
+      labeled.push(linked ? prefix + label + hit.text : line)
       included.push(hit)
     }
     if (included.length >= Math.min(3, group.length) && included.length >= 2) {
       included.forEach((hit, i) => sources?.add(hit, i + 1, evidenceParts(hit), hit.text))
+      // Distinguish facts from the directory without displacing citations
+      // or evidence. Labels stay outside the literal source windows.
+      if (keys.length && included.length === group.length) {
+        const text = warning + labeled.join('\n') + footer
+        if (displayTokens(text) <= limit) return ensureWellFormed(text)
+      }
       return ensureWellFormed(warning + lines.join('\n') + footer)
     }
   }

@@ -63,7 +63,7 @@ export function sourceBlocks(text, hits = [], { service, prefix = false, acceptD
     markers.push(marker)
   }
   if (!prefix && byRank.size) {
-    assert.match(text, /\nknowledge_get_document(?:\(documentId=@…\))?$/u, 'Missing short-citation continuation')
+    assert.match(text, /\n(?:knowledge_get_document(?:\(documentId=@…\))?|\[More: knowledge_get_document\])$/u, 'Missing short-citation continuation')
   }
   return markers.map((marker, i) => ({ ...marker, text: text.slice(marker.index, markers[i + 1]?.index) }))
 }

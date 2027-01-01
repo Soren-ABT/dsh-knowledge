@@ -728,6 +728,9 @@ export interface SearchResult {
   readonly graphRanked?: boolean
   /** Leading, live records linked by a shared key or a literal directory reference. */
   readonly linkedRecords?: number
+  /** The short-record index covers the library but has no live companion
+   * for the declared alias or the key of a conflicting identifier. */
+  readonly unmatchedRecord?: boolean
   /** A host-configured local passage reader participated in ranking.
    * False means the optional pack was requested but did not run to completion. */
   readonly graphReader?: boolean

@@ -53,21 +53,33 @@ This is a development fixture. The test requires 48 complete questions to
 allow for differences in tokenization and tie breaking. A complete set of
 passages says nothing about a model's arithmetic or its final decision.
 
-The additional lookup runs only for a single eligible library of 8–256
-single-chunk documents with at most 96,000 characters. It uses lexical
-search with adaptive ranking, document grouping and multi-hop enabled.
-The lookup groups short records by a shared identifier. A uniquely named
-directory can also point to a document by title. The index stores identifiers
-and document references. Reads recheck library membership and revisions.
-Ambiguous names, historical questions and explicit identifiers fall back to
-the existing paths. The feature does not require an embedding service.
+The short-record lookup runs on a single eligible library of 2–256 documents
+using unfiltered lexical search with adaptive ranking, document grouping and
+multi-hop enabled. It links single-chunk records of at most 512 characters.
+The 96,000-character cap applies to the whole library for one chunk per
+document and to the short subset for a mixed library. Longer documents
+remain searchable. A partial index cannot establish that a companion is
+missing. Libraries over 24 documents need a source revision for invalidation.
+
+The lookup uses shared identifiers, explicit references to unique document
+titles and declared aliases. For aliases the cold builder accepts at most
+64 declaring records and requires a unique owner and destination. It stores
+the postings and discards the temporary text map after building. It can
+match a subject after its identifier in a lexical hit. Reads
+recheck membership and revisions. Ambiguous names, historical questions,
+and explicit identifier lookups retain the existing fallback paths. A nearby
+number cannot establish a link. When a conflicting entry is filtered, the
+model still receives the available facts with a warning about missing values.
 
 For budgets up to 1,024 tokens, the renderer can show just the directory
 and an unambiguous matching fact. The complete structured hits remain
 available. Pass the whole case-sensitive `@~` or decimal citation to
-`knowledge_get_document`. Both encodings preserve the chunk UUID. Checks in
-`tests/record-links.spec.ts` cover stale citations, competing identifiers,
-withdrawn records, corrections and two-sided comparisons.
+`knowledge_get_document`. Both encodings preserve the chunk UUID. Plain-text
+imports keep revision UUIDs in source metadata even when the visible label
+is shortened. `records.test.mjs` checks the native tool, model-visible text
+and citation readback together. `tests/record-links.spec.ts` covers stale
+citations, competing identifiers, withdrawn records, corrections and
+two-sided comparisons.
 
 ## PDF checks
 

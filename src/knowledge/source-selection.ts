@@ -71,7 +71,7 @@ export async function sourceSelection(
   recordsOnly = false,
 ): Promise<{ hits: SearchHit[]; filteredOnly?: boolean; linkedRecords?: number; graphReader?: boolean; graphContextual?: boolean } | undefined> {
   if (first.reranked || first.mode !== 'lexical' || !first.retrieval?.lexical.succeeded) return
-  const snapshot = await sourceLibrary(store, baseId, check, signal)
+  const snapshot = await sourceLibrary(store, baseId, check, signal, recordsOnly)
   if (!snapshot) return
   throwIfAborted(signal)
   check()
@@ -108,7 +108,7 @@ export async function sourceSelection(
   // Resolve a named record without constructing the full candidate graph.
   // Validate the actual rows, including scope and revision, before using
   // the snapshot's postings. Respect an explicitly configured graph model.
-  const group = !process.env.DSH_KNOWLEDGE_GRAPH_DIR?.trim() && snapshot.records?.find(query)
+  const group = !process.env.DSH_KNOWLEDGE_GRAPH_DIR?.trim() && snapshot.records?.find(query, hits)
   if (group && group.links.length <= 2 && topK > group.codes.length && (primary.has(group.anchor)
     || (group.members.length && query.match(/\b[A-Z][a-z]{3,}\b/gu)?.some(name => name.toLowerCase() === group.entity)))) {
     const ids = [...new Set([group.anchor, ...group.links, ...group.members])]
@@ -118,9 +118,13 @@ export async function sourceSelection(
       doc.text.length <= 512 && (doc.id === group.anchor
         ? codes.every(key => containsStrictIdentifier(doc.text, key))
         : group.links.includes(doc.id) || codes.some(key => containsStrictIdentifier(doc.text, key))))) {
-      if (docs.length === 1) {
+      if (docs.length === 1 && group.codes.length === 1) {
+        // A long document outside this index can own the missing evidence.
+        if (!snapshot.coversRecords) return
         const retained = hits.filter(h => h.docId === group.anchor || !conflictingRecord(h.text, group.codes[0]))
-        if (retained.length < hits.length) {
+        // A declared alias has already been resolved across this entire
+        // short library. Avoid a speculative second hop to a similar name.
+        if (retained.length < hits.length || !/\d/u.test(group.codes[0])) {
           const selected = attachContextWindows(store, retained.slice(0, topK), query, radius, tokens, live)
           check()
           if (snapshotCurrent(store, snapshot) && selected.some(h => h.docId === group.anchor))
@@ -144,7 +148,8 @@ export async function sourceSelection(
         const records = [...orderedIds].slice(0, topK).map(id => candidates.get(id)!)
         const tail = hits.filter(h => !ids.includes(h.docId)).slice(0, topK - records.length)
         const ordered = [...records, ...tail].map((hit, i) => ({ ...hit, score: 1 / (1 + i) }))
-        const selected = attachContextWindows(store, ordered, query, radius, tokens, live)
+        const selected = attachContextWindows(store, ordered, query, radius, tokens,
+          snapshot.partial ? doc => doc.baseId === baseId && (!accepts || accepts(doc)) : live)
         check()
         throwIfAborted(signal)
         if (!snapshotCurrent(store, snapshot)) return
@@ -155,7 +160,7 @@ export async function sourceSelection(
       }
     }
   }
-  if (recordsOnly) return
+  if (recordsOnly || snapshot.partial) return
   const graph = sourceNeighbors(query, snapshot.index, hits, read)
   if (
     graph.nodes.length < 2 ||

@@ -8,7 +8,7 @@ import { embeddingKey } from './embedding-key.js'
 import { expandMultiHop } from './multi-hop.js'
 import { LINK_POOL, pairQuestion, pairSelection } from './link-ranking.js'
 import { rankingIdentifiers } from './identifier.js'
-import { sourceEligible } from './source-library.js'
+import { recordEligible, sourceEligible } from './source-library.js'
 import { GRAPH_SEEDS } from './source-neighbors.js'
 import { adaptiveSpans, questionClause, semanticOffsets, semanticQuery, semanticSpans, semanticWeight } from './semantic-query.js'
 import { screenEvidence } from './evidence-support.js'
@@ -204,8 +204,9 @@ export class KnowledgeSearch {
       if (!request.adaptive && !request.requireEvidence && !request.semantic) return result
       const evidence = request.requireEvidence ? screenEvidence(result) : undefined
       // Evidence screening can drop or reorder an arbitrary part of the group.
-      const { linkedRecords, ...rest } = result
-      return { ...rest, ...(!evidence && linkedRecords ? { linkedRecords } : {}), elapsedMs: Date.now() - startedAt,
+      const { linkedRecords, unmatchedRecord, ...rest } = result
+      return { ...rest, ...(!evidence && linkedRecords ? { linkedRecords } : {}),
+        ...(!evidence && unmatchedRecord ? { unmatchedRecord } : {}), elapsedMs: Date.now() - startedAt,
         ...(request.adaptive ? { semanticRoute: focused ? 'focus' : 'base' } as const
           : request.semantic ? { semanticRoute: 'forced' } as const : {}),
         ...(evidence ? { evidenceStatus: evidence.status, hits: evidence.hits } : {}) }
@@ -230,27 +231,26 @@ export class KnowledgeSearch {
       && scope.length === 1 && !embedding && !config.rerankModel.trim() && variants.length === 1
       && topK > 1 && topK <= LINK_POOL && execution.deadlineAt === undefined && plan.warmLocalModel === undefined
     const paired = grouped && pairQuestion(query)
-    const han = grouped && !process.env.DSH_KNOWLEDGE_GRAPH_DIR?.trim() && query.length <= 384 && /\p{Script=Han}/u.test(query)
-      && this.getStore().catalog.summary(scope[0]).documentCount <= 256
-      && this.getStore().catalog.summary(scope[0]).charCount <= 96_000
-    const graph = (paired || han) && request.filter === undefined && rankingIdentifiers(query).length === 0
-      && sourceEligible(this.getStore(), scope[0])
+    const records = grouped && !process.env.DSH_KNOWLEDGE_GRAPH_DIR?.trim() && query.length <= 384
+      && (paired || /\p{Script=Han}/u.test(query)) && recordEligible(this.getStore(), scope[0])
+    const graph = paired && sourceEligible(this.getStore(), scope[0])
+    const linkable = (graph || records) && request.filter === undefined && rankingIdentifiers(query).length === 0
     const followLinks = async (first: SearchResult): Promise<SearchResult> => {
-      if (paired || (han && graph)) {
+      if (paired || linkable) {
         throwIfAborted(execution.signal)
         this.checkInvocation(plan)
-        if (graph) {
+        if (linkable) {
           // Defer the graph ranking models until an eligible request.
           const { sourceSelection } = await import('./source-selection.js')
           throwIfAborted(execution.signal)
           this.checkInvocation(plan)
           const store = this.getStore()
           const selected = await sourceSelection(store, scope[0], first, topK, plan.matchesDocument,
-            plan.radius, SEARCH_EVIDENCE_TOKENS, () => this.checkInvocation(plan), execution.signal, han)
+            plan.radius, SEARCH_EVIDENCE_TOKENS, () => this.checkInvocation(plan), execution.signal, !graph)
           throwIfAborted(execution.signal)
           this.checkInvocation(plan)
           if (selected && store === this.getStore()) {
-            if (selected.filteredOnly) return { ...first, hits: selected.hits, elapsedMs: Date.now() - startedAt }
+            if (selected.filteredOnly) return { ...first, hits: selected.hits, unmatchedRecord: true, elapsedMs: Date.now() - startedAt }
             return { ...first, ...selected, graphRanked: true, total: Math.max(first.total, selected.hits.length),
               scoreKind: 'graph_fusion', elapsedMs: Date.now() - startedAt }
           }
@@ -350,7 +350,7 @@ export class KnowledgeSearch {
       return reviewed ? { ...result, ...reviewed, elapsedMs: Date.now()-startedAt } : result
     }
     if (variants.length === 1) {
-      return finish(await this.searchSingle({ ...request, query, queries: undefined, ...(paired ? { topK: graph ? GRAPH_SEEDS : LINK_POOL } : {}) }, plan, { allowRerank, focus: query },
+      return finish(await this.searchSingle({ ...request, query, queries: undefined, ...(paired ? { topK: graph && linkable ? GRAPH_SEEDS : LINK_POOL } : {}) }, plan, { allowRerank, focus: query },
         startedAt, execution.signal, execution.deadlineAt))
     }
 
