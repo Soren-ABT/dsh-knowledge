@@ -2,6 +2,7 @@
  * formula evaluator, external links or Excel installation is needed. */
 import { posix } from 'node:path'
 import { SaxesParser, type SaxesTagNS } from 'saxes'
+import { estimateContextTokens } from './context-protocol.js'
 import { ensureWellFormed } from './text-safety.js'
 
 type Archive = { files: Record<string, { async(type: 'string'): Promise<string> }> }
@@ -159,8 +160,96 @@ function formats(source: string, date1904: boolean) {
   return styles
 }
 
+// Only join a label to a neighbouring column when Excel declares that
+// exact merged range. A blank cell is never evidence of a shared unit.
+function columnLabels(lines: string[], merges: string[], filter?: string) {
+  const first = lines[0].split('\t')
+  if (merges.length === 0) {
+    // A worksheet filter starting at A1 identifies the header and its extent.
+    if (filter !== 'A1:' + String.fromCharCode(64 + first.length) + lines.length) return
+    return { labels: first, rowsStart: 1 }
+  }
+  const second = lines[1].slice(1).split('\t')
+  const width = Math.max(first.length, second.length)
+  if (width > 16 || width < 2) return
+  const covered = new Set<number>()
+  let grouped = false
+  for (const range of merges) {
+    const parsed = /^([A-P])1:([A-P])([12])$/.exec(range)
+    if (!parsed) return
+    const start = parsed[1].charCodeAt(0) - 65, end = parsed[2].charCodeAt(0) - 65
+    if (end < start || end >= width || !first[start]?.trim()) return
+    if (parsed[3] === '2') {
+      if (start !== end || second[start]) return
+    } else {
+      if (start === end) return
+      grouped = true
+    }
+    for (let i = start; i <= end; i++) {
+      if (covered.has(i) || (i > start && first[i]) || (start !== end && !second[i]?.trim())) return
+      covered.add(i)
+      first[i] = first[start]
+    }
+  }
+  if (!grouped) return
+  const labels: string[] = []
+  for (let i = 0; i < width; i++) {
+    if (first[i] && second[i] && !covered.has(i)) return
+    labels.push([first[i], second[i]].filter(Boolean).join(' '))
+  }
+  return { labels, rowsStart: 2 }
+}
+
+// The existing evidence selector keeps a Markdown table's header and selected
+// row together, with offsets in the indexed text. Reserve space for the sheet
+// heading and context in the default 768-token window. Never split a row or
+// carry an inferred header over a gap, a body merge or a second table.
+function longTable(lines: string[], merges: string[], filter: string | undefined, length: number) {
+  if (length < 3072 || lines.length < 32 || merges.length > 16 || (!merges.length && !filter)) return
+  if (lines[0].length > 512 || lines[1].length > 512 || lines[1][1] === '\n') return
+  const layout = columnLabels(lines, merges, filter)
+  if (!layout) return
+  const { labels, rowsStart } = layout
+  if (labels.length < 2 || labels.length > 16 || new Set(labels).size !== labels.length
+    || labels.some(label => !/\p{L}/u.test(label) || /[|｜\\\r\n]/.test(label))) return
+  const header = labels.join('|') + '\n' + labels.map(() => '---').join('|')
+  const budget = 576
+  const cost = estimateContextTokens(header + '\n')
+  if (cost > budget / 6) return
+  const pages: string[] = []
+  let page = header, tokens = cost
+  for (let i = rowsStart; i < lines.length; i++) {
+    const row = lines[i].slice(1)
+    if (!row || /[|｜\r\n]|\\\t/.test(row) || row.startsWith('\t') || row.endsWith('\t')
+      || row.split('\t').length !== labels.length) return
+    const rendered = lines[i].replace(/\t/g, '|')
+    const size = estimateContextTokens(rendered)
+    if (size + cost > budget) return
+    if (tokens + size > budget) {
+      pages.push(page)
+      page = header
+      tokens = cost
+    }
+    page += rendered
+    tokens += size
+  }
+  if (pages.length === 0) return
+  // Per-row rounding can strand a tiny last group that mostly repeats
+  // the header. Count the joined text once before accepting that split.
+  const tail = pages.at(-1)! + page.slice(header.length)
+  if (estimateContextTokens(tail) <= budget) pages[pages.length - 1] = tail
+  else pages.push(page)
+  if (pages.length < 2) return
+  // Cap repeated labels and the whole projection, even for narrow cells.
+  if ((pages.length - 1) * (header.length + 2) > length / 8) return
+  const text = pages.join('\n\n')
+  if (text.length <= length * 1.125) return text
+}
+
 function worksheet(source: string, strings: string[], styles: (Format | undefined)[], charge: (count: number) => void) {
   const lines: string[] = []
+  const merges: string[] = []
+  let filter: string | undefined, length = 0
   let row = 0, column = 0, line = '', cell: Tag | undefined
   let value = '', formula = '', capture = '', phonetic = false, hasFormula = false
   function field(a: Tag['attributes']) {
@@ -180,6 +269,8 @@ function worksheet(source: string, strings: string[], styles: (Format | undefine
 
   xml(source, (tag, parent) => {
     const { local, attributes: a } = tag
+    if (local === 'mergeCell' && parent === 'mergeCells' && merges.length <= 16) merges.push(a.ref?.value ?? '')
+    if (local === 'autoFilter' && parent === 'worksheet') filter = a.ref?.value
     if (local === 'row') {
       if (parent !== 'sheetData' && parent !== 'worksheet') throw new Error('Invalid spreadsheet row location')
       const n = Number(a.r?.value ?? row + 1)
@@ -226,16 +317,22 @@ function worksheet(source: string, strings: string[], styles: (Format | undefine
         charge(1)
         line = line.replace(/^(\n* *)/, '$1\\')
       }
+      length += line.length
       lines.push(line)
     }
   }, part => {
     if (capture === 'f') formula += part
     else if (capture) value += part
   })
-  return lines.join('')
+  return { lines, merges, filter, length }
 }
 
 export async function readWorkbook(zip: Archive, limit: number, signal?: AbortSignal) {
+  return extractWorkbook(zip, limit, signal, true)
+}
+
+async function extractWorkbook(zip: Archive, budget: number, signal: AbortSignal | undefined, project: boolean): Promise<string> {
+  let limit = budget, added = 0
   const read = async (path: string) => {
     signal?.throwIfAborted()
     if (!Object.hasOwn(zip.files, path)) throw new Error('Missing spreadsheet part')
@@ -252,16 +349,23 @@ export async function readWorkbook(zip: Archive, limit: number, signal?: AbortSi
   }
   const output: string[] = []
   for (const sheet of sheets) {
-    const body = worksheet(await read(sheet.path), strings, formatsByStyle, charge)
-    if (!body.trim()) continue
+    const { lines, merges, filter, length } = worksheet(await read(sheet.path), strings, formatsByStyle, charge)
+    if (!lines.some(line => line.trim())) continue
     // A real heading boundary keeps identically named records on different tabs
     // out of each other's sibling windows without repeating labels on every row.
     const state = sheet.state === 'hidden' || sheet.state === 'veryHidden' ? ' [' + sheet.state + ']' : ''
     const label = sheet.name?.trim() ? escapeField(sheet.name) : sheets.length > 1 ? escapeField(posix.basename(sheet.path)) : ''
     const heading = label ? '## ' + label + state + '\n' : ''
     charge(heading.length + (output.length ? 2 : 0))
-    output.push(heading + body)
+    const table = project && longTable(lines, merges, filter, length)
+    if (table && added + table.length - length <= limit) {
+      added += Math.max(0, table.length - length)
+      output.push(heading + table)
+    } else output.push(heading + lines.join(''))
   }
   if (!output.length) throw new Error('XLSX contains no extractable cells')
+  // Extra headers on an early tab must never crowd out later tabs. At the
+  // size limit, retry once without them instead of retaining two full copies.
+  if (added > limit) return extractWorkbook(zip, budget, signal, false)
   return output.join('\n\n')
 }

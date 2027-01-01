@@ -6,6 +6,7 @@ import { chunkText } from '../src/knowledge/chunk.js'
 import { composeContextWindow, serializeContextWindow } from '../src/knowledge/context.js'
 import { renderSearchProjection } from '../src/tool-knowledge/render.js'
 import { VisibleSources } from '../src/tool-knowledge/visible-sources.js'
+import { oneWorksheet } from '../src/tool-knowledge/measured-passages.js'
 
 const office = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
 const ns = 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'
@@ -135,4 +136,101 @@ it('spends a tight evidence budget on the named tab when two sheets share a comp
     { otherDoc: true }, { query: 'South North KITE-42' }, { query: 'KITE-42 offset' }]) {
     expect(visible(options).docs, JSON.stringify(options)).toEqual(['row-0', 'row-1'])
   }
+})
+
+describe('long XLSX tables', () => {
+  const merged = '<mergeCells><mergeCell ref="A1:A2"/><mergeCell ref="B1:C1"/><mergeCell ref="D1:E1"/></mergeCells>'
+  const label = 'Site|Pressure (kPa) Min|Pressure (kPa) Max|Flow (m³/h) Min|Flow (m³/h) Max'
+  const rows = Array.from({ length: 180 }, (_, i) => ['VALVE-' + (1000 + i), String(i), String(i + 1), i === 49 ? '' : String(-i), '9.5'])
+  const headers = [['Site', 'Pressure (kPa)', '', 'Flow (m³/h)'], ['', 'Min', 'Max', 'Min', 'Max']]
+  function file(values: string[][], metadata: string) {
+    const zip = new JSZip()
+    const body = values.map((row, i) => '<row r="' + (i + 1) + '">' + row.map((value, j) =>
+      value ? '<c r="' + String.fromCharCode(65 + j) + (i + 1) + '" t="inlineStr"><is><t>' + value + '</t></is></c>' : ''
+    ).join('') + '</row>').join('')
+    zip.file('xl/worksheets/sheet1.xml', sheet(body).replace('</worksheet>', metadata + '</worksheet>'))
+    return zip
+  }
+
+  it('carries only the declared parent label to each field, preserving gaps, order and row count', async () => {
+    const raw = [...headers, ...rows].map(row => row.join('\t')).join('\n')
+    const zip = file([...headers, ...rows], merged)
+    const text = await parse(zip)
+    expect(text.length).toBeLessThanOrEqual(raw.length * 1.125)
+    const chunks = chunkText(text, 800, 100)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.flatMap(chunk => {
+      const [heading, rule, ...body] = chunk.text.split('\n')
+      expect(heading).toBe(label)
+      expect(rule).toBe('---|---|---|---|---')
+      return body.map(line => line.split('|'))
+    })).toEqual(rows)
+    expect(await readWorkbook(zip, raw.length)).toBe(raw)
+  })
+
+  it('uses an explicit full-range filter for a single header without promoting arbitrary data rows', async () => {
+    const data = [label.split('|'), ...rows]
+    const raw = data.map(row => row.join('\t')).join('\n')
+    expect((await parse(file(data, '<autoFilter ref="A1:E181"/>'))).split(label).length).toBeGreaterThan(2)
+    for (const metadata of ['', '<autoFilter ref="A1:E80"/>', '<autoFilter ref="B1:E181"/>']) {
+      expect(await parse(file(data, metadata))).toBe(raw)
+    }
+  })
+
+  it('reserves space for all raw sheets before spending the workbook limit on repeated labels', async () => {
+    const zip = file([...headers, ...rows], merged)
+    const note = 'Last sheet '.repeat(100)
+    zip.file('xl/worksheets/sheet2.xml', sheet('<row><c><v>' + note + '</v></c></row>'))
+    const raw = '## sheet1.xml\n' + [...headers, ...rows].map(row => row.join('\t')).join('\n')
+      + '\n\n## sheet2.xml\n' + note
+    expect(await readWorkbook(zip, raw.length)).toBe(raw)
+    await expect(readWorkbook(zip, raw.length - 1)).rejects.toThrow(/limit/)
+    expect(await readWorkbook(zip, raw.length * 2)).toContain(label)
+  })
+
+  it('leaves small or ambiguous sheets in their original sparse representation', async () => {
+    const fixtures: [string[][], string][] = [
+      [[...headers, ...rows.slice(0, 8)], merged],
+      [[...headers, ...rows], merged.replace('D1:E1', 'D4:E4')],
+      [[...headers, ...rows], merged.replace('D1:E1', 'C1:E1')],
+      [[...headers, ...rows], ''],
+      [[...headers, ...rows, ['a|b', '1', '2', '3', '4']], merged],
+      [[...headers, ...rows, ['next', 'subtotal']], merged],
+      [[...headers, ...rows, [], ...rows.slice(1, 2)], merged],
+    ]
+    for (const [data, metadata] of fixtures) {
+      expect(await parse(file(data, metadata))).toBe(data.map(row => row.join('\t')).join('\n'))
+    }
+  })
+
+  it.each([256, 640])('retains the original second rank and verbatim offsets for the explicitly requested sheet at %i tokens', maxTokens => {
+    const chunks = ['Amber', 'Cobalt'].map((heading, index) => ({
+      id: 'part-' + index, index, heading, baseId: 'base', docId: 'doc', processingRevision: 'rev',
+      text: label + '\n---|---|---|---|---\nNODE-902|9|10|11|12\nPINE-607|' + (index ? '294' : '194') + '|400|3|4',
+    }))
+    const hits = chunks.map(c => ({ ...c, chunkId: c.id, score: 1 - .1 * c.index, documentTitle: 'sensors.xlsx',
+      contextWindow: composeContextWindow(chunks, c) }))
+    const query = 'Cobalt PINE-607 minimum pressure kPa'
+    const sources = new VisibleSources()
+    const text = renderSearchProjection({ query, hits, total: 2, mode: 'lexical', reranked: false, elapsedMs: 1 },
+      () => 'Lab', { maxTokens }, sources)
+    expect(text).toContain('[2 ')
+    expect(text).toContain('[Cobalt]')
+    expect(text).toContain(label)
+    expect(text).toContain('PINE-607|294')
+    expect(text).not.toContain('PINE-607|194')
+    expect(sources.items.length).toBeGreaterThan(0)
+    for (const ref of sources.items) {
+      expect(ref).toMatchObject({ rank: 2, chunkId: 'part-1', revision: 'rev' })
+      expect(text).toContain(chunks[ref.index].text.slice(ref.start, ref.end))
+    }
+    expect(hits[0].heading).toBe('Amber')
+    for (const ambiguous of ['Amber and Cobalt PINE-607', 'PINE-607', 'West PINE-607', 'Amber PINE-607 and NODE-902']) {
+      expect(oneWorksheet(hits, ambiguous)).toBeUndefined()
+    }
+    expect(oneWorksheet([hits[0], { ...hits[1], text: hits[1].text + '\nPINE-607|123|341|2|3' }], query)).toBeUndefined()
+    expect(oneWorksheet([hits[0], { ...hits[1], processingRevision: 'other' }], query)).toBeUndefined()
+    expect(oneWorksheet([hits[0], { ...hits[1], heading: 'Cobalt Annex' }], query)).toBeUndefined()
+    expect(oneWorksheet([hits[0], { ...hits[1], heading: 'PINE-607' }], 'PINE-607')).toBeUndefined()
+  })
 })

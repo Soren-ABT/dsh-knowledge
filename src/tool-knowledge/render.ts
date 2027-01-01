@@ -173,8 +173,9 @@ function renderSearch(
   // same row key. Keep the full hit list on the structured result.
   if (!multiple && !options.fullContext && !options.extraQueries?.length && limit <= 1024
     && value.mode === 'lexical' && !value.reranked && !value.semanticRoute && !value.graphRanked && !value.pairRanked
-    && value.hits.length <= 8 && !value.hits.some(hit => hit.hop) && oneWorksheet(value.hits, value.query)) {
-    const packed = measuredPassages({ ...value, hits: value.hits.slice(0, 1) }, limit, warning, false, safeLabelValue, undefined, sources)
+    && value.hits.length <= 8 && !value.hits.some(hit => hit.hop)) {
+    const rank = oneWorksheet(value.hits, value.query)
+    const packed = rank && measuredPassages(value, limit, warning, false, safeLabelValue, undefined, sources, rank)
     if (packed) return ensureWellFormed(packed)
   }
   // Short linked records are already selected together. Show their complete

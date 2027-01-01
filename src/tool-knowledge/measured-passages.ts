@@ -122,33 +122,46 @@ function namedSource(query: string, hits: SearchHit[]) {
   }
 }
 
-/** When the same row key occurs on two tabs, a second seat can leave only
- * the heading for the requested tab and the values for its neighbour.
- * Require actual, revision-bound rectangular rows as well as the filename. */
-export function oneWorksheet(hits: readonly SearchHit[], query: string) {
+/** Match a complete tab name or one language of a bilingual tab. A word
+ * shared by several longer names is not enough to pick a sheet. */
+function namesTab(query: string, heading: string) {
+  const bilingual = /^(\p{Script=Han}{2,})\s+([a-z][a-z -]{1,48})$/iu.exec(heading)
+  return (bilingual ? bilingual.slice(1) : [heading]).some(name =>
+    name.length >= 2 && containsStrictIdentifier(query, { kind: 'compound', value: name }))
+}
+
+/** Keep an explicitly requested tab's row instead of another occurrence of
+ * the same key. Return the original one-based rank, never reorder the hits.
+ * Plain TSV and the parser's bounded long-table format are both supported. */
+export function oneWorksheet(hits: readonly SearchHit[], query: string): number | undefined {
   const first = hits[0]
-  if (!first?.processingRevision || !first.heading || !/\.xlsx$/i.test(first.documentTitle)
-    || !first.text.includes('\t') || hits.length < 2) return false
+  if (!first?.processingRevision || !first.heading || !/\.xlsx$/i.test(first.documentTitle) || hits.length < 2) return
   const keys = passageIdentifiers(query)
-  if (keys.length !== 1 || keys[0].kind !== 'compound') return false
-  const match = scorer(query)
-  if (!match(first.heading).score) return false
-  let other = false, found = false
-  for (const hit of hits) {
+  if (keys.length !== 1 || keys[0].kind !== 'compound') return
+  const key = keys[0].value.toLowerCase()
+  let requested: string | undefined, rank: number | undefined, other = false
+  for (const [index, hit] of hits.entries()) {
     if (hit.baseId !== first.baseId || hit.docId !== first.docId || hit.processingRevision !== first.processingRevision
-      || !hit.heading || hit.text.length > 8192 || hit.semanticFocus !== undefined) return false
-    if (hit.heading !== first.heading && match(hit.heading).score) return false
+      || !hit.heading || hit.text.length > 8192 || hit.semanticFocus !== undefined) return
+    const named = hit.heading.toLowerCase() !== key && namesTab(query, hit.heading)
+    if (named) {
+      if (requested && requested !== hit.heading) return
+      requested = hit.heading
+    }
     const rows = hit.text.split('\n')
-    const columns = rows[0].split('\t').length
-    for (const row of rows.slice(1)) {
-      const fields = row.split('\t')
-      if (columns < 3 || fields.length !== columns || fields[0].trim().toLowerCase() !== keys[0].value.toLowerCase()) continue
-      if (hit.heading !== first.heading) other = true
-      else if (found || hit !== first) return false
-      else found = true
+    const markdown = /^---(?:\|---){2,15}$/.test(rows[1] ?? '')
+    const delimiter = markdown ? '|' : '\t'
+    const columns = rows[0].split(delimiter).length
+    if (columns < 3 || (markdown && rows[1].split('|').length !== columns)) continue
+    for (const row of rows.slice(markdown ? 2 : 1)) {
+      const fields = row.split(delimiter)
+      if (fields.length !== columns || fields[0].trim().toLowerCase() !== key) continue
+      if (!named) other = true
+      else if (rank !== undefined) return
+      else rank = index + 1
     }
   }
-  return found && other
+  return other ? rank : undefined
 }
 
 /** Pack complete source sentences first, then put spare space back into
@@ -156,9 +169,9 @@ export function oneWorksheet(hits: readonly SearchHit[], query: string) {
 export function measuredPassages(
   result: SearchResult, limit: number, warning: string, multiple: boolean,
   safe: (value: string) => string, extras?: readonly string[],
-  sources?: VisibleSources,
+  sources?: VisibleSources, selectedRank?: number,
 ): string | undefined {
-  const hits = result.hits.slice(0, 8)
+  const hits = selectedRank === undefined ? result.hits.slice(0, 8) : result.hits.slice(selectedRank - 1, selectedRank)
   const lines: Line[] = []
   const emit = (text: string) => {
     if (sources) for (const line of lines) sources.add(line.hit, line.rank, line.excerpts, line.body)
@@ -319,7 +332,7 @@ export function measuredPassages(
       metadata = safe(hit.documentTitle)
     }
     if (!excerpts.some(p => p.text.trim())) return
-    return { hit, rank: hits.indexOf(hit) + 1, parent: parent?.rank, title: metadata, excerpts, body }
+    return { hit, rank: selectedRank ?? hits.indexOf(hit) + 1, parent: parent?.rank, title: metadata, excerpts, body }
   }
 
   // A jointly ranked pair has no designated parent. Reserve one complete
