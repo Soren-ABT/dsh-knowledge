@@ -10,6 +10,20 @@ const spaces = (text: string) => text.trim().replace(/\s+/gu, ' ')
 type Lookup = (baseId: string, key: string) => Promise<readonly SearchHit[]>
 export type ReaderHit = SearchHit & { readerRange?: [number, number] }
 
+// One comparison sheet can contain several near-identical model codes.
+// Retain only a complete, uniquely attributable sentence from that sheet.
+function singleRecord(text: string, title: string, key: string): [number, number] | undefined {
+  if (!currentRecord(text, title) || !containsStrictIdentifier(text, { kind: 'compound', value: key })) return
+  let range: [number, number] | undefined
+  for (const match of text.matchAll(/[^\n]+?(?:[。！？!?]|\.(?=\s|$)|(?=\n|$))/gu)) {
+    const line = match[0]
+    if (!matchesSelection(line, title, key)) continue
+    if (range) return
+    range = [match.index, match.index + line.length]
+  }
+  return range
+}
+
 // Retain the original chunk for reference validation. Locate complete
 // sentence boundaries in UTF-16 offsets before trimming a long paragraph.
 function around(text: string, selection: string): [number, number] | undefined {
@@ -112,8 +126,7 @@ export async function readerEvidence(store: Store, bases: readonly string[], tit
     const members = groups?.[i] ?? []
     if (members.length > 7) return
     let chunks: KnowledgeChunk[]
-    if (members.length || snapshot?.coversRecords) {
-      if (!members.length) continue
+    if (members.length) {
       chunks = store.listChunksByIndexRanges(members.map(docId => ({ docId, fromIdx: 0, toIdx: 0 })), false)
     } else {
       // Free-form aliases require a unique declaration and destination in
@@ -126,11 +139,14 @@ export async function readerEvidence(store: Store, bases: readonly string[], tit
         return chunk && chunk.docId === hit.docId && chunk.text === hit.text ? [chunk] : []
       })
     }
-    const facts: SearchHit[] = []
+    const facts: ReaderHit[] = []
     for (const chunk of chunks) {
       if (chunk.docId === doc.id || !live(chunk, chunk.docId)) continue
       const source = store.getDocument(chunk.docId)!
-      if (!matchesSelection(chunk.text, source.title, key) || exact(chunk.text)) continue
+      if (exact(chunk.text)) continue
+      const whole = matchesSelection(chunk.text, source.title, key)
+      const span = whole ? undefined : singleRecord(chunk.text, source.title, key)
+      if (!whole && !span) continue
       if (/\b(?:advertised?|advertises|rated|theoretical|up to)\b|标称|理论值|宣传值/iu.test(chunk.text)
         && /\b(?:measured?|observed?|test(?:ed)?|did we get|actual)\b|实测|实际|测试/iu.test(anchor.text + ' ' + question)
         && !/\b(?:advertised?|rated|theoretical|specification)\b|标称|理论值/iu.test(question)) continue
@@ -141,7 +157,7 @@ export async function readerEvidence(store: Store, bases: readonly string[], tit
         && !/\b(?:envelope|package|packaging|case|box|container|wrapper|carton)\b|包装|箱|袋|盒/iu.test(selected + ' ' + question)) continue
       const score = recordRelevance(question, chunk.text)
       const hit = searchHitOf(chunk, { id: chunk.id, score })
-      if (hit) facts.push({ ...hit, documentTitle: source.title })
+      if (hit) facts.push({ ...hit, documentTitle: source.title, readerRange: span })
     }
     facts.sort((a, b) => b.score - a.score)
     hits.push(...(focusedRecord(question, facts) ? facts.slice(0, 1) : facts))

@@ -1,9 +1,26 @@
 import { currentRecord, recordRelevance } from './record-links.js'
+import { containsStrictIdentifier } from './identifier.js'
 import { terms } from './title-index.js'
 import type { SearchHit } from './types.js'
 
 const weekdays = /星期[日天一二三四五六]|周[日天一二三四五六]|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b/giu
-const ignore = /^(?:this|that|these|those|there|after|before|only|other|also|first|when|while|then|next|have|some|made|time|need|from|last|about|again|under)$/iu
+const ignore = /^(?:this|that|these|those|there|after|before|only|other|also|first|when|while|then|next|have|some|made|time|need|from|last|about|again|under|one|two|small|large|both|each)$/iu
+
+// A translated record may share only a printed name, an explicitly
+// introduced alias or a labeled order suffix with the source language.
+// Use that literal as a second local query, never a generated translation.
+function literalBridge(selection: string, text: string) {
+  const suffix = /(?:尾号|末(?:尾)?四位|(?:order|account|card) ending(?: in)?)\s*[:：#]?\s*(\d{4,8})(?!\d)/iu
+  const number = suffix.exec(selection)?.[1]
+  if (number) return { query: number, applies: (s: string) => suffix.exec(s)?.[1] === number }
+  const alias = /(?:\bas|\bcalled|\bnamed|又名|称为|叫|英文名为|译为)\s*[“「"]?([A-Z][a-z]{2,} [A-Z][a-z]{2,}|\p{Script=Han}{2,8}(?=\s+[a-z]))/u.exec(text)?.[1]
+  const name = alias ?? /\b(?:[A-Z][a-z]{2,} [A-Z][a-z]{2,}|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day [a-z]{4,})\b/u.exec(selection)?.[0]
+    ?? /\b([A-Z][a-z]{3,}) (?=branch|office|campus|division|station|department)\b/u.exec(selection)?.[1]
+  if (name && !/^(?:The|Our|This|That|Your|Which|What) /u.test(name))
+    return { query: name, applies: (s: string) => containsStrictIdentifier(s, { kind: 'compound', value: name }) }
+  const site = /[东西南北中上下前后][门区站楼馆店厂院]/u.exec(selection)?.[0]
+  if (site) return { query: site, applies: (s: string) => s.includes('(' + site + ')') || s.includes('（' + site + '）') }
+}
 
 function namedSource(topic: string, title: string) {
   if (title.length < 3) return false
@@ -65,6 +82,7 @@ function destinations(text: string) {
   const names = [...text.matchAll(/\b[A-Z][a-z]{2,}(?: [A-Z][a-z]{2,}){1,2}\b/gu)].map(m => m[0])
   for (const match of text.matchAll(/(?:交给|转交|移交|委托|转至|负责方为)(?:了)?[「“《]?(\p{Script=Han}{2,10})(?=[」”》。！；，\s]|$)/gu)) names.push(match[1])
   for (const match of text.matchAll(/(?:称为|叫|使用|用|是|分配给|设为)[“「"]([^”」"\n]{2,24})[”」"]|\b([A-Z][a-z]{2,}) (?:profile|preset|configuration|plan|template)\b/gu)) names.push(match[1] ?? match[2])
+  for (const match of text.matchAll(/(?:预设|模板|方案|配置)(?:为|叫|是)(\p{Script=Han}{2,6})(?=[，。；、\s]|$)/gu)) names.push(match[1])
   return [...new Set(names)].slice(0, 3)
 }
 
@@ -79,8 +97,18 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
   const topic = text.replace(/(?:别|不要|请勿)(?:混|误|错)[^。；！\n]+|\b(?:not to be confused with|do not confuse with) [^.!?\n]+/giu, '')
   const sentence = text.split(/[。！？!?]|\.\s/u).find(s => s.includes(selection)) ?? selection
   const clues = topic.replace(/\b\d{1,4}\b/gu, ' ')
-  const candidates = await lookup(clues + '\n' + question.slice(0, 160))
+  const bridge = literalBridge(selection, text)
+  let candidates = await lookup(clues + '\n' + question.slice(0, 160))
+  if (bridge && !candidates.some(hit => eligible(hit) && bridge.applies(hit.text))) {
+    const extra = await lookup(bridge.query)
+    candidates = [...candidates, ...extra.filter(hit => !candidates.some(row => row.chunkId === hit.chunkId))]
+  }
+  const exclusions = [...text.matchAll(/\b(?:not (?:the )?([a-z]{4,})|([a-z]{4,}) (?:fare|rate|offer|discount) (?:doesn't|does not) apply)\b/giu)]
+    .map(m => (m[1] ?? m[2]).toLowerCase())
   const ranked = candidates.filter(eligible).map(hit => {
+    if (exclusions.some(word => hit.text.toLowerCase().includes(word))
+      || /(?:别|不要|不按).{0,8}去年/u.test(text) && /去年|往年/u.test(hit.text)) return { hit, value: 0 }
+    if (bridge && /^\d+$/u.test(bridge.query) && !bridge.applies(hit.text)) return { hit, value: 0 }
     if (/(?:暂定|未.{0,10}确认|拟定)|\b(?:tentative|unconfirmed|provisional)\b/iu.test(hit.text)
       && !/暂定|拟定|\b(?:tentative|provisional)\b/iu.test(question)) return { hit, value: 0 }
     // A named source is stronger than an incidental title word. A label
@@ -88,13 +116,14 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
     const value = affinity(topic, hit.text, question, sentence)
     const title = hit.documentTitle.replace(/\.[a-z0-9]{1,6}$/iu, '')
     const named = value && namedSource(topic, title)
-    return { hit, value: value + (named ? 3 : 0) }
+    const literal = bridge?.applies(hit.text) === true
+    return { hit, literal, value: value + (named ? 3 : 0) + (literal ? 12 : 0) }
   })
-    .filter(x => x.value >= 5).sort((a, b) => b.value - a.value)
-  if (!ranked.length || ranked[1]?.value === ranked[0].value) return []
+    .filter(x => x.value >= 5).sort((a, b) => Number(!!b.literal) - Number(!!a.literal) || b.value - a.value)
+  if (!ranked.length || (ranked[1]?.value === ranked[0].value && ranked[1].literal === ranked[0].literal)) return []
   const best = ranked[0].hit
   const next = destinations(best.text).filter(name => !text.includes(name))
-  const profile = /\b(?:profile|preset|configuration|template)\b|预设|模板|配置/iu.test(best.text)
+  const profile = /\b(?:profile|preset|configuration|template|card)\b|预设|模板|配置/iu.test(best.text)
   if (!next.length || (!profile && !/\b(?:who|which|where|whose)\b|谁|哪[位里儿]|何处/iu.test(question))) return [best]
   const linked = (await lookup(next.join(' ') + ' ' + question.slice(0, 128)))
     .filter(hit => eligible(hit) && hit.docId !== best.docId && next.some(name => hit.text.includes(name)))

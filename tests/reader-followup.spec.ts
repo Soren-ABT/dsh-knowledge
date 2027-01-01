@@ -166,3 +166,28 @@ it('keeps a rated peak out of an observation request when the measurement is mis
   expect(result?.message.content[0].text).not.toContain('48')
   expect((await ask(quote + '\n\n标称流量是多少？'))?.message.content[0].text).toContain('48')
 })
+
+it('resolves bilingual labels and distinguishes swapped order suffixes', async () => {
+  const { add, ask } = await fixture()
+  await add('下单记录', '礼品单尾号 5472，寄往客户指定的地址。')
+  await add('发货页', '尾号 5742，发往西城。')
+  await add('Dispatch', 'Order ending 5472 was dispatched to Brighton.')
+  await add('通道', '工作人员需要在北门刷卡入内。')
+  await add('Badge guide', 'North gate (北门) accepts blue badges only.')
+  const suffix = await ask('> 下单记录\n> 尾号 5472\n\n寄到哪里？')
+  expect(suffix?.message.content[0].text).toContain('Brighton')
+  expect(suffix?.message.content[0].text).not.toContain('西城')
+  const gate = await ask('> 通道\n> 在北门刷卡\n\n卡片是什么颜色？')
+  expect(gate?.message.content[0].text).toContain('blue badges')
+})
+
+it('selects a single matching record from a multilingual comparison sheet and reopens only that range', async () => {
+  const { add, ask, service } = await fixture()
+  await add('Kit', 'Take a spare JN-421 to the hall.')
+  await add('目录', 'JN-412 要三节电池。JN-421 要两节电池。')
+  const answer = await ask('How many batteries?\n\n> Kit\n> spare JN-421')
+  const ref = answer?.message.source.knowledgeSources?.find(x => x.title === '目录')
+  expect(ref).toBeDefined()
+  expect(service.getSourceWindow(ref!).passage).toBe('JN-421 要两节电池。')
+  expect(answer?.message.content[0].text).not.toContain('JN-412')
+})
