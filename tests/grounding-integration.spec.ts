@@ -44,6 +44,10 @@ it('checks delivered quotations against the indexed text and automatically locat
     expect(citations).toHaveLength(1)
     const { source } = citations[0]
     const { passage, hasPdf } = service.getSourceWindow(source)
+    const article = service.getSourceText(source, {})
+    expect(article.text.slice(...article.highlight!)).toBe(quote)
+    expect(service.getSourceText(source, { query: 'signed' }).matches).toBe(1)
+    expect(() => service.getSourceText({ ...source, fingerprint: '0'.repeat(64) }, {})).toThrow()
     expect(passage).toBe(quote)
     const page = hasPdf ? await service.getSourcePage(source) : undefined
     if (source.docId === note.id) {

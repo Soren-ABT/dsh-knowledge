@@ -16,6 +16,7 @@ it('subscribes to the answer only after a source arrives, including on later tur
   const watched: string[] = []
   const react = {
     useMemo: (fn: () => unknown) => fn(),
+    useRef: (current: unknown) => ({ current }),
     useSyncExternalStore: (tag: string, read: () => unknown) => { watched.push(tag); return read() },
     useState: state,
   }

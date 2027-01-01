@@ -1,9 +1,9 @@
 import type { Context } from '@deepseek-ai/cordis'
-import { useMemo, useState, useSyncExternalStore, type JSX } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from 'react'
 import { isSourceReference, MAX_SOURCE_REFS, type SourceReference } from '../../knowledge/source-reference.js'
 import type { KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
-import { CompactReader, SourceReader, type TurnLinks } from './source-reader.js'
+import { CompactReader, SourceReader, type TurnLinks, type ReaderInput } from './source-reader.js'
 import { C, accentSoft } from './theme.js'
 import { turnSources, literalMatches, readerDocuments, readerItems, sourceKey, type Call, type Background, type Closing } from './source-records.js'
 
@@ -14,10 +14,12 @@ interface Nodes {
   turnDataSource(turn: number, kind: 'turn-tail'): Data<Closing>
 }
 interface TailProps {
+  inputActions?: ReaderInput
   turn: { turn: number }
   useChat<T>(select: (snapshot: { nodes: Nodes }) => T): T
 }
 interface TabProps {
+  inputActions?: ReaderInput
   useTabInfo(): { tab: {
     visible?: boolean
     navigation: { params?: { source?: SourceReference; serial?: number } }
@@ -87,7 +89,7 @@ function Book(): JSX.Element {
 
 interface Actions { open: Open; api: KnowledgeApi; t: Translate }
 
-function Tail({ turn, useChat, open, api, t }: TailProps & Actions): JSX.Element | null {
+function Tail({ turn, useChat, open, api, t, inputActions }: TailProps & Actions): JSX.Element | null {
   const nodes = useChat(s => s.nodes)
   const tools = nodes.turnDataSource(turn.turn, 'tool-call')
   const context = nodes.turnDataSource(turn.turn, 'context')
@@ -96,12 +98,13 @@ function Tail({ turn, useChat, open, api, t }: TailProps & Actions): JSX.Element
   const retrieved = useMemo(() => calls.length + injected.length ? turnSources(calls, injected) : [], [calls, injected])
   if (!retrieved.length) return null
   return <Controls tail={nodes.turnDataSource(turn.turn, 'turn-tail')} calls={calls} injected={injected}
-    retrieved={retrieved} open={open} api={api} t={t}/>
+    retrieved={retrieved} open={open} api={api} t={t} inputActions={inputActions}/>
 }
 
 // Turns with no sources never subscribe to answer text or allocate reader state.
 // A late tool result or injected background can still mount these controls.
-function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & {
+function Controls({ tail, calls, injected, retrieved, open, api, t, inputActions }: Actions & {
+  inputActions?: ReaderInput
   tail: Data<Closing>; calls: readonly Call[]; injected: readonly Background[]; retrieved: SourceReference[]
 }): JSX.Element {
   const settled = useSyncExternalStore(tail.subscribe, tail.getSnapshot, tail.getSnapshot)
@@ -110,12 +113,31 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
   const [expanded, setExpanded] = useState(false)
   const [local, setLocal] = useState<{ source: SourceReference; from: ReturnType<typeof origin> }>()
   const [active, setActive] = useState<SourceReference>()
+  const anchors = useRef(new Map<string, HTMLButtonElement>())
+  const bind = (source: SourceReference) => (button: HTMLButtonElement | null) => {
+    if (button) anchors.current.set(sourceKey(source), button)
+    else anchors.current.delete(sourceKey(source))
+  }
   const { labels } = useMemo(() => readerDocuments(retrieved, t), [retrieved, t])
   const refs = useMemo(() => retrieved.filter(item => !quotes.some(q =>
     q.source.fingerprint === item.fingerprint)), [retrieved, quotes])
   const turn = useMemo<TurnLinks>(() => ({
     items: readerItems(retrieved, quotes),
     quotes: quotes.map(q => q.source),
+    reveal(source) {
+      if (refs.findIndex(ref => ref.fingerprint === source.fingerprint) >= 3) setExpanded(true)
+      requestAnimationFrame(() => {
+        const button = anchors.current.get(sourceKey(source)) ?? anchors.current.get(source.fingerprint)
+          ?? quotes.filter(q => q.source.fingerprint === source.fingerprint)
+            .map(q => anchors.current.get(sourceKey(q.source))).find(Boolean)
+        if (!button?.isConnected) return
+        button.focus({preventScroll:true})
+        button.scrollIntoView({ block: 'center', inline: 'nearest' })
+        if (!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+          button.animate?.([{ backgroundColor: 'rgba(249,193,48,.48)' }, { backgroundColor: 'transparent' }], 1100)
+        }
+      })
+    },
     select(next) {
       setActive(next)
       if (next && refs.findIndex(ref => ref.fingerprint === next.fingerprint) >= 3) setExpanded(true)
@@ -137,7 +159,7 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
     {quotes.map(({ text, source }) => {
       const { title, part } = labels.get(source.fingerprint)!
       const label = t('openPassage').replace('{n}', String(source.index + 1)).replace('{title}', () => title) + part + ' · ' + text
-      return <button type="button" className="kb-source-open kb-quote-open" key={sourceKey(source)}
+      return <button type="button" ref={bind(source)} className="kb-source-open kb-quote-open" key={sourceKey(source)}
         data-doc-id={source.docId} data-chunk-id={source.chunkId} title={label} aria-label={label}
         aria-current={activeKey === sourceKey(source) ? true : undefined}
         onClick={e => show(source, e.currentTarget)}>
@@ -151,7 +173,7 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
       const { title, detail, part } = labels.get(source.fingerprint)!
       const n = String(source.index + 1)
       const label = t('openPassage').replace('{n}', n).replace('{title}', () => title) + part
-      return <button type="button" key={source.fingerprint} className="kb-source-open"
+      return <button type="button" ref={bind(source)} key={source.fingerprint} className="kb-source-open"
         data-doc-id={source.docId} data-chunk-id={source.chunkId} title={label} aria-label={label}
         aria-current={active?.fingerprint === source.fingerprint ? true : undefined}
         onClick={e => show(source, e.currentTarget)}>
@@ -165,12 +187,13 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
       {expanded ? t('fewerPassages') : t('morePassages').replace('{n}', String(extra))}
     </button>}
     {expanded && retrieved.length === MAX_SOURCE_REFS && <span style={{ color: C.muted }}>{caption}</span>}
-    {local && <CompactReader api={api} t={t} source={local.source} links={links}
+    {local && <CompactReader api={api} t={t} source={local.source} links={links} input={inputActions}
+      accepted={() => { setLocal(undefined); requestAnimationFrame(() => inputActions?.focus?.()) }}
       back={() => { setLocal(undefined); restore(local.from) }}/>}
   </section>
 }
 
-/** A single tab per session. Hosts without a right dock and narrow screens use the same reader in a native dialog. */
+/** Native document tabs on desktop. Only the compact dialog owns its own tab strip. */
 export function installTurnSources(ctx: Context, slots: Slots, api: KnowledgeApi, t: Translate): void {
   if (typeof document !== 'undefined') ctx.effect(() => {
     const style = document.createElement('style')
@@ -188,7 +211,10 @@ export function installTurnSources(ctx: Context, slots: Slots, api: KnowledgeApi
 
   ctx.inject?.(['sidebarRight', 'sidebarRightTabs'], scope => {
     const { sidebarRight, sidebarRightTabs, slots: localSlots } = scope as unknown as {
-      sidebarRight: { openTab(kind: string, options: { params: { source: SourceReference; serial: number } }): void }
+      sidebarRight: {
+        openTab(kind: string, options: { params: { source: SourceReference; serial: number } }): void
+        openContent?(kind: string, content: { source: SourceReference; serial: number }, options: {key: string}): void
+      }
       sidebarRightTabs: { register(options: unknown): () => void }
       slots: Slots
     }
@@ -196,24 +222,43 @@ export function installTurnSources(ctx: Context, slots: Slots, api: KnowledgeApi
     // a turn's metadata in the session or keep unmounted turns alive.
     const buttons = new Map<number, { from: ReturnType<typeof origin>; links: WeakRef<TurnLinks> }>()
     let serial = 0
+    const nativeTabs = typeof sidebarRight.openContent === 'function'
+    function present(source: SourceReference, entry: { from: ReturnType<typeof origin>; links: WeakRef<TurnLinks> }) {
+      const n = ++serial
+      buttons.set(n, entry)
+      buttons.delete(n - 64)
+      if (nativeTabs) sidebarRight.openContent!(TAB, {source, serial:n}, {key:source.baseId + '/' + source.docId})
+      else sidebarRight.openTab(TAB, {params:{source, serial:n}})
+    }
     scope.effect(() => sidebarRightTabs.register({ id: TAB, kind: TAB, title: () => t('readerTitle'), guide: [] }))
+    if (nativeTabs) localSlots.inject('sidebar.right.pane.tab.title', () => localSlots.register(
+      {name:'sidebar.right.pane.tab.title', key:TAB}, function SourceTitle({useTabInfo}: TabProps) {
+        const {tab} = useTabInfo()
+        const {source,serial:n} = tab.navigation.params ?? {}
+        const [removed,setRemoved] = useState<SourceReference>()
+        useEffect(() => {
+          if (isSourceReference(source)) return api.watchSource(source.baseId, () => setRemoved(source))
+        }, [source])
+        if (!isSourceReference(source) || removed === source) return <>{t('readerTitle')}</>
+        const items = n === undefined ? undefined : buttons.get(n)?.links.deref()?.items
+        const label = items && readerDocuments(items,t).labels.get(source.fingerprint)
+        return <bdi className="kb-native-filename" title={label?.title ?? source.title}>{label?.title ?? source.title}</bdi>
+      }))
     localSlots.inject('sidebar.right.pane.tab', () => localSlots.register({ name: 'sidebar.right.pane.tab', key: TAB },
-      function SourceTab({ useTabInfo }: TabProps) {
+      function SourceTab({ useTabInfo, inputActions }: TabProps) {
         const { tab } = useTabInfo()
         const { source, serial: n } = tab.navigation.params ?? {}
         if (tab.visible === false || !isSourceReference(source)) return null
         const entry = n === undefined ? undefined : buttons.get(n)
-        return <SourceReader key={n} api={api} t={t} source={source} links={entry?.links} back={() => {
+        return <SourceReader key={n} api={api} t={t} source={source} links={entry?.links} input={inputActions}
+          docked openFile={nativeTabs && entry ? next => present(next, entry) : undefined} back={() => {
           tab.actions?.close()
           if (n !== undefined) { restore(entry?.from); buttons.delete(n) }
         }}/>
       }))
     scope.effect(() => {
       dock = (source, button, links) => {
-        const n = ++serial
-        buttons.set(n, { from: origin(button), links })
-        buttons.delete(n - 32)
-        sidebarRight.openTab(TAB, { params: { source, serial: n } })
+        present(source, { from: origin(button), links })
         return true
       }
       return () => { dock = undefined; buttons.clear() }

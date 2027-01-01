@@ -23,7 +23,8 @@ import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
 import { resolveSource, SourcePreview } from './source-reader.js'
-import type { SourceReference } from './source-reference.js'
+import type { SourceReference, SourceTextRequest } from './source-reference.js'
+import { sourceTextSlice } from './source-text.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
 import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
@@ -3663,6 +3664,11 @@ export class KnowledgeService extends Service {
 
   getSourceWindow(ref: SourceReference) {
     return this.currentSource(ref).window
+  }
+
+  getSourceText(ref: SourceReference, options: SourceTextRequest) {
+    const { doc, chunk, window } = this.currentSource(ref)
+    return sourceTextSlice(this.requireStore(), doc, chunk, ref, window, options)
   }
 
   getSourcePage(ref: SourceReference, page?: number, signal?: AbortSignal) {

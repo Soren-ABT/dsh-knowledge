@@ -13,6 +13,10 @@ export type KnowledgeKey =
   | 'readerLiteral' | 'readerLiteralHint' | 'readerOthers'
   | 'readerScope' | 'readerPassage' | 'readerQuoteNumber'
   | 'readerCopyPassage' | 'readerCopied' | 'readerCopyError' | 'readerJumpPage' | 'readerRaw'
+  | 'readerTabs' | 'readerCloseTab' | 'readerAsk' | 'readerDraftError' | 'readerDraftDone'
+  | 'readerFootnotes' | 'readerExact' | 'readerCopy' | 'readerSelectionLong'
+  | 'readerFull' | 'readerFind' | 'readerEarlierText' | 'readerLaterText' | 'readerEnd' | 'readerUnplaced'
+  | 'readerRebuilt' | 'readerNoLayer' | 'readerPrevMatch' | 'readerNextMatch' | 'readerNoResults' | 'readerToAnswer'
   | 'retrievedPassages' | 'openPassage' | 'morePassages' | 'fewerPassages' | 'backToReply' | 'readerTitle'
   | 'readerHint' | 'readerExcerpt' | 'readerPdf' | 'readerChunk' | 'readerPartial' | 'readerMissing'
   | 'readerSetPosition' | 'readerEarlier' | 'readerLater'
@@ -471,6 +475,13 @@ export const zh: Record<KnowledgeKey, string> = {
   readerScope: '查看范围', readerPassage: '检索片段', readerQuoteNumber: '引文 {n}',
   readerCopyPassage: '复制高亮文字', readerCopied: '已复制', readerCopyError: '复制失败，请选中文字手动复制。',
   readerJumpPage: '输入页码，按回车跳转', readerRaw: '查看源码',
+  readerTabs: '本轮文档', readerCloseTab: '关闭 {title}', readerAsk: '引用追问',
+  readerFull: '全文', readerFind: '在文档中查找', readerEarlierText: '加载上文', readerLaterText: '加载下文', readerEnd: '文末',
+  readerUnplaced: '无法唯一定位原文，已从文首打开。', readerRebuilt: '按已索引的片段顺序还原，段落可能重叠。',
+  readerNoLayer: '此页没有可选择的文字，请切换到全文查看解析结果。', readerPrevMatch: '上一处', readerNextMatch: '下一处',
+  readerNoResults: '无匹配', readerToAnswer: '定位到回答中的来源',
+  readerDraftError: '当前无法加入草稿，请复制选中文字。', readerDraftDone: '已加入当前对话草稿',
+  readerFootnotes: '脚注', readerExact: '原文摘录', readerCopy: '复制', readerSelectionLong: '选区过长，请选取 4096 个字符以内的内容。',
   retrievedPassages: '本轮检索', openPassage: '查看《{title}》索引块 {n}', morePassages: '另 {n} 段',
   readerSetPosition: '本轮 {n} / {count}', readerEarlier: '上一条检索结果', readerLater: '下一条检索结果',
   readerDocument: '文档 {n}', readerJump: '切换来源',
@@ -1003,6 +1014,13 @@ export const en: Record<KnowledgeKey, string> = {
   readerScope: 'Reading scope', readerPassage: 'Retrieved passage', readerQuoteNumber: 'Quote {n}',
   readerCopyPassage: 'Copy highlighted text', readerCopied: 'Copied', readerCopyError: 'Select the text and copy it manually.',
   readerJumpPage: 'Enter a page number and press Enter to go', readerRaw: 'Source',
+  readerTabs: 'Documents in this turn', readerCloseTab: 'Close {title}', readerAsk: 'Ask about selection',
+  readerFull: 'Full text', readerFind: 'Find in document', readerEarlierText: 'Load previous text', readerLaterText: 'Load next text', readerEnd: 'End',
+  readerUnplaced: 'No unique location found. Showing the start.', readerRebuilt: 'Rebuilt from indexed passages. Some text may overlap.',
+  readerNoLayer: 'No selectable text on this page. Try the extracted full text.', readerPrevMatch: 'Previous match', readerNextMatch: 'Next match',
+  readerNoResults: 'No matches', readerToAnswer: 'Locate source in answer',
+  readerDraftError: 'Cannot add to the current draft. Copy the selection instead.', readerDraftDone: 'Added to conversation draft',
+  readerFootnotes: 'Footnotes', readerExact: 'Original excerpt', readerCopy: 'Copy', readerSelectionLong: 'Select up to 4096 characters.',
   retrievedPassages: 'Retrieved this turn', openPassage: 'View {title}, chunk {n}', morePassages: '{n} more',
   readerSetPosition: 'Source {n} of {count}', readerEarlier: 'Previous result this turn', readerLater: 'Next result this turn',
   readerDocument: 'Document {n}', readerJump: 'Switch source',

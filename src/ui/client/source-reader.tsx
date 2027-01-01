@@ -1,4 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type JSX } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX } from 'react'
+import { MarkdownPreview, SelectionActions, richMarkdown, type ReaderInput } from './reader-tools.js'
+import { ReaderMenu, ReaderTabs } from './reader-tabs.js'
+import { DocumentReader, PdfLayer, readingStyle, type TextPlace } from './reader-document.js'
+export type { ReaderInput } from './reader-tools.js'
 import type { SourcePage, SourceReference, SourceWindow } from '../../knowledge/source-reference.js'
 import { MAX_SOURCE_REFS } from '../../knowledge/source-reference.js'
 import { type KnowledgeApi, SourceReadError } from './api.js'
@@ -8,12 +12,17 @@ import { pageChoices, type Paragraph } from './reader-paragraphs.js'
 import { readerDocuments, sourceKey } from './source-records.js'
 
 export interface TurnLinks {
+  reveal?(source: SourceReference): void
   items: readonly SourceReference[]
   quotes: readonly SourceReference[]
   select(source?: SourceReference): void
 }
 
 export interface ReaderProps {
+  docked?: boolean
+  openFile?(source: SourceReference): void
+  input?: ReaderInput
+  accepted?(): void
   api: KnowledgeApi
   t: Translate
   source: SourceReference
@@ -61,13 +70,52 @@ const css = `
 .kb-source-viewer .kb-source-path {
   position:relative; min-height:calc(var(--target) + 2px); padding-inline:12px; gap:7px; color:var(--sub); max-width:100%;
 }
-.kb-source-viewer .kb-source-path:has(select:hover) { background:var(--hover) }
-.kb-source-viewer .kb-source-path:has(select:focus-visible) { outline:2px solid ${C.accent}; outline-offset:-2px }
-.kb-source-viewer .kb-source-jump { display:flex; flex:none }
-.kb-source-viewer .kb-source-jump svg { transform:rotate(90deg) }
-.kb-source-viewer .kb-source-jump select {
-  position:absolute; inset:0; width:100%; height:100%; color:var(--ink); background:var(--paper);
-  font:inherit; opacity:0; cursor:pointer; border-radius:inherit;
+.kb-source-viewer { position:relative }
+.kb-source-viewer .kb-source-path:has(.kb-source-jump:hover,.kb-source-jump[aria-expanded=true]) { background:var(--hover) }
+.kb-source-viewer .kb-source-path:has(.kb-source-jump:focus-visible) { outline:2px solid ${C.accent}; outline-offset:-2px }
+.kb-source-viewer button.kb-source-jump { position:static; display:flex; flex:none; padding:0; min-height:0; outline:none }
+.kb-source-viewer .kb-source-path button.kb-source-jump:focus-visible { outline:none }
+.kb-source-viewer .kb-source-jump::after { position:absolute; inset:0; content:''; border-radius:22px }
+.kb-source-viewer .kb-reader-tabs {
+  flex:none; display:flex; align-items:center; gap:4px; padding:6px 8px; overflow:auto; scrollbar-width:thin;
+  border-bottom:1px solid var(--line); background:var(--paper); overscroll-behavior:contain;
+}
+.kb-source-viewer .kb-reader-tab { display:flex; flex:none; align-items:center; border-radius:9px; max-width:min(210px,66cqi) }
+.kb-source-viewer .kb-reader-tab:is([data-current=true],:hover) { background:var(--hover) }
+.kb-source-viewer .kb-reader-tab button { padding:0 6px 0 10px; min-height:30px; font-size:12.5px; border-radius:8px }
+.kb-source-viewer .kb-reader-tab [role=tab]:hover { background:transparent }
+.kb-source-viewer .kb-reader-tab [aria-selected=true] { color:var(--ink); font-weight:600 }
+.kb-source-viewer .kb-reader-tab bdi { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.kb-source-viewer button.kb-reader-close { flex:none; width:24px; min-height:24px; margin-right:3px; padding:0 }
+.kb-source-viewer :is(.kb-reader-menu,.kb-reader-selection,.kb-reader-feedback) {
+  position:absolute; z-index:4; background:var(--paper); color:var(--ink); padding:5px; border:1px solid var(--line);
+  border-radius:15px; box-shadow:0 8px 28px #00000016,0 2px 5px #00000008; font-size:13px;
+}
+.kb-source-viewer .kb-reader-menu { width:min(306px,calc(100% - 12px)); overflow:auto; scrollbar-width:thin; overscroll-behavior:contain }
+.kb-source-viewer .kb-reader-menu [role=group]+[role=group] { border-top:1px solid var(--line); margin-top:4px; padding-top:4px }
+.kb-source-viewer .kb-reader-group { padding:6px 10px 3px; font-size:12px; color:var(--sub); overflow-wrap:anywhere }
+.kb-source-viewer .kb-reader-menu button { border-radius:9px; width:100%; justify-content:space-between; text-align:start; color:var(--ink) }
+.kb-source-viewer .kb-reader-menu button:is([aria-checked=true],:focus-visible) { background:var(--hover); outline-offset:-2px }
+.kb-source-viewer .kb-reader-selection { display:flex; max-width:calc(100% - 16px); padding:3px; border-radius:22px }
+.kb-source-viewer .kb-reader-selection .kb-reader-ask { color:var(--ink); font-weight:600 }
+.kb-source-viewer .kb-reader-feedback { bottom:12px; inset-inline:10px; margin:auto; width:fit-content; padding:8px 14px }
+.kb-source-viewer .kb-reader-markdown { white-space:normal; color:var(--ink); line-height:1.75 }
+.kb-source-viewer .kb-reader-markdown :is(h1,h2,h3,h4,h5,h6) {
+  display:block; white-space:normal; overflow:visible; font-weight:600; line-height:1.4; margin:1.45em 0 .7em; font-size:17px;
+}
+.kb-source-viewer .kb-reader-markdown h1 { font-size:24px; letter-spacing:-.02em; margin-top:0 }
+.kb-source-viewer .kb-reader-markdown h2 { font-size:20px }
+.kb-source-viewer .kb-reader-markdown :is(pre,table) { max-width:100%; overflow:auto }
+.kb-source-viewer .kb-reader-markdown table { display:block; border-collapse:collapse }
+.kb-source-viewer .kb-reader-markdown :is(th,td) { text-align:start; padding:7px 12px; border-bottom:1px solid var(--line) }
+.kb-source-viewer .kb-reader-markdown ::highlight(kb-reader-excerpt) {
+  color:var(--ink); background-color:color-mix(in srgb,#f8c44b 32%,var(--paper));
+}
+.kb-source-viewer .kb-reader-exact { white-space:pre-wrap; margin:8px 0 16px }
+.kb-source-viewer .kb-reader-exact small { display:block; color:var(--sub); margin-bottom:4px }
+@media (pointer:coarse) {
+  .kb-source-viewer .kb-reader-tab button { min-height:44px }
+  .kb-source-viewer button.kb-reader-close { width:40px; margin:0 }
 }
 .kb-source-viewer h3 {
   margin:0; color:var(--ink); font-size:13px; line-height:1.5; font-weight:600;
@@ -91,6 +139,8 @@ const css = `
   display:flex; align-items:center; gap:4px; margin:7px var(--gutter) 0;
   color:var(--sub); font-size:12px; font-variant-numeric:tabular-nums;
 }
+.kb-source-viewer .kb-source-reveal { padding-inline:6px; margin-inline-start:-6px; gap:3px }
+.kb-source-viewer .kb-source-reveal svg { width:13px; height:13px }
 .kb-source-viewer .kb-source-copy { margin-inline-start:auto; flex:none }
 .kb-source-viewer .kb-recorded-pages { flex:1 }
 .kb-source-viewer .kb-recorded-pages summary { justify-content:start }
@@ -160,7 +210,7 @@ const css = `
   .kb-source-viewer .kb-source-switches:has(.kb-source-scopes) { flex-basis:100% }
   .kb-source-viewer .kb-source-root { display:none }
 }
-@container reader (max-width:585px) {
+@container reader (max-width:530px) {
   .kb-source-viewer .kb-source-switches { flex-basis:100% }
 }
 @container reader (max-width:470px) {
@@ -257,13 +307,20 @@ function passageText(text: string, atStart: boolean, atEnd: boolean) {
   })
 }
 
-function Excerpt({ view, t, literal, open, part, format }: {
+function Excerpt({ view, t, literal, open, part, format, input, accepted, saved, locateAnswer }: {
+  input?: ReaderInput; accepted?(): void; saved?: number; locateAnswer?(): void
   part?: string; format: 'plain' | 'markdown' | 'raw'
   view: SourceWindow; t: Translate; literal: boolean; open(n: number): void
 }): JSX.Element {
   const mark = useRef<HTMLElement>(null)
   const [copy, setCopy] = useState<'idle' | 'pending' | 'done' | 'error'>('idle')
-  useEffect(() => { reveal(mark.current) }, [format])
+  const text = useRef<HTMLDivElement>(null)
+  const rich = format === 'markdown' && richMarkdown
+  useLayoutEffect(() => {
+    const body = text.current?.closest<HTMLElement>('.kb-source-body')
+    if (saved !== undefined && body) body.scrollTop = saved
+    else if (!rich) reveal(mark.current)
+  }, [format])
   useEffect(() => {
     if (copy !== 'done') return
     const timer = setTimeout(() => setCopy('idle'), 1800)
@@ -283,9 +340,13 @@ function Excerpt({ view, t, literal, open, part, format }: {
   const end = view.after ? view.after.startsWith('\n') : !view.clippedAfter
   const copyLabel = t(copy === 'done' ? 'readerCopied' : 'readerCopyPassage')
   const hint = literal ? t('readerLiteralHint') : view.before || view.after ? t('readerContext') : undefined
+  const locator = t('readerChunk').replace('{n}', String(view.index + 1)) + (part ?? '')
   return <>
     <div className="kb-source-provenance">
-      <span>{t('readerChunk').replace('{n}', String(view.index + 1))}{part}</span>
+      {locateAnswer ? <button type="button" className="kb-source-reveal" onClick={locateAnswer}
+        title={t('readerToAnswer')} aria-label={locator + ' · ' + t('readerToAnswer')}>
+        {locator}<Glyph name="jump"/>
+      </button> : <span>{locator}</span>}
       <RecordedPages view={view} t={t} open={open}/>
       <button type="button" className="kb-source-copy kb-source-icon" onClick={copyPassage}
         aria-disabled={copy === 'pending'} aria-label={copyLabel} title={copyLabel}>
@@ -296,11 +357,14 @@ function Excerpt({ view, t, literal, open, part, format }: {
       <div role="status" className="kb-source-meta" data-copy={copy}>
         {copy === 'error' ? t('readerCopyError') : copy === 'done' ? copyLabel : ''}
       </div>
-      <div className="kb-source-text" data-format={format} dir="auto">
+      <div ref={text} className="kb-source-text" data-format={format} dir="auto">
+        {rich ? <MarkdownPreview view={view} t={t} saved={saved}/> : <>
         {view.clippedBefore && '…'}{formatLine(view.before, !view.clippedBefore, view.passage.startsWith('\n'))}
         <mark ref={mark}>{formatLine(view.passage, start, end)}</mark>
         {formatLine(view.after, view.passage.endsWith('\n'), !view.clippedAfter)}{view.clippedAfter && '…'}
+        </>}
       </div>
+      <SelectionActions key={format} root={text} title={view.title} t={t} input={input} accepted={accepted}/>
       {view.partial && <p>{t('readerPartial')}</p>}
       <div className="kb-source-hint">
         <Glyph name="info"/><span>{hint && <>{hint} </>}{t('readerHint')}</span>
@@ -328,15 +392,24 @@ function RecordedPages({ view, t, open }: { view: SourceWindow; t: Translate; op
     : <div className="kb-recorded-pages">{list}</div>
 }
 
-function Page({ page, t, select, zoom, setZoom, manual, literal }: {
+function Page({ page, t, select, zoom, setZoom, manual, literal, saved, input, accepted, title }: {
+  input?: ReaderInput; accepted?(): void; title: string
+  saved?: Point
   page: SourcePage; t: Translate; select(n?: number): void
   zoom: boolean; setZoom(value: boolean): void; manual: boolean; literal: boolean
 }): JSX.Element {
   const numbers = t('readerPages').replace('{n}', String(page.page + 1)).replace('{count}', String(page.count))
   const status = { none: 'readerNoPage', page: 'readerPageOnly', block: 'readerBlock', text: 'readerText', heading: 'readerHeading' } as const
   const first = useRef<HTMLSpanElement>(null)
+  const viewport = useRef<HTMLDivElement>(null)
   const locate = () => { reveal(first.current) }
-  useEffect(locate, [zoom])
+  const initialZoom = useRef(zoom)
+  const restore = () => {
+    if (!saved || !viewport.current || zoom !== initialZoom.current) return locate()
+    viewport.current.scrollTop = saved.y
+    viewport.current.scrollLeft = saved.x
+  }
+  useLayoutEffect(() => { if (zoom !== initialZoom.current || !saved) locate() }, [zoom])
   const zoomLabel = t(zoom ? 'readerFit' : 'readerZoom')
   const locateLabel = t(literal ? 'readerBackToQuote' : 'readerBackToPassage')
   return <>
@@ -372,25 +445,37 @@ function Page({ page, t, select, zoom, setZoom, manual, literal }: {
         </button>}
       </div>
     </div>
-    <div className="kb-source-viewport" role="region" aria-label={numbers} tabIndex={0}>
+    <div ref={viewport} className="kb-source-viewport" role="region" aria-label={numbers} tabIndex={0}>
       <div className="kb-source-page" data-page={page.page + 1} data-match={page.match} style={{ width: zoom ? '200%' : '100%' }}>
-        <img src={'data:image/png;base64,' + page.png} alt={numbers} onLoad={locate}/>
+        <img src={'data:image/png;base64,' + page.png} alt={numbers} onLoad={restore} draggable={false}/>
+        {!!page.lines?.length && <PdfLayer lines={page.lines} t={t} title={title + ' · ' + numbers} input={input} accepted={accepted}/>}
         {page.boxes.map(([x0, y0, x1, y1], i) => <span key={i} aria-hidden ref={i === 0 ? first : undefined}
           className="kb-source-box" style={{ left: x0 * 100 + '%', top: y0 * 100 + '%', width: (x1 - x0) * 100 + '%', height: (y1 - y0) * 100 + '%' }}/>)}
       </div>
     </div>
     <p className="kb-source-meta kb-source-status" role="status">
       <Glyph name={page.match === 'text' ? 'ok' : 'info'}/>{t(status[page.match])}
+      {page.lines?.length === 0 && ' ' + t('readerNoLayer')}
     </p>
   </>
 }
 
 type Mode = 'excerpt' | 'pdf'
-type Request = { mode: Mode; page?: number; piece?: Paragraph }
+type Request = { mode: Mode; page?: number; piece?: Omit<Paragraph, 'label'> }
+type Point = { x: number; y: number }
+type ReadingPlace = { request: Request; raw: boolean; zoom: boolean; pdf?: Point; preview?: number; code?: number; full?: TextPlace }
+// Scoped to the live answer. Never store a page, document title, selection text or response.
+const places = new WeakMap<TurnLinks, Map<string, ReadingPlace>>()
+function memory(links?: WeakRef<TurnLinks>) {
+  const owner = links?.deref()
+  const map = (owner && places.get(owner)) ?? new Map<string, ReadingPlace>()
+  if (owner) places.set(owner, map)
+  return map
+}
 type View = { request: Request; window?: SourceWindow; page?: SourcePage; error?: KnowledgeKey }
 
 /** A fresh reader mounts for every selection, including a repeated click on the same source. */
-export function SourceReader({ source: initial, links, api, t, back }: ReaderProps): JSX.Element {
+export function SourceReader({ source: initial, links, api, t, back, input, accepted, docked, openFile }: ReaderProps): JSX.Element {
   // Snapshot only the delivered locators on open. A restored tab without the
   // live turn can still display the original selection. It cannot borrow
   // results from another turn. A quoted selection keeps its exact focus.
@@ -410,22 +495,64 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   const [hidden, setHidden] = useState<ReadonlySet<number>>(() => new Set())
   const positions = turn.map((_, i) => i).filter(i => i === index || !hidden.has(i))
   const position = positions.indexOf(index)
-  const [request, setRequest] = useState<Request>({ mode: 'excerpt' })
+  const panelId = useId()
+  const [history] = useState(() => memory(links))
+  const key = sourceKey(source)
+  const place = history.get(key)
+  const [full, setFull] = useState(() => !!place?.full)
+  const [find, setFind] = useState(0)
+  const available = typeof api.sourceText === 'function'
+  const viewer = useRef<HTMLElement>(null)
+  const [request, setRequest] = useState<Request>(() => place?.request ?? { mode: 'excerpt' })
   const [response, setResponse] = useState<View>()
-  const [zoom, setZoom] = useState(false)
-  const [raw, setRaw] = useState(false)
-  const [header, setHeader] = useState({ title: source.title, hasPdf: false })
+  const [zoom, setZoom] = useState(() => place?.zoom ?? false)
+  const [raw, setRaw] = useState(() => place?.raw ?? false)
+  const [header, setHeader] = useState({ title: source.title, hasPdf: request.mode === 'pdf' })
   const close = useRef<HTMLButtonElement>(null)
   const original = useRef<HTMLButtonElement>(null)
   const view = response?.request === request ? response : undefined
+  function openText(search = false) {
+    const saved = history.get(key)
+    if (saved) saved.full ??= {}
+    setFull(true)
+    if (search) setFind(n => n + 1)
+  }
+  function closeText() {
+    const saved = history.get(key)
+    if (saved) delete saved.full
+    setFull(false)
+    setFind(0)
+    requestAnimationFrame(() => viewer.current?.querySelector<HTMLButtonElement>('.kb-source-full')?.focus({preventScroll:true}))
+  }
+  useEffect(() => {
+    if (!available || (!view?.window && !view?.page)) return
+    const root = viewer.current!
+    function onFind(e: KeyboardEvent) {
+      if (e.key.toLowerCase() !== 'f' || !(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey || e.isComposing) return
+      if (!root.contains(root.ownerDocument.activeElement) && !root.matches(':hover')) return
+      e.preventDefault()
+      e.stopPropagation()
+      openText(true)
+    }
+    root.ownerDocument.addEventListener('keydown', onFind, true)
+    return () => root.ownerDocument.removeEventListener('keydown', onFind, true)
+  }, [available, key, view])
+  useLayoutEffect(() => {
+    if (!view?.window && !view?.page) return
+    const snapshot = history.get(key)
+    const { mode, page, piece } = request
+    const part = piece && { n: piece.n, start: piece.start, end: piece.end }
+    history.set(key, { ...snapshot, request: { mode, page, piece: part }, raw, zoom })
+  }, [history, key, view, request, raw, zoom])
   const read = (next: Request) => {
     // Discard the previous page bytes as soon as the next selection starts.
     setResponse(undefined)
     setRequest(next)
   }
-  const showPage = (page?: number, piece?: Paragraph) => {
+  const showPage = (page?: number, piece?: Request['piece']) => {
     // The triggering control may unmount. Keep keyboard focus inside the reader.
     original.current?.focus({ preventScroll: true })
+    if (place) place.pdf = undefined
     read({ mode: 'pdf', page, piece })
   }
   const showExcerpt = (ref: SourceReference) => {
@@ -435,9 +562,19 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   }
   const jump = (next: number) => {
     if (next === index || !positions.includes(next)) return
-    setRaw(false)
+    const ref = turn[next].source
+    if (openFile && (ref.docId !== source.docId || ref.baseId !== source.baseId)) {
+      openFile(ref)
+      return
+    }
+    const last = history.get(sourceKey(ref))
+    setFull(!!last?.full)
+    setFind(0)
+    setRaw(last?.raw ?? false)
+    setZoom(last?.zoom ?? false)
     setIndex(next)
-    showExcerpt(turn[next].source)
+    setHeader({ title: ref.title, hasPdf: last?.request.mode === 'pdf' })
+    read(last?.request ?? { mode: 'excerpt' })
   }
   const move = (delta: number) => jump(positions[(position + positions.length + delta) % positions.length])
   // Keep one navigation stop per retrieved passage, retaining only the selected
@@ -460,6 +597,10 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
     if (turn.length < 2) return
     const bases = new Set(turn.map(item => item.source.baseId))
     const stop = Array.from(bases, base => api.watchSource(base, () => {
+      for (const item of turn) if (item.source.baseId === base) {
+        history.delete(item.source.fingerprint)
+        for (const q of item.quotes) history.delete(sourceKey(q))
+      }
       setHidden(previous => {
         const removed = new Set(previous)
         turn.forEach((item, i) => { if (item.source.baseId === base) removed.add(i) })
@@ -472,6 +613,7 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
     const controller = new AbortController()
     const signal = controller.signal
     function unavailable(error: 'readerMissing' | 'readerStale') {
+      history.delete(key)
       if (close.current?.closest('.kb-source-viewer')?.matches(':focus-within')) close.current.focus({ preventScroll: true })
       setHidden(previous => {
         const removed = new Set(previous)
@@ -519,36 +661,28 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   const title = (detail?.prefix ?? '') + (header.title || t('readerUntitled'))
   const markdown = !!view?.window && !header.hasPdf && /\.(?:md|markdown)$/i.test(header.title)
   const scopes = hasScopes && view?.error !== 'readerMissing' && view?.error !== 'readerStale'
-  return <section className="kb-source-viewer" aria-label={t('readerTitle')} onKeyDown={e => {
-    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); back() }
+  const nav = { documents, items: turn, index, hidden, jump, t }
+  const reading = available && full && !!(view?.page || view?.window)
+  const answer = (!docked || !!openFile) && !!links?.deref()?.reveal
+  function toAnswer() {
+    const reveal = links?.deref()?.reveal
+    if (!docked || !reveal) back()
+    reveal?.(source)
+  }
+  const returnLabel = t(answer ? 'readerToAnswer' : 'backToReply')
+  return <section ref={viewer} className="kb-source-viewer" aria-label={t('readerTitle')} onKeyDown={e => {
+    if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); if (reading) closeText(); else back() }
   }}>
-    <style>{css}</style>
+    <style>{css + readingStyle}</style>
+    {!docked && documents.groups.length > 1 && <ReaderTabs {...nav} panelId={panelId}/>}
     <header>
       <div className="kb-source-identity">
-        <button ref={close} type="button" onClick={back} className="kb-source-icon kb-source-return"
-          title={t('backToReply')} aria-label={t('backToReply')}><Glyph name="back"/></button>
+        <button ref={close} type="button" onClick={answer ? toAnswer : back} className="kb-source-icon kb-source-return"
+          title={returnLabel} aria-label={returnLabel}><Glyph name="back"/></button>
         <div className="kb-source-pill kb-source-path" title={title}>
           <Glyph name="file"/><span className="kb-source-root">{t('readerTitle')}</span>
           <h3 dir="auto">{title}</h3>
-          {positions.length > 1 && documents.groups.length > 1 && <label className="kb-source-jump" title={t('readerJump') + ' · ' + title}>
-            <Glyph name="next"/>
-            <select aria-label={t('readerJump')} value={index} onChange={event => jump(Number(event.currentTarget.value))}>
-              {hidden.has(index) && <option value={index} disabled>{t('readerUntitled')}</option>}
-              {documents.groups.map(group => {
-                const available = group.positions.filter(i => !hidden.has(i))
-                if (!available.length) return null
-                return <optgroup key={group.positions[0]} label={group.title}>
-                  {available.map(i => {
-                    const ref = turn[i].source
-                    const label = documents.labels.get(ref.fingerprint)!
-                    const detail = t('readerChunk').replace('{n}', String(ref.index + 1)) + label.part
-                      + ' · ' + t(ref.focus ? 'readerLiteral' : 'readerPassage')
-                    return <option key={i} value={i} aria-label={label.title + ' · ' + detail}>{detail}</option>
-                  })}
-                </optgroup>
-              })}
-            </select>
-          </label>}
+          {positions.length > 1 && documents.groups.length > 1 && <ReaderMenu {...nav} title={title}/>}
         </div>
       </div>
       {positions.length > 1 && <div className="kb-source-pill kb-source-steps" role="group" aria-label={t('retrievedPassages')}>
@@ -561,7 +695,7 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
           <Glyph name="next"/>
         </button>
       </div>}
-      {(header.hasPdf || markdown || scopes) && <div className="kb-source-switches">
+      {!reading && (header.hasPdf || markdown || scopes || available) && <div className="kb-source-switches">
         {header.hasPdf && <div className="kb-source-pill kb-source-modes" role="group" aria-label={t('readerTitle')}>
           <button type="button" className="kb-source-excerpt" aria-pressed={request.mode === 'excerpt'}
             title={t('readerExcerpt')} aria-label={t('readerExcerpt')}
@@ -589,9 +723,29 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
             {quotes.length === 1 ? t('readerLiteral') : t('readerQuoteNumber').replace('{n}', String(i + 1))}
           </button>)}
         </div>}
+        {available && !!(view?.page || view?.window) && <div className="kb-source-pill kb-reader-actions">
+          <button type="button" className="kb-source-full" onClick={() => openText()}>{t('readerFull')}</button>
+          <button type="button" className="kb-source-icon kb-find-toggle" onClick={() => openText(true)}
+            title={t('readerFind') + ' (Ctrl+F)'} aria-label={t('readerFind')}>
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.6" aria-hidden="true">
+              <circle cx="8.5" cy="8.5" r="6"/><path d="m13 13 4 4" strokeLinecap="round"/>
+            </svg>
+          </button>
+        </div>}
       </div>}
     </header>
-    <div className="kb-source-body" key={sourceKey(source) + '-' + request.mode} aria-busy={!view}>
+    {reading && <DocumentReader key={key} source={source} api={api} t={t} title={header.title} find={find}
+      input={input} accepted={accepted} close={closeText} previous={request.mode === 'pdf' ? t('readerPdf') : t('readerExcerpt')}
+      place={() => history.get(key)?.full} onInvalid={() => { closeText(); read({mode:'excerpt'}) }}/>}
+    <div className="kb-source-body" key={key + '-' + request.mode} id={panelId} aria-busy={!view}
+      style={reading ? {display:'none'} : undefined}
+      onScrollCapture={event => {
+        const el = event.target as HTMLElement
+        const saved = history.get(key)
+        if (!saved || !view) return
+        if (el.classList.contains('kb-source-viewport')) saved.pdf = { x: el.scrollLeft, y: el.scrollTop }
+        else if (el === event.currentTarget && view.window) saved[raw ? 'code' : 'preview'] = el.scrollTop
+      }}>
       {!view && <p className="kb-source-state" role="status">{t('readerLoading')}</p>}
       {view?.error && <div className="kb-source-state kb-source-error" role="alert">
         <Glyph name="info"/>
@@ -603,6 +757,8 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
           }}>{t('readerRetry')}</button>}
       </div>}
       {view?.window && <Excerpt view={view.window} t={t} open={showPage} literal={!!source.focus} part={detail?.part}
+        locateAnswer={answer ? toAnswer : undefined}
+        input={input} accepted={accepted} saved={raw ? place?.code : place?.preview}
         format={markdown ? (raw ? 'raw' : 'markdown') : 'plain'}/>}
       {choices.length > 0 && <details className="kb-source-find">
         <summary><Glyph name="next"/>{t('readerFindPart')}</summary>
@@ -611,7 +767,8 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
         </button>)}
       </details>}
       {view?.page && request.piece && <p className="kb-source-meta">{t('readerFindingPart').replace('{n}', String(request.piece.n))}</p>}
-      {view?.page && <Page page={view.page} t={t} zoom={zoom} setZoom={setZoom}
+      {view?.page && <Page page={view.page} t={t} zoom={zoom} setZoom={setZoom} saved={place?.pdf}
+        input={input} accepted={accepted} title={header.title}
         manual={request.page !== undefined} literal={!!source.focus}
         select={page => showPage(page, request.piece)}/>}
     </div>
