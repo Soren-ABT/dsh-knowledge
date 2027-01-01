@@ -84,6 +84,8 @@ export function registerSearchTool(ctx: Context): void {
           semanticRoute: { type: 'string', enum: ['base', 'focus', 'forced'] },
           pairRanked: { type: 'boolean' },
           graphRanked: { type: 'boolean' },
+          linkedRecords: { type: 'number' },
+          unmatchedRecord: { type: 'boolean' },
           graphReader: { type: 'boolean' },
           graphContextual: { type: 'boolean' },
           evidenceReader: { type: 'boolean' },

@@ -47,6 +47,9 @@ importers:
       ppu-paddle-ocr:
         specifier: ^6.4.0
         version: 6.4.0(onnxruntime-node@1.30.0)
+      saxes:
+        specifier: 5.0.1
+        version: 5.0.1
       tesseract.js:
         specifier: ^7.0.0
         version: 7.0.0

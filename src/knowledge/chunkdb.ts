@@ -34,6 +34,7 @@ import { LexicalReader } from './lexical-reader.js'
 import { LexicalDispatch } from './lexical-dispatch.js'
 import { ReadStatements } from './read-statements.js'
 import { FtsMaintenance, type MaintenanceResult } from './fts-maintenance.js'
+import { WalCheckpoint } from './wal-checkpoint.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -166,6 +167,7 @@ export class ChunkDatabase implements RetrievalLane {
   private readonly vectorScan: VectorScan
   private readonly reader: LexicalReader
   private readonly dispatch: LexicalDispatch
+  private readonly backgroundCheckpoint?: WalCheckpoint
   private readonly ranges: ReadStatements
   private maintenance?: FtsMaintenance
   private lastCoverage?: { key: string; ids: string[]; missing: string[] }
@@ -234,6 +236,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.migrateFromBundleLayout()
     this.reader = new LexicalReader(this.db)
     this.dispatch = new LexicalDispatch(this.db, this.reader, workerUrl)
+    this.backgroundCheckpoint = WalCheckpoint.watch(path)
   }
 
   private migrateEvidenceColumns(): void {
@@ -767,6 +770,8 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   private reclaimSpaceUnchecked(): { vacuumed: boolean; reclaimedBytes: number } {
+    // Never race our own maintenance connection for the checkpoint lock.
+    if (this.backgroundCheckpoint?.busy) return { vacuumed: false, reclaimedBytes: 0 }
     // A truncating checkpoint would block the only JavaScript thread for
     // busy_timeout while the reader needs that thread to finish its snapshot.
     if (this.vectorScan.active || this.dispatch.active) {
@@ -1024,11 +1029,13 @@ export class ChunkDatabase implements RetrievalLane {
 
   close(): Promise<void> | void {
     this.lastCoverage = this.lastStats = undefined
+    const checkpoint = this.backgroundCheckpoint?.close()
     const stopped = this.dispatch.close()
     this.ranges.clear()
     this.reader.close()
     this.vectorScan.close()
     this.db.close()
+    if (checkpoint) return Promise.all([checkpoint, stopped]).then(() => {})
     return stopped
   }
 }

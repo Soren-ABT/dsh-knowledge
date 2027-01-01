@@ -77,6 +77,28 @@ function summarize(rows) {
   return summary
 }
 
+// Read only the labels and text actually delivered. In a tight token budget
+// the renderer drops the base and title, leaving docId as the first field.
+function automaticExcerpts(text, keyById) {
+  const sections = text.split(/^\[source: /mu).slice(1)
+  return sections.map(section => {
+    const label = /^([^\]\r\n]+)\] /u.exec(section)
+    const id = label?.[1].match(/(?:^|; )docId=([^;\s]+);/u)
+    const key = keyById.get(id?.[1])
+    const format = !id ? 'malformed' : !key ? 'unknown' : id.index === 0 ? 'compact' : 'full'
+    return { key, format, body: label ? section.slice(label[0].length) : '' }
+  })
+}
+
+if (values.auto) {
+  const probe = automaticExcerpts('Header\n[source: Base; docId=a; chunkId=x; title=B] one\n\n'
+    + '[source: docId=b; chunkId=y; chunkIndex=3] two\nthree\n'
+    + '[source: Base] ; docId=a; body only', new Map([['a', 'first'], ['b', 'second']]))
+  assert.deepEqual(probe.map(hit => [hit.key, hit.format, hit.body.trim()]), [
+    ['first', 'full', 'one'], ['second', 'compact', 'two\nthree'], [undefined, 'malformed', '; docId=a; body only'],
+  ])
+}
+
 // Compare only the lexical pilot to checked-in floors. Keep the evaluation
 // split and platform-dependent local inference out of tuning and CI gates.
 function checkPilot(report) {
@@ -181,13 +203,15 @@ try {
         // from explicit search and without sharing follow-up history.
         const response = await buildAutoRetrieveMessage(service, { id: `zh-${stage}-auto-${id}`, inject() {} }, query)
         const text = response?.message.content[0].text ?? ''
-        const excerpts = text.split(/\n(?=\[source: )/u).slice(1).map(line => {
-          const end = line.indexOf('] ')
-          const docId = line.slice(0, end).match(/; docId=([^;]+);/u)?.[1]
-          return { key: keyById.get(docId), body: end < 0 ? '' : line.slice(end + 2) }
-        })
+        const excerpts = automaticExcerpts(text, keyById)
         const visible = expected.filter(key => excerpts.some(hit => hit.key === key && hit.body.includes(labels[key])))
-        automatic.push({ id, expected, visible, injected: response !== undefined })
+        const missing = expected.filter(key => !visible.includes(key)).map(key => ({
+          key,
+          reason: !response ? 'no-injection' : excerpts.some(hit => hit.key === key)
+            ? 'quote-not-visible' : 'document-not-labelled',
+        }))
+        const sources = excerpts.map(({ key, format }) => ({ key, format }))
+        automatic.push({ id, expected, visible, injected: response !== undefined, sources, missing })
       }
     }
     const categories = [...new Set(rows.map(r => r.category))]
@@ -199,6 +223,8 @@ try {
         questions: automatic.length,
         injected: automatic.filter(r => r.injected).length,
         complete: automatic.filter(r => r.visible.length === r.expected.length).length,
+        labelCounts: Object.fromEntries(['full', 'compact', 'malformed', 'unknown'].map(format =>
+          [format, automatic.reduce((n, row) => n + row.sources.filter(source => source.format === format).length, 0)])),
         visibleRecall: automatic.reduce((sum, r) => sum + r.visible.length / r.expected.length, 0) / automatic.length,
         ...(values['per-query'] ? { rows: automatic } : {}),
       } } : {}),

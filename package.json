@@ -1,7 +1,7 @@
 {
   "name": "dsh-knowledge",
   "description": "Local-first knowledge bases for DeepSeek Harness with Chinese and English search, document sync, OCR and source-backed tools.",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "packageManager": "pnpm@11.7.0",
   "license": "AGPL-3.0",
   "repository": {
@@ -46,6 +46,7 @@
       "platform": "web",
       "inject": [
         "@deepseek-ai/dsh-client-ui-react",
+        "@deepseek-ai/dsh-client-ui-primitives",
         "@deepseek-ai/dsh-client-ui-slots",
         "@deepseek-ai/dsh-client-locale",
         "@deepseek-ai/dsh-client-ui-settings"
@@ -71,6 +72,7 @@
     "docs/architecture.md",
     "benchmarks",
     "!benchmarks/adaptive-retrieval/**",
+    "!benchmarks/grounding/**",
     "native/vector.rs",
     "native/compact-vector.wat",
     "scripts",
@@ -147,6 +149,7 @@
     "pdfjs-dist": "^4.10.38",
     "ppu-ocv": "^4.0.0",
     "ppu-paddle-ocr": "^6.4.0",
+    "saxes": "5.0.1",
     "tesseract.js": "^7.0.0",
     "turndown": "^7.2.4",
     "undici": "^7.30.1",

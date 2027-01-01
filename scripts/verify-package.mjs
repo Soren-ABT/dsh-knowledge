@@ -44,6 +44,7 @@ const REQUIRED_FILES = [
   'lib/index.js',
   'lib/knowledge/index.js',
   'lib/knowledge/lexical-worker.mjs',
+  'lib/knowledge/sqlite-checkpoint.mjs',
   'lib/knowledge/local-tokenizer-worker.mjs',
   'lib/knowledge/mineru-deployment.mjs',
   'lib/knowledge/mineru-device.py',
@@ -64,7 +65,7 @@ const REQUIRED_FILES = [
 // reason to reach a consumer. Listing them here means a later change to the
 // `files` allowlist cannot publish them by accident.
 const FORBIDDEN_PREFIXES = ['src/', 'tests/', 'node_modules/', '.git/', '.github/', 'docs/superpowers/', 'docs/issues/', 'docs/images/',
-  'benchmarks/adaptive-retrieval/', 'validation/', 'eval/']
+  'benchmarks/adaptive-retrieval/', 'benchmarks/grounding/', 'validation/', 'eval/']
 const FORBIDDEN_FILES = ['lib/knowledge/embed-worker.mjs', 'lib/knowledge/embed-worker.mjs.map', 'lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map']
 
 function exportedPaths(exportsValue) {

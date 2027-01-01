@@ -1,4 +1,5 @@
 import { isSourceReference, MAX_SOURCE_REFS, type SourceReference } from '../../knowledge/source-reference.js'
+import type { Translate } from './locales.js'
 
 type SourceMeta = { knowledgeSources?: unknown }
 type Body = { content?: readonly { type?: string; text?: string }[] }
@@ -6,6 +7,40 @@ export type Call = { root?: Body & { kind: string; isError?: boolean; call?: { n
 export type Background = Body & { source?: SourceMeta & { kind?: string } }
 export type Closing = { closing?: null | { status?: string; blocks: readonly { kind: string; text?: string }[] } }
 export type LiteralMatch = { text: string; source: SourceReference }
+
+/** Two quotes may start with the same words but end at different offsets. */
+export function sourceKey(ref: SourceReference): string {
+  return ref.focus ? ref.fingerprint + '-' + ref.focus.start + '-' + ref.focus.end : ref.fingerprint
+}
+
+/** A turn can contain different documents with identical titles and several
+ * ranges of one chunk. Keep the original positions for previous/next. */
+export function readerDocuments(items: readonly SourceReference[], t: Translate) {
+  const groups: { title: string; positions: number[] }[] = []
+  const labels = new Map<string, { title: string; prefix: string; part: string; detail: string }>()
+  for (const [i, item] of items.entries()) {
+    const group = groups.find(({ positions }) => {
+      const first = items[positions[0]]
+      return first.baseId === item.baseId && first.docId === item.docId
+    })
+    if (group) group.positions.push(i)
+    else groups.push({ title: item.title.trim() || t('readerUntitled'), positions: [i] })
+  }
+  const names = groups.map(g => g.title.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' '))
+  for (const [i, group] of groups.entries()) {
+    const duplicate = names.indexOf(names[i]) !== names.lastIndexOf(names[i])
+    const prefix = duplicate ? t('readerDocument').replace('{n}', String(i + 1)) + ' · ' : ''
+    group.title = prefix + group.title
+    for (const pos of group.positions) {
+      const ref = items[pos]
+      const ranges = group.positions.filter(p => items[p].chunkId === ref.chunkId)
+      const part = ranges.length > 1 ? ' · ' + t('readerPart').replace('{n}', String(ranges.indexOf(pos) + 1)) : ''
+      const detail = t('readerChunk').replace('{n}', String(ref.index + 1)) + part
+      labels.set(ref.fingerprint, { title: group.title, prefix, part, detail: group.positions.length > 1 ? detail : '' })
+    }
+  }
+  return { groups, labels }
+}
 
 /** Keep retrieval order and one stop per locator. A direct click may
  * override this default when a passage contains several literal quotes. */
@@ -22,7 +57,12 @@ export function turnSources(calls: readonly Call[], backgrounds: readonly Backgr
     for (const item of items.slice(0, MAX_SOURCE_REFS)) {
       if (!isSourceReference(item)) continue
       if (sources.size >= MAX_SOURCE_REFS) return
-      sources.set(item.fingerprint, item)
+      // Focus is a reader selection, never proof that the answer quoted this
+      // range. Only literalMatches can assign a focus to a turn result.
+      if (item.focus) {
+        const { focus, ...passage } = item
+        sources.set(item.fingerprint, passage)
+      } else sources.set(item.fingerprint, item)
     }
   }
   for (const { root } of calls) {

@@ -53,7 +53,7 @@ export function resolveSource(store: Store, ref: SourceReference, inScope: (base
     && (start === 0 || chunk.text[start - 1] === '\n')
     && (end === chunk.text.length || chunk.text[end] === '\n')
     && /^## [^#\s][^\r\n]{11,319}$/u.test(passage)
-  return { window, spans, sourceHash, rawPath: doc.rawFilePath, raw: store.raw, mayBeHeading }
+  return { window, spans, sourceHash, rawPath: doc.rawFilePath, raw: store.raw, mayBeHeading, doc, chunk }
 }
 
 type Source = ReturnType<typeof resolveSource>

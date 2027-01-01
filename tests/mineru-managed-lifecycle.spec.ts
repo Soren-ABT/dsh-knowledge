@@ -159,6 +159,31 @@ describe('durable preparation lifecycle', () => {
     await manager.start()
     expect(await settled(manager)).toMatchObject({ phase: 'ready', service: 'running' })
   })
+  it('publishes a launch failure before advertising idle or releasing its lock', async () => {
+    const { manager, plan, deps } = await managerFixture()
+    await manager.prepare(plan.id); await settled(manager)
+    let enterWrite!: () => void
+    let releaseWrite!: () => void
+    const entered = new Promise<void>(resolve => { enterWrite = resolve })
+    const released = new Promise<void>(resolve => { releaseWrite = resolve })
+    const original = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+    vi.mocked(deps.start).mockImplementationOnce(async () => {
+      vi.mocked(rename).mockImplementationOnce(async (from, to) => {
+        enterWrite(); await released
+        return original.rename(from, to)
+      })
+      throw new DeploymentError('runtime_dependency_mismatch', 'version mismatch')
+    })
+    await manager.start()
+    try {
+      await entered
+      expect(await manager.status()).toMatchObject({ active: true, error: { code: 'runtime_dependency_mismatch' } })
+      expect((await stat(join(plan.root, '.operation.lock'))).isFile()).toBe(true)
+    } finally { releaseWrite(); await settled(manager) }
+    const saved = JSON.parse(await readFile(join(plan.root, 'deployment.json'), 'utf8'))
+    expect(saved.status).toMatchObject({ active: false, error: { code: 'runtime_dependency_mismatch' } })
+    await expect(stat(join(plan.root, '.operation.lock'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
   it('keeps failed re-preparation busy until saved-state cleanup and unlock finish', async () => {
     const { manager, plan, deps } = await managerFixture()
     await manager.prepare(plan.id); await settled(manager)

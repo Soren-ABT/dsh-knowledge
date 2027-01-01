@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.4 — 2027-01-02 — Reader follow-ups and cross-document search
+
+See the [bilingual upgrade notes](./docs/releases/v0.6.4.md).
+
+- Switch between source tabs, find passages and quote selected text in the current draft without sending it automatically.
+- Look up related records in the selected libraries and keep excerpts compact for smaller models. Validate document revisions and passage locations when reopening citations.
+- Resolve XLSX sheets by workbook relationships, preserve recognizable headers and units in long tables, and distinguish repeated identifiers by sheet.
+- Reduce repeated SQLite checkpoint attempts when readers hold the write-ahead log. Resume confirmed parsing jobs and flag uncertain submissions for review.
+- Save managed MinerU launch diagnostics before reporting that the service is idle.
+- Extend offline checks for evidence actually delivered to the model and for PDF citations.
+
 ## 0.6.3 — 2027-01-01 — Source reader, SQLite and managed parsing
 
 See the [bilingual upgrade notes](./docs/releases/v0.6.3.md).

@@ -15,7 +15,7 @@
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-**简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.3.md)
+**简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.4.md)
 
 把本地文件夹、网页和笔记接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。默认在本机用 SQLite 检索，无需模型密钥。可[直接从 Hugging Face 下载嵌入模型、重排模型或分词器](./docs/local-models.md)，在 DSH 主机上离线使用。已有 Ollama 或 OpenAI 兼容服务也可按库选用。
 
@@ -23,7 +23,7 @@
 
 </div>
 
-> **[0.6.3 正式版](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.3)**　可从回答打开原文、浏览上下文和 PDF 原页。已有知识库可直接沿用。[升级说明](./docs/releases/v0.6.3.md)
+> **[0.6.4 正式版](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.4)**　在原文中选一段文字，点「引用追问」加入当前草稿。发送后，可从回答打开相关文档核对。[升级说明](./docs/releases/v0.6.4.md)
 
 ---
 
@@ -41,12 +41,12 @@
 
 有版本记录、保留副本和来源摘要的 PDF 可以按需显示原页。预览限 24 MiB，一次一页，先核对原始字节。没有页码时，仅对不超过 24 页的小文件尝试寻找唯一的完整片段。重复句、短片段和扫描件可能需要手动翻页。原件变化时请重新检索。查看原文无需额外模型调用。
 
-## v0.6.3 更新重点
+## v0.6.4 更新重点
 
-- **沿用已有知识库**　0.6.3 面向 DSH `0.4.0-rc.2`。从 0.6.2 升级时保留原来的 profile 和 `DSH_HOME`，无需重建 SQLite 索引。仍在使用旧宿主时，请保留原有插件版本。
-- **导入与检索**　按需读取目录，复用 SQLite 查询语句，减少分块和检索时的重复计算。网页改名或重新分块不会推迟首次定时刷新。
-- **本地模型**　在[本地模型管理](./docs/local-models.md)中分别下载和验证兼容的 Hugging Face 嵌入模型、重排模型和分词器。
-- **文档解析**　[MinerU](./docs/mineru-self-hosted.md) 兼容 DocVortex 2.0 和 2.1。托管 Basic 可自动选择 CUDA 进行版面分析，设备不可用时回退到 CPU，也可手动选择「仅 CPU」。
+- **引用追问**　在本轮文档的标签间切换，连续阅读、查找文字或查看 PDF 原页。选中文字加入草稿后，原有问题会保留，由你确认发送。
+- **跨文档检索**　启用自动检索后，可按选文中的编号或名称查找相关记录。跨语言检索可能漏掉文件，小模型也可能把旧值当作尚未确定的新值。请点开来源核对。
+- **长表查询**　导入 XLSX 时保留工作表名称，长表中可识别的表头和单位会随行显示。多个表复用同一编号时，请在问题里写明工作表名。
+- **升级**　面向 DSH `0.4.0-rc.2`。从 0.6.3 升级时保留原来的 profile 和 `DSH_HOME`，可沿用 SQLite 索引。要使用新的表头信息，需重新解析相应的旧工作簿。
 
 ### 检索与阅读选项
 
@@ -103,16 +103,16 @@ allowBuilds:
   tesseract.js: false
 ```
 
-以下方式任选其一。将 `web` 换成实际使用的 profile。升级前先备份知识库。使用 GitHub 附件时，下载 [0.6.3 安装包](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz) 和 [SHA-256 校验文件](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz.sha256)。核对摘要后在下载目录执行以下命令。
+以下方式任选其一。将 `web` 换成实际使用的 profile。升级前先备份知识库。使用 GitHub 附件时，下载 [0.6.4 安装包](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.4/dsh-knowledge-0.6.4.tgz) 和 [SHA-256 校验文件](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.4/dsh-knowledge-0.6.4.tgz.sha256)。核对摘要后在下载目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.3.tgz
+dsh plugin --profile web add ./dsh-knowledge-0.6.4.tgz
 ```
 
-若使用的 npm 源已提供 0.6.3，也可以直接安装指定版本。
+若使用的 npm 源已提供 0.6.4，也可以直接安装指定版本。
 
 ```sh
-dsh plugin --profile web add dsh-knowledge@0.6.3
+dsh plugin --profile web add dsh-knowledge@0.6.4
 ```
 
 安装后重启 DSH Web 服务并刷新页面。

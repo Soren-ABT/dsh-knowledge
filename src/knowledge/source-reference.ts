@@ -35,7 +35,25 @@ export const MAX_SOURCE_CHARS = 8192
 export const MAX_SOURCE_TITLE = 96
 
 export type SourceRect = [number, number, number, number]
+export type PdfTextLine = { text: string; bounds: SourceRect }
+export interface SourceTextRequest {
+  from?: number
+  before?: number
+  query?: string
+  occurrence?: number
+}
+export interface SourceTextSlice {
+  text: string
+  start: number
+  total: number
+  highlight?: [number, number]
+  occurrence?: number
+  matches?: number
+  partial: boolean
+  reconstructed: boolean
+}
 export interface SourcePage {
+  lines?: PdfTextLine[]
   page: number // zero-based as in DocumentSourceSpan
   count: number
   match: 'text' | 'heading' | 'block' | 'page' | 'none'

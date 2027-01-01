@@ -15,7 +15,7 @@
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.3.md)
+[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.4.md)
 
 Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. [Download embeddings, rerankers or tokenizers directly from Hugging Face](./docs/local-models.md#english-quick-start) and use them offline on the DSH host. Ollama and OpenAI-compatible endpoints remain optional per library.
 
@@ -23,7 +23,7 @@ Connect local folders, web pages and notes to [DeepSeek Harness](https://github.
 
 </div>
 
-> **[0.6.3 stable](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.3)** lets you open a passage, its context and the original PDF page from a reply. Keep your existing libraries. [Upgrade notes](./docs/releases/v0.6.3.md)
+> **[0.6.4 stable](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.4)** lets you select a passage and add it to your draft with **Ask about selection**. After sending, open related sources from the reply. [Upgrade notes](./docs/releases/v0.6.4.md)
 
 ---
 
@@ -41,12 +41,12 @@ On new turns, **Retrieved this turn** lists passages returned by knowledge searc
 
 PDF previews need a versioned, retained copy and source digest. The reader checks the actual bytes before rendering one page on demand, up to 24 MiB per file. When no page was recorded, the reader looks for a unique full passage in documents of up to 24 pages. Repeated sentences, short passages and scans can require manual navigation. Run a new search after changing a source. Opening the reader makes no extra model call.
 
-## v0.6.3 highlights
+## v0.6.4 highlights
 
-- **Keep your libraries.** Version 0.6.3 targets DSH `0.4.0-rc.2`. Upgrading from 0.6.2 with the same profile and `DSH_HOME` preserves your SQLite indexes. Keep your current plugin version if you are staying on an older host.
-- **Import and search.** Folders load on demand. SQLite reuses prepared statements, and chunking and search do less repeated work. Renaming or rechunking a page preserves its first scheduled refresh.
-- **Local models.** Download and verify compatible Hugging Face embeddings, rerankers and tokenizers independently in [Local Models](./docs/local-models.md#english-quick-start).
-- **Document parsing.** [MinerU](./docs/mineru-self-hosted.md) accepts DocVortex 2.0 and 2.1. Managed Basic can select CUDA for layout analysis and fall back to CPU. You can also select **CPU only**.
+- **Ask about a passage.** Switch document tabs, read continuously, find text or inspect a PDF page. Adding a selection keeps your existing draft. You decide when to send it.
+- **Find related documents.** With automatic retrieval enabled, the plugin can look up identifiers or names in your selection. Cross-language searches may miss files, and small models may use an old value for a pending decision. Check the sources in the reply.
+- **Read long tables.** XLSX imports retain sheet names and include recognizable headers and units alongside rows in long tables. Name the sheet in your question if several tabs use the same identifier.
+- **Upgrade.** This version targets DSH `0.4.0-rc.2`. Keep your profile and `DSH_HOME` to reuse SQLite indexes from 0.6.3. Reparse existing workbooks to pick up the new header information.
 
 ### Search and reading options
 
@@ -103,16 +103,16 @@ allowBuilds:
   tesseract.js: false
 ```
 
-Choose one installation method and replace `web` with your profile. Back up your libraries before upgrading. To install from GitHub, download the [0.6.3 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz.sha256). Verify the checksum and run this command in the download directory.
+Choose one installation method and replace `web` with your profile. Back up your libraries before upgrading. To install from GitHub, download the [0.6.4 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.4/dsh-knowledge-0.6.4.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.4/dsh-knowledge-0.6.4.tgz.sha256). Verify the checksum and run this command in the download directory.
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.3.tgz
+dsh plugin --profile web add ./dsh-knowledge-0.6.4.tgz
 ```
 
-If your npm registry offers 0.6.3, you can install the pinned version directly.
+If your npm registry offers 0.6.4, you can install the pinned version directly.
 
 ```sh
-dsh plugin --profile web add dsh-knowledge@0.6.3
+dsh plugin --profile web add dsh-knowledge@0.6.4
 ```
 
 Restart the DSH web service and refresh the page after installation.

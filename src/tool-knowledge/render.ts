@@ -1,4 +1,5 @@
 import { configuredCounter, displayTokens } from './token-budget.js'
+import { extractStrictIdentifiers, isRecordKey } from '../knowledge/identifier.js'
 import type { VerifiedPassage } from '../knowledge/verification.js'
 import { serializeContextWindow, serializeExcerpt } from '../knowledge/context-protocol.js'
 import type { DocumentEvidence, DocumentProcessingInfo, DocumentSourceSpan } from '../knowledge/processing-types.js'
@@ -10,8 +11,9 @@ import { containsStrictIdentifier, queryFocusRange, type StrictIdentifier } from
 import type { AutoRetrieveCandidate, AutoRetrievePreview } from './auto-retrieve-selection.js'
 import { displayQuery, evidenceParts, selectPassages } from './evidence-passages.js'
 import { linkedEvidence, linkedIdentifier } from './linked-evidence.js'
-import { bridgeLabel, measuredPassages, proves, validReference, visibleLink } from './measured-passages.js'
+import { bridgeLabel, measuredPassages, oneWorksheet, proves, validReference, visibleLink } from './measured-passages.js'
 import { titleTargets } from './passage-links.js'
+import { compactCitation, shortCitation } from './short-citation.js'
 import type { VisibleSources } from './visible-sources.js'
 
 /** Hard ceiling for the complete model-visible native search rendering. */
@@ -104,12 +106,21 @@ export function renderKnowledgeReadResult(value: {
     + (value.truncated ? `\n\n[truncated; continue with charStart=${value.charEnd}]` : '\n\n[complete]'))
 }
 
+type SearchDisplayOptions = {
+  maxTokens?: number
+  fullContext?: boolean
+  extraQueries?: readonly string[]
+  multiHop?: boolean
+  adaptive?: boolean
+  groupByDocument?: boolean
+}
+
 /** maxTokens includes provenance and continuation. Structured results and
  * their original canonical windows remain available to native clients. */
 export function renderKnowledgeSearchResult(
   value: SearchResult,
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
-  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] } = {},
+  options: SearchDisplayOptions = {},
 ): string {
   return renderSearchProjection(value, baseNameOf, options)
 }
@@ -117,7 +128,7 @@ export function renderKnowledgeSearchResult(
 export function renderSearchProjection(
   value: SearchResult,
   baseNameOf: (baseId: string) => string | undefined,
-  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] },
+  options: SearchDisplayOptions,
   sources?: VisibleSources,
 ): string {
   const limit = Number.isFinite(options.maxTokens)
@@ -137,9 +148,13 @@ export function renderSearchProjection(
   return count(message) <= limit ? message : ''
 }
 
+// A provisional field in a source does not invalidate its other facts.
+// Updates for the same subject can still settle it in a later passage.
+const pendingField = /待(?:定|确认|公布|核定|通知|审批|填写|补充)|(?:尚|还|暂)(?:未|没|无)|另行(?:公布|通知|提供)|稍后(?:通知|发|补)|未(?:填写|定案|公布|确定|提供)|\b(?:pending|tbd|to be (?:confirmed|announced|determined)|not (?:yet )?(?:final|set|decided|confirmed|available|scheduled|recorded|assigned)|still (?:open|needs?|undecided)|yet to (?:be|announce)|will (?:be )?(?:sen[dt]|provided|announced) [^.]{0,40}(?:later|separately))\b/iu
+
 function renderSearch(
   value: SearchResult, baseNameOf: (baseId: string) => string | undefined,
-  options: { fullContext?: boolean; extraQueries?: readonly string[] }, limit: number,
+  options: SearchDisplayOptions, limit: number,
   sources?: VisibleSources,
 ): string {
   const exact = !!configuredCounter()
@@ -160,6 +175,11 @@ function renderSearch(
   }
   const warning = (unavailable.length ? `Retrieval incomplete (${unavailable.join(', ')} unavailable).\n` : '')
     + (rerankWarning ? fitPrefixToTokens(safeLabelValue(rerankWarning), limit < 512 ? 12 : 48) + '\n' : '')
+    + (value.unmatchedRecord && !value.evidenceStatus
+      ? /\p{Script=Han}/u.test(value.query)
+        ? '未检索到同编号或同别名的配套记录。相似名称或编号不能作为依据，缺失的值请回答未知。\n'
+        : 'No matching companion record found. Treat absent values as unknown. A similar name or ID is not evidence.\n'
+      : '')
   if (!value.hits.length) {
     const message = value.evidenceStatus === 'insufficient'
       ? 'Insufficient evidence in the selected sources. Try a different query or report the gap.'
@@ -168,6 +188,81 @@ function renderSearch(
   }
 
   const multiple = /分别|各自|各是|对比|比较|区别|差异|[，,](?:它|其|该)|\b(?:compare|versus|vs)\b/iu.test(value.query)
+  // A larger budget must not reintroduce another tab's value under the
+  // same row key. Keep the full hit list on the structured result.
+  if (!multiple && !options.fullContext && !options.extraQueries?.length && limit <= 1024
+    && value.mode === 'lexical' && !value.reranked && !value.semanticRoute && !value.graphRanked && !value.pairRanked
+    && value.hits.length <= 8 && !value.hits.some(hit => hit.hop)) {
+    const rank = oneWorksheet(value.hits, value.query)
+    const packed = rank && measuredPassages(value, limit, warning, false, safeLabelValue, undefined, sources, rank)
+    if (packed) return ensureWellFormed(packed)
+  }
+  // Short linked records are already selected together. Show their complete
+  // text before spending a small context on unrelated hits or score labels.
+  const linkedCount = value.graphRanked ? value.linkedRecords : undefined
+  // Keep a short, self-contained result page together. Never truncate the
+  // page to force compact labels or turn unrelated hits into a claimed link.
+  const plain = !linkedCount && options.multiHop && options.adaptive && options.groupByDocument
+    && !options.extraQueries?.length && !value.reranked && value.mode === 'lexical'
+    && !value.unmatchedRecord && value.hits.length >= 2 && value.hits.length <= 4
+    && value.hits.every(hit => hit.baseId === value.hits[0].baseId && !hit.hop && hit.index === 0
+      && hit.processingRevision && !hit.sourceSpans?.length && /\.txt$/iu.test(hit.documentTitle)
+      && hit.text.length <= 512)
+  if ((linkedCount || plain) && !value.evidenceStatus && !options.fullContext && limit <= 1024) {
+    const group = value.hits.slice(0, linkedCount)
+    const lines: string[] = []
+    const labeled: string[] = []
+    // Repeating a label throughout a long chain competes with the facts.
+    const keys = linkedCount && group.length <= 3 ? extractStrictIdentifiers(group[0]?.text ?? '').filter(isRecordKey) : []
+    const label = /\p{Script=Han}/u.test(value.query) ? '对应信息 ' : 'Matching details '
+    const included: SearchHit[] = []
+    const footer = '\n[More: knowledge_get_document]'
+    for (const hit of group) {
+      const decimal = shortCitation(hit.chunkId)
+      const compact = compactCitation(hit.chunkId)
+      const ref = compact && decimal && displayTokens(compact) < displayTokens(decimal) ? compact : decimal
+      const parts = evidenceParts(hit)
+      if (!ref || !validReference(hit, safeLabelValue) || hit.sourceSpans?.some(s => s.pageIndex !== undefined) ||
+        parts.length !== 1 || parts[0].text !== hit.text || hit.text.length > 512) break
+      // For plain text the chunk UUID already pins the exact revision and
+      // resolveChunkDocumentId checks it on every read. Keep the full version
+      // in source metadata and on non-UUID, page or block-backed records.
+      const revision = hit.processingRevision
+      const showRevision = revision && (hit.sourceSpans?.length || !compactCitation(revision))
+      const title = hit.documentTitle.split(/[/\\]/u).pop()?.replace(/\.[a-z0-9]{1,6}$/iu, '').trim()
+      const showTitle = included.length && title && title.length >= 2
+        && group[0].text.toLowerCase().includes(title.toLowerCase())
+        && !hit.text.toLowerCase().includes(title.toLowerCase())
+      const displayTitle = plain ? hit.documentTitle : showTitle ? title : undefined
+      const prefix = '[' + (included.length + 1) + ' ' + ref + '] '
+        + (showRevision ? '[revision=' + safeLabelValue(revision) + '] ' : '')
+        + (displayTitle ? '[' + safeLabelValue(displayTitle) + '] ' : '')
+      const line = prefix + hit.text
+      if (displayTokens(warning + [...lines, line].join('\n') + footer) > limit) break
+      lines.push(line)
+      const linked = included.length && keys.some(key => containsStrictIdentifier(hit.text, key))
+      labeled.push(linked ? prefix + label + hit.text : line)
+      included.push(hit)
+    }
+    const required = plain ? group.length : Math.min(3, group.length)
+    if (included.length >= required && included.length >= 2) {
+      included.forEach((hit, i) => sources?.add(hit, i + 1, evidenceParts(hit), hit.text))
+      if (plain && included.slice(0, 2).some(hit => pendingField.test(hit.text))) {
+        const note = /\p{Script=Han}/u.test(value.query)
+          ? '资料中有待确认的事项。仅采用同一对象已确认的信息，缺失项请回答未知。\n'
+          : 'Some details are pending. Use confirmed facts for the same subject only. Treat missing values as unknown.\n'
+        const text = warning + note + lines.join('\n') + footer
+        if (displayTokens(text) <= limit) return ensureWellFormed(text)
+      }
+      // Distinguish facts from the directory without displacing citations
+      // or evidence. Labels stay outside the literal source windows.
+      if (keys.length && included.length === group.length) {
+        const text = warning + labeled.join('\n') + footer
+        if (displayTokens(text) <= limit) return ensureWellFormed(text)
+      }
+      return ensureWellFormed(warning + lines.join('\n') + footer)
+    }
+  }
   // A long first window can consume a three-source chain even at moderate
   // limits. Pack the links before expanding the surrounding context.
   if (exact && !options.fullContext && limit <= 768) {
@@ -361,14 +456,24 @@ export function renderAutoRetrieveHit(
     source = sourceLabel(hit, fitPrefixToTokens(baseName, 16))
   }
   const compact = minimumLabel && displayTokens(source.text) > labelBudget
-  const label = compact ? `[source: ${searchReference(hit)}]` : fitSourceLabel(source.text, labelBudget)
+  let label = compact ? `[source: ${searchReference(hit)}]` : fitSourceLabel(source.text, labelBudget)
   const separator = ' '
   const evidenceBudget = Math.max(0, budget - displayTokens(`${label}${separator}`))
   const { crop, visible, anchorText, keys } = automaticExcerpt(hit, query, evidenceBudget)
   // A generated docId, library name or revision can accidentally satisfy an
   // identifier or measurement query. Only count fully displayed fields.
   const complete = label === source.text
-  const titleVisible = complete || !compact && label.length - '…]'.length >= source.titleEnd
+  let titleVisible = complete || !compact && label.length - '…]'.length >= source.titleEnd
+  // An exact tokenizer can spend most of the label allowance on the
+  // continuation IDs. Restore the complete title only if it fits alongside
+  // the already selected evidence, without changing any source range.
+  if (compact && crop.text && source.title && hit.documentTitle.length <= LABEL_VALUE_LIMIT) {
+    const titled = label.slice(0, -1) + '; title=' + source.title + ']'
+    if (displayTokens(titled + separator + crop.text) <= budget) {
+      label = titled
+      titleVisible = true
+    }
+  }
   const matchText = [
     titleVisible && hit.documentTitle.length <= LABEL_VALUE_LIMIT && source.title,
     complete && (hit.heading?.length ?? 0) <= LABEL_VALUE_LIMIT && source.heading,

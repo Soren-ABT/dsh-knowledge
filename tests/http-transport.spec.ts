@@ -16,7 +16,8 @@ it('validates bounded source requests and distinguishes large, busy and unsuppor
     start: 2, end: 5, fingerprint: '1'.repeat(64) }
   const getSourceWindow = vi.fn(() => ({ passage: 'abc' }))
   const getSourcePage = vi.fn(() => { throw new PreviewError('preview_busy') })
-  const base = await serve({ getSourceWindow, getSourcePage })
+  const getSourceText = vi.fn(() => ({ text: 'abc', total: 3, start: 0 }))
+  const base = await serve({ getSourceWindow, getSourcePage, getSourceText })
   const post = (name: string, body: unknown) => fetch(base + '/documents/doc/' + name, {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
   })
@@ -30,6 +31,16 @@ it('validates bounded source requests and distinguishes large, busy and unsuppor
   expect(read.headers.get('cache-control')).toBe('private, no-store')
   expect(await read.json()).toEqual({ ok: true, value: { passage: 'abc' } })
   expect(getSourceWindow).toHaveBeenCalledWith(ref)
+  for (const args of [{ from: -1 }, { before: 1.5 }, { before: 4, from: 2 }, { query: '  ' },
+    { from: 2, query: 'a' }, { query: 'x'.repeat(161) }, { occurrence: 0 }, { query: 'x', occurrence: -2 },
+    { ref: { ...ref, docId: 'other' } }, { data: 'x'.repeat(8192) }]) {
+    expect((await post('source-text', { ref, ...args })).status).toBe(400)
+  }
+  expect(getSourceText).not.toHaveBeenCalled()
+  const text = await post('source-text', { ref, query: 'abc', occurrence: -1 })
+  expect(text.status).toBe(200)
+  expect(text.headers.get('cache-control')).toBe('private, no-store')
+  expect(getSourceText).toHaveBeenCalledWith(ref, { query: 'abc', occurrence: -1 })
   for (const page of [-1, 1.5, '1', null]) expect((await post('source-page', { ref, page })).status).toBe(400)
   expect(getSourcePage).not.toHaveBeenCalled()
   expect((await post('source-page', { ref, page: 0 })).status).toBe(429)

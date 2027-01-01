@@ -11,7 +11,7 @@ import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowled
 import type { LocalModelStatus } from '../../knowledge/embed.js'
 import type { LocalModelKind, LocalModelSummary } from '../../knowledge/localModels.js'
 import type { LocalTokenizerPreview } from '../../knowledge/local-tokenizer.js'
-import type { SourcePage, SourceReference, SourceWindow } from '../../knowledge/source-reference.js'
+import type { SourcePage, SourceReference, SourceTextRequest, SourceTextSlice, SourceWindow } from '../../knowledge/source-reference.js'
 export type { LocalModelStatus, LocalModelKind, LocalModelSummary, LocalTokenizerPreview }
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
 export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruDevice, MineruFallbackReason, MineruPythonDiscovery, MineruPythonEnvironment }
@@ -491,15 +491,19 @@ export class KnowledgeApi {
     return this.call('GET', '/config', undefined, undefined, signal)
   }
 
-  private async source<T>(ref: SourceReference, route: string, signal: AbortSignal, page?: number): Promise<T> {
+  private async source<T>(ref: SourceReference, route: string, signal: AbortSignal, page?: number, text?: SourceTextRequest): Promise<T> {
     const path = '/documents/' + encodeURIComponent(ref.docId) + '/' + route
-    const res = await this.request('POST', path, { ref, page }, 15_000, signal)
+    const res = await this.request('POST', path, { ref, page, ...text }, 15_000, signal)
     if (!res.ok) throw new SourceReadError(res.status)
     return this.readEnvelope<T>(res)
   }
 
   sourceWindow(ref: SourceReference, signal: AbortSignal): Promise<SourceWindow> {
     return this.source(ref, 'source', signal)
+  }
+
+  sourceText(ref: SourceReference, options: SourceTextRequest, signal: AbortSignal): Promise<SourceTextSlice> {
+    return this.source(ref, 'source-text', signal, undefined, options)
   }
 
   sourcePage(ref: SourceReference, signal: AbortSignal, page?: number): Promise<SourcePage> {

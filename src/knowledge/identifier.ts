@@ -3,6 +3,13 @@ export interface StrictIdentifier {
   readonly kind: 'numeric' | 'compound'
 }
 
+export function isRecordKey(id: StrictIdentifier) {
+  if (id.kind !== 'compound') return false
+  return /^[a-z]{1,12}[-_/:.]?\d{2,12}[a-z]?(?:[-_][a-z\d]{1,12})?$/iu.test(id.value)
+    || /^[a-z]{1,6}\d{1,6}[a-z]{1,6}\d{1,6}$/iu.test(id.value)
+    || /^\d{2,10}[-_/][a-z]{2,12}$/iu.test(id.value)
+}
+
 // Chinese prose rarely has spaces on both sides of an ASCII model number.
 // Reject token continuations such as a suffix, extension, path or larger key.
 const IDENTIFIER_WORD_CHAR = /[a-z0-9_]/i

@@ -11,12 +11,20 @@ export type KnowledgeKey =
   | 'mineruPreviousReady' | 'mineruBadDependencies' | 'mineruUnsupportedSchema' | 'mineruSchemaVersion' | 'mineruIncompatibleService'
   | 'mineruNoConnection' | 'mineruProbeTimeout' | 'mineruProbeFailed' | 'mineruBadProbeResult' | 'mineruStartTimeout' | 'mineruPrepFailed' | 'mineruPrepCanceled'
   | 'readerLiteral' | 'readerLiteralHint' | 'readerOthers'
+  | 'readerScope' | 'readerPassage' | 'readerQuoteNumber'
+  | 'readerCopyPassage' | 'readerCopied' | 'readerCopyError' | 'readerJumpPage' | 'readerRaw'
+  | 'readerTabs' | 'readerCloseTab' | 'readerAsk' | 'readerDraftError' | 'readerDraftDone'
+  | 'readerFootnotes' | 'readerExact' | 'readerCopy' | 'readerSelectionLong'
+  | 'readerFull' | 'readerFind' | 'readerEarlierText' | 'readerLaterText' | 'readerEnd' | 'readerUnplaced'
+  | 'readerRebuilt' | 'readerNoLayer' | 'readerPrevMatch' | 'readerNextMatch' | 'readerNoResults' | 'readerToAnswer'
   | 'retrievedPassages' | 'openPassage' | 'morePassages' | 'fewerPassages' | 'backToReply' | 'readerTitle'
   | 'readerHint' | 'readerExcerpt' | 'readerPdf' | 'readerChunk' | 'readerPartial' | 'readerMissing'
   | 'readerSetPosition' | 'readerEarlier' | 'readerLater'
+  | 'readerDocument' | 'readerJump'
   | 'readerStale' | 'readerLimit' | 'readerBusy' | 'readerFailed' | 'readerLoading' | 'readerNoPage'
   | 'readerText' | 'readerHeading' | 'readerBlock' | 'readerPageOnly' | 'readerPrev' | 'readerNext' | 'readerZoom'
   | 'readerFindPart' | 'readerFindingPart'
+  | 'readerRecordedPages' | 'readerBackToQuote' | 'readerBackToPassage'
   | 'readerFit' | 'readerPages' | 'readerRetry' | 'readerUntitled' | 'readerContext' | 'readerBound' | 'readerPart'
   | 'mineruLocalOption' | 'mineruLocalDesc' | 'mineruLocalUrl' | 'mineruLocalKey'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
@@ -463,9 +471,20 @@ export const zh: Record<KnowledgeKey, string> = {
   mineruStartTimeout: '等待本地 MinerU 服务启动超时。请检查端口占用和本地服务日志。',
   mineruPrepFailed: '部署准备失败。已保留校验通过的模型和部分下载，请重新预检后再试。',
   mineruPrepCanceled: '操作已取消。已保留校验通过的模型和部分下载。',
-  readerLiteral: '原句匹配', readerLiteralHint: '回答中的引文与返回片段逐字相同。请结合上下文核对结论。', readerOthers: '其他检索结果',
+  readerLiteral: '回答中的引文', readerLiteralHint: '引文与检索片段逐字匹配，请结合原文核对结论。', readerOthers: '其他检索片段',
+  readerScope: '查看范围', readerPassage: '检索片段', readerQuoteNumber: '引文 {n}',
+  readerCopyPassage: '复制高亮文字', readerCopied: '已复制', readerCopyError: '复制失败，请选中文字手动复制。',
+  readerJumpPage: '输入页码，按回车跳转', readerRaw: '查看源码',
+  readerTabs: '本轮文档', readerCloseTab: '关闭 {title}', readerAsk: '引用追问',
+  readerFull: '全文', readerFind: '在文档中查找', readerEarlierText: '加载上文', readerLaterText: '加载下文', readerEnd: '文末',
+  readerUnplaced: '无法唯一定位原文，已从文首打开。', readerRebuilt: '按已索引的片段顺序还原，段落可能重叠。',
+  readerNoLayer: '此页没有可选择的文字，请切换到全文查看解析结果。', readerPrevMatch: '上一处', readerNextMatch: '下一处',
+  readerNoResults: '无匹配', readerToAnswer: '定位到回答中的来源',
+  readerDraftError: '当前无法加入草稿，请复制选中文字。', readerDraftDone: '已加入当前对话草稿',
+  readerFootnotes: '脚注', readerExact: '原文摘录', readerCopy: '复制', readerSelectionLong: '选区过长，请选取 4096 个字符以内的内容。',
   retrievedPassages: '本轮检索', openPassage: '查看《{title}》索引块 {n}', morePassages: '另 {n} 段',
   readerSetPosition: '本轮 {n} / {count}', readerEarlier: '上一条检索结果', readerLater: '下一条检索结果',
+  readerDocument: '文档 {n}', readerJump: '切换来源',
   fewerPassages: '收起', backToReply: '返回回答', readerTitle: '知识库来源', readerUntitled: '未命名材料',
   readerHint: '检索结果可能包含反例或旧版本，请对照原文判断。', readerExcerpt: '摘录', readerPdf: 'PDF 原页',
   readerChunk: '索引块 {n}', readerPartial: '这份文件仅完成了部分解析。', readerMissing: '当前无法查看，资料可能已移除或不在启用范围内。',
@@ -475,6 +494,7 @@ export const zh: Record<KnowledgeKey, string> = {
   readerPart: '片段 {n}', readerNoPage: '本页未定位到唯一摘录，可翻页核对。', readerText: '已在原页定位到摘录文字。',
   readerHeading: '已定位到唯一一行标题文字。索引中的 ## 标记未计入匹配。',
   readerFindPart: '按段查找 PDF 原页', readerFindingPart: '查找范围为摘录的第 {n} 段。',
+  readerRecordedPages: '摘录涉及 {count} 页', readerBackToQuote: '回到引文', readerBackToPassage: '回到摘录位置',
   readerBlock: '标出的是解析时记录的区块范围。', readerPageOnly: '解析结果只记录了页码。',
   readerPrev: '上一页', readerNext: '下一页', readerZoom: '放大', readerFit: '适应宽度', readerPages: '第 {n} 页，共 {count} 页',
   readerContext: '高亮为本轮检索返回的文字，灰色为相邻原文。', readerBound: '最多展示 {n} 个检索片段。',
@@ -990,9 +1010,20 @@ export const en: Record<KnowledgeKey, string> = {
   mineruStartTimeout: 'The local MinerU service took too long to start. Check port usage and the service logs.',
   mineruPrepFailed: 'Preparation failed. Verified models and partial downloads were retained. Run preflight before retrying.',
   mineruPrepCanceled: 'Operation canceled. Verified models and partial downloads were retained.',
-  readerLiteral: 'Matching quotations', readerLiteralHint: 'The quoted words match a retrieved passage. Check the claim in context.', readerOthers: 'Other results',
+  readerLiteral: 'Quoted in the reply', readerLiteralHint: 'The words match a retrieved passage exactly. Check the claim in context.', readerOthers: 'Other retrieved passages',
+  readerScope: 'Reading scope', readerPassage: 'Retrieved passage', readerQuoteNumber: 'Quote {n}',
+  readerCopyPassage: 'Copy highlighted text', readerCopied: 'Copied', readerCopyError: 'Select the text and copy it manually.',
+  readerJumpPage: 'Enter a page number and press Enter to go', readerRaw: 'Source',
+  readerTabs: 'Documents in this turn', readerCloseTab: 'Close {title}', readerAsk: 'Ask about selection',
+  readerFull: 'Full text', readerFind: 'Find in document', readerEarlierText: 'Load previous text', readerLaterText: 'Load next text', readerEnd: 'End',
+  readerUnplaced: 'No unique location found. Showing the start.', readerRebuilt: 'Rebuilt from indexed passages. Some text may overlap.',
+  readerNoLayer: 'No selectable text on this page. Try the extracted full text.', readerPrevMatch: 'Previous match', readerNextMatch: 'Next match',
+  readerNoResults: 'No matches', readerToAnswer: 'Locate source in answer',
+  readerDraftError: 'Cannot add to the current draft. Copy the selection instead.', readerDraftDone: 'Added to conversation draft',
+  readerFootnotes: 'Footnotes', readerExact: 'Original excerpt', readerCopy: 'Copy', readerSelectionLong: 'Select up to 4096 characters.',
   retrievedPassages: 'Retrieved this turn', openPassage: 'View {title}, chunk {n}', morePassages: '{n} more',
   readerSetPosition: 'Source {n} of {count}', readerEarlier: 'Previous result this turn', readerLater: 'Next result this turn',
+  readerDocument: 'Document {n}', readerJump: 'Switch source',
   fewerPassages: 'Show less', backToReply: 'Back to reply', readerTitle: 'Knowledge sources', readerUntitled: 'Untitled',
   readerHint: 'Results may include counterexamples or older versions. Check the source before relying on a claim.',
   readerExcerpt: 'Excerpt', readerPdf: 'Original PDF', readerChunk: 'Chunk {n}', readerPartial: 'Only part of this file was parsed.',
@@ -1003,6 +1034,7 @@ export const en: Record<KnowledgeKey, string> = {
   readerPart: 'Part {n}', readerNoPage: 'No unique match on this page. Browse the pages to check.', readerText: 'The excerpt text was located on this page.',
   readerHeading: 'Matched one complete title line, ignoring the leading ## in the index.',
   readerFindPart: 'Find a paragraph in the PDF', readerFindingPart: 'Search limited to paragraph {n} of this excerpt.',
+  readerRecordedPages: 'Pages recorded for this excerpt ({count})', readerBackToQuote: 'Return to quote', readerBackToPassage: 'Return to passage',
   readerBlock: 'The outline shows a recorded block, which may include other text.', readerPageOnly: 'Only the page number was recorded.',
   readerPrev: 'Previous page', readerNext: 'Next page', readerZoom: 'Zoom in', readerFit: 'Fit width', readerPages: 'Page {n} of {count}',
   readerContext: 'Highlight shows retrieved text. Muted text is nearby context.', readerBound: 'Showing up to {n} retrieved passages.',

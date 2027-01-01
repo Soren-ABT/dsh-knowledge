@@ -88,6 +88,7 @@ const hostExternal = [
   'pdf-parse',
   'mammoth',
   'jszip',
+  'saxes',
   'word-extractor',
   '@firecrawl/anydoc',
   '@huggingface/tokenizers',
@@ -133,6 +134,7 @@ const hostEntries = [
   // the same relative URL has to resolve in src/ (tests) and lib/ (runtime).
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
   ['src/knowledge/source-page-worker.mjs', 'lib/knowledge/source-page-worker.mjs'],
+  ['src/knowledge/sqlite-checkpoint.mjs', 'lib/knowledge/sqlite-checkpoint.mjs'],
 ]
 
 for (const [entry, outfile] of hostEntries) {

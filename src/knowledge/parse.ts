@@ -78,7 +78,10 @@ export async function parseDocumentBuffer(
   }
   if (ext === 'html' || ext === 'htm') return extractHtmlToMarkdown(decodeText(buffer))
   if (ext === 'pptx') return parsePptx(buffer)
-  if (ext === 'xlsx') return parseXlsx(buffer)
+  if (ext === 'xlsx') {
+    const { readWorkbook } = await import('./spreadsheet.js')
+    return readWorkbook(await loadZip(buffer), MAX_ARCHIVE_UNCOMPRESSED_BYTES, signal)
+  }
   if (ext === 'epub') return parseEpub(buffer)
   if (ext === 'doc') return parseDoc(buffer)
   if (ext === 'ppt') return parseLegacyOffice(buffer, 'ppt')
@@ -446,60 +449,6 @@ async function parsePptx(buffer: Uint8Array): Promise<string> {
   }
   if (slides.length === 0) throw new Error('PPTX contains no extractable slides')
   return slides.join('\n\n')
-}
-
-async function parseXlsx(buffer: Uint8Array): Promise<string> {
-  const zip = await loadZip(buffer)
-  const shared = zip.files['xl/sharedStrings.xml']
-  const sharedStrings: string[] = []
-  if (shared !== undefined) {
-    const xml = await shared.async('string')
-    // One entry per <si> — a rich-text shared string with multiple runs
-    // (<r><t>…</t></r>×N) must join into ONE string, not N entries, or every
-    // later index would be off by the run count.
-    for (const si of xml.matchAll(/<si>([\s\S]*?)<\/si>/g)) {
-      const inner = si[1] ?? ''
-      const text = [...inner.matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeEntities(m[1] ?? '')).join('')
-      sharedStrings.push(text)
-    }
-  }
-  const lines: string[] = []
-  for (const name of Object.keys(zip.files).sort()) {
-    if (!/^xl\/worksheets\/sheet\d+\.xml$/.test(name)) continue
-    const xml = await zip.files[name].async('string')
-    const rows = xml.split(/<row\b/)
-    for (const row of rows) {
-      const cells: string[] = []
-      for (const cell of row.matchAll(/<c\b[^>]*>([\s\S]*?)<\/c>/g)) {
-        const tag = cell[0] ?? ''
-        const type = /<c\b[^>]*\bt="([^"]*)"/.exec(tag)?.[1]
-        const content = cell[1] ?? ''
-        const inline = /<is>([\s\S]*?)<\/is>/.exec(content)
-        if (inline !== null) {
-          const text = [...(inline[1] ?? '').matchAll(/<t[^>]*>([\s\S]*?)<\/t>/g)].map(m => decodeEntities(m[1] ?? '')).join('')
-          cells.push(text)
-          continue
-        }
-        const ref = /<v>([\s\S]*?)<\/v>/.exec(content)
-        const raw = ref?.[1] ?? ''
-        if (type === 's') {
-          // Shared-string reference: the <v> is an INDEX, and only for t="s".
-          const sharedIdx = Number(raw)
-          if (Number.isInteger(sharedIdx) && sharedIdx >= 0 && sharedIdx < sharedStrings.length) {
-            cells.push(sharedStrings[sharedIdx])
-          }
-        } else if (type === 'b') {
-          cells.push(raw === '1' ? '1' : '0')
-        } else if (raw.trim().length > 0) {
-          // Numbers, dates, formula results etc.: <v> is the literal value.
-          cells.push(decodeEntities(raw))
-        }
-      }
-      if (cells.some(cell => cell.trim().length > 0)) lines.push(cells.join('\t'))
-    }
-  }
-  if (lines.length === 0) throw new Error('XLSX contains no extractable cells')
-  return lines.join('\n')
 }
 
 async function parseEpub(buffer: Uint8Array): Promise<string> {

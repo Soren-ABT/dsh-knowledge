@@ -59,6 +59,37 @@ function locate(document, count, pages, passage, wholeLine = false) {
   return result
 }
 
+// Only native PDF text on the displayed page. No OCR guesses or off-page text.
+function pageLines(page, x, y, w, h) {
+  const lines = []
+  let count = 0, line, text
+  try {
+    text = page.toStructuredText()
+    text.walk({
+      beginLine(bbox, mode, direction) {
+        line = undefined
+        if (mode !== 0 || direction[0] < 0.995 || lines.length >= 2048) return
+        const bounds = [(bbox[0]-x)/w, (bbox[1]-y)/h, (bbox[2]-x)/w, (bbox[3]-y)/h]
+        if (bounds.every(n => n >= 0 && n <= 1) && bounds[2] > bounds[0] && bounds[3] > bounds[1]) {
+          line = { bounds, text: '' }
+        }
+      },
+      onChar(c) {
+        if (!line) return
+        count += c.length
+        if (count > MAX_PAGE_CHARS || line.text.length > 4096) line = undefined
+        else line.text += c
+      },
+      endLine() {
+        if (line?.text.trim()) lines.push(line)
+        line = undefined
+      },
+    })
+    return lines
+  } catch { return [] }
+  finally { text?.destroy() }
+}
+
 function render(document, { page: requested, pages, passage, blocks, mayBeHeading }) {
   const count = document.countPages()
   if (document.needsPassword() || count < 1 || pages.some(p => p >= count) || requested >= count) return
@@ -83,7 +114,7 @@ function render(document, { page: requested, pages, passage, blocks, mayBeHeadin
     try {
       const png = pixmap.asPNG()
       if (png.byteLength > 7 * 1024 * 1024) return
-      return { count, page: index, match, boxes, png }
+      return { count, page: index, match, boxes, png, lines: pageLines(page, x0, y0, w, h) }
     } finally {
       pixmap.destroy()
     }

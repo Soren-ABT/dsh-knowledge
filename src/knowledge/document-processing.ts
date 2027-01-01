@@ -37,6 +37,7 @@ export function processorErrorMessage(error: unknown): string {
   if (code === 'ocr_incomplete') return 'OCR did not process every required page; no partial text was indexed. Split the PDF or switch to MinerU, then rebuild.'
   if (['ocr_process_crash', 'ocr_timeout', 'ocr_failed'].includes(code)) return `Local OCR failed (${code}); the DSH host remains running. Check the OCR model installation or switch to MinerU, then rebuild.`
   if (code === 'ocr_busy') return 'Local OCR queue is full; retry the document later.'
+  if (code === 'submission_unknown') return 'MinerU may already have accepted this request. Automatic resubmission is paused. Check the service before explicitly reparsing.'
   if (code === 'recovery_limit_reached') return 'Automatic document recovery stopped after 3 attempts; check the source and processor settings, then rebuild manually.'
   if (code === 'parse_failed') return 'MinerU extraction failed (provider unavailable); local parsing failed (parse_failed); check the document processor settings'
   return `document processor failed (${code}); check processor configuration and service health`
@@ -64,6 +65,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
   const sourceHash = hash(bytes)
   const fingerprint = processorFingerprint(config)
   const previous = input.resume ? await artifacts.getJob(baseId, documentId) : undefined
+  input.signal?.throwIfAborted()
   const matching = previous?.sourceHash === sourceHash && previous.fingerprint === fingerprint ? previous : undefined
   if (matching?.state === 'completed' && matching.artifact !== undefined) {
     const parsed = await artifacts.load(baseId, documentId, matching.artifact)
@@ -74,27 +76,54 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
     await artifacts.saveJob({ ...matching, state: 'failed', errorCode: 'recovery_limit_reached', progress: { stage: 'failed' }, updatedAt: Date.now() })
     throw Object.assign(new Error('automatic document recovery limit reached; rebuild manually'), { code: 'recovery_limit_reached' })
   }
+  const pdf = extensionOf(input.fileName) === 'pdf'
+  // Preserve a live external id even if shutdown interrupts the first status
+  // request. A canceled or failed job must not seed a new submission's record.
+  const resumeJobId = matching?.state === 'running' ? matching.progress.jobId : undefined
   let job: ProcessingJobRecord = {
     version: 1, baseId, documentId, sourceHash, fingerprint, state: 'running',
-    progress: { stage: 'checking' }, updatedAt: Date.now(),
+    progress: { stage: 'checking', ...(resumeJobId !== undefined ? { jobId: resumeJobId } : {}) }, updatedAt: Date.now(),
     startupAttempts: input.resume ? (matching?.startupAttempts ?? 0) + 1 : 0,
   }
   await artifacts.saveJob(job)
   let progressWrite: Promise<void> = Promise.resolve()
+  let pendingSubmission = false
+  let observedJob = false
+  const beforeSubmit = async () => {
+    await progressWrite
+    input.signal?.throwIfAborted()
+    // A crash after POST but before the job id reaches disk must not cause a
+    // second submission. Only an explicit reparse may bypass this guard.
+    await artifacts.saveJob({ ...job, errorCode: 'submission_unknown', updatedAt: Date.now() })
+    pendingSubmission = true
+  }
   const progress = (value: ProcessingProgress): void => {
-    const retainedId = value.jobId ?? job.progress.jobId ?? matching?.progress.jobId
+    if (value.jobId !== undefined) {
+      observedJob = true
+      pendingSubmission = false
+    }
+    const retainedId = value.jobId ?? job.progress.jobId
     job = { ...job, progress: { ...value, ...(retainedId !== undefined ? { jobId: retainedId } : {}) }, updatedAt: Date.now() }
     // Keep the external id even after download/normalization stage events.
     const snapshot = job
-    progressWrite = progressWrite.then(() => artifacts.saveJob(snapshot))
+    // An intermediate canceled/failed event must not erase the guard.
+    if (!pendingSubmission) progressWrite = progressWrite.then(() => artifacts.saveJob(snapshot))
     void progressWrite.catch(() => {})
     input.onProgress?.(value)
   }
   const warnings: ProcessingWarning[] = []
+  const checkCancellation = (error: unknown) => {
+    if (!input.signal?.aborted) return
+    // A provider can fail while the host is shutting down. Keep that error
+    // distinct from a cooperative stop, especially an ambiguous submission.
+    if (input.resume && input.signal.reason?.name === 'AbortError'
+      && !(error instanceof Error && error.name === 'AbortError')) throw error
+    input.signal.throwIfAborted()
+  }
   try {
+    input.signal?.throwIfAborted()
     let output: ProcessingOutput | undefined
     let remoteFailure: unknown
-    const pdf = extensionOf(input.fileName) === 'pdf'
     if (pdf && config.documentProcessorProvider === 'mineru-local') {
       try {
         output = await extractWithMineruLocal(bytes, input.fileName, {
@@ -103,11 +132,11 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
           tier: config.mineruTier ?? 'basic',
           timeoutMs: config.documentProcessingTimeoutMs ?? 1_800_000,
         }, {
-          signal: input.signal, onProgress: progress,
-          ...(matching?.state === 'running' && matching.progress.jobId !== undefined ? { resumeJobId: matching.progress.jobId } : {}),
+          signal: input.signal, onProgress: progress, beforeSubmit,
+          ...(resumeJobId !== undefined ? { resumeJobId } : {}),
         })
       } catch (error) {
-        input.signal?.throwIfAborted()
+        checkCancellation(error)
         if (['job_lost', 'submission_unknown'].includes(processorErrorCode(error))) throw error
         remoteFailure = error
       }
@@ -119,7 +148,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
           progress({ stage: 'parsing' })
           const text = await extractPdfWithMineru(bytes, input.fileName, { apiHost: config.mineruApiHost, apiKey: config.mineruApiKey }, input.signal)
           output = parsedTextDocument(text, bytes, 'mineru', fingerprint)
-        } catch (error) { input.signal?.throwIfAborted(); remoteFailure = error }
+        } catch (error) { checkCancellation(error); remoteFailure = error }
       }
     }
     if (output === undefined) {
@@ -130,7 +159,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
         input.signal?.throwIfAborted()
         output = parsedTextDocument(text, bytes, 'builtin', fingerprint, warnings)
       } catch (error) {
-        input.signal?.throwIfAborted()
+        checkCancellation(error)
         if (remoteFailure !== undefined) throw Object.assign(new Error(`MinerU extraction failed (${processorErrorCode(remoteFailure)}); local parsing failed (${processorErrorCode(error)})`), { code: 'parse_failed' })
         throw error
       }
@@ -156,7 +185,7 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
           } }
         }
       } catch (error) {
-        input.signal?.throwIfAborted()
+        checkCancellation(error)
         output = { ...output, document: { ...output.document, warnings: [...output.document.warnings, { code: 'caption_failed', message: processorErrorMessage(error) }] } }
       }
     }
@@ -171,7 +200,24 @@ export async function processDocumentFile(input: ProcessFileInput): Promise<Proc
   } catch (error) {
     await progressWrite.catch(() => {})
     const canceled = input.signal?.aborted === true
-    await artifacts.saveJob({ ...job, state: canceled ? 'canceled' : 'failed', errorCode: processorErrorCode(error), progress: { ...job.progress, stage: canceled ? 'canceled' : 'failed' }, updatedAt: Date.now() }).catch(() => {})
+    // Count before work so a hard crash consumes an attempt. Refund only a
+    // cooperative host stop, never a timeout, independent processor failure,
+    // or a potentially billable submission whose outcome we cannot identify.
+    const hostStop = canceled && error === input.signal?.reason && error instanceof Error && error.name === 'AbortError'
+    // During capability negotiation the adapter has neither polled nor
+    // canceled the original job. Resume that exact job on the next boot.
+    if (hostStop && resumeJobId && matching && !observedJob) {
+      await artifacts.saveJob(matching).catch(() => {})
+      throw error
+    }
+    const untracked = pdf && (config.documentProcessorProvider === 'mineru'
+      || (config.documentProcessorProvider === 'mineru-local' && !job.progress.jobId))
+    await artifacts.saveJob({
+      ...job, state: canceled ? 'canceled' : 'failed',
+      errorCode: pendingSubmission && canceled ? 'submission_unknown' : processorErrorCode(error),
+      startupAttempts: input.resume && hostStop && !untracked ? matching?.startupAttempts ?? 0 : job.startupAttempts,
+      progress: { ...job.progress, stage: canceled ? 'canceled' : 'failed' }, updatedAt: Date.now(),
+    }).catch(() => {})
     throw error
   }
 }

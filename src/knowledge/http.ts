@@ -77,7 +77,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     }
 
     const sourceRead = segments[0] === 'documents' && segments.length === 3
-      && (segments[2] === 'source' || segments[2] === 'source-page')
+      && (segments[2] === 'source' || segments[2] === 'source-page' || segments[2] === 'source-text')
     const body = method === 'GET' ? undefined : await readJson(req, sourceRead ? 8192 : MAX_BODY_BYTES)
     // A completed POST body closes the request stream even on success.
     // Watch the response instead. Never cancel a write on client disconnect.
@@ -561,10 +561,21 @@ async function route(
       return undefined
     }
     if (segments.length === 3) {
-      if (method === 'POST' && (segments[2] === 'source' || segments[2] === 'source-page')) {
+      if (method === 'POST' && (segments[2] === 'source' || segments[2] === 'source-page' || segments[2] === 'source-text')) {
         const ref = body.ref
         if (!isSourceReference(ref) || ref.docId !== documentId) throw new InvalidRequestError('invalid source reference')
         if (segments[2] === 'source') return service.getSourceWindow(ref)
+        if (segments[2] === 'source-text') {
+          const { from, before, query, occurrence } = body
+          const offset = (n: unknown): n is number => typeof n === 'number' && Number.isSafeInteger(n) && n >= 0
+          if ((from !== undefined && !offset(from)) || (before !== undefined && !offset(before))
+            || [from, before, query].filter(x => x !== undefined).length > 1
+            || (query !== undefined && (typeof query !== 'string' || !query.trim() || query.length > 160))
+            || (occurrence !== undefined && (query === undefined || (!offset(occurrence) && occurrence !== -1)))) {
+            throw new InvalidRequestError('invalid reading range')
+          }
+          return service.getSourceText(ref, { from, before, query, occurrence })
+        }
         const page = body.page
         if (page !== undefined && (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 0)) {
           throw new InvalidRequestError('invalid page')

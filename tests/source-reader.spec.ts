@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { resolveSource, SourcePreview } from '../src/knowledge/source-reader.js'
+import { sourceTextSlice } from '../src/knowledge/source-text.js'
 import { passageFingerprint } from '../src/knowledge/source-digest.js'
 import { isSourceReference } from '../src/knowledge/source-reference.js'
 import { ConflictError, NotFoundError } from '../src/knowledge/service-errors.js'
@@ -58,6 +59,61 @@ function titlePreview(bytes: ReturnType<typeof pdf>, indexed = '## ' + passage) 
   return (page?: number, focused = false) => preview.page(() => resolveSource(store, focused
     ? { ...heading, focus: { start: 0, end: heading.end } } : heading, () => true), page, signal)
 }
+
+describe('continuous document reading', () => {
+  it('starts at the excerpt and walks both ways without skipping or splitting characters', () => {
+    const { source, ref, doc, store, chunk } = fixture()
+    const rawText = 'x' + '📄'.repeat(20_000) + chunk.text + '\n\n' + 'other 📚\n\n'.repeat(5_000)
+    const { window } = source()
+    const read = (args: {from?: number; before?: number}) =>
+      sourceTextSlice(store, { ...doc, rawText }, chunk, ref, window, args)
+    const middle = read({})
+    expect(middle.start).toBeGreaterThan(0)
+    expect(middle.text.slice(...middle.highlight!)).toBe(passage)
+    expect(sourceTextSlice(store, { ...doc, rawText }, chunk, ref, window, { query: 'absent' }).highlight).toBeUndefined()
+    expect(middle.partial).toBe(true)
+    const parts = [middle]
+    while (parts[0].start > 0) {
+      const before = parts[0].start
+      const prev = read({ before })
+      expect(prev.start).toBeLessThan(before)
+      expect(prev.start + prev.text.length).toBe(before)
+      parts.unshift(prev)
+    }
+    for (let from = middle.start + middle.text.length; from < rawText.length;) {
+      const next = read({ from })
+      expect(next.start).toBe(from)
+      expect(next.text.length).toBeGreaterThan(0)
+      parts.push(next)
+      from += next.text.length
+    }
+    expect(parts.every(row => row.text.length <= 16384 && !/^[\udc00-\udfff]|[\ud800-\udbff]$/u.test(row.text))).toBe(true)
+    expect(parts.map(row => row.text).join('')).toBe(rawText)
+  })
+  it('does not guess between duplicate passages, and finds literal matches across windows in both directions', () => {
+    const { source, ref, doc, store, chunk } = fixture()
+    const rawText = chunk.text + 'Aa.*' + '-'.repeat(30_000) + 'aa.*' + chunk.text
+    const read = (query?: string, occurrence?: number) =>
+      sourceTextSlice(store, { ...doc, rawText }, chunk, ref, source().window, { query, occurrence })
+    expect(read().highlight).toBeUndefined()
+    expect(read('aa.*', 0)).toMatchObject({ matches: 2, occurrence: 0 })
+    const last = read('AA.*', -1)
+    expect(last.start).toBeGreaterThan(0)
+    expect(last.text.slice(...last.highlight!)).toBe('aa.*')
+    expect(read('aa.*', 2)).toEqual(read('aa.*', 0))
+    expect(read('none')).toMatchObject({ matches: 0 })
+  })
+  it('labels a reconstruction and refuses chunks from a different revision', () => {
+    const { source, store, doc, chunk, ref } = fixture()
+    const prior = { ...chunk, index: 1, id: 'earlier', text: 'first' }
+    store.listChunksByDoc = vi.fn(() => [chunk, prior])
+    const read = () => sourceTextSlice(store, doc, chunk, ref, source().window, {})
+    expect(read()).toMatchObject({ reconstructed: true, text: 'first\n\n' + chunk.text })
+    expect(store.listChunksByDoc).toHaveBeenCalledWith(doc.id, undefined, undefined, false)
+    prior.processingRevision = 'old'
+    expect(read).toThrow(ConflictError)
+  })
+})
 
 describe('standalone headings from a text PDF', () => {
   it('identifies the full line without pretending a Markdown prefix was printed', async () => {
@@ -163,6 +219,8 @@ describe('retrieved passages stay bound to live, authorized chunks', () => {
     expect(page).toMatchObject({ count: 2, page: 1, match: 'text' })
     expect(page.png.startsWith('iVBORw0KGgo')).toBe(true)
     expect(page.boxes).toHaveLength(1)
+    expect(page.lines?.map(line => line.text)).toEqual([passage])
+    expect(page.lines?.[0].bounds.every(n => n >= 0 && n <= 1)).toBe(true)
     expect(page.boxes.flat().every(x => x >= 0 && x <= 1)).toBe(true)
     const replaced = pdf(undefined, passage.replace('87', '32'))
     expect(replaced.length).toBe(pdf().length)

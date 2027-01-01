@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import JSZip from 'jszip'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { KnowledgeService } from '../src/knowledge/index.js'
@@ -10,6 +12,8 @@ import type { Store } from '../src/knowledge/store.js'
 import { extractWithMineruLocal, probeMineruLocal } from '../src/knowledge/mineru-local.js'
 import { normalizeMineruArchive } from '../src/knowledge/parsed-document.js'
 import { ArtifactRepository } from '../src/knowledge/artifacts.js'
+import { processDocumentFile, processorFingerprint } from '../src/knowledge/document-processing.js'
+import type { KnowledgeConfig } from '../src/knowledge/types.js'
 import { ProcessorTransport, processingBudget } from '../src/knowledge/processor-transport.js'
 
 const source = new TextEncoder().encode('synthetic PDF fixture, not a user document')
@@ -49,6 +53,108 @@ async function mockService(options: { running?: boolean; invalidId?: boolean; ve
   return { calls, fetcher }
 }
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
+
+describe('MinerU recovery through the V1 adapter and transport', () => {
+  it('allows an explicit reparse after an uncertain job and clears the guard on success', async () => {
+    const { calls } = await mockService()
+    const artifacts = new ArtifactRepository()
+    const config = {
+      documentProcessorProvider: 'mineru-local', mineruLocalUrl: 'http://mineru.test',
+      mineruTier: 'basic', imageCaptionProvider: 'off',
+    } as KnowledgeConfig
+    const input = { baseId: 'b', documentId: 'd', fileName: 'test.pdf', bytes: source, config, artifacts }
+    await artifacts.saveJob({
+      version: 1, baseId: 'b', documentId: 'd', state: 'running', updatedAt: 1, startupAttempts: 1,
+      sourceHash: createHash('sha256').update(source).digest('hex'), fingerprint: processorFingerprint(config),
+      progress: { stage: 'uploading' }, errorCode: 'submission_unknown',
+    })
+    await expect(processDocumentFile({ ...input, resume: true })).rejects.toMatchObject({ code: 'submission_unknown' })
+    expect(calls).toHaveLength(0)
+    await expect(processDocumentFile(input)).resolves.toMatchObject({ processing: { provider: 'mineru-local' } })
+    const saved = await artifacts.getJob('b', 'd')
+    expect(saved).toMatchObject({ state: 'completed', startupAttempts: 0 })
+    expect(saved?.errorCode).toBeUndefined()
+    await expect(processDocumentFile({ ...input, resume: true })).resolves.toMatchObject({ processing: { reused: true } })
+    expect(calls.filter(call => call.method === 'POST' && call.url.endsWith('/v1/parse/jobs'))).toHaveLength(1)
+  })
+
+  it.each(['before headers', 'during body', 'during resumed health check'])('survives shutdown %s', async phase => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-mineru-recovery-'))
+    const zip = await archive()
+    const calls: string[] = []
+    const resumeKnown = phase === 'during resumed health check'
+    let reached!: () => void
+    const paused = new Promise<void>(resolve => { reached = resolve })
+    const server = createServer((request, response) => {
+      request.resume()
+      request.on('end', () => {
+        const route = request.method + ' ' + request.url
+        calls.push(route)
+        const reply = (body: object) => response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+        if (route === 'GET /v1/health') {
+          if (resumeKnown && calls.length === 1) { reached(); return }
+          reply({ status: 'ok', version: '4.0.6', features: { sources: ['file_id'], output_formats: ['zip'] } })
+        } else if (route === 'GET /v1/tiers') reply({ object: 'list', data: [{ id: 'basic' }] })
+        else if (route === 'POST /v1/uploads') reply({ id: 'upload', status: 'completed', file: { id: 'file', bytes: source.length } })
+        else if (route === 'POST /v1/parse/jobs') {
+          if (phase === 'during body') response.write('{"job_id":"accepted",', reached)
+          else reached()
+        } else if (route === 'GET /v1/parse/jobs/known') {
+          reply({ job_id: 'known', status: 'completed', files: [{ status: 'completed', output_files: { zip: { file_id: 'result', bytes: zip.length } } }] })
+        } else if (route === 'GET /v1/files/result/content') response.end(zip)
+        else response.writeHead(404).end()
+      })
+    })
+    const controller = new AbortController()
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once('error', reject)
+        server.listen(0, '127.0.0.1', resolve)
+      })
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('No loopback address')
+      const config = {
+        documentProcessorProvider: 'mineru-local', mineruLocalUrl: 'http://127.0.0.1:' + address.port,
+        mineruTier: 'basic', imageCaptionProvider: 'off', documentProcessingTimeoutMs: 3000,
+      } as KnowledgeConfig
+      const input = { baseId: 'b', documentId: 'd', fileName: 'test.pdf', bytes: source, config, resume: true }
+      const artifacts = new ArtifactRepository(root)
+      if (resumeKnown) await artifacts.saveJob({
+        version: 1, baseId: 'b', documentId: 'd', state: 'running', updatedAt: 1, startupAttempts: 2,
+        sourceHash: createHash('sha256').update(source).digest('hex'), fingerprint: processorFingerprint(config),
+        progress: { stage: 'parsing', jobId: 'known' },
+      })
+      const processing = processDocumentFile({ ...input, artifacts, signal: controller.signal })
+      await Promise.race([paused, processing])
+      const onDisk = () => new ArtifactRepository(root).getJob('b', 'd')
+      const before = await onDisk()
+      controller.abort()
+      await expect(processing).rejects.toMatchObject({ name: 'AbortError' })
+      const after = await onDisk()
+      if (resumeKnown) {
+        expect(before).toMatchObject({ startupAttempts: 3, progress: { jobId: 'known' } })
+        expect(after).toMatchObject({ state: 'running', startupAttempts: 2, progress: { jobId: 'known' } })
+        const resumed = await processDocumentFile({ ...input, artifacts: new ArtifactRepository(root) })
+        expect(resumed.processing.provider).toBe('mineru-local')
+        expect(calls).toContain('GET /v1/parse/jobs/known')
+        expect(calls.every(route => route.startsWith('GET '))).toBe(true)
+      } else {
+        expect(before).toMatchObject({ state: 'running', errorCode: 'submission_unknown' })
+        expect(after).toMatchObject({ state: 'canceled', errorCode: 'submission_unknown', startupAttempts: 1 })
+        const count = calls.length
+        await expect(processDocumentFile({ ...input, artifacts: new ArtifactRepository(root) }))
+          .rejects.toMatchObject({ code: 'submission_unknown' })
+        expect(calls).toHaveLength(count)
+        expect(calls.filter(route => route === 'POST /v1/parse/jobs')).toHaveLength(1)
+      }
+    } finally {
+      controller.abort()
+      server.closeAllConnections()
+      await new Promise<void>(resolve => server.close(() => resolve()))
+      await rm(root, { force: true, recursive: true })
+    }
+  })
+})
 
 describe('self-hosted MinerU V1', () => {
   it.each(['http://127.0.0.1:18879', 'http://[::1]:18879', 'http://localhost', 'http://mineru.example'])(
@@ -184,6 +290,24 @@ describe('self-hosted MinerU V1', () => {
     try { await expect(new ProcessorTransport('http://mineru.test', '', budget.signal).json('/v1/parse/jobs', { method: 'POST', ambiguousSubmission: true })).rejects.toMatchObject({ code: 'submission_unknown' }) }
     finally { budget.dispose() }
     expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  it.each(['before fetch', 'during fetch', 'during body', 'invalid JSON shape'])('distinguishes POST uncertainty %s', async phase => {
+    const controller = new AbortController()
+    const fetcher = vi.fn(async () => {
+      if (phase === 'invalid JSON shape') return json([])
+      if (phase === 'during fetch') {
+        controller.abort()
+        throw controller.signal.reason
+      }
+      return new Response(new ReadableStream({ pull() { controller.abort() } }))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    if (phase === 'before fetch') controller.abort()
+    const transport = new ProcessorTransport('http://mineru.test', '', controller.signal)
+    await expect(transport.json('/v1/parse/jobs', { method: 'POST', ambiguousSubmission: true }))
+      .rejects.toMatchObject(phase === 'before fetch' ? { name: 'AbortError' } : { code: 'submission_unknown' })
+    expect(fetcher).toHaveBeenCalledTimes(phase === 'before fetch' ? 0 : 1)
   })
 
   it('rejects path traversal, duplicate manifests and unsupported schemas', async () => {
