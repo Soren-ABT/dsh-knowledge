@@ -32,6 +32,8 @@ import { searchTextOf } from './retrieval.js'
 import { chunkColumns, decodeEmbedding, docFilterSql, rowToChunk, throwIfDeadlineExpired, type ChunkRow } from './chunk-row.js'
 import { LexicalReader } from './lexical-reader.js'
 import { LexicalDispatch } from './lexical-dispatch.js'
+import { ReadStatements } from './read-statements.js'
+import { FtsMaintenance, type MaintenanceResult } from './fts-maintenance.js'
 
 export { searchTextOf } from './retrieval.js'
 
@@ -121,6 +123,7 @@ export interface RetrievalDocumentFilter {
 }
 
 export interface RetrievalLane {
+  consolidateLexicalIndexes?(signal?: AbortSignal, busy?: () => boolean): Promise<MaintenanceResult>
   /** Opaque change token for a derived index. Never stable across live transactions. */
   sourceRevision?(baseId: string): string | undefined
   /** Optional maintenance hooks for the derived, local int8 pages. */
@@ -163,12 +166,15 @@ export class ChunkDatabase implements RetrievalLane {
   private readonly vectorScan: VectorScan
   private readonly reader: LexicalReader
   private readonly dispatch: LexicalDispatch
+  private readonly ranges: ReadStatements
+  private maintenance?: FtsMaintenance
   private lastCoverage?: { key: string; ids: string[]; missing: string[] }
   private lastStats?: { key: string; value: ChunkStats }
 
   constructor(path: string, workerUrl?: URL | null) {
     mkdirSync(dirname(path), { recursive: true })
     this.db = new DatabaseSync(path)
+    this.ranges = new ReadStatements(this.db)
     this.vectorScan = new VectorScan(this.db)
     this.db.exec('PRAGMA journal_mode = WAL')
     this.db.exec('PRAGMA synchronous = NORMAL')
@@ -410,9 +416,9 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   getChunk(id: string, includeEmbeddings = true): KnowledgeChunk | undefined {
-    const row = this.db.prepare(
-      `SELECT ${chunkColumns(includeEmbeddings)} FROM chunk WHERE chunk_id = ?`,
-    ).get(id) as unknown as ChunkRow | undefined
+    const row = this.ranges.all(
+      `SELECT ${chunkColumns(includeEmbeddings)} FROM chunk WHERE chunk_id = ?`, id,
+    )[0] as unknown as ChunkRow | undefined
     return row === undefined ? undefined : rowToChunk(row)
   }
 
@@ -427,26 +433,33 @@ export class ChunkDatabase implements RetrievalLane {
   /** Chunks of one document whose index falls in `[fromIdx, toIdx]` — the
    *  sibling context around a search hit, fetched with one bounded SQL query. */
   listChunksByIndexRange(docId: string, fromIdx: number, toIdx: number, includeEmbeddings = true): KnowledgeChunk[] {
-    const rows = this.db.prepare(
+    const rows = this.ranges.all(
       `SELECT ${chunkColumns(includeEmbeddings)} FROM chunk WHERE doc_id = ? AND idx >= ? AND idx <= ? ORDER BY idx`,
-    ).all(docId, fromIdx, toIdx) as unknown as ChunkRow[]
+      docId, fromIdx, toIdx,
+    ) as unknown as ChunkRow[]
     return rows.map(rowToChunk)
   }
 
   /** Fetch several already-merged document ranges in one SQL statement. */
   listChunksByIndexRanges(ranges: readonly { docId: string; fromIdx: number; toIdx: number }[], includeEmbeddings = true): KnowledgeChunk[] {
     if (ranges.length === 0) return []
+    if (ranges.length === 1) {
+      const r = ranges[0]
+      if (Number.isFinite(r.fromIdx) && Number.isFinite(r.toIdx)) {
+        return this.listChunksByIndexRange(r.docId, Math.trunc(r.fromIdx), Math.trunc(r.toIdx), includeEmbeddings)
+      }
+    }
     // Feed the range set through a single bound parameter. The inner lookup
     // is covered by chunk_doc_position and unions rowids before loading text
     // or vectors, including when callers supply overlapping ranges.
     const params = ranges.map(r => [r.docId, Math.trunc(r.fromIdx), Math.trunc(r.toIdx)])
-    const rows = this.db.prepare(`
+    const rows = this.ranges.all(`
       SELECT ${chunkColumns(includeEmbeddings)} FROM chunk WHERE rowid IN (
         SELECT c.rowid FROM json_each(?) r CROSS JOIN chunk c
         WHERE c.doc_id = json_extract(r.value, '$[0]')
           AND c.idx BETWEEN json_extract(r.value, '$[1]') AND json_extract(r.value, '$[2]')
       ) ORDER BY doc_id, idx
-    `).all(JSON.stringify(params)) as unknown as ChunkRow[]
+    `, JSON.stringify(params)) as unknown as ChunkRow[]
     return rows.map(rowToChunk)
   }
 
@@ -586,6 +599,35 @@ export class ChunkDatabase implements RetrievalLane {
       chunks: rows.map(row => JSON.parse(row.chunk_json) as KnowledgeChunk).sort((a, b) => a.index - b.index) }
   }
 
+  /** One multi-row INSERT allows the FTS triggers to share a statement.
+   * Preserve the input order and bound temporary bindings to 16 rows.
+   * Only a smaller trailing group needs a second prepared statement. */
+  private insertGeneration(chunks: readonly KnowledgeChunk[]): void {
+    if (!chunks.length) return
+    // Leave short notes on the original FTS insertion path. Only prepare
+    // a multi-row statement when it can process at least one full batch.
+    const width = chunks.length < 16 ? 1 : 16
+    const insert = (n: number) => this.db.prepare(`INSERT INTO chunk
+      (chunk_id, doc_id, base_id, idx, text, search_text, heading, context,
+       embedding, embedding_model, embedding_text_hash, source_spans, processing_revision)
+      VALUES ${Array(n).fill('(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)').join(',')}`)
+    const batch = insert(width)
+    for (let i = 0; i < chunks.length; i += width) {
+      const n = Math.min(width, chunks.length - i)
+      const values: Array<string | number | Buffer | null> = []
+      for (let j = i; j < i + n; j++) {
+        const chunk = chunks[j]
+        const text = searchTextOf(chunk)
+        values.push(chunk.id, chunk.docId, chunk.baseId, chunk.index, chunk.text, text,
+          chunk.heading ?? null, chunk.context ?? null, chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
+          chunk.embeddingModel ?? null, chunk.embedding !== undefined ? hashEmbeddingText(text) : null,
+          chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null)
+      }
+      const statement = n === width ? batch : insert(n)
+      statement.run(...values)
+    }
+  }
+
   /** Replace the live generation and its recovery record in ONE transaction. */
   publishDocumentGeneration(doc: KnowledgeDocument, chunks: KnowledgeChunk[], previousCreatedAt: number): void {
     validateDocumentGeneration(doc, chunks)
@@ -593,13 +635,7 @@ export class ChunkDatabase implements RetrievalLane {
     this.db.exec('BEGIN IMMEDIATE')
     try {
       this.db.prepare(DELETE_DOCUMENT).run(doc.id, doc.baseId)
-      const insert = this.db.prepare(`INSERT INTO chunk
-        (chunk_id, doc_id, base_id, idx, text, search_text, heading, context, embedding, embedding_model, embedding_text_hash, source_spans, processing_revision)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      for (const chunk of chunks) insert.run(chunk.id, chunk.docId, chunk.baseId, chunk.index, chunk.text, searchTextOf(chunk),
-        chunk.heading ?? null, chunk.context ?? null, chunk.embedding !== undefined ? encodeEmbedding(chunk.embedding) : null,
-        chunk.embeddingModel ?? null, chunk.embedding !== undefined ? hashEmbeddingText(searchTextOf(chunk)) : null,
-        chunk.sourceSpans !== undefined ? JSON.stringify(chunk.sourceSpans) : null, chunk.processingRevision ?? null)
+      this.insertGeneration(chunks)
       this.db.prepare(`INSERT INTO document_generation_commit(doc_id, base_id, previous_created_at, next_document) VALUES (?, ?, ?, ?)
         ON CONFLICT(doc_id) DO UPDATE SET base_id = excluded.base_id, previous_created_at = excluded.previous_created_at, next_document = excluded.next_document`)
         .run(doc.id, doc.baseId, previousCreatedAt, JSON.stringify(doc))
@@ -633,7 +669,9 @@ export class ChunkDatabase implements RetrievalLane {
   }
 
   pendingDocumentGeneration(docId: string): PendingDocumentGeneration | undefined {
-    const row = this.db.prepare('SELECT next_document, previous_created_at FROM document_generation_commit WHERE doc_id = ?').get(docId) as { next_document: string; previous_created_at: number } | undefined
+    // Consult the live publication journal every time, even for a repeated
+    // document. The per-connection cache retains only the query plan.
+    const row = this.ranges.all('SELECT next_document, previous_created_at FROM document_generation_commit WHERE doc_id = ?', docId)[0] as { next_document: string; previous_created_at: number } | undefined
     return row === undefined ? undefined : { document: JSON.parse(row.next_document) as KnowledgeDocument, previousCreatedAt: row.previous_created_at }
   }
 
@@ -969,6 +1007,14 @@ export class ChunkDatabase implements RetrievalLane {
    * background builder instead of waiting for all existing rows. */
   prepareWordIndex(): Promise<void> { return this.reader.words.prepare() }
   prepareHanIndex(): Promise<void> { return this.reader.han.prepare() }
+  consolidateLexicalIndexes(signal?: AbortSignal, busy?: () => boolean): Promise<MaintenanceResult> {
+    this.maintenance ??= new FtsMaintenance(this.db)
+    return this.maintenance.run(
+      () => ({ words: this.reader.words.readable(), han: this.reader.han.readable() }),
+      () => this.dispatch.active || this.vectorScan.active || !!busy?.(),
+      signal,
+    )
+  }
   prepareVectorIndex(signal?: AbortSignal): Promise<void> { return this.vectorScan.prepareIndex(signal) }
   /** Process-local exact-vector cache counters. No vectors, keys or document identifiers. */
   nativeVectorStatus() { return this.vectorScan.nativeStatus() }
@@ -979,6 +1025,7 @@ export class ChunkDatabase implements RetrievalLane {
   close(): Promise<void> | void {
     this.lastCoverage = this.lastStats = undefined
     const stopped = this.dispatch.close()
+    this.ranges.clear()
     this.reader.close()
     this.vectorScan.close()
     this.db.close()

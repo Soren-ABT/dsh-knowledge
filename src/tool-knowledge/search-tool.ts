@@ -1,12 +1,25 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import type { SearchResult } from '../knowledge/types.js'
-import { citationOf, renderKnowledgeSearchResult } from './render.js'
+import { citationOf, renderSearchProjection } from './render.js'
+import { VisibleSources } from './visible-sources.js'
 import { configuredCounter } from './token-budget.js'
+import { measureDisplay } from './display-scope.js'
 import { contextWindowSchema, sourceSpansSchema, toolOutput } from './tool-schemas.js'
 
 export function registerSearchTool(ctx: Context): void {
   const knowledge = ctx.knowledge
+  // DSH renders and then requests UI metadata for the very same frozen value.
+  // Reuse that final budget pass without global turn state or persisting bodies.
+  const projections = new WeakMap<object, VisibleSources>()
+  const project = (args: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] }, value: SearchResult) => {
+    const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
+    const sources = new VisibleSources()
+    const text = measureDisplay(configuredCounter(), () =>
+      renderSearchProjection(value, baseId => baseNames.get(baseId), args, sources))
+    sources.align(text)
+    return { text, sources }
+  }
   ctx.tools.register(defineTool({
     name: 'knowledge_search',
     description: 'Search enabled knowledge bases before answering questions about imported facts, figures or documents (查资料/知识/文档). '
@@ -144,8 +157,13 @@ export function registerSearchTool(ctx: Context): void {
         },
       },
       render: (args, value: SearchResult & { citations?: string[] }) => {
-        const baseNames = new Map(knowledge.resolveInvocationScope().enabled.map(base => [base.id, base.name]))
-        return [{ type: 'text', text: renderKnowledgeSearchResult(value, baseId => baseNames.get(baseId), args) }]
+        const { text, sources } = project(args, value)
+        projections.set(value, sources)
+        return [{ type: 'text', text }]
+      },
+      presentationMeta: (args, value: SearchResult & { citations?: string[] }) => {
+        const sources = projections.get(value) ?? project(args, value).sources
+        return { knowledgeSources: sources.items }
       },
     },
     async execute(args, exec) {

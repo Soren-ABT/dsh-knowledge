@@ -13,6 +13,11 @@ const EXPECTED_DECISIONS = new Map([
   ['tesseract.js', false],
 ])
 
+/** Use the same reviewed decisions when installing the tarball in a disposable profile. */
+export function profileBuildPolicy() {
+  return ['allowBuilds:', ...Array.from(EXPECTED_DECISIONS, ([name, allow]) => `  ${name}: ${allow}`)].join('\n')
+}
+
 /** Validate the top-level allowBuilds map without relying on installed packages. */
 export function evaluateBuildPolicy(source) {
   const lines = source.replaceAll('\r\n', '\n').split('\n')
@@ -66,6 +71,7 @@ function selfTest() {
   tesseract.js: false
 `
   assert.equal(evaluateBuildPolicy(valid).ok, true)
+  assert.equal(evaluateBuildPolicy(profileBuildPolicy()).ok, true)
   assert.equal(evaluateBuildPolicy(valid.replace('esbuild: true', 'esbuild: set this to true or false')).ok, false)
   assert.equal(evaluateBuildPolicy(valid.replace('  sharp: true\n', '')).ok, false)
   assert.equal(evaluateBuildPolicy(valid.replace('tesseract.js: false', 'tesseract.js: true')).ok, false)

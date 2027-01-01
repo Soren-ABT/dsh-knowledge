@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
 import { Worker } from 'node:worker_threads'
 import { throwIfDeadlineExpired } from './chunk-row.js'
 import type { RetrievalDocumentFilter, LaneResult } from './chunkdb.js'
@@ -46,6 +46,7 @@ export class LexicalDispatch {
   private idle?: NodeJS.Timeout
   private closed = false
   private large = false
+  private threshold?: StatementSync
 
   constructor(
     private readonly db: DatabaseSync,
@@ -69,7 +70,8 @@ export class LexicalDispatch {
     // Even a narrow scope can encounter a long global FTS posting list.
     // Inspect a bounded covering-index prefix, never a full count here.
     if (this.path && !this.large) {
-      this.large = !!this.db.prepare('SELECT 1 FROM chunk INDEXED BY chunk_base_idx LIMIT 1 OFFSET 4095').get()
+      this.threshold ??= this.db.prepare('SELECT 1 FROM chunk INDEXED BY chunk_base_idx LIMIT 1 OFFSET 4095')
+      this.large = !!this.threshold.get()
     }
     if (!this.large) return this.local.search(query.query, baseIds, limit, filter, deadlineAt)
     // Metadata filters can expand to every document in a library. Allow a
@@ -192,6 +194,7 @@ export class LexicalDispatch {
 
   close(): Promise<void> | void {
     this.closed = true
+    this.threshold = undefined
     clearTimeout(this.idle)
     this.rejectAll(closedError())
     this.stopWorker()

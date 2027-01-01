@@ -7,11 +7,12 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type { JSX, ReactNode } from 'react'
-import type { SearchMode } from './api.js'
+import type { KnowledgeApi, SearchMode } from './api.js'
 import { C, style } from './theme.js'
 import { IconCheck, IconX } from './icons.js'
 import type { Translate } from './locales.js'
 import { listenForEscape } from './panel-escape.js'
+import { useReadyLocalModels } from './use-local-model-status.js'
 
 // ── toasts ───────────────────────────────────────────────────────────────────
 
@@ -201,6 +202,8 @@ export interface RestoreEmbeddingConfig {
 }
 
 export function RestoreBaseDialog(props: {
+  api: KnowledgeApi
+  localModel?: string
   defaultName: string
   t: Translate
   busy?: boolean
@@ -208,13 +211,15 @@ export function RestoreBaseDialog(props: {
   onClose: () => void
 }): JSX.Element {
   const [name, setName] = useState(props.defaultName)
-  // Cherry's restore dialog lets the rebuild switch embedding models (the
-  // "换模型 → 重建" route); empty model = keep the source base's config.
-  const [provider, setProvider] = useState<'none' | 'openai' | 'ollama' | 'local'>('none')
-  const [model, setModel] = useState('')
+  // Keep the source configuration unless the user explicitly chose a
+  // replacement. Recheck availability when opening this dialog.
+  const [provider, setProvider] = useState<'none' | 'openai' | 'ollama' | 'local'>(props.localModel ? 'local' : 'none')
+  const [model, setModel] = useState(props.localModel ?? '')
   const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
   const modelChanged = provider !== 'none'
+  const localModels = useReadyLocalModels(props.api, provider === 'local')
+  const selectedModel = provider === 'local' && !localModels.embeddings.includes(model) ? '' : model.trim()
   return (
     <Modal title={props.t('rebuildBase')} onClose={props.onClose} width={460}>
       <p style={{ fontSize: 13, margin: '0 0 16px', lineHeight: 1.6 }}>{props.t('restoreHint')}</p>
@@ -224,20 +229,34 @@ export function RestoreBaseDialog(props: {
       </div>
       <div style={style.field}>
         <label style={style.label}>{props.t('embeddingModel')}</label>
-        <select style={style.input} value={provider} onChange={(e) => {
+        <select style={style.input} aria-label={props.t('embeddingProvider')} value={provider} onChange={(e) => {
           const next = e.target.value as typeof provider
-          // Auto-fill the well-known local Ollama endpoint when the user
-          // switches to Ollama, so the URL is not retyped by hand.
-          if (next === 'ollama' && baseUrl.trim() === '') setBaseUrl('http://127.0.0.1:11434')
+          setModel(next === 'local' ? props.localModel ?? '' : '')
+          setBaseUrl(next === 'ollama' ? 'http://127.0.0.1:11434' : '')
+          setApiKey('')
           setProvider(next)
         }}>
           <option value="none">{props.t('restoreKeepModel')}</option>
+          <option value="local">{props.t('providerLocal')}</option>
           <option value="openai">{props.t('providerOpenAI')}</option>
           <option value="ollama">Ollama</option>
-          <option value="local">{props.t('providerLocal')}</option>
         </select>
       </div>
-      {modelChanged && (
+      {provider === 'local' && (
+        <div style={style.field}>
+          <label style={style.label}>{props.t('modelId')}</label>
+          <select style={style.input} aria-label={props.t('modelId')} disabled={props.busy || localModels.loading}
+            value={selectedModel} onChange={event => setModel(event.target.value)}>
+            <option value="" disabled>
+              {props.t(localModels.loading ? 'localModelLoading' : localModels.embeddings.length ? 'selectModelPlaceholder' : 'noLocalModelsReady')}
+            </option>
+            {localModels.embeddings.map(id => <option value={id} key={id}>{id}</option>)}
+          </select>
+          {localModels.error && <div role="alert" style={style.error}>{localModels.error}</div>}
+          <p style={style.hint}>{props.t('localModelHint')}</p>
+        </div>
+      )}
+      {modelChanged && provider !== 'local' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 8 }}>
           <div style={style.field}>
             <label style={style.label}>{props.t('modelId')}</label>
@@ -245,19 +264,11 @@ export function RestoreBaseDialog(props: {
               style={style.input}
               list="kb-restore-model-list"
               value={model}
-              placeholder={provider === 'local' ? 'onnx-community/Qwen3-Embedding-0.6B-ONNX' : 'text-embedding-3-small'}
+              placeholder={provider === 'ollama' ? 'nomic-embed-text' : 'text-embedding-3-small'}
               onChange={(e) => setModel(e.target.value)}
             />
             <datalist id="kb-restore-model-list">
-              {provider === 'local' && (
-                <>
-                  <option value="onnx-community/Qwen3-Embedding-0.6B-ONNX" />
-                  <option value="Xenova/bge-small-zh-v1.5" />
-                  <option value="Xenova/bge-small-en-v1.5" />
-                  <option value="Xenova/gte-small" />
-                </>
-              )}
-              {provider !== 'local' && (
+              {provider === 'openai' && (
                 <>
                   <option value="text-embedding-3-small" />
                   <option value="text-embedding-3-large" />
@@ -288,11 +299,11 @@ export function RestoreBaseDialog(props: {
         <button style={style.button} onClick={props.onClose}>{props.t('cancel')}</button>
         <button
           className="kb-primary" style={style.primary}
-          disabled={props.busy === true || name.trim().length === 0 || (modelChanged && model.trim().length === 0)}
+          disabled={props.busy === true || name.trim().length === 0 || (modelChanged && selectedModel === '')}
           onClick={() => props.onRestore(
             name.trim(),
             modelChanged
-              ? { provider, baseUrl: baseUrl.trim(), model: model.trim(), apiKey: apiKey.trim() }
+              ? { provider, baseUrl: baseUrl.trim(), model: selectedModel, apiKey: apiKey.trim() }
               : undefined,
           )}
         >

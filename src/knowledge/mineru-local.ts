@@ -126,9 +126,13 @@ export async function extractWithMineruLocal(bytes: Uint8Array, fileName: string
       progress('parsing')
     }
     let state = job(result, jobId).status
+    // Short local jobs often finish well before the remote one-second polling interval.
+    const loopback = ['127.0.0.1', '[::1]', 'localhost'].includes(transport.base.hostname)
+    const intervals = [250, 250, 350, 450, 600, 800]
+    let checks = 0
     while (state === 'queued' || state === 'running') {
       progress(state === 'queued' ? 'queued' : 'parsing')
-      await processingDelay(1000, budget.signal)
+      await processingDelay(loopback ? intervals[checks++] ?? 1000 : 1000, budget.signal)
       result = await transport.json(`/v1/parse/jobs/${jobId}`, { missingJob: true })
       state = job(result, jobId).status
     }

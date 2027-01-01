@@ -176,7 +176,7 @@ function inlineText(value: unknown, depth = 0): string {
 
 function sourceBox(value: unknown, warn: (code: string, message: string) => void): SourceBox | undefined {
   if (value === undefined || value === null) return undefined
-  // docvortex.middle 2.0 BBox is normalized 0..1, NOT pixels/points or 0..1000.
+  // Both supported docvortex.middle versions use normalized 0..1 coordinates.
   if (!Array.isArray(value) || value.length !== 4 || !value.every(v => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 1) || value[0] >= value[2] || value[1] >= value[3]) {
     warn('geometry_unavailable', 'Invalid upstream block geometry was omitted.')
     return undefined
@@ -186,13 +186,28 @@ function sourceBox(value: unknown, warn: (code: string, message: string) => void
 
 const leafTypes: Record<string, ParsedBlockType> = {
   text: 'text', ref_text: 'text', doc_title: 'heading', paragraph_title: 'heading',
-  header: 'text', footer: 'text', number: 'text', aside_text: 'text', page_footnote: 'text',
+  header: 'text', footer: 'text', number: 'text', page_number: 'text', aside_text: 'text', page_footnote: 'text',
   equation: 'equation', image_body: 'image', table_body: 'table', chart_body: 'table',
   code_body: 'code', algorithm_body: 'code', image_caption: 'caption', image_footnote: 'caption',
   table_caption: 'caption', table_footnote: 'caption', chart_caption: 'caption', chart_footnote: 'caption',
   code_caption: 'caption', code_footnote: 'caption', list_item: 'list', index_item: 'list',
 }
-const groups = new Set(['image', 'table', 'chart', 'code', 'list', 'index'])
+const visualGroups = new Set(['image', 'table', 'chart', 'code'])
+
+/** In 2.1 the parent box covers annotations too. Locate the body by type, never by position. */
+function visualBody(type: string, children: unknown[]): Record<string, unknown> {
+  let body: Record<string, unknown> | undefined
+  for (const child of children) {
+    const block = object(child)
+    if (block.type === `${type}_caption` || block.type === `${type}_footnote`) continue
+    if (body || (block.type !== `${type}_body` && !(type === 'code' && block.type === 'algorithm_body'))) {
+      throw new ProcessorError('invalid_response', 'Invalid or duplicate MinerU visual block body.')
+    }
+    body = block
+  }
+  if (!body) throw new ProcessorError('invalid_response', 'Missing MinerU visual block body.')
+  return body
+}
 
 export interface NormalizeMineruOptions { tier: MineruTier; processorVersion?: string; partial?: boolean; signal?: AbortSignal }
 
@@ -233,8 +248,18 @@ export async function normalizeMineruArchive(archive: Uint8Array, sourceBytes: U
     }
     await yieldTurn()
   }
-  if (!middle || middle.schema !== 'docvortex.middle' || middle.schema_version !== '2.0') throw new ProcessorError('unsupported_schema', 'Only docvortex.middle schema 2.0 is supported. Reconfigure or update the MinerU service.')
+  if (!middle || middle.schema !== 'docvortex.middle' || (middle.schema_version !== '2.0' && middle.schema_version !== '2.1')) {
+    // Untrusted schema fields can surface in the deployment UI. Echo only a short numeric version.
+    const version = middle?.schema === 'docvortex.middle' ? middle.schema_version : undefined
+    if (typeof version === 'string' && /^\d{1,3}\.\d{1,3}$/.test(version)) {
+      throw Object.assign(new ProcessorError('unsupported_schema', `Unsupported docvortex.middle schema ${version}. Expected 2.0 or 2.1.`), { schemaVersion: version })
+    }
+    throw new ProcessorError('unsupported_schema', 'Expected docvortex.middle schema 2.0 or 2.1.')
+  }
   if (!Array.isArray(middle.pages) || middle.pages.length > 10000 || typeof middle.is_full_document !== 'boolean') throw new ProcessorError('invalid_response', 'Invalid MiddleJson pages or completeness.')
+  const metadata = middle.metadata == null ? undefined : object(middle.metadata)
+  const fixedLayout = metadata?.file_suffix === 'pdf' || metadata?.file_suffix === 'ofd'
+  const middle21 = middle.schema_version === '2.1'
   const warnings: ProcessingWarning[] = []
   const warn = (code: string, message: string) => { if (!warnings.some(w => w.code === code)) warnings.push({ code, message }) }
   const blocks: ParsedBlock[] = []
@@ -258,8 +283,15 @@ export async function normalizeMineruArchive(archive: Uint8Array, sourceBytes: U
     const block = object(raw)
     const type = typeof block.type === 'string' ? block.type : ''
     const id = `p${pageIndex}:${path}`
-    if (groups.has(type)) {
+    const visual = visualGroups.has(type)
+    if (visual || type === 'list' || type === 'index') {
       if (!Array.isArray(block.content)) throw new ProcessorError('invalid_response', 'Invalid structured block children.')
+      if (block.content.length > MINERU_ARCHIVE_LIMITS.blocks - traversed) throw new ProcessorError('output_too_large', 'Too many structured block children.')
+      if (middle21 && visual) {
+        const body = visualBody(type, block.content)
+        if (fixedLayout && body.bbox == null) warn('geometry_unavailable', 'Missing upstream body coordinates. Only page-level positioning is available for this body.')
+      }
+      // Project each child with its own coordinates and reading order. Never inherit the group box.
       block.content.forEach((child, index) => visit(child, pageIndex, `${path}.${index}`, id, depth + 1))
       return
     }
@@ -304,7 +336,6 @@ export async function normalizeMineruArchive(archive: Uint8Array, sourceBytes: U
   const contiguous = processedPages.every((page, index) => page === index)
   const partial = options.partial === true || middle.is_full_document !== true || !contiguous
   if (partial) warn('partial_document', 'The parser did not confirm complete contiguous source coverage.')
-  const metadata = middle.metadata == null ? undefined : object(middle.metadata)
   const producer = metadata?.producer == null ? undefined : object(metadata.producer)
   const version = producer && typeof producer.version === 'string' && producer.version.length <= 100 ? producer.version : options.processorVersion
   const result: ProcessingOutput = {

@@ -35,20 +35,28 @@ const REQUIRED_FILES = [
   'scripts/verify-build-policy.mjs',
   'scripts/smoke-mineru-local.mjs',
   'scripts/smoke-linked-profile.mjs',
+  'scripts/smoke-hf-local.mjs',
   'docs/mineru-self-hosted.md',
+  'docs/local-models.md',
+  'docs/local-runtime-maintenance.md',
   'docs/architecture.md',
   'scripts/benchmark-fixture.mjs',
   'lib/index.js',
   'lib/knowledge/index.js',
   'lib/knowledge/lexical-worker.mjs',
+  'lib/knowledge/local-tokenizer-worker.mjs',
   'lib/knowledge/mineru-deployment.mjs',
+  'lib/knowledge/mineru-device.py',
   'lib/knowledge/embed-process.mjs',
   'lib/knowledge/rerank-process.mjs',
   'lib/knowledge/graph-process.mjs',
   'lib/knowledge/ocr-process.mjs',
   'lib/knowledge/pdf-parse-worker.mjs',
+  'lib/knowledge/source-page-worker.mjs',
   'lib/tool-knowledge/index.js',
   'lib/client.js',
+  'lib/client.models.js',
+  'lib/client.models.js.map',
   'benchmarks/robustness.json',
 ]
 // `docs/issues/` and `docs/images/` are working notes and retired local assets:
@@ -111,7 +119,8 @@ async function main() {
     for (const path of REQUIRED_FILES) if (!files.has(path)) errors.push(`packed artifact is missing ${path}`)
     for (const path of files) {
       if (FORBIDDEN_PREFIXES.some(prefix => path.startsWith(prefix)) ||
-          /\.(?:node|dll|pdb|onnx|safetensors|sqlite3?|db|log|pyc)(?:-wal|-shm)?$/iu.test(path) ||
+          /\.(?:node|dll|pdb|onnx(?:_data(?:_\d+)?|\.data)?|safetensors|gguf|sqlite3?|db|log|pyc)(?:-wal|-shm)?$/iu.test(path) ||
+          /(?:^|\/)tokenizer(?:_config)?\.json$/iu.test(path) ||
           /(?:^|\/)(?:\.npmrc|\.env(?:\.[^/]*)?|\.vector-build-[^/]*)(?:\/|$)/iu.test(path)) {
         errors.push(`packed artifact exposes forbidden path ${path}`)
       }
@@ -150,7 +159,7 @@ async function main() {
   const buildSource = await readFile('build.mjs', 'utf8')
   const emitted = [...buildSource.matchAll(/\['src\/([^']+)',\s*'([^']+)'\]/g)].map(match => match[2])
   if (emitted.length < 7) errors.push(`build.mjs parse found ${emitted.length} host entries; expected at least 7`)
-  for (const path of [...emitted.map(file => `${file}.map`), 'lib/client.js.map']) {
+  for (const path of [...emitted.map(file => `${file}.map`), 'lib/client.js.map', 'lib/client.models.js.map']) {
     const map = await readFile(path, 'utf8')
     const content = map.replaceAll('\\', '/')
     const { sources, sourcesContent } = JSON.parse(map)
@@ -159,6 +168,9 @@ async function main() {
     }
     for (const file of sources) {
       const source = file.replaceAll('\\', '/')
+      if (/(?:^|\/)node_modules\/(?:@huggingface\/(?:tokenizers|transformers)|onnxruntime-(?:node|web))\//.test(source)) {
+        errors.push(path + ' inlines a model runtime that should remain external: ' + source)
+      }
       if (/^(?:file:|[A-Za-z]:|\/)/.test(source) ||
           (/\/vendor\/(cosmokit|schemastery)\//.test(source) && !source.startsWith('dsh/vendor/'))) {
         errors.push(`${path} contains a machine-specific source path`)

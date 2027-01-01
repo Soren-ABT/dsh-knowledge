@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.6.3 — 2027-01-01 — Source reader, SQLite and managed parsing
+
+See the [bilingual upgrade notes](./docs/releases/v0.6.3.md).
+
+- Open retrieved passages, context and PDF pages from the current turn. Validate the document revision before locating the text.
+- Load folder children on demand, reuse SQLite statements, bound FTS maintenance and reduce repeated work when splitting and rendering text.
+- Add automatic CUDA layout scheduling with CPU fallback and a CPU-only mode for managed MinerU Basic. Isolate the optional GPU wheel, reuse OCR sessions and shorten local polling for small documents.
+- Accept MinerU `docvortex.middle` 2.0 and 2.1, preserve body coordinates and report unsupported schemas. Managed setup pins and verifies both packages before downloading model weights (#130).
+- Record the initial URL fetch time so renaming or reindexing a new page keeps its first scheduled refresh on time (#129, InfiniteScope).
+- Add compatible Hugging Face q8 embeddings, rerankers and standalone JSON tokenizers in Local Models. Preview tokens, inspect the measured embedding width, and choose verified models per library. Connecting to Ollama is optional.
+- Restrict model downloads to explicit actions. Reopen cached files offline, check them before publishing readiness, and keep same-ID tokenizers independent from the weights during removal or migration.
+- Pin a download to the repository commit when available. Resume interrupted weight transfers only after verifying the byte range and strong ETag. Preserve unrelated repositories and files when moving caches between drives.
+- Pin the existing JavaScript tokenizer as a direct dependency. Keep the inference runtimes out of the browser and include [offline checks and upgrade guidance](./docs/local-runtime-maintenance.md).
+
 ## 0.6.2 — 2026-12-30 — DeepSeek Harness 0.4
 
 See the [bilingual upgrade notes](./docs/releases/v0.6.2.md).

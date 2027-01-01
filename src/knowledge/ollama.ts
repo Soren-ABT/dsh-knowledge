@@ -6,7 +6,7 @@
  * @module dsh-knowledge/knowledge/ollama
  */
 
-import { httpFetch } from './net.js'
+import { httpFetch, requestDispatcher } from './net.js'
 
 export interface OllamaPullStatus {
   status: 'idle' | 'pulling' | 'ready' | 'error'
@@ -87,7 +87,9 @@ export async function pullOllamaModel(model: string, baseUrl: string): Promise<v
       controller.abort()
     }, PULL_TIMEOUT_MS)
     try {
-      const response = await fetch(`${ollamaBase(baseUrl)}/api/pull`, {
+      const url = `${ollamaBase(baseUrl)}/api/pull`
+      const response = await fetch(url, {
+        ...requestDispatcher(url),
         method: 'POST',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ model, stream: true }),

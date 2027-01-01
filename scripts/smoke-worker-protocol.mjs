@@ -177,26 +177,26 @@ async function smokeGraphBundle(dir, withModels) {
 
 /** Start one worker-thread bundle, optionally exchange one request, then require
  *  a clean exit. */
-async function smokeWorkerBundle({ name, file, probe, expectReply, workerData }) {
+async function smokeWorkerBundle({ name, file, probe, expectReply, workerData, oneShot = false }) {
   const worker = new Worker(join(LIB, file), { workerData })
+  const exit = new Promise(resolvePromise => worker.once('exit', code => resolvePromise(code)))
   try {
-    if (probe !== undefined) {
+    if (oneShot || probe !== undefined) {
       const replyPromise = nextMessage(worker, `${name} probe`)
-      worker.postMessage(probe)
+      if (!oneShot) worker.postMessage(probe)
       const reply = await replyPromise
       if (!expectReply(reply)) {
         fail(name, `probe reply was unexpected: ${JSON.stringify(reply)}`)
         return
       }
     }
-    const exit = new Promise(resolvePromise => worker.once('exit', code => resolvePromise(code)))
-    worker.postMessage({ type: 'shutdown' })
+    if (!oneShot) worker.postMessage({ type: 'shutdown' })
     const code = await waitForExit(exit)
     if (code !== 0) {
-      fail(name, `did not exit cleanly on shutdown (${String(code)})`)
+      fail(name, `did not exit cleanly (${String(code)})`)
       return
     }
-    record(name, probe === undefined
+    record(name, oneShot ? 'answered its one-shot probe and exited 0' : probe === undefined
       ? 'loaded and exited 0 on shutdown'
       : 'loaded, answered its probe, and exited 0 on shutdown')
   } catch (error) {
@@ -226,6 +226,21 @@ try {
     probe: { type: 'search', baseIds: ['public'], query: 'receipt', limit: 1 },
     expectReply: reply => reply?.type === 'result' && reply.result.total === 1 && reply.result.hits.length === 1
       && reply.result.hits[0].id === 'visible' && reply.result.hits[0].text === 'receipt details',
+  })
+  // Prove the packed entry can resolve the direct JS dependency and use
+  // local tokenizer data. No network, native runtime or cached model needed.
+  await smokeWorkerBundle({
+    name: 'local-tokenizer-worker.mjs', file: 'local-tokenizer-worker.mjs', oneShot: true,
+    workerData: {
+      definition: Buffer.from(JSON.stringify({
+        added_tokens: [], decoder: null, normalizer: null, post_processor: null,
+        pre_tokenizer: { type: 'WhitespaceSplit' },
+        model: { type: 'WordLevel', vocab: { '[UNK]': 0, A: 1, '知识': 2 }, unk_token: '[UNK]' },
+      })),
+      config: Buffer.from('{}'), text: '知识 A',
+    },
+    expectReply: reply => reply?.ok === true && reply.result?.count === 2 && reply.result.truncated === false
+      && reply.result.ids?.join(',') === '2,1' && reply.result.tokens?.join(',') === '知识,A',
   })
   await smokeForkedBundle({
     name: 'embed-process.mjs',

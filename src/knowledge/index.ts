@@ -8,7 +8,7 @@
 
 import { Context, Service } from '@deepseek-ai/cordis'
 import { createHash } from 'node:crypto'
-import { cp, mkdir, readdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import { mkdir, readdir, readFile, realpath, stat } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { isDeepStrictEqual } from 'node:util'
@@ -22,6 +22,8 @@ import { probeMineruLocal } from './mineru-local.js'
 import { MineruDeployment } from './mineru-deployment.js'
 import type { DocumentEvidence, ProcessingProgress } from './processing-types.js'
 import { composeDocumentEvidence } from './evidence.js'
+import { resolveSource, SourcePreview } from './source-reader.js'
+import type { SourceReference } from './source-reference.js'
 import { BackgroundWork, IngestQueue, KeyedSerial } from './work-queue.js'
 import { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
 export { ConflictError, DirectorySourceError, NotFoundError } from './service-errors.js'
@@ -33,13 +35,17 @@ import { KnowledgeSearch, type SearchExecutionOptions } from './search.js'
 import { Config, resolveConfig, resolveConfigFor } from './config.js'
 import { embeddingBatchSize, embedWithMemoryFallback, isEmbeddingBatchLimitError, isEmbeddingOutOfMemory } from './embedding-batch.js'
 import { DirectorySyncScheduler } from './directory-sync-scheduler.js'
+import { DirectoryChildren } from './directory-children.js'
 import type { ConfigOverrides } from './domain.js'
 import { embeddingKey } from './embedding-key.js'
 import {
   DEFAULT_LOCAL_MODEL,
+  defaultLocalModelCacheDir,
   disposeLocalModelWorker,
   embedTexts,
   expandHomePath,
+  getHfEndpoint,
+  getLocalEmbeddingReadiness,
   getLocalModelStatus,
   hasActiveLocalModelDownload,
   isLocalModelDownloaded,
@@ -49,8 +55,15 @@ import {
   setLocalWorkerIdleTimeoutMs,
 } from './embed.js'
 import type { LocalModelStatus } from './embed.js'
-import { cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels, LOCAL_MODELS, registerCustomLocalReranker, selfTestLocalModel } from './localModels.js'
-import type { LocalModelSummary } from './localModels.js'
+import {
+  cancelLocalModelDownload, deleteLocalModel, downloadLocalModel, hasActiveLocalRerankDownload, listLocalModels,
+  LOCAL_MODELS, registerCustomLocalModel, selfTestLocalModel, stopLocalRerankDownloads, tokenizeWithLocalModel,
+  type LocalModelKind, type LocalModelSummary,
+} from './localModels.js'
+import { migrateLocalCacheFiles } from './local-cache-migration.js'
+import { resolveHuggingFaceEndpoint } from './hf-repo.js'
+import { InvalidLocalModelError } from './local-model-registry.js'
+import { disposeLocalTokenizers, hasActiveLocalTokenizerDownload } from './local-tokenizer.js'
 import { disposeLocalRerankProcess, setLocalRerankIdleTimeoutMs } from './local-rerank.js'
 import { disposeGraphProcess } from './graph-inference.js'
 import { downloadOcrModels, disposeOcrWorker, getOcrModelStatus, removeOcrModels, setOcrWorkerIdleTimeoutMs, type OcrModelStatus } from './ocr.js'
@@ -110,6 +123,8 @@ import type {
 } from './types.js'
 
 export type * from './types.js'
+export type { LocalModelKind, LocalModelSummary } from './localModels.js'
+export type { LocalTokenizerPreview } from './local-tokenizer.js'
 export { Config } from './config.js'
 export { openStore, StorageUnavailableError } from './store.js'
 export { knowledgeDomainSpec } from './domain.js'
@@ -249,7 +264,10 @@ export class KnowledgeService extends Service {
    */
   private readonly progressLinger = new Map<string, { baseId: string; title: string; phase: 'parsing' | 'embedding'; progress: number; expireAt: number }>()
   private readonly indexingFailures = new Map<string, IndexingFailure>()
+  private activeSearches = 0
+  private importTurn?: { until: number; next: Promise<void> }
   private readonly shutdown = new AbortController()
+  private readonly sourcePreview = new SourcePreview()
   private verifier?: ReturnType<typeof createEvidenceVerifier>
   private reviewScope = new AbortController()
   private readonly ingest = new IngestQueue(error => this.reportBackgroundError('ingest task', error))
@@ -327,13 +345,17 @@ export class KnowledgeService extends Service {
       } while (this.background.busy || this.ingest.busy)
       // A processor may have reached a worker between its first disposal and
       // the cancellation checkpoint. Close any such late worker as well.
-      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeGraphProcess(), disposePdfParseWorker(), disposeOcrWorker()])
+      await Promise.allSettled([disposeLocalModelWorker(), disposeLocalRerankProcess(), disposeLocalTokenizers(), disposeGraphProcess(), disposePdfParseWorker(), disposeOcrWorker()])
       await store?.close()
     }, 'knowledge: close store')
     // Terminate the local-model inference worker on teardown so a loaded
     // ~600MB model can never outlive the plugin (Cherry: lifecycle-managed worker).
     this.ctx.effect(() => () => disposeLocalModelWorker(), 'knowledge: dispose local model worker')
-    this.ctx.effect(() => () => disposeLocalRerankProcess(), 'knowledge: dispose local rerank process')
+    this.ctx.effect(() => async () => {
+      await stopLocalRerankDownloads()
+      await disposeLocalRerankProcess()
+    }, 'knowledge: dispose local rerank process')
+    this.ctx.effect(() => () => disposeLocalTokenizers(), 'knowledge: dispose local tokenizers')
     this.ctx.effect(() => () => disposeGraphProcess(), 'knowledge: dispose local graph process')
     this.ctx.effect(() => () => disposePdfParseWorker(), 'knowledge: dispose PDF worker')
     this.ctx.effect(() => () => disposeOcrWorker(), 'knowledge: dispose OCR worker')
@@ -390,7 +412,7 @@ export class KnowledgeService extends Service {
       void listLocalModels(configuredLocalRerankers).then(models => {
         for (const model of models) {
           if (this.shutdown.signal.aborted) return
-          if (model.status === 'unhealthy' && model.health === 'unchecked') {
+          if (model.kind === 'reranking' && model.status === 'unhealthy' && model.health === 'unchecked') {
             this.background.run('local reranker validation', selfTestLocalModel(model.id, this.shutdown.signal))
           }
         }
@@ -826,6 +848,23 @@ export class KnowledgeService extends Service {
   }
 
   async setConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
+    if (overrides.hfEndpoint !== undefined && overrides.hfEndpoint !== this.getConfig().hfEndpoint) {
+      if (typeof overrides.hfEndpoint !== 'string') throw new InvalidLocalModelError('Expected a Hugging Face endpoint')
+      if (overrides.hfEndpoint.trim()) {
+        try { resolveHuggingFaceEndpoint(overrides.hfEndpoint) }
+        catch (error) { throw new InvalidLocalModelError((error as Error).message) }
+      }
+    }
+    if (overrides.localModelCacheDir === undefined || overrides.localModelCacheDir === this.getConfig().localModelCacheDir) {
+      return this.updateConfig(overrides)
+    }
+    if (typeof overrides.localModelCacheDir !== 'string') throw new InvalidLocalModelError('Expected a local model directory')
+    this.assertModelCacheIdle()
+    this.movingModelCache = true
+    try { return await this.updateConfig(overrides) } finally { this.movingModelCache = false }
+  }
+
+  private async updateConfig(overrides: ConfigOverrides): Promise<KnowledgeConfig> {
     const store = this.requireStore()
     const current = store.getConfigOverrides()
     const previousIndex = resolveConfig(this.baseConfig, current).vectorIndex
@@ -1967,6 +2006,7 @@ export class KnowledgeService extends Service {
       const document = await this.ingestDocument({
         documentId: docId, baseId: request.baseId, sourceType: 'url', url: request.url,
         title: request.title?.trim() || extracted.title || request.url,
+        urlCheckedAt: Date.now(),
         urlTitleOverride: Boolean(request.title?.trim()),
         parentDirectoryId: request.parentDirectoryId, text: extracted.text,
       }, active)
@@ -2741,34 +2781,6 @@ export class KnowledgeService extends Service {
     }
   }
 
-  /** Resolve a direct child by its physical source path. A legacy child can be
-   * adopted only when its name and kind are unique; two candidates are an
-   * explicit ambiguity, never a first-match guess. */
-  private resolveDirectoryChild(
-    children: readonly KnowledgeDocument[],
-    kind: 'file' | 'directory',
-    diskPath: string,
-    name: string,
-    pendingPaths: ReadonlyMap<string, string>,
-  ): { document?: KnowledgeDocument; ambiguous?: readonly KnowledgeDocument[] } {
-    const expectedType: DocumentSourceType = kind === 'directory' ? 'directory' : 'file'
-    const fullPath = join(diskPath, name)
-    const exact = children.filter(child =>
-      child.sourceType === expectedType
-      && child.sourcePath !== undefined
-      && this.sameSourcePath(pendingPaths.get(child.id) ?? child.sourcePath, fullPath),
-    )
-    if (exact.length > 1) return { ambiguous: exact }
-    if (exact.length === 1) return { document: exact[0] }
-    const legacy = children.filter(child =>
-      child.sourceType === expectedType
-      && child.sourcePath === undefined
-      && (kind === 'directory' ? child.title : (child.fileName ?? child.title)) === name,
-    )
-    if (legacy.length > 1) return { ambiguous: legacy }
-    return legacy.length === 1 ? { document: legacy[0] } : {}
-  }
-
   private async syncDirectoryNode(args: {
     rootPath: string
     diskPath: string
@@ -2806,7 +2818,8 @@ export class KnowledgeService extends Service {
     entries.sort((left, right) => left.name.localeCompare(right.name))
     const entriesByPath = new Map(entries.map(entry => [this.sourcePathKey(join(diskPath, entry.name)), entry]))
     const kindConflicts = new Set<string>()
-    let children = [...(childrenByParent.get(directory.id) ?? [])]
+    const children = childrenByParent.get(directory.id) ?? []
+    const removed = new Set<string>()
     const pendingPaths = new Map<string, string>()
     for (const child of children) {
       if (child.sourcePath && !child.sourceDetached && directory.pendingSourceChildren?.[child.id] === child.sourcePath) {
@@ -2817,7 +2830,7 @@ export class KnowledgeService extends Service {
     // Remove only direct, path-bound children whose source really disappeared.
     // User-created/legacy children with no source path are
     // retained until a unique disk match lets the sync adopt them safely.
-    for (const child of [...children]) {
+    for (const child of children) {
       const path = pendingPaths.get(child.id) ?? child.sourcePath
       if (!path) continue
       if (!this.sameSourcePath(dirname(path), diskPath)) {
@@ -2852,8 +2865,7 @@ export class KnowledgeService extends Service {
       }
       try {
         await this.withBaseWriteLock(child.baseId, () => this.deleteTrackedSyncSubtree(child, rootPath, items))
-        children = children.filter(candidate => candidate.id !== child.id)
-        childrenByParent.set(directory.id, children)
+        removed.add(child.id)
       } catch (error) {
         items.push({
           relativePath: this.relativeSourcePath(rootPath, path),
@@ -2865,6 +2877,10 @@ export class KnowledgeService extends Service {
       }
     }
 
+    // Index survivors only. A failed deletion must retain the prior source.
+    const retained = removed.size ? children.filter(child => !removed.has(child.id)) : children
+    childrenByParent.set(directory.id, retained)
+    const lookup = new DirectoryChildren(retained, pendingPaths, path => this.sourcePathKey(path))
     for (const entry of entries) {
       if (kindConflicts.has(entry.name)) continue
       if (this.shutdown.signal.aborted) throw new Error('knowledge service is stopping')
@@ -2872,8 +2888,8 @@ export class KnowledgeService extends Service {
       const fullPath = join(diskPath, entry.name)
       const relativePath = this.relativeSourcePath(rootPath, fullPath)
       if (entry.isDirectory()) {
-        const resolved = this.resolveDirectoryChild(children, 'directory', diskPath, entry.name, pendingPaths)
-        if (resolved.ambiguous !== undefined) {
+        const resolved = lookup.resolve('directory', fullPath, entry.name)
+        if (resolved.ambiguous) {
           items.push({
             relativePath,
             kind: 'directory',
@@ -2891,13 +2907,11 @@ export class KnowledgeService extends Service {
           if (child === undefined) {
             child = await this.createDirectory(directory.baseId, entry.name, directory.id)
             action = 'created'
-            children.push(child)
-            childrenByParent.set(directory.id, children)
+            lookup.put(child)
           }
           const bound = await this.bindDocumentSourcePath(child, fullPath, childrenByParent.get(child.id))
           if (bound !== child && action === 'unchanged') action = 'updated'
-          const childIndex = children.findIndex(candidate => candidate.id === child!.id)
-          if (childIndex >= 0) children[childIndex] = bound
+          lookup.put(bound)
           items.push({ relativePath, kind: 'directory', documentId: bound.id, action })
           await this.syncDirectoryNode({ rootPath, diskPath: fullPath, directory: bound, depth: depth + 1, childrenByParent, items })
         } catch (error) {
@@ -2906,8 +2920,8 @@ export class KnowledgeService extends Service {
         continue
       }
       if (!entry.isFile() || !DIRECTORY_EXTENSIONS.has(extname(entry.name).toLowerCase())) continue
-      const resolved = this.resolveDirectoryChild(children, 'file', diskPath, entry.name, pendingPaths)
-      if (resolved.ambiguous !== undefined) {
+      const resolved = lookup.resolve('file', fullPath, entry.name)
+      if (resolved.ambiguous) {
         items.push({
           relativePath,
           kind: 'file',
@@ -2922,14 +2936,12 @@ export class KnowledgeService extends Service {
         if (document === undefined) {
           document = await this.ingestDirectoryFile(directory.baseId, directory.id, fullPath, entry.name)
           action = 'created'
-          children.push(document)
-          childrenByParent.set(directory.id, children)
+          lookup.put(document)
         } else {
           action = await this.syncDirectoryFile(document, fullPath)
           const refreshed = this.requireStore().getDocument(document.id)
           if (refreshed !== undefined) {
-            const documentIndex = children.findIndex(candidate => candidate.id === document!.id)
-            if (documentIndex >= 0) children[documentIndex] = refreshed
+            lookup.put(refreshed)
             document = refreshed
           }
         }
@@ -3406,14 +3418,11 @@ export class KnowledgeService extends Service {
   async getLocalModelStatus(modelId?: string): Promise<LocalModelStatus> {
     const id = modelId?.trim() || DEFAULT_LOCAL_MODEL
     const live = getLocalModelStatus(id)
-    if (live.status !== 'idle') return live
-    // The in-memory map only tracks downloads/loads since this process
-    // started; a model whose weights are already on disk is ready even
-    // before its first lazy load (the embed worker loads it on demand).
-    if (await isLocalModelDownloaded(id)) {
+    if (live.status === 'downloading' || live.status === 'error' || live.runtimeState === 'loading') return live
+    if (await isLocalModelDownloaded(id) && await getLocalEmbeddingReadiness(id)) {
       return { ...live, model: id, status: 'ready', progress: 100 }
     }
-    return live
+    return { ...live, status: 'idle', progress: 0 }
   }
 
   /**
@@ -3433,8 +3442,11 @@ export class KnowledgeService extends Service {
     if (provider === 'none') throw new Error('no embedding provider configured')
     const model = options.model ?? config.embeddingModel
     if (provider === 'local') {
-      const descriptor = LOCAL_MODELS.find(entry => entry.kind === 'embedding' && entry.id === model)
+      const id = model.trim() || DEFAULT_LOCAL_MODEL
+      const descriptor = LOCAL_MODELS.find(entry => entry.kind === 'embedding' && entry.id === id)
       if (descriptor?.dimensions !== undefined) return descriptor.dimensions
+      const ready = await getLocalEmbeddingReadiness(id)
+      if (ready) return ready.dimensions
     }
     const [vector] = await embedTexts(
       provider,
@@ -3453,24 +3465,57 @@ export class KnowledgeService extends Service {
     return listLocalModels()
   }
 
-  downloadLocalModel(id: string): Promise<LocalModelSummary> {
-    return downloadLocalModel(id)
+  downloadLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.withModelCache(() => downloadLocalModel(id, kind))
+  }
+
+  registerCustomLocalModel(id: string, kind: LocalModelKind): Promise<LocalModelSummary> {
+    return this.withModelCache(() => registerCustomLocalModel(id, kind))
   }
 
   registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
-    return registerCustomLocalReranker(id)
+    return this.registerCustomLocalModel(id, 'reranking')
   }
 
-  selfTestLocalModel(id: string): Promise<LocalModelSummary> {
-    return selfTestLocalModel(id)
+  selfTestLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.withModelCache(() => selfTestLocalModel(id, this.shutdown.signal, kind))
   }
 
-  cancelLocalModel(id: string): Promise<LocalModelSummary> {
-    return cancelLocalModelDownload(id)
+  tokenizeLocalText(id: string, text: string, signal?: AbortSignal) {
+    const combined = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal
+    return this.withModelCache(() => tokenizeWithLocalModel(id, text, combined))
   }
 
-  deleteLocalModel(id: string): Promise<LocalModelSummary> {
-    return deleteLocalModel(id)
+  cancelLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.withModelCache(() => cancelLocalModelDownload(id, kind))
+  }
+
+  deleteLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.withModelCache(() => deleteLocalModel(id, kind))
+  }
+
+  private movingModelCache = false
+  private modelOperations = 0
+
+  // An operation may be awaiting its registry read/write before any worker or
+  // download is visible. Keep the cache stable across that interval as well.
+  private async withModelCache<T>(operation: () => Promise<T>): Promise<T> {
+    this.assertModelCacheAvailable()
+    this.modelOperations++
+    try { return await operation() } finally { this.modelOperations-- }
+  }
+
+  private assertModelCacheAvailable(): void {
+    this.shutdown.signal.throwIfAborted()
+    if (this.movingModelCache) throw new ConflictError('Local model cache migration in progress')
+  }
+
+  private assertModelCacheIdle(): void {
+    this.assertModelCacheAvailable()
+    if (this.modelOperations || hasActiveLocalModelDownload() || hasActiveLocalRerankDownload()
+      || hasActiveLocalTokenizerDownload() || getOcrModelStatus().status === 'downloading') {
+      throw new ConflictError('模型正在下载或验证，请先等待完成或取消后再切换缓存目录')
+    }
   }
 
   // ── local OCR (scanned-PDF recognition, Cherry's local-document posture) ──
@@ -3483,11 +3528,11 @@ export class KnowledgeService extends Service {
     // The OCR models come from a Hugging Face endpoint; honor the configured
     // hfEndpoint mirror (default hf-mirror.com) so overseas users can point
     // the download at huggingface.co.
-    return downloadOcrModels(this.baseConfig.hfEndpoint)
+    return this.withModelCache(() => downloadOcrModels(getHfEndpoint()))
   }
 
   deleteOcr(): Promise<{ deleted: true }> {
-    return removeOcrModels().then(() => ({ deleted: true }))
+    return this.withModelCache(async () => { await removeOcrModels(); return { deleted: true as const } })
   }
 
   // ── Ollama model management (pull + installed list for the settings page) ──
@@ -3533,8 +3578,14 @@ export class KnowledgeService extends Service {
    * config still switches, so future downloads land in the new location.
    */
   async migrateLocalModels(to: string): Promise<{ moved: number; from: string; to: string }> {
+    this.assertModelCacheIdle()
+    this.movingModelCache = true
+    try { return await this.moveLocalModelCache(to) } finally { this.movingModelCache = false }
+  }
+
+  private async moveLocalModelCache(to: string): Promise<{ moved: number; from: string; to: string }> {
     const store = this.requireStore()
-    const target = resolve(expandHomePath(to.trim() === '' ? '~/.dsh/cache/dsh-knowledge/local-models' : to.trim()))
+    const target = to.trim() ? resolve(expandHomePath(to.trim())) : defaultLocalModelCacheDir()
     const from = localModelCacheDir()
     // Windows paths are case-insensitive: `C:\Users\...` vs `c:\users\...`
     // are the same directory and must not run a migration against itself.
@@ -3555,7 +3606,7 @@ export class KnowledgeService extends Service {
     // A download in flight writes into the current cache directory; moving
     // its half-written files out from under the worker would corrupt the
     // model. Refuse instead of silently breaking the download.
-    if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || getOcrModelStatus().status === 'downloading') {
+    if (hasActiveLocalModelDownload() || hasActiveLocalRerankDownload() || hasActiveLocalTokenizerDownload() || getOcrModelStatus().status === 'downloading') {
       throw new Error('模型正在下载，请先等待下载完成或取消后再迁移')
     }
     // Release loaded models (up to ~600MB each) and the OCR worker BEFORE
@@ -3564,48 +3615,9 @@ export class KnowledgeService extends Service {
     // both the rename and the copy+delete fallback fail.
     await disposeLocalModelWorker()
     await disposeLocalRerankProcess()
+    await disposeLocalTokenizers()
     await disposeOcrWorker()
-    const entries = await readdir(from).catch(() => [] as string[])
-    let moved = 0
-    await mkdir(target, { recursive: true })
-    // Custom reranker registrations live beside the model directories. Keep
-    // this hidden registry during migration without counting it as a model.
-    await cp(join(from, '.dsh-rerank-models.json'), join(target, '.dsh-rerank-models.json'), { force: true }).catch(() => {})
-    for (const entry of entries) {
-      // Hidden entries (dot-prefixed) are never models: when the configured
-      // cache dir is a parent of the target (e.g. from=/data/models,
-      // target=/data/models/.local-models), the target itself shows up as an
-      // entry — copying a directory into itself is a hard EINVAL. The same
-      // guard protects unrelated dot-dirs (e.g. .ollama) from being dragged
-      // into the migration.
-      if (entry.startsWith('.')) continue
-      const source = join(from, entry)
-      const dest = join(target, entry)
-      const info = await stat(source).catch(() => null)
-      if (info === null || !info.isDirectory()) continue
-      // Defense in depth: never move/copy a directory into itself or one of
-      // its descendants, whatever the entry name looks like. The relation is
-      // computed case-normalized on win32: `path.relative` is case-SENSITIVE
-      // string math, so `C:\Models` vs `c:\models` (the same directory on
-      // Windows) would produce a long `..\..\` detour and defeat the guard —
-      // a case-mismatched config path could then copy the target into itself
-      // again (the EINVAL we fixed once already).
-      const src = process.platform === 'win32' ? source.toLowerCase() : source
-      const dst = process.platform === 'win32' ? dest.toLowerCase() : dest
-      const rel = relative(src, dst)
-      if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) continue
-      // A destination entry that already exists is left untouched: a partial
-      // previous migration (or a pre-existing model) must not be overwritten.
-      if (await stat(dest).then(() => true).catch(() => false)) continue
-      try {
-        await rename(source, dest)
-      } catch {
-        // Cross-device or locked rename — copy then remove.
-        await cp(source, dest, { recursive: true })
-        await rm(source, { recursive: true, force: true })
-      }
-      moved += 1
-    }
+    const moved = await migrateLocalCacheFiles(from, target)
     await store.setConfigOverrides({ localModelCacheDir: target })
     setLocalModelCacheDir(target)
     return { moved, from, to: target }
@@ -3642,6 +3654,20 @@ export class KnowledgeService extends Service {
 
   getRawFile(id: string) {
     return this.documents.getRawFile(id)
+  }
+
+  private currentSource(ref: SourceReference) {
+    return resolveSource(this.requireStore(), ref, baseId => this.isEnabled()
+      && this.resolveInvocationScope([baseId]).enabled.some(base => base.id === baseId))
+  }
+
+  getSourceWindow(ref: SourceReference) {
+    return this.currentSource(ref).window
+  }
+
+  getSourcePage(ref: SourceReference, page?: number, signal?: AbortSignal) {
+    const stop = signal ? AbortSignal.any([signal, this.shutdown.signal]) : this.shutdown.signal
+    return this.sourcePreview.page(() => this.currentSource(ref), page, stop)
   }
 
   readDocumentText(id: string, charStart?: number, charEnd?: number) {
@@ -3700,7 +3726,9 @@ export class KnowledgeService extends Service {
 
   async search(request: SearchRequest, execution: SearchExecutionOptions = {}): Promise<SearchResult> {
     const signal = execution.signal ? AbortSignal.any([this.shutdown.signal, execution.signal]) : this.shutdown.signal
-    return this.searchEngine.search(request, { ...execution, signal })
+    this.activeSearches++
+    try { return await this.searchEngine.search(request, { ...execution, signal }) }
+    finally { this.activeSearches-- }
   }
 
   // ── internal ──────────────────────────────────────────────────────────────
@@ -3710,9 +3738,35 @@ export class KnowledgeService extends Service {
     return this.baseWrites.run(baseId, fn)
   }
 
+  /** Share one host turn between simultaneous imports. A chain of resolved
+   * promises can otherwise starve timers and inbound searches indefinitely.
+   * No SQL transaction or base lock is held while giving up this turn. */
+  private pauseImport(): Promise<void> | undefined {
+    const now = performance.now()
+    this.importTurn ??= {
+      until: now + 16,
+      next: new Promise<void>(resolve => setImmediate(() => {
+        this.importTurn = undefined
+        resolve()
+      })),
+    }
+    if (this.activeSearches > 0 || now >= this.importTurn.until) return this.importTurn.next
+  }
+
   private assertUniqueContent(baseId: string, hash: string, exceptId?: string): void {
     const duplicate = this.requireStore().catalog.duplicate(baseId, hash, exceptId)
     if (duplicate) throw new Error(`duplicate document: "${duplicate.title}" already contains identical content`)
+  }
+
+  /** Explicit, database-wide host maintenance. Never invoke from a chat tool
+   * or an individual base action. Only merges already built FTS5 segments. */
+  async consolidateLexicalIndexes(signal?: AbortSignal): Promise<import('./fts-maintenance.js').MaintenanceResult> {
+    const control = signal ? AbortSignal.any([this.shutdown.signal, signal]) : this.shutdown.signal
+    control.throwIfAborted()
+    const lane = this.requireStore().retrievalLane
+    if (!lane?.consolidateLexicalIndexes) return { status: 'unsupported', steps: 0, merged: 0 }
+    return lane.consolidateLexicalIndexes(control, () =>
+      this.ingest.busy || this.background.busy || this.indexing.size > 0 || this.directoryScans.size > 0)
   }
 
   /**
@@ -3748,6 +3802,7 @@ export class KnowledgeService extends Service {
     fileName?: string
     mimeType?: string
     url?: string
+    urlCheckedAt?: number
     urlTitleOverride?: boolean
     parentDirectoryId?: string
     text: string
@@ -3801,6 +3856,7 @@ export class KnowledgeService extends Service {
         ...(input.fileName !== undefined ? { fileName: input.fileName } : {}),
         ...(input.mimeType !== undefined ? { mimeType: input.mimeType } : {}),
         ...(input.url !== undefined ? { url: input.url } : {}),
+        ...(input.urlCheckedAt !== undefined ? { urlCheckedAt: input.urlCheckedAt } : {}),
         ...(input.urlTitleOverride ? { urlTitleOverride: true } : {}),
         ...(input.parentDirectoryId !== undefined ? { parentDirectoryId: input.parentDirectoryId } : {}),
         ...(rawFilePath !== undefined ? { rawFilePath } : {}),
@@ -3836,6 +3892,11 @@ export class KnowledgeService extends Service {
     }
     try {
       signal?.throwIfAborted()
+      const pause = this.pauseImport()
+      if (pause) {
+        await pause
+        signal.throwIfAborted()
+      }
       // A queued import may have waited for an embedding provider update.
       // Resolve the destination only after the initial write acquired the lock.
       const config = this.getConfigFor(input.baseId)

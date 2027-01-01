@@ -18,7 +18,7 @@ const runtime = vi.hoisted(() => {
 })
 
 vi.mock('node:worker_threads', () => ({ parentPort: port }))
-vi.mock('../src/knowledge/net.js', () => ({ applyGlobalProxy() {} }))
+vi.mock('../src/knowledge/net.js', () => ({ fetchModelFile() { throw new Error('unexpected network request') } }))
 vi.mock('../src/knowledge/embedding-readiness.js', () => ({ isDownloadedAt: runtime.isDownloadedAt }))
 vi.mock('@huggingface/transformers', () => ({ env: {}, pipeline: runtime.pipeline }))
 

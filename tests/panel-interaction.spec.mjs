@@ -2,6 +2,7 @@ import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Config } from '../src/knowledge/config.js'
 
 // The pinned DSH checkout supplies the renderer's React and its test DOM.
 // Bundle the actual panel so portals, refs, effects and focus run together.
@@ -37,7 +38,7 @@ beforeAll(async () => {
           <div data-shell-overlay=""><KnowledgePanel store={store} api={api} t={t} /></div>
         </>))
         window.unmount = () => root.unmount()
-        window.openModels = () => flushSync(() => root.render(<LocalModelsSection api={api} t={t} close={() => {}} />))
+        window.openModels = (translate = t) => flushSync(() => root.render(<LocalModelsSection api={api} t={translate} close={() => {}} />))
       `,
     },
     nodePaths: [fileURLToPath(new URL('../../dsh/packages/client/ui-react/node_modules/', import.meta.url))],
@@ -242,7 +243,7 @@ describe('desktop knowledge panel (#83)', () => {
 })
 
 describe('local model settings request lifecycle', () => {
-  const settings = overrides => {
+  const settings = (overrides, translate) => {
     const api = Object.assign(page.window.panelApi, {
       getConfig: async () => ({hfEndpoint: '', localModelCacheDir: '', localWorkerIdleTimeoutMs: 60000}),
       getModelSuggestions: async () => ({}),
@@ -254,7 +255,7 @@ describe('local model settings request lifecycle', () => {
       ...overrides,
     })
     page.window.HTMLDialogElement.prototype.close ??= () => {}
-    page.window.openModels()
+    page.window.openModels(translate)
     return api
   }
   const visibility = hidden => {
@@ -262,11 +263,173 @@ describe('local model settings request lifecycle', () => {
     doc.dispatchEvent(new page.window.Event('visibilitychange'))
   }
 
-  it('retires old Ollama inventory requests when editing a server URL and debounces keystrokes', async () => {
+
+  function edit(field, value) {
+    const setter = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value').set
+    setter.call(field, value)
+    field.dispatchEvent(new page.window.Event(field.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true}))
+  }
+
+  const button = (scope, key) => [...scope.querySelectorAll('button')].find(node => node.textContent.includes(key))
+  const verified = (kind, id) => ({kind, id, name: id, message: '', status: 'ready', health: 'healthy', progress: 100})
+
+  it('keeps custom tasks independent from Ollama and OCR, including identical repository IDs', async () => {
+    const id = 'owner/same'
+    const models = []
+    const api = settings({
+      listLocalModels: async () => [...models],
+      getOcrStatus: async () => { throw new Error('OCR unavailable') },
+      listOllamaModels: vi.fn(),
+      registerCustomLocalModel: vi.fn(async (repo, kind) => {
+        const added = {...verified(kind, repo), support: 'experimental'}
+        models.push(added)
+        return added
+      }),
+      selfTestLocalModel: vi.fn(),
+      removeLocalModel: vi.fn(),
+    })
+    const task = doc.querySelector('select[aria-label="customModelTask"]')
+    const input = doc.querySelector('input[aria-label="customModelRepoId"]')
+    const accept = doc.querySelector('form input[type="checkbox"]')
+    const add = doc.querySelector('form button[type="submit"]')
+    for (const [kind, repo] of [['embedding', id], ['tokenizer', id], ['reranking', 'owner/rank']]) {
+      edit(task, kind)
+      edit(input, ' ' + repo + ' ')
+      await vi.waitFor(() => expect(accept.disabled).toBe(false))
+      expect(add.disabled).toBe(true)
+      accept.click()
+      await vi.waitFor(() => expect(add.disabled).toBe(false))
+      add.click()
+      await vi.waitFor(() => expect(api.registerCustomLocalModel).toHaveBeenLastCalledWith(repo, kind))
+      await vi.waitFor(() => expect(input.value).toBe(''))
+      await vi.waitFor(() => expect(doc.querySelector('article')?.getAttribute('aria-label')).toBe(
+        'model' + kind[0].toUpperCase() + kind.slice(1) + ' · ' + repo))
+    }
+    await vi.waitFor(() => expect(doc.querySelectorAll('article')).toHaveLength(3))
+    expect(doc.body.textContent).toContain('OCR unavailable')
+    const tokenizer = doc.querySelector('article[aria-label="modelTokenizer · owner/same"]')
+    button(tokenizer, 'modelRevalidate').click()
+    await vi.waitFor(() => expect(api.selfTestLocalModel).toHaveBeenCalledExactlyOnceWith(id, 'tokenizer'))
+    const remove = () => tokenizer.querySelector('button[aria-label="localModelRemove"]')
+    await vi.waitFor(() => expect(remove().disabled).toBe(false))
+    remove().click()
+    await vi.waitFor(() => expect(button(tokenizer, 'localModelRemove')).toBeTruthy())
+    expect(api.removeLocalModel).not.toHaveBeenCalled()
+    button(tokenizer, 'localModelRemove').click()
+    await vi.waitFor(() => expect(api.removeLocalModel).toHaveBeenCalledExactlyOnceWith(id, 'tokenizer'))
+    expect(api.listOllamaModels).not.toHaveBeenCalled()
+  })
+
+  it('previews only healthy tokenizers, aborts stale text and distinguishes total counts from sample lengths', async () => {
+    const slow = Promise.withResolvers()
+    const api = settings({
+      listLocalModels: async () => [
+        {...verified('tokenizer', 'org/broken'), health: 'unchecked'},
+        {...verified('tokenizer', 'org/active'), tokenizerDir: '/cache/tokenizers/active', message: 'previous snapshot retained'},
+      ],
+      tokenizeLocalText: vi.fn().mockReturnValueOnce(slow.promise).mockResolvedValue({
+        count: 145, tokens: ['<test>', '第二'], ids: [901, 902], truncated: true,
+      }),
+    }, key => ({tokenizerCount: 'total {count}', tokenizerTruncated: 'sample {count}'})[key] ?? key)
+    await vi.waitFor(() => expect(doc.querySelectorAll('textarea[aria-label="tokenizerText"]')).toHaveLength(1))
+    expect(doc.body.textContent).toContain('previous snapshot retained')
+    const path = doc.querySelector('[aria-label="tokenizerPath"]')
+    expect(path.readOnly).toBe(true)
+    expect(path.value).toBe('/cache/tokenizers/active')
+    const textarea = doc.querySelector('textarea[aria-label="tokenizerText"]')
+    expect(textarea.maxLength).toBe(8192)
+    const preview = button(doc, 'tokenizerPreview')
+    edit(textarea, 'first')
+    await vi.waitFor(() => expect(preview.disabled).toBe(false))
+    expect(api.tokenizeLocalText).not.toHaveBeenCalled()
+    preview.click()
+    await vi.waitFor(() => expect(api.tokenizeLocalText).toHaveBeenCalledOnce())
+    edit(textarea, '  next\n')
+    await vi.waitFor(() => expect(api.tokenizeLocalText.mock.calls[0][2].aborted).toBe(true))
+    await vi.waitFor(() => expect(preview.disabled).toBe(false))
+    preview.click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('total 145'))
+    expect(api.tokenizeLocalText.mock.calls[1].slice(0, 2)).toEqual(['org/active', '  next\n'])
+    expect(doc.body.textContent).toContain('sample 2')
+    expect(doc.body.textContent).toContain('<test> #901')
+    expect(doc.querySelector('test')).toBeNull()
+    slow.resolve({count: 1, tokens: ['stale'], ids: [42], truncated: false})
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(doc.body.textContent).not.toContain('stale')
+    edit(textarea, 'new draft')
+    await vi.waitFor(() => expect(doc.body.textContent).not.toContain('total 145'))
+    expect(api.tokenizeLocalText).toHaveBeenCalledTimes(2)
+  })
+
+  it('rebuilds a copy with the selected verified embedding without changing the original base', async () => {
+    const id = 'owner/custom'
+    const totals = {documentCount: 1, storedDocCount: 1, charCount: 42, tokenCount: 10, chunkCount: 1}
+    const source = {id: 'b', name: 'Existing', updatedAt: 1, ...totals,
+      config: {embeddingProvider: 'ollama', embeddingModel: 'old', embeddingBaseUrl: 'http://old', embeddingApiKey: 'old-key'}}
+    const api = Object.assign(page.window.panelApi, {
+      getConfig: async () => Config({}),
+      listBases: async () => [source],
+      listDocuments: async () => [],
+      getIndexingStatus: async () => [],
+      stats: async () => totals,
+      getModelSuggestions: async () => ({embedding: [], local: ['org/uninstalled'], rerank: ['local:org/broken', 'remote']}),
+      listLocalModels: async () => [
+        verified('tokenizer', 'org/tokens'), verified('reranking', 'org/rank'), verified('embedding', id),
+        {...verified('embedding', 'org/broken'), health: 'unchecked'},
+      ],
+      getLocalModelStatus: async () => ({model: id, status: 'ready', message: '', progress: 100}),
+      listOllamaModels: async () => ({models: [{name: 'old'}]}),
+      updateBase: vi.fn(),
+      setConfig: vi.fn(),
+      probeEmbeddingDimensions: vi.fn().mockResolvedValueOnce(0).mockResolvedValue(384),
+      restoreBase: vi.fn(async () => ({id: 'copy', name: 'Rebuilt'})),
+    })
+    doc.querySelector('.kb-panel-header [aria-label="close"]').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-panel-in')).toBeNull())
+    doc.querySelector('.kb-sidebar-action').click()
+    await vi.waitFor(() => expect(doc.querySelector('.kb-card')).toBeTruthy())
+    doc.querySelector('.kb-card').click()
+    await vi.waitFor(() => expect(doc.querySelector('main button[aria-label="settings"]')).toBeTruthy())
+    doc.querySelector('main button[aria-label="settings"]').click()
+    const ranks = () => [...doc.querySelectorAll('datalist[id^="kb-rerank-"] option')].map(node => node.value)
+    await vi.waitFor(() => expect(ranks()).toEqual(['local:org/rank', 'remote']))
+    edit(doc.querySelector('select[aria-label="embeddingProvider"]'), 'local')
+    await vi.waitFor(() => expect(button(doc, 'rebuildLocalCopy')?.disabled).toBe(false))
+    const picker = doc.querySelector('select[aria-label="embeddingModel"]')
+    expect([...picker.options].map(option => option.value)).toEqual([id])
+    button(doc, 'rebuildLocalCopy').click()
+    const dialog = () => doc.querySelector('[role="dialog"][aria-label="rebuildBase"]')
+    await vi.waitFor(() => expect(dialog()?.querySelector('[aria-label="modelId"]')?.value).toBe(id))
+    expect(Number(dialog().parentElement.style.zIndex)).toBeGreaterThan(Number(doc.querySelector('.kb-drawer-scrim').style.zIndex))
+    expect(escape().defaultPrevented).toBe(true)
+    await vi.waitFor(() => expect(dialog()).toBeNull())
+    expect(picker.value).toBe(id)
+    button(doc, 'rebuildLocalCopy').click()
+    await vi.waitFor(() => expect(dialog()?.querySelector('[aria-label="modelId"]')?.value).toBe(id))
+    expect(dialog().querySelectorAll('input')).toHaveLength(1)
+    expect(api.restoreBase).not.toHaveBeenCalled()
+    button(dialog(), 'rebuildBase').click()
+    await vi.waitFor(() => expect(doc.body.textContent).toContain('dimensionProbeFailed'))
+    expect(api.restoreBase).not.toHaveBeenCalled()
+    expect(api.probeEmbeddingDimensions).toHaveBeenCalledExactlyOnceWith({provider: 'local', model: id, baseUrl: '', apiKey: ''})
+    button(dialog(), 'rebuildBase').click()
+    await vi.waitFor(() => expect(api.restoreBase).toHaveBeenCalledExactlyOnceWith('b', 'Existing (rebuildBase)', {
+      embeddingProvider: 'local', embeddingModel: id, embeddingBaseUrl: '', embeddingApiKey: '',
+    }))
+    expect(api.updateBase).not.toHaveBeenCalled()
+    expect(api.setConfig).not.toHaveBeenCalled()
+  })
+
+  it('contacts Ollama only after opt-in, aborts stale requests and debounces URL edits', async () => {
     const first = Promise.withResolvers()
     const listOllamaModels = vi.fn().mockReturnValueOnce(first.promise)
       .mockResolvedValue({models: [{name: 'new-server-model'}]})
     settings({listOllamaModels})
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(listOllamaModels).not.toHaveBeenCalled()
+    expect(doc.querySelector('input[placeholder^="http://127."]')).toBeNull()
+    const connect = [...doc.querySelectorAll('button')].find(button => button.textContent === 'ollamaOpen')
+    connect.click()
     await vi.waitFor(() => expect(listOllamaModels).toHaveBeenCalledOnce())
     const input = doc.querySelector('input[placeholder^="http://127."]')
     for (const host of ['http://test', 'http://test.local']) {
@@ -279,6 +442,9 @@ describe('local model settings request lifecycle', () => {
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(listOllamaModels.mock.calls.map(call => call[0])).toEqual(['http://127.0.0.1:11434', 'http://test.local'])
     expect(doc.body.textContent).not.toContain('stale-server-model')
+    connect.click()
+    await vi.waitFor(() => expect(listOllamaModels.mock.calls[1][1].aborted).toBe(true))
+    expect(doc.body.textContent).not.toContain('new-server-model')
   })
 
   it('aborts hidden inventory polls, preserves errors, and skips idle download cards', async () => {

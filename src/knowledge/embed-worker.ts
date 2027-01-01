@@ -17,8 +17,11 @@
 
 import { parentPort } from 'node:worker_threads'
 import { join } from 'node:path'
+import { resolveHuggingFaceEndpoint, validateHuggingFaceRepoId } from './hf-repo.js'
 import { isDownloadedAt } from './embedding-readiness.js'
-import { applyGlobalProxy, NETWORK_HINT } from './net.js'
+import { NETWORK_HINT } from './net.js'
+import { offlineHubFetch, startHubSnapshot } from './hf-snapshot.js'
+import { weightProgress, type HubProgress } from './hf-transfer.js'
 import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
@@ -26,16 +29,12 @@ import {
   type LocalEmbedOperation,
 } from './embed-protocol.js'
 
-// The child has its own global dispatcher, so route model downloads through
-// the system proxy here.
-applyGlobalProxy()
-
 type Pipeline = ((texts: string[], options?: Record<string, unknown>) => Promise<{ tolist(): unknown }>) & {
   dispose?(): Promise<void>
 }
 
 interface TransformersModule {
-  env: { allowLocalModels: boolean; cacheDir?: string; remoteHost?: string }
+  env: { allowRemoteModels: boolean; cacheDir?: string; remoteHost?: string; fetch: typeof offlineHubFetch }
   pipeline(task: 'feature-extraction', modelId: string, options: Record<string, unknown>): Promise<Pipeline>
 }
 
@@ -46,7 +45,6 @@ interface Runner {
 }
 
 let transformers: TransformersModule | null = null
-let defaultEndpoint: string | undefined
 let active: Runner | undefined
 let operationChain: Promise<unknown> = Promise.resolve()
 
@@ -67,50 +65,65 @@ function post(message: unknown): void {
 async function loadTransformers(): Promise<TransformersModule> {
   if (transformers !== null) return transformers
   transformers = (await import('@huggingface/transformers')) as unknown as TransformersModule
-  defaultEndpoint = transformers.env.remoteHost
+  transformers.env.allowRemoteModels = false
+  transformers.env.fetch = offlineHubFetch
   return transformers
 }
 
 async function createRunner(
   modelId: string, cacheDir: string, hfEndpoint: string | undefined, forceDownload: boolean,
 ): Promise<Runner> {
+  const path = join(cacheDir, validateHuggingFaceRepoId(modelId))
+  if (!forceDownload && !await isDownloadedAt(path)) {
+    throw new MissingModelError('Local embedding files missing. Download the model in Settings → Local Models.')
+  }
   const tf = await loadTransformers()
-  tf.env.remoteHost = hfEndpoint?.trim().replace(/\/+$/, '') || defaultEndpoint
   tf.env.cacheDir = cacheDir
 
-  // Download into staging. Re-open the actual files so a truncated cache
-  // cannot be promoted as a validated model.
-  const path = join(cacheDir, modelId)
-  if (forceDownload || !(await isDownloadedAt(path))) {
+  // Only a dedicated download message may contact the Hub. A missing cache
+  // during indexing, health checks or search must never start a transfer.
+  if (forceDownload) {
+    tf.env.remoteHost = resolveHuggingFaceEndpoint(hfEndpoint)
+    const snapshot = await startHubSnapshot(cacheDir, modelId, tf.env.remoteHost)
+    tf.env.fetch = snapshot.fetch
+    tf.env.allowRemoteModels = true
     let lastProgressAt = 0
     post({ type: 'progress', modelId, status: 'downloading', progress: 0, message: '' })
-    const progressCallback = (info: { status?: string; progress?: number }): void => {
-      if (info.status !== 'progress' || typeof info.progress !== 'number') return
+    const progressCallback = (info: HubProgress): void => {
+      const progress = weightProgress(info)
+      if (progress === undefined) return
       const now = Date.now()
       if (now - lastProgressAt < 250) return
       lastProgressAt = now
-      post({ type: 'progress', modelId, status: 'downloading', progress: info.progress, message: '' })
+      post({ type: 'progress', modelId, status: 'downloading', progress, message: '' })
     }
     try {
       const downloaded = await tf.pipeline('feature-extraction', modelId, {
-        dtype: 'q8', progress_callback: progressCallback, session_options: LOCAL_SESSION_OPTIONS,
+        dtype: 'q8', progress_callback: progressCallback, trust_remote_code: false, session_options: LOCAL_SESSION_OPTIONS,
       })
       await downloaded.dispose?.()
+      await snapshot.record()
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       post({ type: 'progress', modelId, status: 'error', progress: 0, message: `${raw} · ${NETWORK_HINT}` })
       throw error
+    } finally {
+      tf.env.allowRemoteModels = false
+      tf.env.fetch = offlineHubFetch
+      snapshot.close()
     }
   }
   const loadStartedAt = Date.now()
   post({ type: 'progress', modelId, status: 'idle', progress: 0, message: '', runtimeState: 'loading', loadStartedAt })
   const pipeline = await tf.pipeline('feature-extraction', path, {
-    dtype: 'q8', local_files_only: true, session_options: LOCAL_SESSION_OPTIONS,
+    dtype: 'q8', local_files_only: true, trust_remote_code: false, session_options: LOCAL_SESSION_OPTIONS,
   })
   post({ type: 'progress', modelId, status: 'ready', progress: 100, message: '',
     runtimeState: 'loaded', loadStartedAt, loadDurationMs: Date.now() - loadStartedAt })
   return { modelId, cacheDir, pipeline }
 }
+
+class MissingModelError extends Error {}
 
 async function releaseRunner(): Promise<void> {
   const runner = active
@@ -169,9 +182,9 @@ function handleMessage(message: unknown): void {
         operation: operation as LocalEmbedOperation,
         ok: false as const,
         error: {
-          code: 'runtime_error' as const,
+          code: error instanceof MissingModelError ? 'not_loaded' : 'runtime_error',
           message: error instanceof Error ? error.message : String(error),
-          retryable: true,
+          retryable: !(error instanceof MissingModelError),
         },
       })
     })

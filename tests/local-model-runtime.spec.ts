@@ -1,11 +1,39 @@
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { getLocalEmbeddingReadiness, setLocalModelCacheDir } from '../src/knowledge/embed.js'
 import { assertLocalRerankerReady } from '../src/knowledge/localModels.js'
-import { LOCAL_MODEL_RUNTIME } from '../src/knowledge/local-model-runtime.js'
+import { LOCAL_MODEL_RUNTIME, LOCAL_TOKENIZER_RUNTIME } from '../src/knowledge/local-model-runtime.js'
+
+describe('local runtime dependency pins', () => {
+  it('locks a single release of each engine and matches its cache compatibility version', async () => {
+    const { dependencies } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+    const lock = await readFile(new URL('../pnpm-lock.yaml', import.meta.url), 'utf8')
+    // pnpm v9 package keys. The web backend has its own onnxruntime-common
+    // version, which does not imply two copies of the native Node runtime.
+    const keys = [...lock.matchAll(/^  ['"]?(@huggingface\/(?:tokenizers|transformers)|onnxruntime-node)@([^'":\s(]+)['"]?:/gm)]
+    for (const [name, version] of [
+      ['@huggingface/tokenizers', LOCAL_TOKENIZER_RUNTIME],
+      ['@huggingface/transformers', LOCAL_MODEL_RUNTIME.transformers],
+      ['onnxruntime-node', LOCAL_MODEL_RUNTIME.onnxruntime],
+    ]) {
+      expect(dependencies[name], name).toBe(version)
+      expect(new Set(keys.filter(match => match[1] === name).map(match => match[2])), name).toEqual(new Set([version]))
+    }
+  })
+
+  it('resolves shared engines from the plugin, Transformers and OCR without loading any native code', () => {
+    const require = createRequire(import.meta.url)
+    const transformers = createRequire(require.resolve('@huggingface/transformers'))
+    const ocr = createRequire(require.resolve('ppu-paddle-ocr'))
+    expect(transformers.resolve('@huggingface/tokenizers')).toBe(require.resolve('@huggingface/tokenizers'))
+    expect(transformers.resolve('onnxruntime-node')).toBe(require.resolve('onnxruntime-node'))
+    expect(ocr.resolve('onnxruntime-node')).toBe(require.resolve('onnxruntime-node'))
+  })
+})
 
 describe('local model runtime upgrade readiness', () => {
   let root: string

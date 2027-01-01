@@ -173,7 +173,12 @@ function onMessage(message: unknown, generation: number): void {
   // replacement (#18).
   if (generation !== childGeneration) return
   if (isProgressEvent(message)) {
-    if (active && message.modelId === active.modelId) progressListener?.(message, active.request.cacheDir)
+    if (active && message.modelId === active.modelId) {
+      // A large download can run for hours on a slow connection. Bound a
+      // stall without extending deadlines on scoring or queued requests.
+      if (active.operation === 'download' && message.status === 'downloading') active.timer.refresh()
+      progressListener?.(message, active.request.cacheDir)
+    }
     return
   }
   const entry = active
@@ -320,7 +325,8 @@ function callProcess(
     return Promise.reject(new LocalRerankError('busy', 'local rerank queue is full', true))
   }
   const id = ++requestSequence
-  const base = { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id, operation, modelId, cacheDir, hfEndpoint }
+  const base = { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id, operation, modelId, cacheDir,
+    hfEndpoint: operation === 'download' ? hfEndpoint : undefined }
   const request = operation === 'rerank'
     ? { ...base, operation, query: input?.query ?? '', texts: input?.texts ?? [],
         ...(input?.warmOnly ? { warmOnly: true } : {}) } as LocalRerankRequest
@@ -496,7 +502,7 @@ export async function rerankWarmLocal(
 }
 
 export async function loadLocalReranker(modelId: string, cacheDir: string, hfEndpoint?: string): Promise<void> {
-  await callProcess('load', modelId, cacheDir, hfEndpoint, 30 * 60_000)
+  await callProcess('download', modelId, cacheDir, hfEndpoint, 30 * 60_000)
 }
 
 export async function selfTestLocalReranker(

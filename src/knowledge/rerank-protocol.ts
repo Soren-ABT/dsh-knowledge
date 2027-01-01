@@ -3,7 +3,7 @@
 export const LOCAL_RERANK_PROTOCOL_VERSION = 1 as const
 export const WARM_RERANK_MODEL = 'Xenova/bge-reranker-base'
 
-export type LocalRerankOperation = 'load' | 'rerank' | 'self_test' | 'dispose' | 'shutdown'
+export type LocalRerankOperation = 'download' | 'load' | 'rerank' | 'self_test' | 'dispose' | 'shutdown'
 
 interface RequestBase {
   protocolVersion: typeof LOCAL_RERANK_PROTOCOL_VERSION
@@ -15,6 +15,7 @@ interface RequestBase {
 }
 
 export type LocalRerankRequest =
+  | (RequestBase & { operation: 'download' })
   | (RequestBase & { operation: 'load' })
   | (RequestBase & { operation: 'rerank'; query: string; texts: string[]; warmOnly?: true })
   | (RequestBase & { operation: 'self_test' })
@@ -28,7 +29,7 @@ interface ResponseBase {
 }
 
 export type LocalRerankSuccessResponse =
-  | (ResponseBase & { ok: true; operation: 'load' | 'dispose' | 'shutdown' })
+  | (ResponseBase & { ok: true; operation: 'download' | 'load' | 'dispose' | 'shutdown' })
   | (ResponseBase & { ok: true; operation: 'rerank'; scores: number[] })
   | (ResponseBase & {
       ok: true

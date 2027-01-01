@@ -12,6 +12,7 @@ import { displayQuery, evidenceParts, selectPassages } from './evidence-passages
 import { linkedEvidence, linkedIdentifier } from './linked-evidence.js'
 import { bridgeLabel, measuredPassages, proves, validReference, visibleLink } from './measured-passages.js'
 import { titleTargets } from './passage-links.js'
+import type { VisibleSources } from './visible-sources.js'
 
 /** Hard ceiling for the complete model-visible native search rendering. */
 export const SEARCH_RENDER_MAX_TOKENS = 8192
@@ -110,17 +111,28 @@ export function renderKnowledgeSearchResult(
   baseNameOf: (baseId: string) => string | undefined = () => undefined,
   options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] } = {},
 ): string {
+  return renderSearchProjection(value, baseNameOf, options)
+}
+
+export function renderSearchProjection(
+  value: SearchResult,
+  baseNameOf: (baseId: string) => string | undefined,
+  options: { maxTokens?: number; fullContext?: boolean; extraQueries?: readonly string[] },
+  sources?: VisibleSources,
+): string {
   const limit = Number.isFinite(options.maxTokens)
     ? Math.max(128, Math.min(SEARCH_RENDER_MAX_TOKENS, Math.trunc(options.maxTokens!))) : SEARCH_RENDER_MAX_TOKENS
   const count = configuredCounter()
-  const text = renderSearch(value, baseNameOf, options, limit)
+  const text = renderSearch(value, baseNameOf, options, limit, sources)
   if (!count) return text
   const overflow = count(text) - limit
   if (overflow <= 0) return text
   // BPE tokenization is not additive across joins. Never trim the end of
   // a source label, a quoted fact, or the continuation contract.
-  const retry = renderSearch(value, baseNameOf, options, limit - overflow - 4)
+  if (sources) sources.items.length = 0
+  const retry = renderSearch(value, baseNameOf, options, limit - overflow - 4, sources)
   if (count(retry) <= limit) return retry
+  if (sources) sources.items.length = 0
   const message = 'Insufficient space for cited evidence. Increase maxTokens.'
   return count(message) <= limit ? message : ''
 }
@@ -128,6 +140,7 @@ export function renderKnowledgeSearchResult(
 function renderSearch(
   value: SearchResult, baseNameOf: (baseId: string) => string | undefined,
   options: { fullContext?: boolean; extraQueries?: readonly string[] }, limit: number,
+  sources?: VisibleSources,
 ): string {
   const exact = !!configuredCounter()
   // `skipped` is not a failure — the reranker was never invoked (a readiness,
@@ -163,7 +176,7 @@ function renderSearch(
     if (limit < 384 || value.pairRanked || value.graphRanked
       || value.hits.some(h => h.hop?.viaChunkId === first.chunkId && h.baseId === first.baseId)
       || (mentions && evidenceParts(first).some(part => mentions(part.text)))) {
-      const packed = measuredPassages(value, limit, warning, multiple, safeLabelValue, options.extraQueries)
+      const packed = measuredPassages(value, limit, warning, multiple, safeLabelValue, options.extraQueries, sources)
       if (packed) return ensureWellFormed(packed)
     }
   }
@@ -227,6 +240,7 @@ function renderSearch(
     let body = canonical
     let ranges = parts
     let cropAnchor: string | undefined
+    let cropKeys: string[] | undefined
     // Keep a complete high-ranked window if the measured allocation fits
     // it. A late answer can be in a neighbouring paragraph with no shared
     // terms. Never grant a larger share at the expense of a linked source.
@@ -257,6 +271,7 @@ function renderSearch(
           const excerpt = automaticExcerpt(hit, query, cropLimit, false)
           body = excerpt.crop.text
           cropAnchor = excerpt.anchorText
+          cropKeys = excerpt.keys
           ranges = [] // never mark unseen text covered by a partial crop
         }
       }
@@ -275,6 +290,8 @@ function renderSearch(
     const tokens = displayTokens(line)
     if (tokens > remaining) continue
     lines.push(line)
+    if (cropKeys) sources?.delivered([hit], cropKeys, body, index + 1)
+    else sources?.add(hit, index + 1, ranges, body)
     if (bridge) displayed.set(hit.chunkId, { rank: index + 1, baseId: hit.baseId, matches })
     if (canExtract) {
       seen.add(ranges.map(p => JSON.stringify([p.chunkId, p.textStart, p.textEnd])))

@@ -15,13 +15,15 @@
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-**简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.2.md)
+**简体中文** · [English](./README.en.md) · [安装](#安装并试用) · [性能实测](#性能实测) · [更新说明](./docs/releases/v0.6.3.md)
 
-把本地文件夹、网页和笔记接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。默认在本机用 SQLite 检索，无需模型密钥。需要语义搜索时，可按库选择本地模型、Ollama 或 OpenAI 兼容服务。
+把本地文件夹、网页和笔记接入 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)。默认在本机用 SQLite 检索，无需模型密钥。可[直接从 Hugging Face 下载嵌入模型、重排模型或分词器](./docs/local-models.md)，在 DSH 主机上离线使用。已有 Ollama 或 OpenAI 兼容服务也可按库选用。
 
 <img width="1000" alt="DSH 知识库的资料管理与预览面板" src="https://github.com/user-attachments/assets/8fab3aed-709e-4a59-87fa-c1a52c29c11e" />
 
 </div>
+
+> **[0.6.3 正式版](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.3)**　可从回答打开原文、浏览上下文和 PDF 原页。已有知识库可直接沿用。[升级说明](./docs/releases/v0.6.3.md)
 
 ---
 
@@ -31,9 +33,22 @@
 - **查到原文**　结合中英文关键词、完整型号和向量检索。扫描件可用本地 OCR，复杂表格和公式可选 [MinerU](./docs/mineru-self-hosted.md)。
 - **限定范围**　按对话选择知识库。15 个工具支持检索、续读、核对来源和管理资料。
 
-## v0.6.2 更新重点
+### 在回答下核对原文
 
-- **升级 DSH**　0.6.2 面向 DSH `0.4.0-rc.2`。继续使用原来的 profile 和 `DSH_HOME` 即可读取 0.6.1 的知识库。仍在使用旧宿主时，请保留原有插件版本。
+回答用引号逐字引用一段材料，且能在本轮检索记录中唯一定位时，可点「原句匹配」直接查看原句和上下文。最多展示三句。纯编号、近似改写和出现多次的句子不做自动定位。原句相同也可能被误读，请核对它适用的对象和条件。
+
+新会话里的知识库检索可以在回答下方显示「本轮检索」。它只列出本轮返回的片段，可能包含旧版本或反例。点文件名查看高亮原文，再用「返回回答」回到刚才的位置。在窄窗口里，摘录会在可关闭的阅读层打开。旧会话缺少定位信息时不会自动补链。关闭 `autoRetrieveCitation` 会同时隐藏自动注入资料的入口，手动工具检索仍保留来源。
+
+有版本记录、保留副本和来源摘要的 PDF 可以按需显示原页。预览限 24 MiB，一次一页，先核对原始字节。没有页码时，仅对不超过 24 页的小文件尝试寻找唯一的完整片段。重复句、短片段和扫描件可能需要手动翻页。原件变化时请重新检索。查看原文无需额外模型调用。
+
+## v0.6.3 更新重点
+
+- **沿用已有知识库**　0.6.3 面向 DSH `0.4.0-rc.2`。从 0.6.2 升级时保留原来的 profile 和 `DSH_HOME`，无需重建 SQLite 索引。仍在使用旧宿主时，请保留原有插件版本。
+- **导入与检索**　按需读取目录，复用 SQLite 查询语句，减少分块和检索时的重复计算。网页改名或重新分块不会推迟首次定时刷新。
+- **本地模型**　在[本地模型管理](./docs/local-models.md)中分别下载和验证兼容的 Hugging Face 嵌入模型、重排模型和分词器。
+- **文档解析**　[MinerU](./docs/mineru-self-hosted.md) 兼容 DocVortex 2.0 和 2.1。托管 Basic 可自动选择 CUDA 进行版面分析，设备不可用时回退到 CPU，也可手动选择「仅 CPU」。
+
+### 检索与阅读选项
 
 - **控制检索长度**　给 `knowledge_search` 设置 `maxTokens`，优先查看相关原句和来源。需要前后文时用 `fullContext: true`，也可以沿引用续读。
 - **追踪文中引用**　在「召回测试」里启用自适应混合排序、追踪同库引用或筛除弱证据。大库可选用紧凑向量缓存。
@@ -88,16 +103,16 @@ allowBuilds:
   tesseract.js: false
 ```
 
-从 npm 安装指定版本。将 `web` 换成实际使用的 profile。
+以下方式任选其一。将 `web` 换成实际使用的 profile。升级前先备份知识库。使用 GitHub 附件时，下载 [0.6.3 安装包](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz) 和 [SHA-256 校验文件](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz.sha256)。核对摘要后在下载目录执行以下命令。
 
 ```sh
-dsh plugin --profile web add dsh-knowledge@0.6.2
+dsh plugin --profile web add ./dsh-knowledge-0.6.3.tgz
 ```
 
-也可以从 GitHub 下载 [0.6.2 安装包](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz) 和 [SHA-256 校验文件](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz.sha256)。核对摘要后在下载目录执行以下命令。
+若使用的 npm 源已提供 0.6.3，也可以直接安装指定版本。
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
+dsh plugin --profile web add dsh-knowledge@0.6.3
 ```
 
 安装后重启 DSH Web 服务并刷新页面。
@@ -118,6 +133,8 @@ dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
 </details>
 
 ## 检索与模型配置
+
+在「设置 → 本地模型」里，中文检索可先试 `Xenova/bge-small-zh-v1.5`。要添加其他仓库，在「从 Hugging Face 添加模型」中选择用途，填入 `owner/model` 并确认下载。嵌入与重排需要兼容的 q8 ONNX 文件，通过验证后可在知识库中选用。只选「分词器」会下载两份 JSON 文件，可直接试分词。已有向量的库切换模型时，请先重建副本。[兼容要求、离线验证与迁移](./docs/local-models.md)
 
 | 使用场景 | 配置 |
 | --- | --- |
@@ -151,6 +168,8 @@ dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
 <details>
 <summary>导入进度、中断恢复与同名替换</summary>
 
+启用「URL 自动刷新」后，新导入的网页从首次抓取时算起。修改标题或用已有正文重新分块不会推迟首次自动检查。
+
 文件上传响应中的 `indexingStatus: "queued"` 表示已入队，响应的 `id` 可用于查询 `GET /knowledge/documents/:id`。嵌入中断时，文档和状态接口会给出失败原因；文档的 `embeddingProgress` 记录已完成块数和总数。全文仍可检索，已完成的向量批次保存在 SQLite 暂存区。重建同一文档会复用相同模型和文本的向量，完整索引一次发布。
 
 上传同名文件时选择替换（`conflict: "replace"`），旧版文档在新版索引发布前仍可检索。如果新版解析或向量化失败，旧版原文和索引会保留。
@@ -177,7 +196,7 @@ dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
 {"query":"设备维修期内运费谁承担","extraQueries":["保修寄送费用"],"maxTokens":640}
 ```
 
-搜索的 `maxTokens` 接受 128–8192 的整数，默认上限 8192，包含引用和续读提示。设置宿主环境变量 `DSH_KNOWLEDGE_TOKENIZER_DIR` 为可信分词器目录的绝对路径，目录应含与目标模型匹配的 `tokenizer.json` 和 `tokenizer_config.json`。启动宿主后，搜索、锚定续读、证据块读取和自动背景会按本地分词器复核整条可见文本。未设置时沿用估算。对话外层格式、工具定义和结构化数据另计。配置错误时会报错。
+搜索的 `maxTokens` 接受 128–8192 的整数，默认上限 8192，包含引用和续读提示。将宿主环境变量 `DSH_KNOWLEDGE_TOKENIZER_DIR` 设为「本地模型」中可信分词器卡片显示的绝对路径，也可使用含匹配的 `tokenizer.json` 和 `tokenizer_config.json` 的自备目录。重启宿主后，搜索、锚定续读、证据块读取和自动背景会按本地分词器复核整条可见文本。未设置时沿用估算。对话外层格式、工具定义和结构化数据另计。配置错误时会报错。
 
 需要沿原文引用查第二篇资料时，可在召回面板勾选「追踪文中引用」。面板的语义选项对应 `adaptive: true`。要强制调整查询向量，可通过搜索工具或 HTTP 请求单独传入 `semantic: true`。
 

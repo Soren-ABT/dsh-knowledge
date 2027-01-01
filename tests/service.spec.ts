@@ -1448,12 +1448,14 @@ describe('KnowledgeService', () => {
       await service.addUrlDocument({ baseId: off.id, url: 'https://example.com/off' })
       await service.setConfig({ urlRefreshHours: 2 })
       vi.setSystemTime(Date.now() + 3 * 3600_000)
+      // Renaming a stale snapshot must not postpone its first scheduled check.
+      const renamed = await service.renameDocument(first.id, 'My reference')
       fetchMock.mockClear()
       const listings = vi.spyOn((service as unknown as { store: Store }).store, 'listDocuments')
       await vi.advanceTimersByTimeAsync(5 * 60_000)
       expect(listings.mock.calls).toEqual([[]])
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(['https://example.com/on'])
-      expect(service.listDocuments(on.id)[0].updatedAt).toBe(first.updatedAt)
+      expect(service.listDocuments(on.id)[0]).toMatchObject({ title: 'My reference', updatedAt: renamed.updatedAt })
       await vi.advanceTimersByTimeAsync(3600_000)
       expect(fetchMock).toHaveBeenCalledTimes(1)
       await service.setConfig({ urlRefreshHours: 0 })
@@ -1464,6 +1466,51 @@ describe('KnowledgeService', () => {
       listings.mockClear()
       await vi.advanceTimersByTimeAsync(3600_000)
       expect(listings).not.toHaveBeenCalled()
+    } finally {
+      await fiber.dispose()
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the first URL check due across rechunk and falls back to updatedAt for older records', async () => {
+    vi.useFakeTimers()
+    let version = 'original'
+    const fetchMock = vi.fn(async (url: string) => new Response(`<p>${version} ${url}</p>`, { headers: { 'content-type': 'text/html' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    const ctx = new Context()
+    ctx.provide('webServer', fakeWebServer())
+    const fiber = await ctx.plugin(KnowledgeService, { ...DEFAULT_CONFIG, urlRefreshHours: 2 })
+    try {
+      const service = ctx.get('knowledge') as KnowledgeService
+      await vi.advanceTimersByTimeAsync(0)
+      const store = (service as unknown as { store: Store }).store
+      const base = await service.createBase({ name: 'scheduled' })
+      const add = (path: string) => service.addUrlDocument({ baseId: base.id, url: `https://example.com/${path}` })
+      const addLegacy = async (path: string) => {
+        const { urlCheckedAt: _omitted, ...legacy } = await add(path)
+        await store.putDocument(legacy)
+        return legacy
+      }
+      const fetchedAt = Date.now()
+      const first = await add('rechunk')
+      const old = await addLegacy('old')
+      vi.setSystemTime(fetchedAt + 3 * 3600_000)
+      const recent = await addLegacy('recent')
+      fetchMock.mockClear()
+      await service.reindexDocument(first.id, { mode: 'rechunk' })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(store.getDocument(first.id)?.updatedAt).toBe(Date.now())
+
+      version = 'refreshed'
+      await vi.advanceTimersByTimeAsync(5 * 60_000)
+      expect(fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([old.url, first.url].sort())
+      expect(first.urlCheckedAt).toBe(fetchedAt)
+      for (const id of [first.id, old.id]) {
+        expect(store.getDocument(id)?.urlCheckedAt).toBe(Date.now())
+        expect(service.listChunks(id).map(chunk => chunk.text).join('')).toContain('refreshed')
+      }
+      expect(store.getDocument(recent.id)).not.toHaveProperty('urlCheckedAt')
     } finally {
       await fiber.dispose()
       vi.useRealTimers()

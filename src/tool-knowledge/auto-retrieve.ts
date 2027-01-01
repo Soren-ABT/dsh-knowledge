@@ -2,6 +2,10 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { KnowledgeService } from '../knowledge/index.js'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import type { SearchHit, SearchResult } from '../knowledge/types.js'
+import type { SourceReference } from '../knowledge/source-reference.js'
+import { VisibleSources } from './visible-sources.js'
+import { configuredCounter } from './token-budget.js'
+import { measureDisplay } from './display-scope.js'
 import {
   AUTO_RETRIEVE_CONTEXT_TURNS, cleanRetrieveQuery, comparesIdentifiers, containsStrictIdentifier, findNamedBase,
   evidenceConstraint, keywordConstraint, planAutoRetrieveQueries, retrievalIntent,
@@ -172,7 +176,7 @@ export interface AutoRetrieveBackground {
   readonly message: {
     role: 'user'
     content: ReadonlyArray<{ type: 'text'; text: string }>
-    source: { kind: 'dsh-knowledge' }
+    source: { kind: 'dsh-knowledge'; knowledgeSources?: SourceReference[] }
     id: string
   }
   /** Commit throttle/dedup state only after the message was actually folded or injected. */
@@ -248,13 +252,18 @@ async function prepareBackground(
     const sameTopic = prevKeywords.length > 0 && topicSignal.some(keyword => prevKeywords.includes(keyword))
     if (signal?.aborted) return undefined
 
-    const background = (rendered: { text: string; deliveredKeys: string[] }): AutoRetrieveBackground => {
+    const background = (rendered: { text: string; deliveredKeys: string[] }, hits: SearchHit[]): AutoRetrieveBackground => {
       let committed = false
+      const sources = new VisibleSources()
+      if (knowledge.getConfig().autoRetrieveCitation !== false) {
+        sources.delivered(hits, rendered.deliveredKeys, rendered.text)
+        sources.align(rendered.text)
+      }
       return {
         message: {
           role: 'user',
           content: [{ type: 'text', text: rendered.text }],
-          source: { kind: 'dsh-knowledge' },
+          source: { kind: 'dsh-knowledge', ...(sources.items.length ? { knowledgeSources: sources.items } : {}) },
           id: crypto.randomUUID(),
         },
         commit() {
@@ -366,7 +375,7 @@ async function prepareBackground(
       const verified = renderVerifiedBackground(passages, id => bases.find(b => b.id === id)?.name ?? id,
         knowledge.getConfig().autoRetrieveCitation !== false, identifiers)
       if (!verified) return
-      return { ...background(verified), answerCheck: createAnswerCheck(text, passages, verified.sections, verified.origins) }
+      return { ...background(verified, passages.map(p => p.hit)), answerCheck: createAnswerCheck(text, passages, verified.sections, verified.origins) }
     }
     const relevanceQuery = queryPlan.enhanced ?? currentQuery
     const quantities = quantityChecks(text)
@@ -391,10 +400,11 @@ async function prepareBackground(
         : identifiers.every(identifier => containsStrictIdentifier(matchText, identifier)))
     const hits = searchResult.hits.filter(hit => basesById.has(hit.baseId))
     const delivered = hits.filter(hit => injected.contains(hit.chunkId, 0, hit.text.length))
-    const scored = hits
+    if (hits.length === 0) return undefined
+    const scored = measureDisplay(configuredCounter(), () => hits
       .filter(hit => !delivered.some(old => old === hit || repeatedPassage(old, hit)))
       .map(hit => preview(history.chunks.size ? trimCoveredNeighbours(hit, injected) : hit))
-      .filter(candidate => !injected.covers(candidate) && relevant(candidate))
+      .filter(candidate => !injected.covers(candidate) && relevant(candidate)))
     if (scored.length === 0) return undefined
     const localGate = warmLocalModel && (hasVectors || searchResult.scoreKind === 'rrf')
       ? localEvidenceGate(knowledge, searchResult, scored, { query: currentQuery, text, identifiers, comparison, relevant })
@@ -541,12 +551,13 @@ async function prepareBackground(
         }
       }
     }
-    const rendered = renderAutoRetrieveBackground(companion ? [...compact, companion] : compact, nameOf, relevanceQuery, identifiers,
+    const final = companion ? [...compact, companion] : compact
+    const rendered = measureDisplay(configuredCounter(), () => renderAutoRetrieveBackground(final, nameOf, relevanceQuery, identifiers,
       knowledge.getConfig().autoRetrieveCitation !== false, (match, title, body) =>
-        supportsQuestion(match, title, body) || (companion?.matchText === match && companion.hit.documentTitle === title), comparison)
+        supportsQuestion(match, title, body) || (companion?.matchText === match && companion.hit.documentTitle === title), comparison))
     if (rendered === undefined || signal?.aborted) return undefined
 
-    return background(rendered)
+    return background(rendered, final.map(candidate => candidate.hit))
   } catch (error) {
     // Best-effort: auto-retrieval must never break a turn.
     if (signal?.aborted) return undefined

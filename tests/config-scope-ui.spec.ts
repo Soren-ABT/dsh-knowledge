@@ -42,7 +42,9 @@ function renderer(exportName: string, props: Record<string, unknown>) {
     './api.js': { KnowledgeApi: class {} },
     './theme.js': { accentSoft, C, style },
     './icons.js': { IconRefresh: () => null },
-    './use-local-model-status.js': { useLocalModelStatus: () => null },
+    './use-local-model-status.js': {
+      useLocalModelStatus: () => null, useReadyLocalModels: () => ({ embeddings: [], rerankers: [], loading: false }),
+    },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
   }
   runInNewContext(compiled.get('rag-config')!, {

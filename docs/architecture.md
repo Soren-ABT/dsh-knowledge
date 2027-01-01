@@ -19,6 +19,7 @@ The settings slot resolves `remote:desktopFiles` for `canOpen()` and `open({ pat
 | Provide agent evidence | `src/tool-knowledge/auto-retrieve.ts`, `render.ts` | Count only visible evidence. Do not commit delivery history until injection succeeds. |
 | Render | `src/ui/client/KnowledgeSection.tsx`, `use-document-snapshot.ts`, `DocumentRow.tsx` | Keep at most one page of rows mounted. Clear selection across page or filter changes. |
 | Load models and process files | `embed.ts`, `local-rerank.ts`, `pdf-parse-client.ts`, `ocr-process-client.ts` | A copied file can be ready while the runtime is unloaded. Expiring a runtime must leave its model files intact. |
+| Manage Hugging Face models | `localModels.ts`, `local-model-registry.ts`, `local-weight-cache.ts`, `local-tokenizer.ts` | Keep the task and repository ID together. Only an explicit download may use the Hub. Reopen cached files locally. A standalone tokenizer never needs a native inference session. See [runtime maintenance](./local-runtime-maintenance.md). |
 
 The memory store is a development backend. When a configured durable store fails to open, report the error and retain the on-disk data. Never hide a failure by opening an empty memory store.
 

@@ -32,7 +32,6 @@ vi.mock('../src/knowledge/embed.js', () => ({
   setLocalModelCacheDir: vi.fn(),
   setHfEndpoint: vi.fn(),
   setLocalWorkerIdleTimeoutMs: vi.fn(),
-  applyGlobalProxy: vi.fn(),
 }))
 
 import { embedTexts, markLocalModelError } from '../src/knowledge/embed.js'

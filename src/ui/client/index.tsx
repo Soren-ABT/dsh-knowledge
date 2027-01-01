@@ -10,10 +10,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import { KnowledgeApi } from './api.js'
 import { KnowledgePanel, SidebarKnowledgeAction } from './KnowledgeSection.js'
 import type { Translate } from './KnowledgeSection.js'
-import { LocalModelsSection } from './LocalModelsSection.js'
+import { LocalModelsSection } from './deferred-models.js'
 import { en, zh } from './locales.js'
 import { createKnowledgePanelStore } from './panel-store.js'
 import { createDirectoryActions } from './directory-actions.js'
+import { installTurnSources } from './turn-sources.js'
 
 /** Dictionary namespace owned by this plugin. */
 const NS = 'settings.knowledge'
@@ -41,6 +42,7 @@ export function apply(ctx: Context): void {
   const t = locale.bind(NS) as Translate
   const store = createKnowledgePanelStore()
   const api = new KnowledgeApi()
+  installTurnSources(ctx, slots, api, t)
 
   slots.inject('sidebar.footer.action', () => slots.register({
     name: 'sidebar.footer.action',

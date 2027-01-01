@@ -38,10 +38,11 @@ function clientEntry(globals: Record<string, unknown> = {}) {
   return load('index.tsx', {
     './api.js': { KnowledgeApi: class {} },
     './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
-    './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
+    './deferred-models.js': { LocalModelsSection: mineruPlaceholder },
     './locales.js': { en: {}, zh: {} },
     './panel-store.js': { createKnowledgePanelStore: () => ({}) },
     './directory-actions.js': { createDirectoryActions },
+    './turn-sources.js': { installTurnSources: () => {} },
   }, globals)
 }
 
@@ -136,6 +137,7 @@ function renderer(file: string, props: Record<string, unknown>) {
     './theme.js': { C, accentSoft, style },
     './icons.js': new Proxy({}, { get: () => () => null }),
     './MineruDeploymentSection.js': { MineruDeploymentSection: mineruPlaceholder },
+    './HuggingFaceModels.js': { HuggingFaceModels: () => null },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
     './visible-poll.js': { startVisiblePoll: (poll: (signal: AbortSignal) => Promise<number>) => {
       const request = new AbortController()
@@ -344,10 +346,11 @@ describe('directory action injection (#42)', () => {
     const entry = load('index.tsx', {
       './api.js': { KnowledgeApi: class {} },
       './KnowledgeSection.js': { KnowledgePanel: () => null, SidebarKnowledgeAction: () => null },
-      './LocalModelsSection.js': { LocalModelsSection: mineruPlaceholder },
+      './deferred-models.js': { LocalModelsSection: mineruPlaceholder },
       './locales.js': { en: {}, zh: {} },
       './panel-store.js': { createKnowledgePanelStore: () => ({}) },
       './directory-actions.js': { createDirectoryActions },
+      './turn-sources.js': { installTurnSources: () => {} },
     }, { __DSH_DIRECTORY_PICKER__: nativePicker })
     ;(entry.apply as (ctx: unknown) => void)({ get, effect: (effect: () => unknown) => effect() })
 

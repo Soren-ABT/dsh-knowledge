@@ -25,14 +25,15 @@ export const C = {
   accent: 'var(--dsw-alias-brand-primary, #3b6ef6)',
   danger: 'var(--dsw-alias-state-error-primary, #e5484d)',
   success: 'var(--dsw-alias-state-success-primary, #30a46c)',
+  successText: 'color-mix(in srgb, var(--dsw-alias-state-success-primary, #30a46c) 46%, var(--dsw-alias-label-primary, #1f2329))',
   warn: 'var(--dsw-alias-state-warn-primary, #f5a623)',
 } as const
 
 export const accentSoft = 'color-mix(in srgb, var(--dsw-alias-brand-primary, #3b6ef6) 10%, transparent)'
 export const DOCUMENT_ROW_HEIGHT = 40
 
-/** One-off hover/animation CSS injected once by the panel. */
-export const PANEL_CSS = `
+/** Only the entry installs this CSS. Let esbuild omit it from the models chunk. */
+export const PANEL_CSS = /* @__PURE__ */ (() => `
 @keyframes kb-spin { to { transform: rotate(360deg) } }
 @keyframes kb-fade-in { from { opacity: 0 } }
 @keyframes kb-drawer-in { from { transform: translateX(18px) } }
@@ -337,7 +338,7 @@ body, .kb-panel-in {
   .kb-rag-config-control { width: 100% }
   .kb-rag-config-control:has([role="switch"]) { width: auto; justify-self: start }
 }
-`
+`)()
 
 /** The track clips a full-size fill, keeping both ends rounded as progress
  * moves. Updating the transform never needs to reflow adjacent controls. */
@@ -447,7 +448,9 @@ export const style = {
   empty: { color: C.muted, fontSize: 13, padding: 24, textAlign: 'center' } as CSSProperties,
   error: { color: C.danger, fontSize: 12, background: 'color-mix(in srgb, var(--dsw-alias-state-error-primary, #e5484d) 8%, transparent)', borderRadius: 8, padding: '8px 12px' } as CSSProperties,
   modalBackdrop: {
-    position: 'absolute', inset: 0, zIndex: 20, // Less transparent so dialog content stays clearly behind the modal.
+    // Rebuilding a copy opens a modal above the settings drawer (30) and
+    // below feedback toasts (40), leaving the draft intact on cancellation.
+    position: 'absolute', inset: 0, zIndex: 35,
     background: 'rgba(0,0,0,0.58)',
     display: 'flex', alignItems: 'center', justifyContent: 'center',
   } as CSSProperties,

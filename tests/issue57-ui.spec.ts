@@ -34,7 +34,9 @@ function renderer(name: string, exportName: string, props: Record<string, unknow
   const modules: Record<string, unknown> = {
     react, 'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     './theme.js': { C, style }, './icons.js': { IconRefresh: () => null },
-    './use-local-model-status.js': { useLocalModelStatus: () => null },
+    './use-local-model-status.js': {
+      useLocalModelStatus: () => null, useReadyLocalModels: () => ({ embeddings: [], rerankers: [], loading: false }),
+    },
     './visible-poll.js': { startVisiblePoll: () => () => {} },
     './ModelRuntimeStatus.js': { ModelRuntimeStatus: () => null },
   }

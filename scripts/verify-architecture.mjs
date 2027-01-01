@@ -102,7 +102,10 @@ function violations(graph) {
   boundary('client-backend', file => file.startsWith('src/ui/client/'), file =>
     file === service || file.startsWith('src/tool-knowledge/') || file.startsWith('node:') || isBuiltin(file)
     || /^@deepseek-ai\/dsh-(?!client-)/.test(file)
-    || /^(?:onnxruntime-node|@napi-rs\/canvas|undici)(?:\/|$)/.test(file))
+    || /^(?:@huggingface\/(?:tokenizers|transformers)|onnxruntime-node|@napi-rs\/canvas|undici)(?:\/|$)/.test(file))
+  // Standalone tokenization must stay usable without initializing ONNX.
+  boundary('tokenizer-inference', file => file === 'src/knowledge/local-tokenizer-worker.mjs',
+    file => /^(?:@huggingface\/transformers|onnxruntime-node)(?:\/|$)/.test(file))
   return issues
 }
 
@@ -129,6 +132,16 @@ function selfTest() {
   for (const target of ['node:fs', 'path', service]) {
     assert.deepEqual(issues.find(([rule, route]) => rule === 'client-backend' && route.at(-1) === target)[1], [client, helper, target])
   }
+  const worker = 'src/knowledge/local-tokenizer-worker.mjs'
+  const tokenizer = '@huggingface/tokenizers'
+  const inference = '@huggingface/transformers'
+  const modelGraph = new Map([[client, [helper]], [worker, [tokenizer]], [helper, [tokenizer]]])
+  assert.deepEqual(violations(modelGraph), [['client-backend', [client, helper, tokenizer]]])
+  modelGraph.set(worker, [helper])
+  modelGraph.set(helper, [inference])
+  assert.deepEqual(violations(modelGraph), [
+    ['client-backend', [client, helper, inference]], ['tokenizer-inference', [worker, helper, inference]],
+  ])
   console.log('Architecture checks self-test passed')
 }
 

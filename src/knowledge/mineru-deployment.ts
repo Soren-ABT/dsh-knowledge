@@ -2,22 +2,64 @@ import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { checkDeploymentPath, checkOwnedRoot, createDeploymentPlan, DeploymentError, OWNERSHIP_MARKER, resolveHuggingFaceEndpoint, resolvePythonIndexUrl, sameDeploymentPath, verifyModelFile } from './mineru-deployment-plan.js'
-import type { MineruDeploymentPlan, MineruDeploymentStatus } from './mineru-deployment-types.js'
-import { MINERU_BASIC_FILES, MINERU_MODEL_DIRECTORY, MINERU_MODEL_REVISION, MINERU_RUNTIME_VERSION } from './mineru-manifest.js'
+import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruDevice } from './mineru-deployment-types.js'
+import { planAcceleration, type DeviceRun } from './mineru-device.js'
+import { managedDocvortexVersion, MINERU_BASIC_FILES, MINERU_MODEL_DIRECTORY, MINERU_MODEL_REVISION, MINERU_RUNTIME_VERSION } from './mineru-manifest.js'
 import { downloadMineruModels } from './mineru-download.js'
 import { extractWithMineruLocal } from './mineru-local.js'
+import { ProcessorError } from './processor-transport.js'
 import { prepareRuntime, probeManagedService, startManagedService, syntheticMineruPdf, type ManagedService } from './mineru-runtime.js'
 import { discoverPythonEnvironments, probePythonExecutable } from './mineru-python.js'
 
 export { MINERU_MODEL_REVISION, MINERU_RUNTIME_VERSION }
 
 const defaults = { plan: createDeploymentPlan, download: downloadMineruModels, prepare: prepareRuntime, start: startManagedService, probe: probeManagedService,
-  inspectPython: probePythonExecutable,
+  inspectPython: probePythonExecutable, acceleration: planAcceleration,
   validate: async (root: string, signal: AbortSignal) => {
     for (const file of MINERU_BASIC_FILES) if (!await verifyModelFile(join(root, 'models', MINERU_MODEL_DIRECTORY), file, signal)) throw new DeploymentError('model_changed', 'A verified model file changed; prepare again.')
   },
 }
 type SavedState = { schemaVersion: 1; runtimeVersion: string; revision: string; environmentId?: string; status: MineruDeploymentStatus }
+
+// Do not copy exception text, response bodies, or opaque service identifiers
+// into deployment.json or the browser. Only known processor codes cross here.
+const probeMessages = new Map<string, string>([
+  ['runtime_dependency_mismatch', 'The installed MinerU or DocVortex version does not match the verified environment. Run preflight and prepare again.'],
+  ['service_timeout', 'MinerU did not become ready within 120 seconds. Check the runtime and available resources.'],
+  ['unsupported_schema', 'Unsupported MinerU output. Expected docvortex.middle 2.0 or 2.1. Check the installed dependencies and run preflight again.'],
+  ['unsupported_version', 'The local service did not advertise a compatible MinerU 4.x V1 API.'],
+  ['unsupported_capability', 'MinerU must provide the basic tier, file uploads and ZIP output.'],
+  ['invalid_config', 'Check the MinerU service configuration.'],
+  ['invalid_input', 'MinerU rejected the test PDF input.'],
+  ['authentication_error', 'The local service rejected the probe credentials.'],
+  ['network_error', 'Could not reach the local MinerU service or finish reading its response.'],
+  ['provider_error', 'The local service returned an HTTP error during the probe.'],
+  ['submission_unknown', 'MinerU did not confirm submission of the test PDF. Check the local service before retrying.'],
+  ['job_lost', 'MinerU lost the test job. Check whether the service restarted.'],
+  ['timeout', 'The test PDF exceeded its processing time limit. Check the local service and available resources.'],
+  ['processing_failed', 'MinerU could not parse the test PDF. Check the model files and local service logs.'],
+  ['invalid_response', 'The MinerU probe returned malformed or incomplete data.'],
+  ['invalid_archive', 'The MinerU probe returned an invalid ZIP archive.'],
+  ['unsafe_archive', 'The MinerU probe archive failed validation.'],
+  ['output_too_large', 'The MinerU probe output exceeded the processing limits.'],
+  ['canceled', 'Canceled. Verified models and partial downloads were retained.'],
+])
+
+function probeError(code: string, version?: unknown): MineruDeploymentStatus['error'] {
+  const message = probeMessages.get(code)
+  if (!message) return
+  if (code === 'unsupported_schema' && typeof version === 'string' && /^\d{1,3}\.\d{1,3}$/.test(version)) {
+    return { code, schemaVersion: version, message: `Unsupported docvortex.middle schema ${version}. Expected 2.0 or 2.1. Check the installed dependencies and run preflight again.` }
+  }
+  return { code, message }
+}
+
+function installedVersions(versions: MineruDeploymentStatus['versions']): MineruDeploymentStatus['versions'] {
+  const valid = (version: unknown) => typeof version === 'string' && /^\d{1,4}(?:\.\d{1,4}){1,3}$/.test(version)
+  if (versions && valid(versions.mineru) && valid(versions.docvortex)) {
+    return { mineru: versions.mineru, docvortex: versions.docvortex }
+  }
+}
 
 async function atomicJson(path: string, value: unknown): Promise<void> {
   await checkDeploymentPath(path)
@@ -74,11 +116,19 @@ export class MineruDeployment {
       throw error
     })
     this.state = { root, phase: lockExists ? 'interrupted' : saved.status.phase === 'ready' ? 'ready' : 'interrupted', verifiedAt: saved.status.verifiedAt, active: false, service: 'stopped' }
+    this.state.versions = installedVersions(saved.status.versions)
+    const { device, effectiveDevice, fallbackReason } = saved.status
+    if (device === 'auto' || device === 'cpu') this.state.device = device
+    if (effectiveDevice === 'cpu' || effectiveDevice === 'cuda') this.state.effectiveDevice = effectiveDevice
+    if (device === 'auto' && effectiveDevice === 'cpu' && fallbackReason &&
+      ['no_gpu', 'low_memory', 'runtime_unavailable', 'cuda_failed'].includes(fallbackReason)) this.state.fallbackReason = fallbackReason
     const validation = saved.status.validation
     if (validation && ['interpreter', 'environment', 'dependencies', 'inference'].every(key => typeof validation[key as keyof typeof validation] === 'boolean')) {
       this.state.validation = { interpreter: validation.interpreter, environment: validation.environment, dependencies: validation.dependencies, inference: validation.inference }
     }
-    if (lockExists || saved.status.active || saved.status.service !== 'stopped') this.state.error = { code: 'reconciliation_required', message: 'Previous operation may have been interrupted. Its process lock must be reconciled before another operation; no process was killed automatically.' }
+    const versionCheckFailed = saved.status.service === 'error' && saved.status.phase === 'failed' && saved.status.error?.code === 'runtime_dependency_mismatch'
+    if (lockExists || saved.status.active || (saved.status.service !== 'stopped' && !versionCheckFailed)) this.state.error = { code: 'reconciliation_required', message: 'Previous operation may have been interrupted. Its process lock must be reconciled before another operation; no process was killed automatically.' }
+    else if (saved.status.error) this.state.error = probeError(saved.status.error.code, saved.status.error.schemaVersion)
   }
 
   private async persist(inactive = false): Promise<void> {
@@ -94,7 +144,7 @@ export class MineruDeployment {
     } finally { this.checking = false; this.controller = undefined }
   }
 
-  async preflight(input: { root: string; existingModels?: string; pythonExecutable?: string; hfEndpoint?: string; pythonIndexUrl?: string }): Promise<MineruDeploymentPlan> {
+  async preflight(input: { root: string; existingModels?: string; pythonExecutable?: string; hfEndpoint?: string; pythonIndexUrl?: string; device?: MineruDevice }): Promise<MineruDeploymentPlan> {
     await this.status(); this.assertIdle()
     if (this.service || this.releaseLock) throw new DeploymentError('service_running', 'Stop the managed service before changing deployment paths.', 409)
     this.checking = true
@@ -103,6 +153,9 @@ export class MineruDeployment {
     try {
       const plan = await this.deps.plan(input, { signal: controller.signal })
       if (input.pythonExecutable) plan.python = await this.deps.inspectPython(input.pythonExecutable, controller.signal)
+      plan.docvortexVersion = managedDocvortexVersion(plan.python?.version)
+      plan.device = input.device ?? 'auto'
+      plan.gpuRuntimeVersion = await this.deps.acceleration(plan.device, plan.python, controller.signal)
       if (!plan.python?.eligible) plan.blockers.push(plan.python ? `python_${plan.python.reason}` : 'python_required')
       this.plans.clear(); this.plans.set(plan.id, plan)
       return structuredClone(plan)
@@ -146,7 +199,7 @@ export class MineruDeployment {
     }
     const previousState = structuredClone(this.state)
     const previousEnvironmentId = this.environmentId
-    this.state = { root: plan.root, phase: 'preparing_environment', service: 'stopped', active: true, operationId: randomUUID(), python: plan.python,
+    this.state = { root: plan.root, phase: 'preparing_environment', service: 'stopped', active: true, operationId: randomUUID(), python: plan.python, device: plan.device,
       validation: { interpreter: false, environment: false, dependencies: false, inference: false } }
     this.controller = new AbortController()
     const signal = this.controller.signal
@@ -182,6 +235,18 @@ export class MineruDeployment {
     return structuredClone(this.state)
   }
 
+  private deviceRun(signal: AbortSignal): DeviceRun | undefined {
+    const state = this.state
+    if (!state.device) return // Legacy installation without a confirmed device plan.
+    state.effectiveDevice = undefined
+    state.fallbackReason = undefined
+    return { device: state.device, update: status => {
+      if (signal.aborted || state !== this.state) return
+      state.effectiveDevice = status.effectiveDevice
+      state.fallbackReason = status.fallbackReason
+    } }
+  }
+
   private async performPrepare(plan: MineruDeploymentPlan, signal: AbortSignal, previousState: MineruDeploymentStatus, previousEnvironmentId?: string): Promise<void> {
     let probeService: ManagedService | undefined
     let committed = false
@@ -191,12 +256,15 @@ export class MineruDeployment {
       const current = await this.deps.inspectPython(plan.python.executable, signal)
       if (!current.eligible || current.fingerprint !== plan.python.fingerprint) throw new DeploymentError('python_changed', 'Selected interpreter changed. Run preflight again; no alternate Python was selected.')
       this.state.validation!.interpreter = true
-      const environment = await this.deps.prepare(plan.root, environmentId, signal, plan.python, step => { this.state.validation![step] = true }, plan.pythonIndexUrl)
+      const environment = await this.deps.prepare(plan.root, environmentId, signal, plan.python, (step, versions) => {
+        this.state.validation![step] = true
+        if (versions) this.state.versions = installedVersions(versions)
+      }, plan.pythonIndexUrl, plan.gpuRuntimeVersion)
       signal.throwIfAborted()
       this.state.phase = 'downloading'
       await this.deps.download(plan, signal, progress => { Object.assign(this.state, progress) })
       this.state.phase = 'probing'
-      probeService = await this.deps.start(plan.root, environment, 18879, signal)
+      probeService = await this.deps.start(plan.root, environment, 18879, signal, undefined, this.deviceRun(signal))
       await this.deps.probe(probeService, signal)
       this.state.validation!.inference = true
       await probeService.stop(); probeService = undefined
@@ -209,7 +277,11 @@ export class MineruDeployment {
     } catch (error) { this.failure(error, signal) }
     finally {
       let stopped = this.state.error?.code !== 'shutdown_failed'
-      try { await probeService?.stop() } catch { stopped = false; this.state.error = { code: 'shutdown_failed', message: 'Owned process may still be running; installation remains locked.' } }
+      try { await probeService?.stop() } catch {
+        stopped = false
+        this.state.phase = 'failed'
+        this.state.error = { code: 'shutdown_failed', message: 'Owned process may still be running. The installation remains locked.' }
+      }
       if (!committed && previousState.phase === 'ready' && previousState.root && previousEnvironmentId) {
         const operationError = this.state.error ?? { code: 'preparation_failed', message: 'Preparation failed; the previously verified installation remains available.' }
         // Restoring the usable candidate does not finish the operation: keep
@@ -228,8 +300,25 @@ export class MineruDeployment {
   }
 
   private failure(error: unknown, signal: AbortSignal): void {
-    this.state.phase = signal.aborted ? 'canceled' : 'failed'
-    this.state.error = error instanceof DeploymentError ? { code: error.code, message: error.message } : { code: signal.aborted ? 'canceled' : 'preparation_failed', message: signal.aborted ? 'Canceled. Verified models and partial downloads were retained.' : 'Preparation failed. Verified models and partial downloads were retained; run preflight before retrying.' }
+    // A child which failed to stop must retain its lock even during cancellation.
+    if (signal.aborted && !(error instanceof DeploymentError && error.code === 'shutdown_failed')) {
+      this.state.phase = 'canceled'
+      this.state.error = { code: 'canceled', message: 'Canceled. Verified models and partial downloads were retained.' }
+      return
+    }
+    this.state.phase = 'failed'
+    if (error instanceof DeploymentError) {
+      this.state.error = { code: error.code, message: error.message }
+      return
+    }
+    if (error instanceof ProcessorError) {
+      const detail = probeError(error.code, 'schemaVersion' in error ? error.schemaVersion : undefined)
+      if (detail) {
+        this.state.error = detail
+        return
+      }
+    }
+    this.state.error = { code: 'preparation_failed', message: 'Preparation failed. Verified models and partial downloads were retained. Run preflight before retrying.' }
   }
 
   cancel(): MineruDeploymentStatus { this.controller?.abort(); return structuredClone(this.state) }
@@ -240,7 +329,7 @@ export class MineruDeployment {
     if (this.releaseLock) throw new DeploymentError('installation_locked', 'The previous process requires reconciliation.', 409)
     if (this.state.phase !== 'ready' || !this.state.root || !this.environmentId) throw new DeploymentError('not_ready', 'Prepare and validate this installation first.', 409)
     const root = this.state.root
-    this.state.active = true; this.state.service = 'starting'; this.controller = new AbortController()
+    this.state.active = true; this.state.service = 'starting'; this.state.error = undefined; this.controller = new AbortController()
     const signal = this.controller.signal
     try { await this.lock(root); await this.persist() } catch (error) {
       this.state.active = false; this.state.service = 'error'; this.failure(error, signal)
@@ -253,7 +342,7 @@ export class MineruDeployment {
       try {
         await this.deps.validate(root, signal)
         const environment = await checkDeploymentPath(join(root, 'envs', this.environmentId!))
-        const service = await this.deps.start(root, environment, 18879, signal)
+        const service = await this.deps.start(root, environment, 18879, signal, this.state.versions, this.deviceRun(signal))
         this.service = service; this.state.service = 'running'; this.state.endpoint = service.url; this.state.error = undefined
         service.child.once('exit', () => {
           if (this.service !== service || this.state.service === 'stopping') return
@@ -263,7 +352,8 @@ export class MineruDeployment {
         })
       } catch (error) {
         this.failure(error, signal)
-        if (this.state.error?.code !== 'model_changed') this.state.phase = 'ready'
+        if (this.state.error?.code === 'shutdown_failed') this.state.phase = 'interrupted'
+        else if (this.state.error?.code !== 'model_changed' && this.state.error?.code !== 'runtime_dependency_mismatch') this.state.phase = 'ready'
         this.state.service = 'error'
         if (this.state.error?.code !== 'shutdown_failed') await this.releaseLock?.().catch(() => {})
       }

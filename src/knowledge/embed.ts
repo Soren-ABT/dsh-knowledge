@@ -8,14 +8,15 @@
  * @module dsh-knowledge/knowledge/embed
  */
 
-import { mkdir, rename, rm } from 'node:fs/promises'
-import { EmbeddingReadinessWriter, isDownloadedAt, readEmbeddingReadiness, type LocalEmbeddingReadiness } from './embedding-readiness.js'
+import { rm } from 'node:fs/promises'
+import { EmbeddingReadinessWriter, isDownloadedAt, localModelFingerprint, readEmbeddingReadiness, type LocalEmbeddingReadiness } from './embedding-readiness.js'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import { fork, type ChildProcess } from 'node:child_process'
-import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { applyGlobalProxy, httpFetch } from './net.js'
+import { httpFetch } from './net.js'
+import { validateHuggingFaceRepoId } from './hf-repo.js'
+import { checkWeightDirectory, promoteDownload, removeWeightFiles, requireVacantWeightDirectory } from './local-weight-cache.js'
 import {
   LOCAL_EMBED_PROTOCOL_VERSION,
   isLocalEmbedProgress,
@@ -28,9 +29,6 @@ import { ensureWellFormed } from './text-safety.js'
 import { isEmbeddingOutOfMemory } from './embedding-batch.js'
 import type { EmbeddingProvider } from './types.js'
 
-// Route every global fetch (including transformers.js model downloads) through
-// the system proxy when HTTP(S)_PROXY is configured. Safe no-op otherwise.
-applyGlobalProxy()
 
 /** Default in-process model — the ONNX repo Cherry Studio ships. */
 export const DEFAULT_LOCAL_MODEL = 'onnx-community/Qwen3-Embedding-0.6B-ONNX'
@@ -43,9 +41,18 @@ let hfEndpointOverride: string | undefined
  * unset value falls back to DSH's shared home resolution (`$DSH_HOME` → `~/.dsh`).
  */
 export function setLocalModelCacheDir(dir: string | undefined): void {
+  const previous = localModelCacheDir()
   cacheDirOverride = dir !== undefined && dir.trim() !== ''
     ? resolve(expandHomePath(dir.trim()))
     : undefined
+  if (previous !== localModelCacheDir()) {
+    localModelStatus.clear()
+    // Switching back without touching the child can reuse its original
+    // runner. A different directory must never inherit that residency.
+    if (localActiveModelId && localActiveCacheDir === localModelCacheDir()) {
+      markRuntimeLoaded(localActiveModelId, localActiveCacheDir)
+    }
+  }
 }
 
 /**
@@ -62,7 +69,7 @@ export function setHfEndpoint(url: string | undefined): void {
 
 /** The effective HF endpoint override (mirror), or undefined (tests/telemetry). */
 export function getHfEndpoint(): string | undefined {
-  return hfEndpointOverride
+  return hfEndpointOverride ?? (process.env.HF_ENDPOINT?.trim().replace(/\/+$/, '') || undefined)
 }
 
 export function expandHomePath(input: string): string {
@@ -73,7 +80,10 @@ export function expandHomePath(input: string): string {
 
 /** Persistent cache directory for downloaded local models (mirrors DSH's `resolveDshHome`). */
 export function localModelCacheDir(): string {
-  if (cacheDirOverride !== undefined) return cacheDirOverride
+  return cacheDirOverride ?? defaultLocalModelCacheDir()
+}
+
+export function defaultLocalModelCacheDir(): string {
   const envHome = typeof process !== 'undefined' ? process.env.DSH_HOME : undefined
   const home = envHome !== undefined && envHome.trim() !== ''
     ? resolve(expandHomePath(envHome.trim()))
@@ -98,7 +108,8 @@ export async function embedTexts(
   if (provider === 'local') {
     // The owning search can stop waiting immediately while the isolated child
     // finishes its current job; only a hard fault terminates that child.
-    return await withAbortSignal(embedLocal(model.trim() === '' ? DEFAULT_LOCAL_MODEL : model, safeTexts, signal), signal)
+    const id = validateHuggingFaceRepoId(model.trim() || DEFAULT_LOCAL_MODEL)
+    return await withAbortSignal(embedLocal(id, safeTexts, signal), signal)
   }
   if (model.trim() === '') throw new Error('embedding model is empty')
   if (provider === 'openai') {
@@ -189,11 +200,11 @@ export function markLocalModelError(modelId: string, message: string): void {
 
 /** Whether a model's cached weights are already on disk (a real `.onnx` weight file). */
 export async function isLocalModelDownloaded(modelId: string): Promise<boolean> {
-  return isDownloadedAt(join(localModelCacheDir(), modelId))
+  return isDownloadedAt(join(localModelCacheDir(), validateHuggingFaceRepoId(modelId)))
 }
 
 export function getLocalEmbeddingReadiness(modelId: string): Promise<LocalEmbeddingReadiness | undefined> {
-  return readEmbeddingReadiness(localModelCacheDir(), modelId)
+  return readEmbeddingReadiness(localModelCacheDir(), validateHuggingFaceRepoId(modelId))
 }
 
 // Embeddings run in a disposable child process rather than a worker thread.
@@ -313,6 +324,9 @@ function ensureLocalWorker(): ChildProcess {
     }
     if (message.ok === false) {
       const failure = new Error(`${message.error.code}: ${message.error.message}`)
+      if (message.error.code === 'not_loaded' && getLocalModelStatus(pending.modelId).runtimeState === 'loading') {
+        localModelStatus.delete(pending.modelId)
+      }
       // A failure the child reports about ITSELF is process-local state — an
       // ONNX session that failed to initialize cannot heal inside the same
       // process (a native binding that did not register stays unregistered, and
@@ -513,8 +527,7 @@ function callWorker(
         operation,
         modelId: payload.modelId,
         cacheDir,
-        hfEndpoint: hfEndpointOverride
-          ?? (typeof process !== 'undefined' && process.env.HF_ENDPOINT !== undefined ? process.env.HF_ENDPOINT : undefined),
+        hfEndpoint: operation === 'download' ? getHfEndpoint() : undefined,
         texts: payload.texts,
         pooling: payload.pooling,
         ...(payload.warmOnly ? { warmOnly: true } : {}),
@@ -582,7 +595,7 @@ export async function rerankLocal(modelId: string, query: string, texts: readonl
   return await rerankInLocalProcess(
     modelId,
     localModelCacheDir(),
-    hfEndpointOverride ?? process.env.HF_ENDPOINT,
+    undefined,
     query,
     texts,
     60_000,
@@ -591,25 +604,43 @@ export async function rerankLocal(modelId: string, query: string, texts: readonl
 
 /** Prepare a local model in an isolated process and verify it with a probe. */
 export async function loadLocalModel(modelId: string, task: 'feature-extraction' | 'reranking' = 'feature-extraction'): Promise<void> {
+  modelId = validateHuggingFaceRepoId(modelId)
   if (task === 'reranking') {
-    await loadLocalReranker(modelId, localModelCacheDir(), hfEndpointOverride ?? process.env.HF_ENDPOINT)
+    await loadLocalReranker(modelId, localModelCacheDir(), getHfEndpoint())
     return
   }
+  return startEmbeddingPreparation(modelId, true)
+}
+
+/** An explicit offline check must reopen the actual files, even if a
+ * previously loaded session still works after the cache was replaced. */
+export async function verifyLocalEmbedding(modelId: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted()
+  await startEmbeddingPreparation(validateHuggingFaceRepoId(modelId), false, signal)
+}
+
+async function startEmbeddingPreparation(modelId: string, allowDownload: boolean, signal?: AbortSignal): Promise<void> {
   const active = localEmbeddingLoads.get(modelId)
-  if (active !== undefined) return active.promise
+  if (active !== undefined) {
+    if (active.cacheDir !== localModelCacheDir()) throw new Error('A model operation is still using the previous cache')
+    return active.promise
+  }
   if (shutdown) throw new Error('local embedding process is shutting down')
   if (localEmbeddingLoads.size >= LOCAL_PROCESS_MAX_PENDING) throw new Error('local embedding process is busy')
   const cacheDir = localModelCacheDir()
   const controller = new AbortController()
-  const promise = prepareLocalEmbedding(modelId, cacheDir, controller.signal)
+  const combined = signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
+  localModelStatus.set(modelId, { model: modelId, status: 'idle', progress: 0, message: '',
+    runtimeState: 'loading', loadStartedAt: Date.now() })
+  const promise = prepareLocalEmbedding(modelId, cacheDir, combined, allowDownload)
     .catch((error: unknown) => {
-      if (!controller.signal.aborted) markLocalModelError(modelId, error instanceof Error ? error.message : String(error))
+      if (!combined.aborted && cacheDir === localModelCacheDir()) markLocalModelError(modelId, error instanceof Error ? error.message : String(error))
       throw error
     })
     .finally(() => {
       if (localEmbeddingLoads.get(modelId)?.cancellation !== undefined) return
       localEmbeddingLoads.delete(modelId)
-      if (controller.signal.aborted && localModelStatus.get(modelId)?.status === 'downloading') {
+      if (combined.aborted || cacheDir !== localModelCacheDir()) {
         localModelStatus.delete(modelId)
       }
     })
@@ -617,15 +648,24 @@ export async function loadLocalModel(modelId: string, task: 'feature-extraction'
   return promise
 }
 
-async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: AbortSignal): Promise<void> {
-  const finalPath = join(cacheDir, modelId)
+async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: AbortSignal, allowDownload: boolean): Promise<void> {
+  const finalPath = await checkWeightDirectory(cacheDir, modelId)
   const downloaded = await isDownloadedAt(finalPath)
   signal.throwIfAborted()
   if (!downloaded) {
+    if (!allowDownload) throw new Error('Local embedding files missing. Download the model in Settings → Local Models.')
+    await requireVacantWeightDirectory(finalPath)
     const staging = join(cacheDir, '.staging')
-    const stagingPath = join(staging, modelId)
+    const stagingPath = await checkWeightDirectory(cacheDir, modelId, '.staging')
+    signal.throwIfAborted()
     localModelStatus.set(modelId, { model: modelId, status: 'downloading', progress: 0, message: '' })
-    await callWorker('download', { modelId, cacheDir: staging })
+    try {
+      await callWorker('download', { modelId, cacheDir: staging })
+    } catch (error) {
+      // An incomplete file in the Transformers.js cache would poison every retry.
+      if (!signal.aborted) await rm(stagingPath, { recursive: true, force: true }).catch(() => {})
+      throw error
+    }
     signal.throwIfAborted()
     if (!(await isDownloadedAt(stagingPath))) {
       throw new Error('local embedding process completed without a valid model cache')
@@ -634,56 +674,27 @@ async function prepareLocalEmbedding(modelId: string, cacheDir: string, signal: 
     // Close the staging pipeline before moving the validated weights.
     await callWorker('release', { modelId, cacheDir: staging })
     signal.throwIfAborted()
-    await mkdir(dirname(finalPath), { recursive: true })
     await promoteDownload(stagingPath, finalPath, signal)
+  } else if (localActiveModelId === modelId) {
+    // A changed tokenizer or weights file invalidates the in-memory runner.
+    // Download / retry and offline self-test must both reopen the disk copy.
+    await callWorker('release', { modelId, cacheDir })
   }
+  signal.throwIfAborted()
+  if (localModelCacheDir() !== cacheDir) throw new Error('Local model cache changed')
+  const fingerprint = await localModelFingerprint(finalPath)
+  if (fingerprint === undefined) throw new Error('Cannot inspect local embedding files')
   signal.throwIfAborted()
   await callWorker('load', { modelId, cacheDir })
   signal.throwIfAborted()
-  const probe = await callWorker('embed', { modelId, cacheDir, texts: ['dsh local embedding readiness probe'], pooling: poolingFor(modelId) }) as number[][]
+  const probe = await callWorker('embed', { modelId, cacheDir,
+    texts: ['Expense receipts 报销发票', 'Winter weather 冬季天气'], pooling: poolingFor(modelId) }) as number[][]
   signal.throwIfAborted()
-  await readiness.publish(cacheDir, modelId, probe[0]?.length ?? 0, true)
-}
-
-/** Promotion retry budget for a staged download. The delays sum to ~10s:
- * long enough for a Windows antivirus or search-indexer scan of freshly
- * written weights to finish, short enough that a genuinely stuck lock still
- * surfaces promptly. */
-const PROMOTION_RETRY_DELAYS_MS = [100, 250, 500, 1000, 1000, 2000, 2000, 3000] as const
-
-/** Locks that a scanner race produces on the promotion path; anything else
- * (a missing staging directory, a disk error) must not be retried. */
-function isTransientPromotionLock(code: string | undefined): boolean {
-  return code === 'EPERM' || code === 'EACCES' || code === 'EBUSY' || code === 'ENOTEMPTY'
-}
-
-/** Move a fully downloaded staging directory into its final cache location.
- * Windows can fail the rename with EPERM for a moment after every process
- * handle is closed, because antivirus or the search indexer is still holding
- * the fresh weights; retry those codes briefly instead of surfacing the scan
- * as a failed download. The staging directory is left intact on failure, so
- * a later retry starts from the same complete download. */
-async function promoteDownload(stagingPath: string, finalPath: string, signal: AbortSignal): Promise<void> {
-  let removedIncompleteCache = false
-  for (let attempt = 0; ; attempt += 1) {
-    signal.throwIfAborted()
-    try {
-      if (!removedIncompleteCache) {
-        if (await isDownloadedAt(finalPath)) return
-        signal.throwIfAborted()
-        await rm(finalPath, { recursive: true, force: true })
-        removedIncompleteCache = true
-        signal.throwIfAborted()
-      }
-      await rename(stagingPath, finalPath)
-      return
-    } catch (error) {
-      const wait = PROMOTION_RETRY_DELAYS_MS[attempt]
-      const code = (error as NodeJS.ErrnoException | undefined)?.code
-      if (wait === undefined || !isTransientPromotionLock(code)) throw error
-      await delay(wait, undefined, { signal })
-    }
-  }
+  if (localModelCacheDir() !== cacheDir) throw new Error('Local model cache changed')
+  // validateEmbeddingResponse has already checked count, dimensions and finiteness.
+  if (probe.some(vector => vector.every(value => value === 0))) throw new Error('Embedding probe produced a zero vector')
+  if (probe[0].every((value, index) => value === probe[1][index])) throw new Error('Embedding probe produced identical vectors for different texts')
+  await readiness.publish(cacheDir, modelId, probe[0].length, fingerprint)
 }
 
 /** Cancel only an active download. A previously ready model is never removed. */
@@ -709,12 +720,13 @@ export async function removeLocalModel(modelId: string): Promise<void> {
   if (localEmbeddingLoads.has(modelId) || localModelStatus.get(modelId)?.status === 'downloading') {
     throw new Error('模型正在下载，完成后才能删除')
   }
+  const root = localModelCacheDir()
   if (localWorker !== null && (localActiveModelId === modelId || getLocalModelStatus(modelId).runtimeState === 'loading')) {
     await callWorker('release', { modelId })
   }
   await readiness.reset()
   localModelStatus.delete(modelId)
-  await rm(join(localModelCacheDir(), modelId), { recursive: true, force: true })
+  await removeWeightFiles(root, modelId, '.staging')
 }
 
 async function terminateLocalWorker(error: Error): Promise<void> {
@@ -777,7 +789,9 @@ async function closeEmbeddingWorker(): Promise<void> {
 }
 
 /** Whether any local model download is currently in flight (migration guard). */
-export function hasActiveLocalModelDownload(): boolean {
+export function hasActiveLocalModelDownload(modelId?: string): boolean {
+  if (modelId !== undefined) return localEmbeddingLoads.has(modelId)
+  if (localEmbeddingLoads.size) return true
   for (const status of localModelStatus.values()) {
     if (status.status === 'downloading') return true
   }

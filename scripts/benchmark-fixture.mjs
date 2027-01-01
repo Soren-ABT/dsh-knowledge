@@ -1,3 +1,19 @@
+import { createRequire } from 'node:module'
+
+// Count with the implementation installed by the checkout under test. A
+// historical --root may predate the direct dependency. Never fall back to
+// another implementation when a current checkout is missing its dependency.
+export function benchmarkTokenizer(require) {
+  try {
+    const load = require('./package.json').dependencies?.['@huggingface/tokenizers']
+      ? require : createRequire(require.resolve('@huggingface/transformers'))
+    return load('@huggingface/tokenizers').Tokenizer
+  } catch (error) {
+    if (error.code !== 'MODULE_NOT_FOUND') throw error
+    throw new Error('Check --root and install the dependencies of that checkout before measuring token counts. ' + error.message)
+  }
+}
+
 export const CONFIG = {
   embeddingProvider: 'none', embeddingBaseUrl: '', embeddingModel: '', embeddingApiKey: '',
   rerankModel: '', rerankBaseUrl: '', rerankApiKey: '', smartChunk: true,

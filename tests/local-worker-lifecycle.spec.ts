@@ -10,7 +10,10 @@ interface ProcessDouble {
 }
 
 type ProcessMode = 'success' | 'backpressure' | 'send_error' | 'crash_once' | 'mismatch' | 'invalid_vectors' | 'hang_download' | 'hang_embed' | 'runtime_error_once' | 'oom_once'
-const processState = vi.hoisted(() => ({ instances: [] as ProcessDouble[], mode: 'success' as ProcessMode }))
+const processState = vi.hoisted(() => ({
+  instances: [] as ProcessDouble[], mode: 'success' as ProcessMode,
+  probe: vi.fn(async () => [[1, 0], [0, 1]]),
+}))
 
 /** Simulated Windows scanner lock on the staging promotion rename. */
 const renameState = vi.hoisted(() => ({ attempts: 0, failCount: 0, code: 'EPERM', markerWrites: 0 }))
@@ -50,7 +53,7 @@ vi.mock('node:child_process', async () => {
 
     send(message: unknown, callback?: (error: Error | null) => void): boolean {
       this.messages.push(message)
-      const request = message as { protocolVersion?: number; id?: number; operation?: string; cacheDir?: string; modelId?: string }
+      const request = message as { protocolVersion?: number; id?: number; operation?: string; cacheDir?: string; modelId?: string; texts?: string[] }
       if (request.id !== undefined && request.operation !== undefined) {
         if (request.operation === 'embed' && processState.mode === 'hang_embed') return true
         if (request.operation === 'embed' && processState.mode === 'send_error') {
@@ -98,13 +101,14 @@ vi.mock('node:child_process', async () => {
           })
           return true
         }
-        queueMicrotask(() => this.emit('message', {
+        queueMicrotask(async () => this.emit('message', {
           protocolVersion: request.protocolVersion,
           id: request.id,
           operation: processState.mode === 'mismatch' ? 'load' : request.operation,
           ok: true,
           ...(request.operation === 'embed'
-            ? { vectors: processState.mode === 'invalid_vectors' ? [[Number.NaN]] : [[1, 0]] }
+            ? { vectors: processState.mode === 'invalid_vectors' ? [[Number.NaN]]
+              : request.texts?.length === 2 ? await processState.probe() : [[1, 0]] }
             : {}),
         }))
       }
@@ -136,6 +140,7 @@ import {
   hasActiveLocalModelDownload,
   loadLocalModel,
   removeLocalModel,
+  verifyLocalEmbedding,
   setLocalModelCacheDir,
   setLocalWorkerIdleTimeoutMs,
 } from '../src/knowledge/embed.js'
@@ -230,6 +235,61 @@ describe('local embedding process lifecycle', () => {
     await removeLocalModel('test/model')
     expect(processState.instances).toHaveLength(0)
     await expect(stat(join(root, 'test', 'model'))).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('rejects a change between opening the model and publishing readiness', async () => {
+    processState.probe.mockImplementationOnce(async () => {
+      await writeFile(join(root, 'test/model/tokenizer.json'), '{"newer":true}')
+      return [[1, 0], [0, 1]]
+    })
+    await expect(verifyLocalEmbedding('test/model')).rejects.toThrow('changed during validation')
+    expect(renameState.markerWrites).toBe(0)
+    await verifyLocalEmbedding('test/model')
+    expect(renameState.markerWrites).toBe(1)
+  })
+
+  it('does not certify a constant encoder or a zero vector', async () => {
+    processState.probe.mockResolvedValueOnce([[1, 0], [1, 0]]).mockResolvedValueOnce([[0, 0], [0, 1]])
+    await expect(verifyLocalEmbedding('test/model')).rejects.toThrow('identical')
+    await expect(verifyLocalEmbedding('test/model')).rejects.toThrow('zero vector')
+    expect(renameState.markerWrites).toBe(0)
+  })
+
+  it('keeps an unrelated directory intact during download and removal', async () => {
+    await mkdir(join(root, 'test/papers'))
+    const paper = join(root, 'test/papers/notes.txt')
+    await writeFile(paper, 'private notes')
+    await expect(loadLocalModel('test/papers')).rejects.toThrow('incomplete model or other files')
+    await expect(removeLocalModel('test/papers')).rejects.toThrow('unrelated files')
+    expect(processState.instances).toHaveLength(0)
+    expect((await stat(paper)).size).toBeGreaterThan(0)
+  })
+
+  it('drops interrupted transfers from staging only when the completed file exists', async () => {
+    const stage = join(root, '.staging/new/model/onnx')
+    await mkdir(stage, { recursive: true })
+    await writeFile(join(stage, 'model.onnx.tmp.31415.7ae3bq'), 'partial')
+    await writeFile(join(stage, 'other.onnx.tmp.31415.7ae3bq'), 'other')
+    await loadLocalModel('new/model')
+    await expect(stat(join(root, 'new/model/onnx/model.onnx.tmp.31415.7ae3bq'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await stat(join(root, 'new/model/onnx/other.onnx.tmp.31415.7ae3bq'))).size).toBe(5)
+  })
+
+  it('reopens the real cache on both explicit retry and self-test, even with a resident model', async () => {
+    await loadLocalModel('test/model')
+    const worker = processState.instances[0]
+    for (const prepare of [loadLocalModel, verifyLocalEmbedding]) {
+      worker.messages.length = 0
+      await writeFile(join(root, 'test/model/tokenizer.json'), '{"changed":true}')
+      await prepare('test/model')
+      expect(worker.messages.map(message => (message as { operation: string }).operation)).toEqual(['release', 'load', 'embed'])
+    }
+  })
+
+  it('refuses an offline self-test without cached weights before starting any child', async () => {
+    await expect(verifyLocalEmbedding('missing/model')).rejects.toThrow('Download the model')
+    expect(processState.instances).toHaveLength(0)
+    expect(hasActiveLocalModelDownload()).toBe(false)
   })
 
   it('cancels queued inference while the model is downloading without a later embedding request', async () => {

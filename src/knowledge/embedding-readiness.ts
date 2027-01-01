@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { lstat, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { LOCAL_MODEL_RUNTIME } from './local-model-runtime.js'
 
@@ -20,7 +20,7 @@ function embeddingReadinessPath(root: string): string {
   return join(root, EMBEDDING_READY_FILE)
 }
 
-async function localModelFingerprint(root: string): Promise<string | undefined> {
+export async function localModelFingerprint(root: string): Promise<string | undefined> {
   const files: Array<{ path: string; size: number; mtimeMs: number }> = []
   const walk = async (directory: string): Promise<void> => {
     for (const entry of await readdir(directory, { withFileTypes: true })) {
@@ -61,8 +61,11 @@ export async function readEmbeddingReadiness(cacheDir: string, modelId: string):
   }
 }
 
-async function writeEmbeddingReadiness(root: string, modelId: string, dimensions: number): Promise<void> {
+async function writeEmbeddingReadiness(root: string, modelId: string, dimensions: number, expectedFingerprint?: string): Promise<void> {
   const fingerprint = await localModelFingerprint(root)
+  if (expectedFingerprint !== undefined && expectedFingerprint !== fingerprint) {
+    throw new Error('Local embedding files changed during validation. Run the self-test again.')
+  }
   if (fingerprint === undefined || dimensions <= 0) return
   const record: LocalEmbeddingReadiness = {
     schemaVersion: 1,
@@ -84,20 +87,19 @@ async function writeEmbeddingReadiness(root: string, modelId: string, dimensions
 }
 
 export async function isDownloadedAt(modelRoot: string): Promise<boolean> {
+  const nonempty = (path: string) => lstat(path).then(info => info.isFile() && info.size > 0, () => false)
   try {
-    const [config, onnxEntries, tokenizer] = await Promise.all([
-      stat(join(modelRoot, 'config.json')),
-      readdir(join(modelRoot, 'onnx')),
-      Promise.any([
-        stat(join(modelRoot, 'tokenizer.json')),
-        stat(join(modelRoot, 'tokenizer_config.json')),
-        stat(join(modelRoot, 'vocab.txt')),
-        stat(join(modelRoot, 'spiece.model')),
-      ]),
+    const [config, onnxEntries, ...tokenizers] = await Promise.all([
+      nonempty(join(modelRoot, 'config.json')),
+      readdir(join(modelRoot, 'onnx'), { withFileTypes: true }),
+      nonempty(join(modelRoot, 'tokenizer.json')),
+      nonempty(join(modelRoot, 'vocab.txt')),
+      nonempty(join(modelRoot, 'spiece.model')),
     ])
-    if (config.size <= 0 || tokenizer.size <= 0) return false
-    for (const name of onnxEntries) {
-      if (name.endsWith('.onnx') && (await stat(join(modelRoot, 'onnx', name))).size > 0) return true
+    // Tokenizer settings alone do not constitute a vocabulary.
+    if (!config || !tokenizers.some(Boolean)) return false
+    for (const entry of onnxEntries) {
+      if (entry.isFile() && entry.name.endsWith('.onnx') && await nonempty(join(modelRoot, 'onnx', entry.name))) return true
     }
     return false
   } catch {
@@ -112,10 +114,10 @@ export class EmbeddingReadinessWriter {
   private current?: { root: string; dimensions: number; promise: Promise<void> }
   private tail = Promise.resolve()
 
-  publish(cacheDir: string, modelId: string, dimensions: number, force = false): Promise<void> {
+  publish(cacheDir: string, modelId: string, dimensions: number, expectedFingerprint?: string): Promise<void> {
     const root = join(cacheDir, modelId)
-    if (!force && this.current?.root === root && this.current.dimensions === dimensions) return this.current.promise
-    const promise = this.tail.then(() => writeEmbeddingReadiness(root, modelId, dimensions))
+    if (expectedFingerprint === undefined && this.current?.root === root && this.current.dimensions === dimensions) return this.current.promise
+    const promise = this.tail.then(() => writeEmbeddingReadiness(root, modelId, dimensions, expectedFingerprint))
     this.current = { root, dimensions, promise }
     this.tail = promise.catch(() => {
       if (this.current?.promise === promise) this.current = undefined

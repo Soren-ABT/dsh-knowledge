@@ -4,6 +4,12 @@ import type { MineruModelFile } from './mineru-deployment-types.js'
  * Metadata: official HF API, 2026-09-27. YAML uses Git blob IDs; LFS uses SHA-256.
  * Only required registry paths, excluding README/metadata. Sizes are bytes. */
 export const MINERU_RUNTIME_VERSION = '4.0.6'
+// MinerU's broad transitive range can silently change the Middle JSON contract.
+export const MINERU_DOCVORTEX_VERSION = '0.12.1'
+/** Last CPython 3.10-compatible release with a Windows x64 wheel (Middle JSON 2.0). */
+export function managedDocvortexVersion(pythonVersion?: string): string {
+  return pythonVersion?.startsWith('3.10.') ? '0.5.18' : MINERU_DOCVORTEX_VERSION
+}
 export const MINERU_MODEL_REPO = 'opendatalab/MinerU-4_models_onnx'
 export const MINERU_MODEL_REVISION = '358310b4f64b95f9fefc372ad899356e4111f376'
 export const MINERU_MODEL_DIRECTORY = 'MinerU-4_models_onnx'

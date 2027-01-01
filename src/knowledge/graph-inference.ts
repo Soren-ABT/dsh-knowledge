@@ -226,9 +226,7 @@ async function localTokenizer(dir: string) {
   const definition = JSON.parse((await checked(dir, 'tokenizer.json')).toString())
   const config = JSON.parse((await checked(dir, 'tokenizer_config.json')).toString())
   const require = createRequire(import.meta.url)
-  const { Tokenizer } = createRequire(require.resolve('@huggingface/transformers'))('@huggingface/tokenizers') as {
-    Tokenizer: new (definition: unknown, config: unknown) => Tokenizer
-  }
+  const { Tokenizer } = require('@huggingface/tokenizers') as typeof import('@huggingface/tokenizers')
   return new Tokenizer({ ...definition, padding: null, truncation: null }, config)
 }
 

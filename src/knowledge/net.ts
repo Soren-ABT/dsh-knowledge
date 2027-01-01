@@ -1,34 +1,40 @@
 /**
  * Shared HTTP helpers. Node's built-in fetch (undici) ignores HTTP_PROXY /
  * HTTPS_PROXY / NO_PROXY — the reason a browser can reach a site while a
- * plugin request dies with a bare "fetch failed". `applyGlobalProxy` routes
- * EVERY global fetch in the process (including transformers.js model
- * downloads, which call the bare global fetch) through undici's
- * EnvHttpProxyAgent when a proxy is configured, and `httpFetch` adds a
- * timeout, one retry, and the real error cause chain.
+ * plugin request dies with a bare "fetch failed". Host requests select a
+ * dispatcher per request, including Transformers.js downloads.
  * @module dsh-knowledge/knowledge/net
  */
 
-import { Agent, EnvHttpProxyAgent, setGlobalDispatcher } from 'undici'
+import { Agent, EnvHttpProxyAgent } from 'undici'
+import { streamHubFile } from './hf-transfer.js'
 
-let proxyApplied = false
+let proxyAgent: EnvHttpProxyAgent | undefined
 let localAgent: Agent | undefined
 
 /**
- * Make every `fetch()` in the process honor HTTP_PROXY / HTTPS_PROXY /
- * NO_PROXY. Safe when no proxy is configured (direct connections, unchanged
- * behavior); idempotent. Must be called before any download starts.
+ * Host code must leave other plugins' global networking settings alone.
+ * A local model mirror or loopback API never needs a remote proxy.
  */
-export function applyGlobalProxy(): void {
-  if (proxyApplied) return
-  proxyApplied = true
-  const proxy = process.env.HTTPS_PROXY ?? process.env.HTTP_PROXY
-  if (proxy === undefined || proxy.trim() === '') return
-  try {
-    setGlobalDispatcher(new EnvHttpProxyAgent())
-  } catch {
-    // A malformed proxy env must never break plugin load — fetch stays direct.
+export function requestDispatcher(url: string | URL): { dispatcher?: import('undici').Dispatcher } {
+  if (/^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?::\d+)?(?:\/|$)/i.test(String(url))) {
+    return { dispatcher: localAgent ??= new Agent() }
   }
+  const env = process.env
+  if (![env.https_proxy, env.HTTPS_PROXY, env.http_proxy, env.HTTP_PROXY].some(value => value?.trim())) return {}
+  try {
+    return { dispatcher: proxyAgent ??= new EnvHttpProxyAgent() }
+  } catch {
+    return {}
+  }
+}
+
+/** Install on the isolated Transformers.js instance, never on globalThis. */
+export function fetchModelFile(url: string | URL, options: RequestInit = {}): Promise<Response> {
+  if ((!options.method || options.method === 'GET') && !new Headers(options.headers).has('range')) {
+    return streamHubFile(options, (headers, signal) => fetch(url, { ...options, ...requestDispatcher(url), headers, signal }))
+  }
+  return fetch(url, { ...options, ...requestDispatcher(url) })
 }
 
 export interface HttpFetchOptions {
@@ -57,7 +63,7 @@ export interface HttpFetchOptions {
   signal?: AbortSignal
 }
 
-/** fetch through the global (proxy-aware) dispatcher with timeout + one retry. */
+/** Fetch through the configured dispatcher with timeout + one retry. */
 export async function httpFetch(url: string, options: HttpFetchOptions = {}): Promise<Response> {
   const { method, headers, body, redirect, signal } = options
   const timeoutMs = positiveDuration(options.timeoutMs, 30000)
@@ -79,7 +85,7 @@ export async function httpFetch(url: string, options: HttpFetchOptions = {}): Pr
       return await fetch(url, {
         method,
         ...(options.dispatcher ? { dispatcher: options.dispatcher }
-          : options.loopback ? { dispatcher: localAgent ??= new Agent() } : {}),
+          : options.loopback ? { dispatcher: localAgent ??= new Agent() } : requestDispatcher(url)),
         headers,
         body: body as BodyInit,
         signal: signal !== undefined
