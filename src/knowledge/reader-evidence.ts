@@ -100,7 +100,8 @@ export async function readerEvidence(store: Store, bases: readonly string[], tit
     && !extractStrictIdentifiers(remainder).some(key => isRecordKey(key) && !linkKeys.includes(key.value.toLowerCase()))
     ? searchHitOf(anchor, { id: anchor.id, score: extra }) : undefined
   const nearby: ReaderHit[] = local ? [{ ...local, documentTitle: doc.title, readerRange }] : []
-  if (!wanted.length) {
+  if (!wanted.length || (!wanted.some(value => isRecordKey({ value, kind: 'compound' }))
+    && /\p{Script=Han}/u.test(section) && /[a-z]/iu.test(section))) {
     if (!short || !current() || adjacent.length > 1) return
     const origin = { ...searchHitOf(anchor, { id: anchor.id, score: 0 })!, text: section, documentTitle: doc.title }
     const related = await relatedPassages(origin, excerpt, question, async query => {
@@ -162,7 +163,11 @@ export async function readerEvidence(store: Store, bases: readonly string[], tit
     facts.sort((a, b) => b.score - a.score)
     hits.push(...(focusedRecord(question, facts) ? facts.slice(0, 1) : facts))
   }
-  if (local && extra && !adjacent.length && hits.every(hit => hit.score === 0)) return { hits: nearby, current }
+  // A Chinese field name need not occur in the English companion or
+  // vice versa. Suppress weak matches only for a self-contained sentence
+  // followed by a local answer, never for a bare serial number.
+  if (local && extra && !adjacent.length && /[。！？.!?]$/u.test(excerpt)
+    && hits.every(hit => hit.score === 0)) return { hits: nearby, current }
   if (local && (adjacent.length || extra || !hits.length)) hits.unshift(...nearby)
   if (hits.length > 3) return
   return { hits, current }

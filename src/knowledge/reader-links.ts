@@ -4,6 +4,11 @@ import { terms } from './title-index.js'
 import type { SearchHit } from './types.js'
 
 const weekdays = /星期[日天一二三四五六]|周[日天一二三四五六]|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b/giu
+function daysOfWeek(s: string) {
+  const en = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+  return new Set((s.match(weekdays) ?? []).map(day =>
+    /^[a-z]/iu.test(day) ? en.indexOf(day.toLowerCase()) : '日一二三四五六'.indexOf(day.at(-1)!.replace('天', '日'))))
+}
 const ignore = /^(?:this|that|these|those|there|after|before|only|other|also|first|when|while|then|next|have|some|made|time|need|from|last|about|again|under|one|two|small|large|both|each)$/iu
 
 // A translated record may share only a printed name, an explicitly
@@ -13,9 +18,17 @@ function literalBridge(selection: string, text: string) {
   const suffix = /(?:尾号|末(?:尾)?四位|(?:order|account|card) ending(?: in)?)\s*[:：#]?\s*(\d{4,8})(?!\d)/iu
   const number = suffix.exec(selection)?.[1]
   if (number) return { query: number, applies: (s: string) => suffix.exec(s)?.[1] === number }
-  const alias = /(?:\bas|\bcalled|\bnamed|又名|称为|叫|英文名为|译为)\s*[“「"]?([A-Z][a-z]{2,} [A-Z][a-z]{2,}|\p{Script=Han}{2,8}(?=\s+[a-z]))/u.exec(text)?.[1]
-  const name = alias ?? /\b(?:[A-Z][a-z]{2,} [A-Z][a-z]{2,}|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day [a-z]{4,})\b/u.exec(selection)?.[0]
+  const labels = (s: string) => [...s.matchAll(/\b[A-Z][a-z]{2,}(?: (?:of|the|and|at|in|for|to)){0,2} [A-Z][a-z]{2,}\b/gu)]
+    .map(m => m[0]).filter(name => !/^(?:The|Our|This|That|Your|Which|What|For|From|After|Use|See) /u.test(name))
+  // A single CJK phrase embedded between English words in a bilingual
+  // record is often the printed name in the other catalog.
+  const translated = [...text.matchAll(/[a-z]\s+[“「"]?(\p{Script=Han}{2,12})[”」"]?(?=\s+[a-z])/gu)]
+  const explicit = /(?:\bas|\bcalled|\bnamed|又名|称为|叫|名为|译为)\s*[“「"]?([A-Z][a-z]{2,} [A-Z][a-z]{2,}|\p{Script=Han}{2,8}(?=\s+[a-z]))/u.exec(text)?.[1]
+  const names = labels(text)
+  const name = (translated.length === 1 ? translated[0][1] : undefined)
+    ?? explicit ?? labels(selection)[0] ?? /\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day [a-z]{4,}\b/u.exec(selection)?.[0]
     ?? /\b([A-Z][a-z]{3,}) (?=branch|office|campus|division|station|department)\b/u.exec(selection)?.[1]
+    ?? (names.length === 1 ? names[0] : undefined)
   if (name && !/^(?:The|Our|This|That|Your|Which|What) /u.test(name))
     return { query: name, applies: (s: string) => containsStrictIdentifier(s, { kind: 'compound', value: name }) }
   const site = /[东西南北中上下前后][门区站楼馆店厂院]/u.exec(selection)?.[0]
@@ -39,8 +52,6 @@ function namedSource(topic: string, title: string) {
 // Compare literal names and phrases only on a bounded local shortlist.
 // Field words in the question are tie breakers, never the bridge itself.
 function affinity(source: string, text: string, question: string, focus: string) {
-  const days = source.match(weekdays)
-  if (days?.length && text.match(weekdays)?.some(day => !days.includes(day))) return 0
   const books = [...focus.matchAll(/《[^》\n]{2,64}》/gu)]
   if (books.length && text.includes('《') && !books.some(m => text.includes(m[0]))) return 0
   // A shared surname or first component cannot resolve conflicting names.
@@ -83,6 +94,7 @@ function destinations(text: string) {
   for (const match of text.matchAll(/(?:交给|转交|移交|委托|转至|负责方为)(?:了)?[「“《]?(\p{Script=Han}{2,10})(?=[」”》。！；，\s]|$)/gu)) names.push(match[1])
   for (const match of text.matchAll(/(?:称为|叫|使用|用|是|分配给|设为)[“「"]([^”」"\n]{2,24})[”」"]|\b([A-Z][a-z]{2,}) (?:profile|preset|configuration|plan|template)\b/gu)) names.push(match[1] ?? match[2])
   for (const match of text.matchAll(/(?:预设|模板|方案|配置)(?:为|叫|是)(\p{Script=Han}{2,6})(?=[，。；、\s]|$)/gu)) names.push(match[1])
+  for (const match of text.matchAll(/(?:分到|分配到|使用|对应)([红橙黄绿青蓝紫白黑灰粉]色)(?:通道|线路|分组|接口)/gu)) names.push(match[1])
   return [...new Set(names)].slice(0, 3)
 }
 
@@ -98,6 +110,7 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
   const sentence = text.split(/[。！？!?]|\.\s/u).find(s => s.includes(selection)) ?? selection
   const clues = topic.replace(/\b\d{1,4}\b/gu, ' ')
   const bridge = literalBridge(selection, text)
+  const days = daysOfWeek(text + ' ' + question)
   let candidates = await lookup(clues + '\n' + question.slice(0, 160))
   if (bridge && !candidates.some(hit => eligible(hit) && bridge.applies(hit.text))) {
     const extra = await lookup(bridge.query)
@@ -106,6 +119,9 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
   const exclusions = [...text.matchAll(/\b(?:not (?:the )?([a-z]{4,})|([a-z]{4,}) (?:fare|rate|offer|discount) (?:doesn't|does not) apply)\b/giu)]
     .map(m => (m[1] ?? m[2]).toLowerCase())
   const ranked = candidates.filter(eligible).map(hit => {
+    const calendar = days.size ? daysOfWeek(hit.text) : undefined
+    const sameDay = calendar && [...calendar].some(day => days.has(day))
+    if (calendar?.size && !sameDay) return { hit, value: 0 }
     if (exclusions.some(word => hit.text.toLowerCase().includes(word))
       || /(?:别|不要|不按).{0,8}去年/u.test(text) && /去年|往年/u.test(hit.text)) return { hit, value: 0 }
     if (bridge && /^\d+$/u.test(bridge.query) && !bridge.applies(hit.text)) return { hit, value: 0 }
@@ -117,15 +133,26 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
     const title = hit.documentTitle.replace(/\.[a-z0-9]{1,6}$/iu, '')
     const named = value && namedSource(topic, title)
     const literal = bridge?.applies(hit.text) === true
-    return { hit, literal, value: value + (named ? 3 : 0) + (literal ? 12 : 0) }
+    return { hit, literal, value: value + (named ? 3 : 0) + (literal ? 12 : 0) + (sameDay && (literal || value) ? 8 : 0) }
   })
     .filter(x => x.value >= 5).sort((a, b) => Number(!!b.literal) - Number(!!a.literal) || b.value - a.value)
-  if (!ranked.length || (ranked[1]?.value === ranked[0].value && ranked[1].literal === ranked[0].literal)) return []
+  if (!ranked.length) return []
+  if (ranked[1]?.value === ranked[0].value && ranked[1].literal === ranked[0].literal) {
+    // For two records that repeat the exact printed label, show both
+    // originals so the reader can compare their conditions. Never break
+    // a tie on fuzzy overlap or on insertion order.
+    if (!ranked[0].literal || ranked[2]?.value === ranked[0].value) return []
+    return ranked.slice(0, 2).map(row => row.hit)
+  }
   const best = ranked[0].hit
   const next = destinations(best.text).filter(name => !text.includes(name))
-  const profile = /\b(?:profile|preset|configuration|template|card)\b|预设|模板|配置/iu.test(best.text)
+  const profile = /\b(?:profile|preset|configuration|template|card)\b|预设|模板|配置|通道|线路/iu.test(best.text)
   if (!next.length || (!profile && !/\b(?:who|which|where|whose)\b|谁|哪[位里儿]|何处/iu.test(question))) return [best]
   const linked = (await lookup(next.join(' ') + ' ' + question.slice(0, 128)))
     .filter(hit => eligible(hit) && hit.docId !== best.docId && next.some(name => hit.text.includes(name)))
+  if (next.length > 1 && linked.length > 1) {
+    const complete = linked.filter(hit => next.every(name => hit.text.includes(name)))
+    if (complete.length === 1) return [best, complete[0]]
+  }
   return linked.length === 1 ? [best, linked[0]] : [best]
 }
