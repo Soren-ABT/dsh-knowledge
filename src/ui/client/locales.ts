@@ -17,6 +17,7 @@ export type KnowledgeKey =
   | 'readerStale' | 'readerLimit' | 'readerBusy' | 'readerFailed' | 'readerLoading' | 'readerNoPage'
   | 'readerText' | 'readerHeading' | 'readerBlock' | 'readerPageOnly' | 'readerPrev' | 'readerNext' | 'readerZoom'
   | 'readerFindPart' | 'readerFindingPart'
+  | 'readerRecordedPages' | 'readerBackToQuote' | 'readerBackToPassage'
   | 'readerFit' | 'readerPages' | 'readerRetry' | 'readerUntitled' | 'readerContext' | 'readerBound' | 'readerPart'
   | 'mineruLocalOption' | 'mineruLocalDesc' | 'mineruLocalUrl' | 'mineruLocalKey'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
@@ -475,6 +476,7 @@ export const zh: Record<KnowledgeKey, string> = {
   readerPart: '片段 {n}', readerNoPage: '本页未定位到唯一摘录，可翻页核对。', readerText: '已在原页定位到摘录文字。',
   readerHeading: '已定位到唯一一行标题文字。索引中的 ## 标记未计入匹配。',
   readerFindPart: '按段查找 PDF 原页', readerFindingPart: '查找范围为摘录的第 {n} 段。',
+  readerRecordedPages: '摘录涉及 {count} 页', readerBackToQuote: '回到引文', readerBackToPassage: '回到摘录位置',
   readerBlock: '标出的是解析时记录的区块范围。', readerPageOnly: '解析结果只记录了页码。',
   readerPrev: '上一页', readerNext: '下一页', readerZoom: '放大', readerFit: '适应宽度', readerPages: '第 {n} 页，共 {count} 页',
   readerContext: '高亮为本轮检索返回的文字，灰色为相邻原文。', readerBound: '最多展示 {n} 个检索片段。',
@@ -1003,6 +1005,7 @@ export const en: Record<KnowledgeKey, string> = {
   readerPart: 'Part {n}', readerNoPage: 'No unique match on this page. Browse the pages to check.', readerText: 'The excerpt text was located on this page.',
   readerHeading: 'Matched one complete title line, ignoring the leading ## in the index.',
   readerFindPart: 'Find a paragraph in the PDF', readerFindingPart: 'Search limited to paragraph {n} of this excerpt.',
+  readerRecordedPages: 'Pages recorded for this excerpt ({count})', readerBackToQuote: 'Return to quote', readerBackToPassage: 'Return to passage',
   readerBlock: 'The outline shows a recorded block, which may include other text.', readerPageOnly: 'Only the page number was recorded.',
   readerPrev: 'Previous page', readerNext: 'Next page', readerZoom: 'Zoom in', readerFit: 'Fit width', readerPages: 'Page {n} of {count}',
   readerContext: 'Highlight shows retrieved text. Muted text is nearby context.', readerBound: 'Showing up to {n} retrieved passages.',

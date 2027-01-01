@@ -1,0 +1,213 @@
+import { createRequire } from 'node:module'
+import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { build } from 'esbuild'
+import { afterEach, beforeAll, expect, it, vi } from 'vitest'
+import { en, zh } from '../src/ui/client/locales.js'
+
+const sdk = process.env.DSH_SDK_DIR || fileURLToPath(new URL('../../dsh/', import.meta.url))
+const { JSDOM } = createRequire(join(sdk, 'package.json'))('jsdom')
+const passage = 'Handover on May 10.\n\nCedar clearance takes effect on May 16.'
+const first = { baseId: 'kb', docId: 'a', chunkId: 'a1', title: 'Handover.pdf', index: 0, rank: 1,
+  start: 7, end: 7 + passage.length, revision: 'r1', fingerprint: 'a'.repeat(64) }
+const second = { ...first, docId: 'b', chunkId: 'b1', title: 'Clearance.pdf', rank: 2, fingerprint: 'b'.repeat(64) }
+const excerpt = { title: 'Current title', before: '', passage, after: '', hasPdf: true, pages: [0, 2] }
+const image = (page = 2) => ({ page, count: 4, png: 'AA==', match: page === 2 ? 'text' : 'none',
+  boxes: page === 2 ? [[0.1, 0.2, 0.7, 0.3]] : [] })
+let fixture, page
+
+beforeAll(async () => {
+  // Mount the real turn controls and compact reader. The host SDK supplies React and jsdom.
+  const result = await build({
+    stdin: {
+      loader: 'tsx', resolveDir: fileURLToPath(new URL('../', import.meta.url)),
+      contents: `
+        import { createRoot } from 'react-dom/client'
+        import { flushSync } from 'react-dom'
+        import { KnowledgeApi, SourceReadError } from './src/ui/client/api'
+        import { installTurnSources } from './src/ui/client/turn-sources'
+        window.api = new KnowledgeApi()
+        window.SourceReadError = SourceReadError
+        const root = createRoot(document.getElementById('root'))
+        window.mount = (locale, refs) => {
+          let Tail
+          const slots = { inject: (_, install) => install(), register: (_, component) => { Tail = component } }
+          installTurnSources({ effect: f => f() }, slots, window.api, key => locale[key])
+          const snapshots = { 'tool-call': [], 'turn-tail': [], context: [
+            { source: { kind: 'dsh-knowledge', knowledgeSources: refs } }
+          ] }
+          const nodes = { turnDataSource: (_, key) => ({ getSnapshot: () => snapshots[key], subscribe: () => () => {} }) }
+          flushSync(() => root.render(<Tail turn={{ turn: 1 }} useChat={select => select({ nodes })} />))
+        }
+        window.unmount = () => root.unmount()
+      `,
+    },
+    nodePaths: [join(sdk, 'packages/client/ui-react/node_modules'), join(sdk, 'apps/web/node_modules')],
+    bundle: true, write: false, jsx: 'automatic', platform: 'browser',
+    define: { 'process.env.NODE_ENV': '"production"' },
+  })
+  fixture = result.outputFiles[0].text
+})
+
+afterEach(() => {
+  page.window.unmount()
+  page.window.close()
+})
+
+function render({ refs = [first], locale = en, data = excerpt } = {}) {
+  page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
+  const { window } = page
+  const doc = window.document
+  window.HTMLDialogElement.prototype.showModal = function () { this.open = true }
+  window.HTMLDialogElement.prototype.close = function () { this.open = false }
+  window.HTMLElement.prototype.scrollIntoView = vi.fn()
+  window.eval(fixture)
+  const api = window.api
+  api.sourceWindow = vi.fn(async () => data)
+  api.sourcePage = vi.fn(async (_ref, _signal, n) => image(n))
+  window.mount(locale, refs)
+  const get = selector => doc.querySelector(selector)
+  const opener = get('.kb-source-open')
+  const atPage = n => vi.waitFor(() => expect(get('.kb-source-page')?.dataset.page).toBe(String(n)))
+  const open = async () => {
+    expect(api.sourceWindow).not.toHaveBeenCalled()
+    opener.focus()
+    opener.click()
+    await vi.waitFor(() => expect(get('mark')?.textContent).toBe(data.passage))
+  }
+  return { doc, window, api, get, opener, open, atPage }
+}
+
+it('uses only recorded pages, sends zero-based requests and restores the exact quote rather than the first page', async () => {
+  const focus = { start: first.start, end: first.start + 19 }
+  const { doc, api, get, open, atPage } = render({ refs: [{ ...first, focus }], locale: zh,
+    data: { ...excerpt, passage: passage.slice(0, 19), pages: [0, 0, -1, 2, 1.2] } })
+  await open()
+  const pages = [...doc.querySelectorAll('.kb-recorded-pages button')]
+  expect(pages.map(b => b.textContent)).toEqual(['原文第 1 页', '原文第 3 页'])
+  get('.kb-source-excerpt').click()
+  expect(api.sourceWindow).toHaveBeenCalledOnce()
+  expect(api.sourcePage).not.toHaveBeenCalled()
+  pages[0].click()
+  await atPage(1)
+  expect(get('.kb-source-prev').disabled).toBe(true)
+  expect(get('.kb-source-box')).toBeNull()
+  expect(get('.kb-source-relocate').textContent).toBe(zh.readerBackToQuote)
+  get('.kb-source-relocate').click()
+  await atPage(3)
+  expect(get('.kb-source-box')).toBeTruthy()
+  get('.kb-source-original').click()
+  get('.kb-source-relocate').click()
+  expect(api.sourcePage.mock.calls.map(([ref, , n]) => [ref.focus, n])).toEqual([[focus, 0], [focus, undefined]])
+})
+
+it('preserves the chosen paragraph and zoom during manual navigation and resets them for the next source', async () => {
+  const { doc, api, get, open, atPage } = render({ refs: [first, second] })
+  await open()
+  get('.kb-source-find summary').click()
+  get('.kb-source-find button:last-child').click()
+  await atPage(3)
+  expect(doc.activeElement).toBe(get('.kb-source-original'))
+  get('.kb-source-body [aria-pressed=false]').click()
+  await vi.waitFor(() => expect(get('.kb-source-page').style.width).toBe('200%'))
+  get('.kb-source-next').click()
+  await atPage(4)
+  expect(get('.kb-source-next').disabled).toBe(true)
+  expect(get('.kb-source-page').style.width).toBe('200%')
+  expect(get('.kb-source-relocate').textContent).toBe(en.readerBackToPassage)
+  get('.kb-source-relocate').click()
+  await atPage(3)
+  expect(get('.kb-source-page').style.width).toBe('200%')
+  expect(api.sourcePage.mock.calls.map(([, , n]) => n)).toEqual([undefined, 3, undefined])
+  for (const [ref] of api.sourcePage.mock.calls) expect(ref.focus).toEqual({ start: first.start + passage.indexOf('Cedar'), end: first.end })
+  get('.kb-source-steps button:last-child').click()
+  await vi.waitFor(() => expect(get('mark')).toBeTruthy())
+  get('.kb-source-original').click()
+  await atPage(3)
+  expect(api.sourcePage.mock.calls.at(-1)[0]).toEqual(second)
+  expect(get('.kb-source-page').style.width).toBe('100%')
+})
+
+it.each([{ pages: [] }, { pages: [0, 1, 2, 3] }])('does not offer PDF rendering for a text-only source ($pages)', async ({ pages }) => {
+  const { api, get, open } = render({ data: { ...excerpt, pages, hasPdf: false } })
+  await open()
+  expect(get('.kb-source-original')).toBeNull()
+  expect(get('.kb-recorded-pages button')).toBeNull()
+  if (pages.length) {
+    expect(get('details.kb-recorded-pages').open).toBe(false)
+    expect(get('.kb-recorded-pages').textContent).toContain('Source page 4')
+  } else expect(get('.kb-recorded-pages')).toBeNull()
+  expect(api.sourcePage).not.toHaveBeenCalled()
+})
+
+it('aborts superseded reads, drops late pages and returns focus to the invoking turn after Escape', async () => {
+  const { api, doc, get, open, opener, window } = render({ refs: [first, second] })
+  const pending = Promise.withResolvers()
+  api.sourcePage.mockImplementationOnce(() => pending.promise)
+  await open()
+  get('.kb-source-original').click()
+  await vi.waitFor(() => expect(api.sourcePage).toHaveBeenCalledOnce())
+  const signal = api.sourcePage.mock.calls[0][1]
+  get('.kb-source-original').click()
+  api.sourceWindow.mockResolvedValueOnce({ ...excerpt, title: 'Next source', passage: 'Other words', pages: [] })
+  get('.kb-source-steps button:last-child').click()
+  await vi.waitFor(() => expect(get('mark')?.textContent).toBe('Other words'))
+  expect(signal.aborted).toBe(true)
+  pending.resolve(image())
+  await new Promise(resolve => window.requestAnimationFrame(resolve))
+  expect(get('h3').textContent).toBe('Next source')
+  expect(get('.kb-recorded-pages')).toBeNull()
+  expect(get('img')).toBeNull()
+  expect(api.sourcePage).toHaveBeenCalledOnce()
+  get('.kb-source-return').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await vi.waitFor(() => expect(doc.activeElement).toBe(opener))
+  expect(get('dialog')).toBeNull()
+})
+
+it('clears a rendered page, metadata and controls on scope removal, even while focused on the page', async () => {
+  const { api, doc, get, open, atPage, window } = render()
+  await open()
+  get('.kb-source-original').click()
+  await atPage(3)
+  get('.kb-source-viewport').focus()
+  window.fetch = vi.fn(async () => Response.json({ ok: true, value: { enabled: false, enabledBaseIds: [] } }))
+  await api.setKnowledgeToggle({ enabled: false })
+  await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toContain(en.readerMissing))
+  expect(doc.activeElement).toBe(get('.kb-source-return'))
+  expect(get('img')).toBeNull()
+  expect(get('.kb-source-original')).toBeNull()
+  expect(get('h3').textContent).toBe(en.readerUntitled)
+  expect(get('.kb-source-error button')).toBeNull()
+})
+
+it('keeps an in-flight PDF hidden when the enabled library changes before its response arrives', async () => {
+  const { api, get, open, window } = render()
+  const pending = Promise.withResolvers()
+  api.sourcePage.mockImplementationOnce(() => pending.promise)
+  await open()
+  get('.kb-recorded-pages button:first-child').click()
+  await vi.waitFor(() => expect(api.sourcePage).toHaveBeenCalledOnce())
+  window.fetch = vi.fn(async () => Response.json({ ok: true, value: { enabled: true, enabledBaseIds: ['other'] } }))
+  await api.setKnowledgeToggle({ enabled: true })
+  expect(api.sourcePage.mock.calls[0][1].aborted).toBe(true)
+  pending.resolve(image(0))
+  await new Promise(resolve => window.requestAnimationFrame(resolve))
+  expect(get('[role=alert]').textContent).toContain(en.readerMissing)
+  expect(get('img')).toBeNull()
+  expect(get('mark')).toBeNull()
+  expect(get('.kb-recorded-pages')).toBeNull()
+  expect(get('.kb-source-original')).toBeNull()
+})
+
+it('retries a busy preview on the requested page but stops on a changed revision', async () => {
+  const { api, get, open, window } = render()
+  api.sourcePage.mockRejectedValueOnce(new window.SourceReadError(429)).mockRejectedValueOnce(new window.SourceReadError(409))
+  await open()
+  get('.kb-recorded-pages button:last-child').click()
+  await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toContain(en.readerBusy))
+  get('.kb-source-error button').click()
+  await vi.waitFor(() => expect(get('[role=alert]')?.textContent).toContain(en.readerStale))
+  expect(api.sourcePage.mock.calls.map(([, , n]) => n)).toEqual([2, 2])
+  expect(get('.kb-source-error button')).toBeNull()
+  expect(get('.kb-source-original')).toBeNull()
+})

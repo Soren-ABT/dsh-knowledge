@@ -51,6 +51,9 @@ const css = `
 .kb-source-viewer .kb-source-find summary:focus-visible { outline:2px solid ${C.accent}; outline-offset:1px }
 .kb-source-viewer .kb-source-find button { display:block; margin-top:7px; width:100%; padding:7px 9px; text-align:start }
 .kb-source-viewer .kb-source-find b { margin-inline-end:7px; font-variant-numeric:tabular-nums }
+.kb-source-viewer .kb-recorded-pages { margin-top:8px; font-size:12px; font-variant-numeric:tabular-nums }
+.kb-source-viewer .kb-recorded-pages summary { cursor:pointer; padding:4px 0 }
+.kb-source-viewer .kb-recorded-pages summary:focus-visible { outline:2px solid ${C.accent} }
 .kb-source-viewer mark {
   display:inline; color:${C.text}; background:color-mix(in srgb,#f1b948 29%,${C.surface});
   -webkit-box-decoration-break:clone; box-decoration-break:clone; padding:2px 0; border-radius:2px;
@@ -104,8 +107,29 @@ function Excerpt({ view, t, literal }: { view: SourceWindow; t: Translate; liter
   </>
 }
 
-function Page({ page, t, select }: { page: SourcePage; t: Translate; select(n: number): void }): JSX.Element {
-  const [zoom, setZoom] = useState(false)
+/** These are the overlapping page spans of the live excerpt. They do not establish a unique text match. */
+function RecordedPages({ view, t, open }: { view: SourceWindow; t: Translate; open(n: number): void }): JSX.Element | null {
+  if (!Array.isArray(view.pages)) return null
+  const pages = [...new Set(view.pages.slice(0, 64).filter(n => Number.isSafeInteger(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER))]
+  if (!pages.length) return null
+  const label = t('readerRecordedPages').replace('{count}', String(pages.length))
+  const list = <div className="kb-source-inline" role="group" aria-label={label}>
+    {pages.map(n => {
+      const page = t('sourcePage').replace('{page}', String(n + 1))
+      return view.hasPdf
+        ? <button type="button" key={n} onClick={() => open(n)}>{page}</button>
+        : <span className="kb-source-meta" key={n}>{page}</span>
+    })}
+  </div>
+  return pages.length > 3
+    ? <details className="kb-recorded-pages"><summary>{label}</summary>{list}</details>
+    : <div className="kb-recorded-pages">{list}</div>
+}
+
+function Page({ page, t, select, zoom, setZoom, manual, literal }: {
+  page: SourcePage; t: Translate; select(n?: number): void
+  zoom: boolean; setZoom(value: boolean): void; manual: boolean; literal: boolean
+}): JSX.Element {
   const numbers = t('readerPages').replace('{n}', String(page.page + 1)).replace('{count}', String(page.count))
   const status = { none: 'readerNoPage', page: 'readerPageOnly', block: 'readerBlock', text: 'readerText', heading: 'readerHeading' } as const
   const first = useRef<HTMLSpanElement>(null)
@@ -119,6 +143,8 @@ function Page({ page, t, select }: { page: SourcePage; t: Translate; select(n: n
       <button type="button" className="kb-source-next" aria-label={t('readerNext')} title={t('readerNext')}
         disabled={page.page + 1 >= page.count} onClick={() => select(page.page + 1)}>→</button>
       <button type="button" aria-pressed={zoom} onClick={() => setZoom(!zoom)}>{t(zoom ? 'readerFit' : 'readerZoom')}</button>
+      {(manual || page.boxes.length > 0) && <button type="button" className="kb-source-relocate"
+        onClick={() => manual ? select() : locate()}>{t(literal ? 'readerBackToQuote' : 'readerBackToPassage')}</button>}
     </div>
     <p className="kb-source-meta" style={{ marginTop: 10 }} role="status">{t(status[page.match])}</p>
     <div className="kb-source-viewport" role="region" aria-label={numbers} tabIndex={0}>
@@ -151,16 +177,27 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   const source = turn[index]
   const [request, setRequest] = useState<Request>({ mode: 'excerpt' })
   const [response, setResponse] = useState<View>()
+  const [zoom, setZoom] = useState(false)
   const [header, setHeader] = useState({ title: source.title, hasPdf: false })
   const close = useRef<HTMLButtonElement>(null)
   const original = useRef<HTMLButtonElement>(null)
   const view = response?.request === request ? response : undefined
+  const read = (next: Request) => {
+    // Discard the previous page bytes as soon as the next selection starts.
+    setResponse(undefined)
+    setRequest(next)
+  }
+  const showPage = (page?: number, piece?: Paragraph) => {
+    // The triggering control may unmount. Keep keyboard focus inside the reader.
+    original.current?.focus({ preventScroll: true })
+    read({ mode: 'pdf', page, piece })
+  }
   const move = (delta: number) => {
     const next = (index + turn.length + delta) % turn.length
     setIndex(next)
     setHeader({ title: turn[next].title, hasPdf: false })
-    setResponse(undefined)
-    setRequest({ mode: 'excerpt' })
+    setZoom(false)
+    read({ mode: 'excerpt' })
   }
   useEffect(() => { close.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => {
@@ -170,11 +207,16 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   useEffect(() => {
     const controller = new AbortController()
     const signal = controller.signal
+    function unavailable(error: 'readerMissing' | 'readerStale') {
+      if (close.current?.closest('.kb-source-viewer')?.matches(':focus-within')) close.current.focus({ preventScroll: true })
+      setHeader({ title: '', hasPdf: false })
+      setZoom(false)
+      setResponse({ request, error })
+    }
     const unwatch = api.watchSource(source.baseId, () => {
+      if (signal.aborted) return
       controller.abort()
-      if (original.current?.matches(':focus')) close.current?.focus({ preventScroll: true })
-      setHeader({ title: source.title, hasPdf: false })
-      setResponse({ request, error: 'readerMissing' })
+      unavailable('readerMissing')
     })
     async function load() {
       try {
@@ -192,11 +234,8 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
       } catch (error) {
         if (signal.aborted) return
         const key = failure(error)
-        if (key === 'readerMissing' || key === 'readerStale') {
-          if (original.current?.matches(':focus')) close.current?.focus({ preventScroll: true })
-          setHeader({ title: source.title, hasPdf: false })
-        }
-        setResponse({ request, error: key })
+        if (key === 'readerMissing' || key === 'readerStale') unavailable(key)
+        else setResponse({ request, error: key })
       }
     }
     void load()
@@ -226,10 +265,11 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
       {turn.length > 1 && <p className="kb-source-meta">{t('readerChunk').replace('{n}', String(source.index + 1))}</p>}
       {header.hasPdf && <div className="kb-source-inline" style={{ marginTop: 12 }}>
         <button type="button" className="kb-source-excerpt" aria-pressed={request.mode === 'excerpt'}
-          onClick={() => setRequest({ mode: 'excerpt' })}>{t('readerExcerpt')}</button>
+          onClick={() => { if (request.mode !== 'excerpt') read({ mode: 'excerpt' }) }}>{t('readerExcerpt')}</button>
         <button ref={original} type="button" className="kb-source-original" aria-pressed={request.mode === 'pdf'}
-          onClick={() => setRequest({ mode: 'pdf' })}>{t('readerPdf')}</button>
+          onClick={() => { if (request.mode !== 'pdf') showPage() }}>{t('readerPdf')}</button>
       </div>}
+      {view?.window && <RecordedPages view={view.window} t={t} open={showPage}/>}
     </header>
     <div className="kb-source-body" key={index + '-' + request.mode} aria-busy={!view}>
       {!view && <p role="status">{t('readerLoading')}</p>}
@@ -238,24 +278,20 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
         {!['readerMissing', 'readerLimit', 'readerStale'].includes(view.error)
           && <button type="button" onClick={() => {
             close.current?.focus({ preventScroll: true })
-            setRequest({ ...request })
+            read({ ...request })
           }}>{t('readerRetry')}</button>}
       </div>}
       {view?.window && <Excerpt view={view.window} t={t} literal={!!source.focus}/>}
       {choices.length > 0 && <details className="kb-source-find">
         <summary>{t('readerFindPart')}</summary>
-        {choices.map(piece => <button type="button" key={piece.start} onClick={() => {
-          original.current?.focus({ preventScroll: true })
-          setRequest({ mode: 'pdf', piece })
-        }}><b>{piece.n}</b> <bdi>{piece.label}</bdi></button>)}
+        {choices.map(piece => <button type="button" key={piece.start} onClick={() => showPage(undefined, piece)}>
+          <b>{piece.n}</b> <bdi>{piece.label}</bdi>
+        </button>)}
       </details>}
       {view?.page && request.piece && <p className="kb-source-meta">{t('readerFindingPart').replace('{n}', String(request.piece.n))}</p>}
-      {view?.page && <Page page={view.page} t={t} select={page => {
-        // The inner page controls unmount during a read. Keep the focus in
-        // this pane so Escape and Tab continue to work during that time.
-        original.current?.focus({ preventScroll: true })
-        setRequest({ ...request, page })
-      }}/>}
+      {view?.page && <Page page={view.page} t={t} zoom={zoom} setZoom={setZoom}
+        manual={request.page !== undefined} literal={!!source.focus}
+        select={page => showPage(page, request.piece)}/>}
     </div>
   </section>
 }
