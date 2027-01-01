@@ -20,8 +20,11 @@ try {
       const result = db.prepare('PRAGMA wal_checkpoint(PASSIVE)').get()
       // Yield to older snapshots and concurrent writers. SQLite rechecks all
       // locks for TRUNCATE, so a reader arriving between calls is safe too.
-      if (!result.busy && result.log >= 0 && result.log === result.checkpointed && current()) {
-        db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+      if (result.busy || result.log > result.checkpointed) {
+        parentPort?.postMessage({ blocked: true })
+      } else if (result.log >= 0 && current()) {
+        const truncate = db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()
+        if (truncate.busy) parentPort?.postMessage({ blocked: true })
       }
     }
   }
