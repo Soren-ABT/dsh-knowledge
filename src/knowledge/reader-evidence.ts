@@ -131,6 +131,9 @@ export async function readerEvidence(store: Store, bases: readonly string[], tit
       if (chunk.docId === doc.id || !live(chunk, chunk.docId)) continue
       const source = store.getDocument(chunk.docId)!
       if (!matchesSelection(chunk.text, source.title, key) || exact(chunk.text)) continue
+      if (/\b(?:advertised?|advertises|rated|theoretical|up to)\b|标称|理论值|宣传值/iu.test(chunk.text)
+        && /\b(?:measured?|observed?|test(?:ed)?|did we get|actual)\b|实测|实际|测试/iu.test(anchor.text + ' ' + question)
+        && !/\b(?:advertised?|rated|theoretical|specification)\b|标称|理论值/iu.test(question)) continue
       // A record for the container of an item is not a measurement of its
       // contents. The same identifier may be printed on both.
       if (/\b(?:weigh|weight|heavy|grams?|kilograms?)\b|重量|多重/iu.test(question)

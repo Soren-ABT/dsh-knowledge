@@ -144,3 +144,25 @@ it('round-trips only the displayed part of a long chunk, with the original UTF-1
   result!.commit()
   expect(await ask(query)).toBeUndefined()
 })
+
+it('follows an explicit profile assignment once and keeps the intermediate citation', async () => {
+  const { add, ask } = await fixture()
+  await add('Guide', 'The wall sensor at Maple Hall has a dedicated configuration.')
+  await add('Assignment', 'The wall sensor at Maple Hall uses the Linden profile.')
+  await add('Profiles', 'Linden uses channel 12. The other profile uses channel 23.')
+  await add('Other hall', 'The wall sensor at Maple Heights uses the Fern profile.')
+  const result = await ask('Which channel is it on?\n\n> Guide\n> wall sensor at Maple Hall')
+  expect(result?.message.source.knowledgeSources?.map(x => x.title)).toEqual(['Guide', 'Assignment', 'Profiles'])
+  expect(result?.message.content[0].text).not.toContain('Fern')
+})
+
+it('keeps a rated peak out of an observation request when the measurement is missing', async () => {
+  const { add, ask } = await fixture()
+  await add('试验记录', '备用泵编号为 XS-719。流量测试尚未完成。')
+  await add('产品标贴', 'XS-719 的标称流量为每分钟 48 升。')
+  const quote = '> 试验记录\n> 备用泵编号为 XS-719'
+  const result = await ask(quote + '\n\n实测流量是多少？')
+  expect(result?.message.source.knowledgeSources?.map(x => x.title)).toEqual(['试验记录'])
+  expect(result?.message.content[0].text).not.toContain('48')
+  expect((await ask(quote + '\n\n标称流量是多少？'))?.message.content[0].text).toContain('48')
+})

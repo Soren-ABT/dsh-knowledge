@@ -21,12 +21,12 @@ export function readerFollowup(text: string) {
   return { title, selected, question }
 }
 
-// Reader citations keep the full revision, offsets and digest in native
-// metadata. Keep opaque IDs and long excerpts out of the question reminder.
 export function readerKey(hit: ReaderHit): string {
   return hit.readerRange ? JSON.stringify([hit.chunkId, ...hit.readerRange]) : hit.chunkId
 }
 
+// Native metadata retains the revision, offsets and digest. Keep opaque IDs
+// and long excerpts out of the question reminder.
 export function renderReaderEvidence(hits: ReaderHit[], question: string, selection: string, citation: boolean) {
   if (!hits.length) return
   const chinese = /\p{Script=Han}/u.test(question)
@@ -42,9 +42,9 @@ export function renderReaderEvidence(hits: ReaderHit[], question: string, select
   if (question.length <= 256) {
     const focus = selection.length <= 48 && !/[\r\n「」"]/u.test(selection)
       ? chinese ? '选中「' + selection + '」。' : 'Regarding "' + selection + '", ' : ''
-    const pending = passages.some(passage => /\b(?:still (?:vacant|pending|unknown)|not yet (?:known|available|assigned)|yet to be|awaiting|undecided)\b|尚未|未定|待定|还没出|暂缺/iu.test(passage))
+    const pending = passages.some(passage => /\b(?:still (?:vacant|pending|unknown|to be assigned)|not yet (?:known|available|assigned)|yet to be|awaiting|undecided|nobody recorded|forgot to (?:record|log)|without (?:producing )?(?:a )?result|waiting (?:on|for))\b|(?:尚|暂|还)(?:未|没|无)|未定|待定|尚在|空着|暂缺/iu.test(passage))
     const simple = /[?？]$/u.test(question) && !/详细|解释|推导|分析|格式|\b(?:explain|describe|detail|analy[sz]e|format|json)\b/iu.test(question)
-    const hint = pending ? chinese ? '\n若尚未确定，请说明未知，不要使用历史值。' : '\nIf still pending, report unknown. Do not substitute a previous value.'
+    const hint = pending ? chinese ? '\n记录含待定或缺失项。不能用旧值或其他对象的数值代替，缺少直接依据时答未知。' : '\nSome details are missing. If unconfirmed, report unknown. Do not substitute a different item or a previous value.'
       : simple ? chinese ? '\n简答：' : '\nShort answer:' : ''
     rows.push('\n' + focus + question + hint)
   }

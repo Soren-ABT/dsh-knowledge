@@ -5,6 +5,20 @@ import type { SearchHit } from './types.js'
 const weekdays = /星期[日天一二三四五六]|周[日天一二三四五六]|\b(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b/giu
 const ignore = /^(?:this|that|these|those|there|after|before|only|other|also|first|when|while|then|next|have|some|made|time|need|from|last|about|again|under)$/iu
 
+function namedSource(topic: string, title: string) {
+  if (title.length < 3) return false
+  if (topic.includes(title)) return true
+  for (const term of terms(title, 32)) {
+    if (term.proper && term.key.length >= 4 && !term.word.match(weekdays)
+      && topic.includes(term.word[0].toUpperCase() + term.word.slice(1))) return true
+    if (/^\p{Script=Han}+$/u.test(term.word)) {
+      for (let i = 0; i + 4 <= Math.min(96, term.word.length); i++)
+        if (topic.includes(term.word.slice(i, i + 4))) return true
+    }
+  }
+  return false
+}
+
 // Compare literal names and phrases only on a bounded local shortlist.
 // Field words in the question are tie breakers, never the bridge itself.
 function affinity(source: string, text: string, question: string, focus: string) {
@@ -12,6 +26,11 @@ function affinity(source: string, text: string, question: string, focus: string)
   if (days?.length && text.match(weekdays)?.some(day => !days.includes(day))) return 0
   const books = [...focus.matchAll(/《[^》\n]{2,64}》/gu)]
   if (books.length && text.includes('《') && !books.some(m => text.includes(m[0]))) return 0
+  // A shared surname or first component cannot resolve conflicting names.
+  const personOrPlace = /\b([A-Z][a-z]{2,}) [A-Z][a-z]{2,}\b/gu
+  const names = [...focus.matchAll(personOrPlace)]
+  if (names.some(name => [...text.matchAll(personOrPlace)].some(other =>
+    name[1] === other[1] && name[0] !== other[0] && !text.includes(name[0])))) return 0
   const tokens = (s: string) => terms(s.replace(/([a-z]{3,}e)s\b/giu, '$1'))
     .filter(t => t.key.length >= 3 && /^[a-z]+$/u.test(t.key) && !ignore.test(t.word))
   const target = new Set(tokens(text).map(t => t.key))
@@ -30,7 +49,7 @@ function affinity(source: string, text: string, question: string, focus: string)
       longest = Math.max(n, longest)
     }
   }
-  const chinese = longest >= 3 || pairs.size >= 3 ? longest + pairs.size : 0
+  const chinese = longest >= 3 || (pairs.size >= 3 && [...pairs].some(pair => focus.includes(pair))) ? longest + pairs.size : 0
   const bridge = Math.max(chinese, english)
   if (!bridge) return 0
   const local = [...pairs].filter(pair => focus.includes(pair)).length
@@ -45,6 +64,7 @@ function affinity(source: string, text: string, question: string, focus: string)
 function destinations(text: string) {
   const names = [...text.matchAll(/\b[A-Z][a-z]{2,}(?: [A-Z][a-z]{2,}){1,2}\b/gu)].map(m => m[0])
   for (const match of text.matchAll(/(?:交给|转交|移交|委托|转至|负责方为)(?:了)?[「“《]?(\p{Script=Han}{2,10})(?=[」”》。！；，\s]|$)/gu)) names.push(match[1])
+  for (const match of text.matchAll(/(?:称为|叫|使用|用|是|分配给|设为)[“「"]([^”」"\n]{2,24})[”」"]|\b([A-Z][a-z]{2,}) (?:profile|preset|configuration|plan|template)\b/gu)) names.push(match[1] ?? match[2])
   return [...new Set(names)].slice(0, 3)
 }
 
@@ -60,24 +80,22 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
   const sentence = text.split(/[。！？!?]|\.\s/u).find(s => s.includes(selection)) ?? selection
   const clues = topic.replace(/\b\d{1,4}\b/gu, ' ')
   const candidates = await lookup(clues + '\n' + question.slice(0, 160))
-  const place = /^([A-Z][a-z]{2,}) (?:[A-Z][a-z]{2,})(?: [A-Z][a-z]{2,})?$/u.exec(selection)
   const ranked = candidates.filter(eligible).map(hit => {
-    // Sharing the first word of a proper name does not identify a place.
-    if (place && hit.text.includes(place[1] + ' ') && !hit.text.includes(selection)) return { hit, value: 0 }
+    if (/(?:暂定|未.{0,10}确认|拟定)|\b(?:tentative|unconfirmed|provisional)\b/iu.test(hit.text)
+      && !/暂定|拟定|\b(?:tentative|provisional)\b/iu.test(question)) return { hit, value: 0 }
     // A named source is stronger than an incidental title word. A label
     // alone must never create a relationship absent from the body.
     const value = affinity(topic, hit.text, question, sentence)
     const title = hit.documentTitle.replace(/\.[a-z0-9]{1,6}$/iu, '')
-    const named = value && title.length >= 3 && (topic.includes(title)
-      || terms(title).some(t => t.proper && t.key.length >= 4 && !t.word.match(weekdays)
-        && topic.includes(t.word[0].toUpperCase() + t.word.slice(1))))
+    const named = value && namedSource(topic, title)
     return { hit, value: value + (named ? 3 : 0) }
   })
     .filter(x => x.value >= 5).sort((a, b) => b.value - a.value)
   if (!ranked.length || ranked[1]?.value === ranked[0].value) return []
   const best = ranked[0].hit
   const next = destinations(best.text).filter(name => !text.includes(name))
-  if (!next.length || !/\b(?:who|which|where|whose)\b|谁|哪[位里儿]|何处/iu.test(question)) return [best]
+  const profile = /\b(?:profile|preset|configuration|template)\b|预设|模板|配置/iu.test(best.text)
+  if (!next.length || (!profile && !/\b(?:who|which|where|whose)\b|谁|哪[位里儿]|何处/iu.test(question))) return [best]
   const linked = (await lookup(next.join(' ') + ' ' + question.slice(0, 128)))
     .filter(hit => eligible(hit) && hit.docId !== best.docId && next.some(name => hit.text.includes(name)))
   return linked.length === 1 ? [best, linked[0]] : [best]
