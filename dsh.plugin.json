@@ -1,7 +1,7 @@
 {
   "name": "dsh-knowledge",
   "description": "Local-first knowledge bases for DeepSeek Harness with Chinese and English search, document sync, OCR and source-backed tools.",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "entry": {
     "name": "dsh-knowledge/knowledge",
     "inject": ["webServer"]
