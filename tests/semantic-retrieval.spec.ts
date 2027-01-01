@@ -79,6 +79,24 @@ describe('whole visible text budgets', () => {
     expect(body.slice(body.indexOf('via 1'))).toContain('XT-912')
     expect(renderKnowledgeSearchResult(result(secondary))).not.toContain('via 1')
   })
+  it('credits a compact title only when the entire label and unchanged body fit', async () => {
+    await characterCounter()
+    const entry = hit('c'.repeat(36), 'The key is in bay six.', {
+      docId: 'd'.repeat(36), processingRevision: 'r7', documentTitle: 'Quarry tools',
+    })
+    const line = `[source: docId=${entry.docId}; chunkId=${entry.chunkId}; chunkIndex=0; revision=r7; title=Quarry tools] ${entry.text}`
+    const budget = displayTokens(line)
+    const full = renderAutoRetrieveHit(entry, 'Shelf', entry.documentTitle, budget)
+    expect(full.evidence).toBe(line)
+    expect(full.matchText).toContain(entry.documentTitle)
+    const tight = renderAutoRetrieveHit(entry, 'Shelf', entry.documentTitle, budget - 1)
+    expect(tight.evidence).toBe(line.replace('; title=Quarry tools', ''))
+    expect(tight.matchText).not.toContain(entry.documentTitle)
+    for (const result of [full, tight]) {
+      expect(result.bodyText).toBe(entry.text)
+      expect(result.evidenceKeys).toEqual([entry.chunkId])
+    }
+  })
   it('recounts the auto message and records only delivered chunks', async () => {
     await characterCounter()
     const choices = Array.from({ length: 8 }, (_, i) => {

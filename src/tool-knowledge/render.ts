@@ -456,14 +456,24 @@ export function renderAutoRetrieveHit(
     source = sourceLabel(hit, fitPrefixToTokens(baseName, 16))
   }
   const compact = minimumLabel && displayTokens(source.text) > labelBudget
-  const label = compact ? `[source: ${searchReference(hit)}]` : fitSourceLabel(source.text, labelBudget)
+  let label = compact ? `[source: ${searchReference(hit)}]` : fitSourceLabel(source.text, labelBudget)
   const separator = ' '
   const evidenceBudget = Math.max(0, budget - displayTokens(`${label}${separator}`))
   const { crop, visible, anchorText, keys } = automaticExcerpt(hit, query, evidenceBudget)
   // A generated docId, library name or revision can accidentally satisfy an
   // identifier or measurement query. Only count fully displayed fields.
   const complete = label === source.text
-  const titleVisible = complete || !compact && label.length - '…]'.length >= source.titleEnd
+  let titleVisible = complete || !compact && label.length - '…]'.length >= source.titleEnd
+  // An exact tokenizer can spend most of the label allowance on the
+  // continuation IDs. Restore the complete title only if it fits alongside
+  // the already selected evidence, without changing any source range.
+  if (compact && crop.text && source.title && hit.documentTitle.length <= LABEL_VALUE_LIMIT) {
+    const titled = label.slice(0, -1) + '; title=' + source.title + ']'
+    if (displayTokens(titled + separator + crop.text) <= budget) {
+      label = titled
+      titleVisible = true
+    }
+  }
   const matchText = [
     titleVisible && hit.documentTitle.length <= LABEL_VALUE_LIMIT && source.title,
     complete && (hit.heading?.length ?? 0) <= LABEL_VALUE_LIMIT && source.heading,
