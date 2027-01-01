@@ -5,9 +5,11 @@ import { type KnowledgeApi, SourceReadError } from './api.js'
 import type { KnowledgeKey, Translate } from './locales.js'
 import { C, accentSoft } from './theme.js'
 import { pageChoices, type Paragraph } from './reader-paragraphs.js'
+import { sourceKey } from './source-records.js'
 
 export interface TurnLinks {
   items: readonly SourceReference[]
+  quotes: readonly SourceReference[]
   select(source?: SourceReference): void
 }
 
@@ -166,15 +168,18 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   // Snapshot only the delivered locators on open. A restored tab without the
   // live turn can still display the original selection. It cannot borrow
   // results from another turn. A quoted selection keeps its exact focus.
-  const [turn] = useState(() => {
-    const items = links?.deref()?.items
-    if (!items || items.length < 2 || items.length > MAX_SOURCE_REFS) return [initial]
-    const at = items.findIndex(ref => ref.fingerprint === initial.fingerprint)
-    if (at < 0) return [initial]
-    return items.map((ref, i) => i === at ? initial : ref)
+  const [turn, setTurn] = useState(() => {
+    const live = links?.deref()
+    if (!live || live.items.length > MAX_SOURCE_REFS || !live.items.some(ref => ref.fingerprint === initial.fingerprint)) {
+      return [{ source: initial, quotes: [] as SourceReference[] }]
+    }
+    return live.items.map(ref => ({
+      source: ref.fingerprint === initial.fingerprint ? initial : ref,
+      quotes: live.quotes.filter(q => q.fingerprint === ref.fingerprint),
+    }))
   })
-  const [index, setIndex] = useState(() => turn.indexOf(initial))
-  const source = turn[index]
+  const [index, setIndex] = useState(() => turn.findIndex(item => item.source === initial))
+  const { source, quotes } = turn[index]
   const [request, setRequest] = useState<Request>({ mode: 'excerpt' })
   const [response, setResponse] = useState<View>()
   const [zoom, setZoom] = useState(false)
@@ -192,12 +197,24 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
     original.current?.focus({ preventScroll: true })
     read({ mode: 'pdf', page, piece })
   }
+  const showExcerpt = (ref: SourceReference) => {
+    setHeader({ title: ref.title, hasPdf: false })
+    setZoom(false)
+    read({ mode: 'excerpt' })
+  }
   const move = (delta: number) => {
     const next = (index + turn.length + delta) % turn.length
     setIndex(next)
-    setHeader({ title: turn[next].title, hasPdf: false })
-    setZoom(false)
-    read({ mode: 'excerpt' })
+    showExcerpt(turn[next].source)
+  }
+  // Keep one navigation stop per retrieved passage, retaining only the selected
+  // locator when switching away. Every range is re-read through the scoped API.
+  const chooseScope = (quote?: SourceReference) => {
+    const { focus, ...passage } = source
+    if (quote ? sourceKey(quote) === sourceKey(source) : !focus) return
+    const next = quote ?? passage
+    setTurn(items => items.map((item, i) => i === index ? { ...item, source: next } : item))
+    showExcerpt(next)
   }
   useEffect(() => { close.current?.focus({ preventScroll: true }) }, [])
   useEffect(() => {
@@ -243,6 +260,7 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
   }, [api, source, request])
 
   const choices = view?.window?.hasPdf ? pageChoices(source, view.window.passage) : []
+  const hasScopes = quotes.length > 1 || quotes.some(q => q.focus && (q.focus.start !== source.start || q.focus.end !== source.end))
   return <section className="kb-source-viewer" aria-label={t('readerTitle')} onKeyDown={e => {
     if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); back() }
   }}>
@@ -263,6 +281,14 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
       </div>
       <h3 dir="auto">{header.title || t('readerUntitled')}</h3>
       {turn.length > 1 && <p className="kb-source-meta">{t('readerChunk').replace('{n}', String(source.index + 1))}</p>}
+      {hasScopes && view?.error !== 'readerMissing' && view?.error !== 'readerStale' &&
+        <div className="kb-source-inline kb-source-scopes" style={{ marginTop: 8 }} role="group" aria-label={t('readerScope')}>
+          <button type="button" aria-pressed={!source.focus} onClick={() => chooseScope()}>{t('readerPassage')}</button>
+          {quotes.map((quote, i) => <button type="button" key={sourceKey(quote)}
+            aria-pressed={sourceKey(quote) === sourceKey(source)} onClick={() => chooseScope(quote)}>
+            {quotes.length === 1 ? t('readerLiteral') : t('readerQuoteNumber').replace('{n}', String(i + 1))}
+          </button>)}
+        </div>}
       {header.hasPdf && <div className="kb-source-inline" style={{ marginTop: 12 }}>
         <button type="button" className="kb-source-excerpt" aria-pressed={request.mode === 'excerpt'}
           onClick={() => { if (request.mode !== 'excerpt') read({ mode: 'excerpt' }) }}>{t('readerExcerpt')}</button>
@@ -271,7 +297,7 @@ export function SourceReader({ source: initial, links, api, t, back }: ReaderPro
       </div>}
       {view?.window && <RecordedPages view={view.window} t={t} open={showPage}/>}
     </header>
-    <div className="kb-source-body" key={index + '-' + request.mode} aria-busy={!view}>
+    <div className="kb-source-body" key={sourceKey(source) + '-' + request.mode} aria-busy={!view}>
       {!view && <p role="status">{t('readerLoading')}</p>}
       {view?.error && <div className="kb-source-error" role="alert">
         <p>{t(view.error)}</p>

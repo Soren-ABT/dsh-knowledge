@@ -11,6 +11,7 @@ export type KnowledgeKey =
   | 'mineruPreviousReady' | 'mineruBadDependencies' | 'mineruUnsupportedSchema' | 'mineruSchemaVersion' | 'mineruIncompatibleService'
   | 'mineruNoConnection' | 'mineruProbeTimeout' | 'mineruProbeFailed' | 'mineruBadProbeResult' | 'mineruStartTimeout' | 'mineruPrepFailed' | 'mineruPrepCanceled'
   | 'readerLiteral' | 'readerLiteralHint' | 'readerOthers'
+  | 'readerScope' | 'readerPassage' | 'readerQuoteNumber'
   | 'retrievedPassages' | 'openPassage' | 'morePassages' | 'fewerPassages' | 'backToReply' | 'readerTitle'
   | 'readerHint' | 'readerExcerpt' | 'readerPdf' | 'readerChunk' | 'readerPartial' | 'readerMissing'
   | 'readerSetPosition' | 'readerEarlier' | 'readerLater'
@@ -464,7 +465,8 @@ export const zh: Record<KnowledgeKey, string> = {
   mineruStartTimeout: '等待本地 MinerU 服务启动超时。请检查端口占用和本地服务日志。',
   mineruPrepFailed: '部署准备失败。已保留校验通过的模型和部分下载，请重新预检后再试。',
   mineruPrepCanceled: '操作已取消。已保留校验通过的模型和部分下载。',
-  readerLiteral: '原句匹配', readerLiteralHint: '回答中的引文与返回片段逐字相同。请结合上下文核对结论。', readerOthers: '其他检索结果',
+  readerLiteral: '回答中的引文', readerLiteralHint: '引文与检索片段逐字匹配，请结合原文核对结论。', readerOthers: '其他检索片段',
+  readerScope: '查看范围', readerPassage: '检索片段', readerQuoteNumber: '引文 {n}',
   retrievedPassages: '本轮检索', openPassage: '查看《{title}》索引块 {n}', morePassages: '另 {n} 段',
   readerSetPosition: '本轮 {n} / {count}', readerEarlier: '上一条检索结果', readerLater: '下一条检索结果',
   fewerPassages: '收起', backToReply: '返回回答', readerTitle: '知识库来源', readerUntitled: '未命名材料',
@@ -992,7 +994,8 @@ export const en: Record<KnowledgeKey, string> = {
   mineruStartTimeout: 'The local MinerU service took too long to start. Check port usage and the service logs.',
   mineruPrepFailed: 'Preparation failed. Verified models and partial downloads were retained. Run preflight before retrying.',
   mineruPrepCanceled: 'Operation canceled. Verified models and partial downloads were retained.',
-  readerLiteral: 'Matching quotations', readerLiteralHint: 'The quoted words match a retrieved passage. Check the claim in context.', readerOthers: 'Other results',
+  readerLiteral: 'Quoted in the reply', readerLiteralHint: 'The words match a retrieved passage exactly. Check the claim in context.', readerOthers: 'Other retrieved passages',
+  readerScope: 'Reading scope', readerPassage: 'Retrieved passage', readerQuoteNumber: 'Quote {n}',
   retrievedPassages: 'Retrieved this turn', openPassage: 'View {title}, chunk {n}', morePassages: '{n} more',
   readerSetPosition: 'Source {n} of {count}', readerEarlier: 'Previous result this turn', readerLater: 'Next result this turn',
   fewerPassages: 'Show less', backToReply: 'Back to reply', readerTitle: 'Knowledge sources', readerUntitled: 'Untitled',

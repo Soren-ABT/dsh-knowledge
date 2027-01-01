@@ -29,13 +29,15 @@ beforeAll(async () => {
         window.api = new KnowledgeApi()
         window.SourceReadError = SourceReadError
         const root = createRoot(document.getElementById('root'))
-        window.mount = (locale, refs) => {
+        window.mount = (locale, refs, delivered, reply) => {
           let Tail
           const slots = { inject: (_, install) => install(), register: (_, component) => { Tail = component } }
           installTurnSources({ effect: f => f() }, slots, window.api, key => locale[key])
-          const snapshots = { 'tool-call': [], 'turn-tail': [], context: [
-            { source: { kind: 'dsh-knowledge', knowledgeSources: refs } }
-          ] }
+          const snapshots = { 'tool-call': [],
+            'turn-tail': reply ? [{ closing: { status: 'settled', blocks: [{ kind: 'text', text: reply }] } }] : [],
+            context: [{ source: { kind: 'dsh-knowledge', knowledgeSources: refs },
+              content: [{ type: 'text', text: delivered }] }],
+          }
           const nodes = { turnDataSource: (_, key) => ({ getSnapshot: () => snapshots[key], subscribe: () => () => {} }) }
           flushSync(() => root.render(<Tail turn={{ turn: 1 }} useChat={select => select({ nodes })} />))
         }
@@ -54,7 +56,7 @@ afterEach(() => {
   page.window.close()
 })
 
-function render({ refs = [first], locale = en, data = excerpt } = {}) {
+function render({ refs = [first], locale = en, data = excerpt, delivered = '', reply = '' } = {}) {
   page = new JSDOM('<div id="root"></div>', { runScripts: 'outside-only', url: 'http://localhost/', pretendToBeVisual: true })
   const { window } = page
   const doc = window.document
@@ -65,7 +67,7 @@ function render({ refs = [first], locale = en, data = excerpt } = {}) {
   const api = window.api
   api.sourceWindow = vi.fn(async () => data)
   api.sourcePage = vi.fn(async (_ref, _signal, n) => image(n))
-  window.mount(locale, refs)
+  window.mount(locale, refs, delivered, reply)
   const get = selector => doc.querySelector(selector)
   const opener = get('.kb-source-open')
   const atPage = n => vi.waitFor(() => expect(get('.kb-source-page')?.dataset.page).toBe(String(n)))
@@ -78,9 +80,146 @@ function render({ refs = [first], locale = en, data = excerpt } = {}) {
   return { doc, window, api, get, opener, open, atPage }
 }
 
+function quoteFixture({ two = true, locale = zh } = {}) {
+  const short = 'Cedar clearance'
+  const long = passage.slice(passage.indexOf(short))
+  const ref = { ...first, displayStart: 0 }
+  const reader = render({ refs: [ref, second], locale, delivered: passage,
+    reply: '“' + short + '”' + (two ? ' and “' + long + '”' : '') })
+  reader.api.sourceWindow.mockImplementation(async item => ({
+    ...excerpt, title: item.title,
+    passage: item.focus ? passage.slice(item.focus.start - item.start, item.focus.end - item.start) : passage,
+  }))
+  const marked = text => vi.waitFor(() => expect(reader.get('mark')?.textContent).toBe(text))
+  return { ...reader, short, long, marked }
+}
+
+it('distinguishes quoted ranges with a shared start, preserves the selected range per passage and restores the opener', async () => {
+  const { short, long, marked, doc, get, api, atPage } = quoteFixture()
+  const quotes = [...doc.querySelectorAll('.kb-quote-open')]
+  expect(quotes).toHaveLength(2)
+  expect(get('.kb-quote-caption').textContent).toContain(zh.readerLiteralHint)
+  expect(doc.querySelectorAll('.kb-source-open:not(.kb-quote-open)')).toHaveLength(1)
+  expect(api.sourceWindow).not.toHaveBeenCalled()
+  quotes[1].click()
+  await marked(long)
+  const current = () => [...doc.querySelectorAll('.kb-quote-open[aria-current=true]')]
+  expect(current()).toEqual([quotes[1]])
+  expect(get('.kb-source-steps span').textContent).toBe('本轮 1 / 2')
+  const scopes = [...doc.querySelectorAll('.kb-source-scopes button')]
+  expect(scopes.map(b => b.textContent)).toEqual(['检索片段', '引文 1', '引文 2'])
+  expect(scopes.map(b => b.getAttribute('aria-pressed'))).toEqual(['false', 'false', 'true'])
+  scopes[2].click()
+  expect(api.sourceWindow).toHaveBeenCalledOnce()
+  scopes[0].click()
+  await marked(passage)
+  expect(current()).toEqual([])
+  expect(get('.kb-source-find')).toBeTruthy()
+  expect(api.sourceWindow.mock.calls.at(-1)[0].focus).toBeUndefined()
+  scopes[1].focus()
+  scopes[1].click()
+  await marked(short)
+  expect(doc.activeElement).toBe(scopes[1])
+  expect(current()).toEqual([quotes[0]])
+  expect(get('.kb-source-find')).toBeNull()
+  get('.kb-source-steps button:last-child').click()
+  await marked(passage)
+  expect(get('.kb-source-scopes')).toBeNull()
+  get('.kb-source-steps button:first-child').click()
+  await marked(short)
+  expect(current()).toEqual([quotes[0]])
+  expect(api.sourcePage).not.toHaveBeenCalled()
+  get('.kb-source-original').click()
+  await atPage(3)
+  const start = first.start + passage.indexOf(short)
+  expect(api.sourcePage.mock.calls[0][0].focus).toEqual({ start, end: start + short.length })
+  get('.kb-source-return').click()
+  await vi.waitFor(() => expect(doc.activeElement).toBe(quotes[1]))
+})
+
+it('discards an older PDF result when switching to a whole passage, and removes the controls on revocation', async () => {
+  const { api, get, opener, marked, short, window, doc } = quoteFixture({ two: false, locale: en })
+  const pending = Promise.withResolvers()
+  api.sourcePage.mockImplementationOnce(() => pending.promise)
+  opener.click()
+  await marked(short)
+  expect(get('.kb-source-scopes button:last-child').textContent).toBe(en.readerLiteral)
+  get('.kb-source-original').click()
+  await vi.waitFor(() => expect(api.sourcePage).toHaveBeenCalledOnce())
+  const select = get('.kb-source-scopes button')
+  select.focus()
+  select.click()
+  await marked(passage)
+  expect(api.sourcePage.mock.calls[0][1].aborted).toBe(true)
+  pending.resolve(image())
+  await new Promise(resolve => window.requestAnimationFrame(resolve))
+  expect(get('img')).toBeNull()
+  expect(get('mark').textContent).toBe(passage)
+  window.fetch = vi.fn(async () => Response.json({ ok: true, value: { enabled: false, enabledBaseIds: [] } }))
+  await api.setKnowledgeToggle({ enabled: false })
+  await vi.waitFor(() => expect(get('.kb-source-scopes')).toBeNull())
+  expect(get('mark')).toBeNull()
+  expect(doc.activeElement).toBe(get('.kb-source-return'))
+})
+
+it('does not label repeated text, a bare rank or a model-authored link as a matching quote', async () => {
+  const repeated = passage + '\n' + passage
+  const ref = { ...first, displayStart: 0, end: first.start + repeated.length }
+  const { get, open } = render({ refs: [ref], delivered: repeated, reply: '“Handover on May 10.” [1](https://example.invalid)' })
+  expect(get('.kb-quote-open')).toBeNull()
+  expect(get('.kb-quote-caption')).toBeNull()
+  expect(get('a')).toBeNull()
+  await open()
+  expect(get('.kb-source-scopes')).toBeNull()
+})
+
+it('disambiguates other passages from the quoted document with the original chunk number', async () => {
+  const other = { ...second, title: first.title, docId: first.docId, index: 5 }
+  const { get, api } = render({ refs: [{ ...first, displayStart: 0 }, other], locale: zh,
+    delivered: passage, reply: '“Handover on May 10.”' })
+  const plain = get('.kb-source-open:not(.kb-quote-open)')
+  expect(plain.textContent).toContain('索引块 6')
+  expect(plain.getAttribute('aria-label')).toContain('索引块 6')
+  expect(api.sourceWindow).not.toHaveBeenCalled()
+})
+
+it('treats focus from raw turn metadata as a plain result until the reply matches it', async () => {
+  const focus = { start: first.start, end: first.start + 19 }
+  const ref = { ...first, focus, displayStart: 0 }
+  const { open, get, api, atPage } = render({ refs: [ref], delivered: passage, reply: 'See [1].' })
+  await open()
+  expect(get('.kb-quote-open')).toBeNull()
+  expect(get('.kb-source-body').textContent).not.toContain(en.readerLiteralHint)
+  expect(get('.kb-source-find')).toBeTruthy()
+  expect(api.sourceWindow.mock.calls[0][0].focus).toBeUndefined()
+  expect(ref.focus).toBe(focus)
+  get('.kb-source-original').click()
+  await atPage(3)
+  expect(get('.kb-source-relocate').textContent).toBe(en.readerBackToPassage)
+})
+
+it('keeps ordinary results visible without claiming a unique match beyond the text budget', async () => {
+  const delivered = passage + ' '.repeat(131_072)
+  const { open, get } = render({ refs: [{ ...first, displayStart: 0 }], delivered, reply: '“Handover on May 10.”' })
+  await open()
+  expect(get('.kb-quote-open')).toBeNull()
+  expect(get('.kb-source-scopes')).toBeNull()
+})
+
+it('omits a redundant scope switch when the quote covers the entire returned passage', async () => {
+  const text = 'Handover on May 10.'
+  const ref = { ...first, displayStart: 0, end: first.start + text.length }
+  const { open, get, api } = render({ refs: [ref], delivered: text, data: { ...excerpt, passage: text }, reply: '“' + text + '”' })
+  await open()
+  expect(get('.kb-quote-open').getAttribute('aria-current')).toBe('true')
+  expect(get('.kb-source-scopes')).toBeNull()
+  expect(api.sourceWindow).toHaveBeenCalledOnce()
+})
+
 it('uses only recorded pages, sends zero-based requests and restores the exact quote rather than the first page', async () => {
   const focus = { start: first.start, end: first.start + 19 }
-  const { doc, api, get, open, atPage } = render({ refs: [{ ...first, focus }], locale: zh,
+  const { doc, api, get, open, atPage } = render({ refs: [{ ...first, displayStart: 0 }], locale: zh,
+    delivered: passage, reply: '“' + passage.slice(0, 19) + '”',
     data: { ...excerpt, passage: passage.slice(0, 19), pages: [0, 0, -1, 2, 1.2] } })
   await open()
   const pages = [...doc.querySelectorAll('.kb-recorded-pages button')]

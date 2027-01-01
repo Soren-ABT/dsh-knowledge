@@ -7,6 +7,11 @@ export type Background = Body & { source?: SourceMeta & { kind?: string } }
 export type Closing = { closing?: null | { status?: string; blocks: readonly { kind: string; text?: string }[] } }
 export type LiteralMatch = { text: string; source: SourceReference }
 
+/** Two quotes may start with the same words but end at different offsets. */
+export function sourceKey(ref: SourceReference): string {
+  return ref.focus ? ref.fingerprint + '-' + ref.focus.start + '-' + ref.focus.end : ref.fingerprint
+}
+
 /** Keep retrieval order and one stop per locator. A direct click may
  * override this default when a passage contains several literal quotes. */
 export function readerItems(retrieved: SourceReference[], quotes: readonly LiteralMatch[]): SourceReference[] {
@@ -22,7 +27,12 @@ export function turnSources(calls: readonly Call[], backgrounds: readonly Backgr
     for (const item of items.slice(0, MAX_SOURCE_REFS)) {
       if (!isSourceReference(item)) continue
       if (sources.size >= MAX_SOURCE_REFS) return
-      sources.set(item.fingerprint, item)
+      // Focus is a reader selection, never proof that the answer quoted this
+      // range. Only literalMatches can assign a focus to a turn result.
+      if (item.focus) {
+        const { focus, ...passage } = item
+        sources.set(item.fingerprint, passage)
+      } else sources.set(item.fingerprint, item)
     }
   }
   for (const { root } of calls) {

@@ -5,7 +5,7 @@ import type { KnowledgeApi } from './api.js'
 import type { Translate } from './locales.js'
 import { CompactReader, SourceReader, type TurnLinks } from './source-reader.js'
 import { C, accentSoft } from './theme.js'
-import { turnSources, literalMatches, readerItems, type Call, type Background, type Closing } from './source-records.js'
+import { turnSources, literalMatches, readerItems, sourceKey, type Call, type Background, type Closing } from './source-records.js'
 
 type Data<T> = { subscribe(fn: () => void): () => void; getSnapshot(): readonly T[] }
 interface Nodes {
@@ -33,6 +33,7 @@ const TAB = 'knowledge-sources'
 
 const tailCss = `
 .kb-turn-sources { container:kb-source-tail / inline-size; width:100% }
+.kb-quote-caption { display:flex; flex-wrap:wrap; gap:2px 8px; line-height:1.5 }
 .kb-turn-sources > button { color:${C.text}; min-width:0; min-height:32px; outline-offset:2px; cursor:pointer; font:inherit }
 .kb-turn-sources > button:focus-visible { outline:2px solid ${C.accent} }
 .kb-turn-sources > .kb-source-open {
@@ -103,23 +104,28 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
     q.source.fingerprint === item.fingerprint)), [retrieved, quotes])
   const turn = useMemo<TurnLinks>(() => ({
     items: readerItems(retrieved, quotes),
+    quotes: quotes.map(q => q.source),
     select(next) {
       setActive(next)
       if (next && refs.findIndex(ref => ref.fingerprint === next.fingerprint) >= 3) setExpanded(true)
     },
   }), [retrieved, quotes, refs])
   const links = useMemo(() => new WeakRef(turn), [turn])
+  const activeKey = active && sourceKey(active)
   const extra = refs.length - 3
   const caption = retrieved.length === MAX_SOURCE_REFS ? t('readerBound').replace('{n}', String(MAX_SOURCE_REFS)) : t('readerHint')
   return <section className="kb-turn-sources" aria-label={t('retrievedPassages')}
     style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', minWidth: 0, fontSize: 12, color: C.text }}>
-    {quotes.length > 0 && <span style={{ color: C.muted }} title={t('readerLiteralHint')}>{t('readerLiteral')}</span>}
+    {quotes.length > 0 && <span className="kb-quote-caption">
+      <strong>{t('readerLiteral')}</strong>
+      <span style={{ color: C.muted }}>{t('readerLiteralHint')}</span>
+    </span>}
     {quotes.map(({ text, source }) => {
       const title = source.title || t('readerUntitled')
       const label = t('openPassage').replace('{n}', String(source.index + 1)).replace('{title}', () => title) + ' · ' + text
-      return <button type="button" className="kb-source-open kb-quote-open" key={source.fingerprint + '-' + source.focus!.start}
+      return <button type="button" className="kb-source-open kb-quote-open" key={sourceKey(source)}
         data-doc-id={source.docId} data-chunk-id={source.chunkId} title={label} aria-label={label}
-        aria-current={active?.fingerprint === source.fingerprint && active.focus?.start === source.focus!.start ? true : undefined}
+        aria-current={activeKey === sourceKey(source) ? true : undefined}
         onClick={e => { if (!open(source, e.currentTarget, links)) setLocal({ source, button: e.currentTarget }) }}>
         <Book/><bdi className="kb-literal">“{text}”</bdi><bdi className="kb-literal-doc">{title}</bdi>
       </button>
@@ -130,7 +136,7 @@ function Controls({ tail, calls, injected, retrieved, open, api, t }: Actions & 
     {(expanded ? refs : refs.slice(0, 3)).map(source => {
       const title = source.title || t('readerUntitled')
       const n = String(source.index + 1)
-      const same = refs.filter(item => item.docId === source.docId)
+      const same = retrieved.filter(item => item.baseId === source.baseId && item.docId === source.docId)
       const ranges = same.filter(item => item.chunkId === source.chunkId)
       const part = ranges.length > 1 ? t('readerPart').replace('{n}', String(ranges.indexOf(source) + 1)) : ''
       const detail = same.length > 1 ? [t('readerChunk').replace('{n}', n), part].filter(Boolean).join(' · ') : ''
