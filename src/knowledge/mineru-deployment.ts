@@ -339,6 +339,7 @@ export class MineruDeployment {
       throw error
     }
     this.task = (async () => {
+      let releaseOnFailure = false
       try {
         await this.deps.validate(root, signal)
         const environment = await checkDeploymentPath(join(root, 'envs', this.environmentId!))
@@ -355,9 +356,15 @@ export class MineruDeployment {
         if (this.state.error?.code === 'shutdown_failed') this.state.phase = 'interrupted'
         else if (this.state.error?.code !== 'model_changed' && this.state.error?.code !== 'runtime_dependency_mismatch') this.state.phase = 'ready'
         this.state.service = 'error'
-        if (this.state.error?.code !== 'shutdown_failed') await this.releaseLock?.().catch(() => {})
+        releaseOnFailure = this.state.error?.code !== 'shutdown_failed'
+      } finally {
+        // A fresh manager must not see idle in memory while the on-disk
+        // record still says "starting". Publish before releasing ownership.
+        await this.persist(true).catch(() => {})
+        if (releaseOnFailure) await this.releaseLock?.().catch(() => {})
+        this.state.active = false
+        this.controller = undefined
       }
-      finally { this.state.active = false; this.controller = undefined; await this.persist().catch(() => {}) }
     })()
     return structuredClone(this.state)
   }
