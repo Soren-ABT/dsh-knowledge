@@ -42,7 +42,7 @@ export function renderReaderEvidence(hits: ReaderHit[], question: string, select
   if (question.length <= 256) {
     const focus = selection.length <= 48 && !/[\r\n「」"]/u.test(selection)
       ? chinese ? '选中「' + selection + '」。' : 'Regarding "' + selection + '", ' : ''
-    const pending = passages.some(passage => /\b(?:still (?:vacant|pending|unknown|to be assigned)|not yet (?:known|available|assigned)|yet to be|awaiting|undecided|nobody recorded|forgot to (?:record|log)|without (?:producing )?(?:a )?result|waiting (?:on|for))\b|(?:尚|暂|还)(?:未|没|无)|未定|待定|尚在|空着|暂缺/iu.test(passage))
+    const pending = passages.some(passage => /\b(?:still (?:vacant|pending|unknown|to be assigned)|not (?:yet )?(?:known|available|assigned|shown|recorded)|(?:is|was) (?:blank|missing)|lacks?|yet to be|awaiting|undecided|nobody recorded|forgot to (?:record|log)|without (?:producing )?(?:a )?result|waiting (?:on|for))\b|(?:尚|暂|还)(?:未|没|无)|未定|待定|尚在|空着|暂缺|未记|忘写|没有填写|没附|没能统计|看不清|无法确认/iu.test(passage))
     const simple = /[?？]$/u.test(question) && !/详细|解释|推导|分析|格式|\b(?:explain|describe|detail|analy[sz]e|format|json)\b/iu.test(question)
     const hint = pending ? chinese ? '\n记录含待定或缺失项。不能用旧值或其他对象的数值代替，缺少直接依据时答未知。' : '\nSome details are missing. If unconfirmed, report unknown. Do not substitute a different item or a previous value.'
       : simple ? chinese ? '\n简答：' : '\nShort answer:' : ''

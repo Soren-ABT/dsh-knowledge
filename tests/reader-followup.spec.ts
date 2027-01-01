@@ -191,3 +191,25 @@ it('selects a single matching record from a multilingual comparison sheet and re
   expect(service.getSourceWindow(ref!).passage).toBe('JN-421 要两节电池。')
   expect(answer?.message.content[0].text).not.toContain('JN-412')
 })
+
+it('keeps an explicitly paired model but never walks to a third code', async () => {
+  const { add, ask, service } = await fixture()
+  await add('资产单', '大厅的主机型号是 AG-400。详情参见配件清单。')
+  await add('Parts', 'AG-400 pairs with adapter SD-163. Controller serial: GT-823.')
+  await add('Parts service', 'SD-163 uses board BR-876.')
+  const result = await ask('> 资产单\n> 主机型号是 AG-400\n\n转接器的型号是什么？')
+  const refs = result!.message.source.knowledgeSources!
+  expect(refs.map(ref => ref.title)).toEqual(['Parts'])
+  expect(service.getSourceWindow(refs[0]).passage).toBe('AG-400 pairs with adapter SD-163.')
+  expect(result!.message.content[0].text).not.toMatch(/BR-876|GT-823/u)
+})
+
+it('matches the day across languages and prioritizes the printed alias', async () => {
+  const { add, ask } = await fixture()
+  await add('Tour', 'The guide calls the river walk 晚霞行. We signed up for the Tuesday slot.')
+  await add('路线一', '晚霞行周二从古城门出发。')
+  await add('路线二', '晚霞行周五从天桥出发。')
+  const result = await ask('> Tour\n> river walk\n\nWhere do we start?')
+  expect(result?.message.content[0].text).toContain('古城门')
+  expect(result?.message.content[0].text).not.toContain('天桥')
+})

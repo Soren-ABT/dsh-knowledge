@@ -17,7 +17,14 @@ function singleRecord(text: string, title: string, key: string): [number, number
   let range: [number, number] | undefined
   for (const match of text.matchAll(/[^\n]+?(?:[。！？!?]|\.(?=\s|$)|(?=\n|$))/gu)) {
     const line = match[0]
-    if (!matchesSelection(line, title, key)) continue
+    if (!matchesSelection(line, title, key)) {
+      // Explicit compatibility statements can name both the product and
+      // its accessory. Do not follow the accessory identifier recursively.
+      const ids = extractStrictIdentifiers(line).filter(isRecordKey)
+      if (ids.length !== 2 || ids[0].value.toLowerCase() !== key
+        || !/\b(?:pairs? with|compatible with|connects? to|requires?|uses?)\b|配套|适配|兼容|连接到/iu.test(
+          line.slice(line.indexOf(ids[0].value) + key.length, line.indexOf(ids[1].value)))) continue
+    }
     if (range) return
     range = [match.index, match.index + line.length]
   }

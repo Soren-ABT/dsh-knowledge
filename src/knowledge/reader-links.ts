@@ -15,14 +15,14 @@ const ignore = /^(?:this|that|these|those|there|after|before|only|other|also|fir
 // introduced alias or a labeled order suffix with the source language.
 // Use that literal as a second local query, never a generated translation.
 function literalBridge(selection: string, text: string) {
-  const suffix = /(?:尾号|末(?:尾)?四位|(?:order|account|card) ending(?: in)?)\s*[:：#]?\s*(\d{4,8})(?!\d)/iu
+  const suffix = /(?:尾号|末(?:尾)?四位|\b(?:[a-z]+ ){1,2}(?:ends? in|ending(?: in)?))\s*[:：#]?\s*(\d{4,8})(?!\d)/iu
   const number = suffix.exec(selection)?.[1]
   if (number) return { query: number, applies: (s: string) => suffix.exec(s)?.[1] === number }
   const labels = (s: string) => [...s.matchAll(/\b[A-Z][a-z]{2,}(?: (?:of|the|and|at|in|for|to)){0,2} [A-Z][a-z]{2,}\b/gu)]
     .map(m => m[0]).filter(name => !/^(?:The|Our|This|That|Your|Which|What|For|From|After|Use|See) /u.test(name))
   // A single CJK phrase embedded between English words in a bilingual
   // record is often the printed name in the other catalog.
-  const translated = [...text.matchAll(/[a-z]\s+[“「"]?(\p{Script=Han}{2,12})[”」"]?(?=\s+[a-z])/gu)]
+  const translated = [...text.matchAll(/[a-z]\s+[“「"]?(\p{Script=Han}{2,12})[”」"]?(?=\s+[a-z]|[.,;]|$)/gu)]
   const explicit = /(?:\bas|\bcalled|\bnamed|又名|称为|叫|名为|译为)\s*[“「"]?([A-Z][a-z]{2,} [A-Z][a-z]{2,}|\p{Script=Han}{2,8}(?=\s+[a-z]))/u.exec(text)?.[1]
   const names = labels(text)
   const name = (translated.length === 1 ? translated[0][1] : undefined)
@@ -92,7 +92,8 @@ function affinity(source: string, text: string, question: string, focus: string)
 function destinations(text: string) {
   const names = [...text.matchAll(/\b[A-Z][a-z]{2,}(?: [A-Z][a-z]{2,}){1,2}\b/gu)].map(m => m[0])
   for (const match of text.matchAll(/(?:交给|转交|移交|委托|转至|负责方为)(?:了)?[「“《]?(\p{Script=Han}{2,10})(?=[」”》。！；，\s]|$)/gu)) names.push(match[1])
-  for (const match of text.matchAll(/(?:称为|叫|使用|用|是|分配给|设为)[“「"]([^”」"\n]{2,24})[”」"]|\b([A-Z][a-z]{2,}) (?:profile|preset|configuration|plan|template)\b/gu)) names.push(match[1] ?? match[2])
+  for (const match of text.matchAll(/(?:称为|叫|使用|用|是|分配给|设为)[“「"]([^”」"\n]{2,24})[”」"]|\b([A-Z][a-z]{2,}) (?:profile|preset|configuration|plan|template|van|team|route)\b/gu)) names.push(match[1] ?? match[2])
+  for (const match of text.matchAll(/(?:由|分给|交给)(\p{Script=Han}{2,5}?[队组社])(?=\p{Script=Han}|[。；，])/gu)) names.push(match[1])
   for (const match of text.matchAll(/(?:预设|模板|方案|配置)(?:为|叫|是)(\p{Script=Han}{2,6})(?=[，。；、\s]|$)/gu)) names.push(match[1])
   for (const match of text.matchAll(/(?:分到|分配到|使用|对应)([红橙黄绿青蓝紫白黑灰粉]色)(?:通道|线路|分组|接口)/gu)) names.push(match[1])
   return [...new Set(names)].slice(0, 3)
@@ -110,6 +111,10 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
   const sentence = text.split(/[。！？!?]|\.\s/u).find(s => s.includes(selection)) ?? selection
   const clues = topic.replace(/\b\d{1,4}\b/gu, ' ')
   const bridge = literalBridge(selection, text)
+  // A complete instruction or a pair of amounts in the selection is
+  // usually self-contained. Generic field labels should not expand it.
+  if (!bridge && /(?:.{2,}[,，;；].{2,})|(?:\d.+\d)/u.test(selection)
+    && !/另见|参见|查找|详见|知识库|\b(?:refer|lookup|search|according to|see also)\b/iu.test(text + ' ' + question)) return []
   const days = daysOfWeek(text + ' ' + question)
   let candidates = await lookup(clues + '\n' + question.slice(0, 160))
   if (bridge && !candidates.some(hit => eligible(hit) && bridge.applies(hit.text))) {
@@ -135,18 +140,20 @@ export async function relatedPassages(source: SearchHit, selection: string, ques
     const literal = bridge?.applies(hit.text) === true
     return { hit, literal, value: value + (named ? 3 : 0) + (literal ? 12 : 0) + (sameDay && (literal || value) ? 8 : 0) }
   })
-    .filter(x => x.value >= 5).sort((a, b) => Number(!!b.literal) - Number(!!a.literal) || b.value - a.value)
+    .filter(x => x.value >= 7).sort((a, b) => Number(!!b.literal) - Number(!!a.literal) || b.value - a.value)
   if (!ranked.length) return []
   if (ranked[1]?.value === ranked[0].value && ranked[1].literal === ranked[0].literal) {
     // For two records that repeat the exact printed label, show both
     // originals so the reader can compare their conditions. Never break
     // a tie on fuzzy overlap or on insertion order.
     if (!ranked[0].literal || ranked[2]?.value === ranked[0].value) return []
-    return ranked.slice(0, 2).map(row => row.hit)
+    const assigned = ranked.slice(0, 2).filter(row => /\b(?:assign(?:ed|ment)?|allocation)\b|分配|派工/iu.test(row.hit.documentTitle))
+    if (assigned.length !== 1 || !/分配|派工|\b(?:assigned|allocation)\b/iu.test(text)) return ranked.slice(0, 2).map(row => row.hit)
+    if (ranked[0] !== assigned[0]) [ranked[0], ranked[1]] = [ranked[1], ranked[0]]
   }
   const best = ranked[0].hit
   const next = destinations(best.text).filter(name => !text.includes(name))
-  const profile = /\b(?:profile|preset|configuration|template|card)\b|预设|模板|配置|通道|线路/iu.test(best.text)
+  const profile = /\b(?:profile|preset|configuration|template|card|van|team|route)\b|预设|模板|配置|通道|线路|队/iu.test(best.text)
   if (!next.length || (!profile && !/\b(?:who|which|where|whose)\b|谁|哪[位里儿]|何处/iu.test(question))) return [best]
   const linked = (await lookup(next.join(' ') + ' ' + question.slice(0, 128)))
     .filter(hit => eligible(hit) && hit.docId !== best.docId && next.some(name => hit.text.includes(name)))
