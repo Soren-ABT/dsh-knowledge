@@ -4,6 +4,12 @@
 import assert from 'node:assert/strict'
 
 export function decodeShortCitation(reference) {
+  if (/^@~[A-Za-z0-9_-]{22}$/u.test(reference)) {
+    const bytes = Buffer.from(reference.slice(2), 'base64url')
+    assert.equal(bytes.toString('base64url'), reference.slice(2))
+    const hex = bytes.toString('hex')
+    return hex.replace(/^(........)(....)(....)(....)(............)$/u, '$1-$2-$3-$4-$5')
+  }
   assert.match(reference, /^@\d{39}$/u, 'Malformed short citation')
   const value = BigInt(reference.slice(1))
   assert(value < 2n ** 128n, 'Citation exceeds UUID range')
@@ -26,7 +32,7 @@ function verifyRead(service, hit, reference) {
  * without a service check the UUID against the structured binding only.
  * A truncated diagnostic prefix need not contain the final continuation. */
 export function sourceBlocks(text, hits = [], { service, prefix = false, acceptDocId = () => true } = {}) {
-  const pattern = /\bdocId=([a-z0-9-]{36})\b|^\[([1-9]\d*)(?: via ([1-9]\d*))? (@\d{39})\] /gim
+  const pattern = /\bdocId=([a-z0-9-]{36})\b|^\[([1-9]\d*)(?: via ([1-9]\d*))? (@(?:\d{39}|~[A-Za-z0-9_-]{22}))\] /gim
   const markers = []
   const byRank = new Map()
   for (const m of text.matchAll(pattern)) {

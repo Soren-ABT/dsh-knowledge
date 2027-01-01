@@ -203,7 +203,9 @@ export class KnowledgeSearch {
     const complete = (result: SearchResult): SearchResult => {
       if (!request.adaptive && !request.requireEvidence && !request.semantic) return result
       const evidence = request.requireEvidence ? screenEvidence(result) : undefined
-      return { ...result, elapsedMs: Date.now() - startedAt,
+      // Evidence screening can drop or reorder an arbitrary part of the group.
+      const { linkedRecords, ...rest } = result
+      return { ...rest, ...(!evidence && linkedRecords ? { linkedRecords } : {}), elapsedMs: Date.now() - startedAt,
         ...(request.adaptive ? { semanticRoute: focused ? 'focus' : 'base' } as const
           : request.semantic ? { semanticRoute: 'forced' } as const : {}),
         ...(evidence ? { evidenceStatus: evidence.status, hits: evidence.hits } : {}) }
@@ -224,14 +226,17 @@ export class KnowledgeSearch {
     }
     const allowRerank = plan.warmLocalModel === undefined && execution.rerank !== 'skip' && this.canRerank(config, scope)
     const topK = clampInt(request.topK ?? config.topK, 1, 50, 6)
-    const paired = request.multiHop === true && request.adaptive === true && request.groupByDocument === true
+    const grouped = request.multiHop === true && request.adaptive === true && request.groupByDocument === true
       && scope.length === 1 && !embedding && !config.rerankModel.trim() && variants.length === 1
       && topK > 1 && topK <= LINK_POOL && execution.deadlineAt === undefined && plan.warmLocalModel === undefined
-      && pairQuestion(query)
-    const graph = paired && request.filter === undefined && rankingIdentifiers(query).length === 0
+    const paired = grouped && pairQuestion(query)
+    const han = grouped && !process.env.DSH_KNOWLEDGE_GRAPH_DIR?.trim() && query.length <= 384 && /\p{Script=Han}/u.test(query)
+      && this.getStore().catalog.summary(scope[0]).documentCount <= 256
+      && this.getStore().catalog.summary(scope[0]).charCount <= 96_000
+    const graph = (paired || han) && request.filter === undefined && rankingIdentifiers(query).length === 0
       && sourceEligible(this.getStore(), scope[0])
     const followLinks = async (first: SearchResult): Promise<SearchResult> => {
-      if (paired) {
+      if (paired || (han && graph)) {
         throwIfAborted(execution.signal)
         this.checkInvocation(plan)
         if (graph) {
@@ -241,16 +246,18 @@ export class KnowledgeSearch {
           this.checkInvocation(plan)
           const store = this.getStore()
           const selected = await sourceSelection(store, scope[0], first, topK, plan.matchesDocument,
-            plan.radius, SEARCH_EVIDENCE_TOKENS, () => this.checkInvocation(plan), execution.signal)
+            plan.radius, SEARCH_EVIDENCE_TOKENS, () => this.checkInvocation(plan), execution.signal, han)
           throwIfAborted(execution.signal)
           this.checkInvocation(plan)
-          if (selected && store === this.getStore()) return { ...first, ...selected, graphRanked: true,
-            total: Math.max(first.total, selected.hits.length),
-            scoreKind: 'graph_fusion', elapsedMs: Date.now() - startedAt }
+          if (selected && store === this.getStore()) {
+            if (selected.filteredOnly) return { ...first, hits: selected.hits, elapsedMs: Date.now() - startedAt }
+            return { ...first, ...selected, graphRanked: true, total: Math.max(first.total, selected.hits.length),
+              scoreKind: 'graph_fusion', elapsedMs: Date.now() - startedAt }
+          }
           first = { ...first, hits: attachContextWindows(this.getStore(), first.hits.slice(0, LINK_POOL),
             query, plan.radius, SEARCH_EVIDENCE_TOKENS, plan.matchesDocument) }
         }
-        const selected = pairSelection(this.getStore(), scope[0], first, topK, plan.documentFilter,
+        const selected = paired && pairSelection(this.getStore(), scope[0], first, topK, plan.documentFilter,
           plan.matchesDocument, plan.radius, SEARCH_EVIDENCE_TOKENS)
         if (selected) return { ...first, hits: selected, pairRanked: true, elapsedMs: Date.now() - startedAt }
         first = { ...first, hits: first.hits.slice(0, topK) }

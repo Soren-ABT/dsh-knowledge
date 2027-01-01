@@ -1,6 +1,7 @@
 import { setImmediate as yieldTurn } from 'node:timers/promises'
 import { throwIfAborted } from './net.js'
 import { TitleIndex } from './title-index.js'
+import { RecordLinks } from './record-links.js'
 import type { Store } from './store.js'
 import type { KnowledgeChunk, KnowledgeDocument } from './types.js'
 
@@ -55,7 +56,7 @@ type Version = ReturnType<typeof revision>
 function same(a: Version, b: Version) {
   return a.baseId === b.baseId && a.metadata === b.metadata && a.content === b.content && a.lane === b.lane
 }
-type Snapshot = { version: Version; index: TitleIndex }
+type Snapshot = { version: Version; index: TitleIndex; records?: RecordLinks }
 // Do not keep a deleted base alive through a long-lived store. Replacing
 // the inner map evicts any previous base even while it is still live.
 const cache = new WeakMap<Store, WeakMap<object, Snapshot>>()
@@ -150,6 +151,8 @@ async function build(
     if (titles > MAX_TITLE_CHARS) return
   }
   const index = new TitleIndex(docs)
+  const records = docs.length <= 256 && store.catalog.summary(baseId).charCount <= 96_000
+    ? new RecordLinks(docs) : undefined
   if (index.titles.size !== docs.length) return
   for (let i = 0; i < docs.length; i += READ_BATCH) {
     if (i) {
@@ -171,11 +174,12 @@ async function build(
       chars += chunk.text.length
       if (chars > MAX_CHARS) return
       index.addBody({ id: d.id, title: d.title, text: chunk.text })
+      records?.add(d.id, chunk.text, d.title)
       if (!index.content.withinBudget) return
     }
   }
   if (!same(version, revision(store, baseId))) return
-  return { index, version }
+  return { index, version, records }
 }
 
 export function snapshotCurrent(store: Store, snapshot: Snapshot) {

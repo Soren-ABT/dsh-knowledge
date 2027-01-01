@@ -726,6 +726,8 @@ export interface SearchResult {
   /** A bounded local title graph ordered the sources, without asserting
    * that a textual mention is a verified citation. */
   readonly graphRanked?: boolean
+  /** Leading, live records linked by a shared key or a literal directory reference. */
+  readonly linkedRecords?: number
   /** A host-configured local passage reader participated in ranking.
    * False means the optional pack was requested but did not run to completion. */
   readonly graphReader?: boolean

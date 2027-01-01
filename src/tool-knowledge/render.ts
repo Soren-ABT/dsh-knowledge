@@ -12,6 +12,7 @@ import { displayQuery, evidenceParts, selectPassages } from './evidence-passages
 import { linkedEvidence, linkedIdentifier } from './linked-evidence.js'
 import { bridgeLabel, measuredPassages, oneWorksheet, proves, validReference, visibleLink } from './measured-passages.js'
 import { titleTargets } from './passage-links.js'
+import { compactCitation, shortCitation } from './short-citation.js'
 import type { VisibleSources } from './visible-sources.js'
 
 /** Hard ceiling for the complete model-visible native search rendering. */
@@ -175,6 +176,31 @@ function renderSearch(
     && value.hits.length <= 8 && !value.hits.some(hit => hit.hop) && oneWorksheet(value.hits, value.query)) {
     const packed = measuredPassages({ ...value, hits: value.hits.slice(0, 1) }, limit, warning, false, safeLabelValue, undefined, sources)
     if (packed) return ensureWellFormed(packed)
+  }
+  // Short linked records are already selected together. Show their complete
+  // text before spending a small context on unrelated hits or score labels.
+  if (value.linkedRecords && value.graphRanked && !value.evidenceStatus && !options.fullContext && limit <= 1024) {
+    const group = value.hits.slice(0, value.linkedRecords)
+    const lines: string[] = []
+    const included: SearchHit[] = []
+    const footer = '\n[More: knowledge_get_document]'
+    for (const hit of group) {
+      const decimal = shortCitation(hit.chunkId)
+      const compact = compactCitation(hit.chunkId)
+      const ref = compact && decimal && displayTokens(compact) < displayTokens(decimal) ? compact : decimal
+      const parts = evidenceParts(hit)
+      if (!ref || !validReference(hit, safeLabelValue) || hit.sourceSpans?.some(s => s.pageIndex !== undefined) ||
+        parts.length !== 1 || parts[0].text !== hit.text || hit.text.length > 512) break
+      const line = '[' + (included.length + 1) + ' ' + ref + '] '
+        + (hit.processingRevision ? '[revision=' + safeLabelValue(hit.processingRevision) + '] ' : '') + hit.text
+      if (displayTokens(warning + [...lines, line].join('\n') + footer) > limit) break
+      lines.push(line)
+      included.push(hit)
+    }
+    if (included.length >= Math.min(3, group.length) && included.length >= 2) {
+      included.forEach((hit, i) => sources?.add(hit, i + 1, evidenceParts(hit), hit.text))
+      return ensureWellFormed(warning + lines.join('\n') + footer)
+    }
   }
   // A long first window can consume a three-source chain even at moderate
   // limits. Pack the links before expanding the surrounding context.

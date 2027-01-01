@@ -69,5 +69,5 @@ export async function mountGrounding() {
     }])
     return { text: block.text, refs, cite, hits: (result.value as unknown as SearchResult).hits }
   }
-  return { home, service, baseId: base.id, search }
+  return { home, service, baseId: base.id, search, ctx }
 }

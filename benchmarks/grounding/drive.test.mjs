@@ -61,7 +61,7 @@ test('measures first-search and delivered evidence on the fictional shared drive
     // or the second hop across most projects should still fail this test.
     expect(counts.retrieved).toBeGreaterThanOrEqual(multiHop ? 90 : 54)
     expect(counts.delivered).toBeGreaterThanOrEqual(budget === 256 ? 48 : (multiHop ? 90 : 54))
-    if (multiHop) expect(counts.completeDelivered).toBeGreaterThanOrEqual(8)
+    if (multiHop) expect(counts.completeDelivered).toBeGreaterThanOrEqual(48)
     expect(counts.delivered).toBeLessThanOrEqual(counts.retrieved)
     expect(counts.completeDelivered).toBeLessThanOrEqual(counts.completeRetrieved)
   }

@@ -4,6 +4,7 @@ import { attachContextWindows, searchHitOf, type DocumentCheck, type SearchCandi
 import { currentChunk, currentSource, snapshotCurrent, sourceLibrary, waitForSource } from './source-library.js'
 import { sourceNeighbors, type GraphDocument, type Neighborhood } from './source-neighbors.js'
 import { rankedSources } from './source-rank.js'
+import { conflictingRecord, focusedRecord, recordRelevance } from './record-links.js'
 import { graphNetwork, type GraphNetwork } from './graph-inference.js'
 import { graphPassages } from './graph-passages.js'
 import { readGraph, type SourceScore } from './graph-reader.js'
@@ -67,7 +68,8 @@ export async function sourceSelection(
   tokens: number,
   check: () => void,
   signal?: AbortSignal,
-): Promise<{ hits: SearchHit[]; graphReader?: boolean; graphContextual?: boolean } | undefined> {
+  recordsOnly = false,
+): Promise<{ hits: SearchHit[]; filteredOnly?: boolean; linkedRecords?: number; graphReader?: boolean; graphContextual?: boolean } | undefined> {
   if (first.reranked || first.mode !== 'lexical' || !first.retrieval?.lexical.succeeded) return
   const snapshot = await sourceLibrary(store, baseId, check, signal)
   if (!snapshot) return
@@ -103,6 +105,57 @@ export async function sourceSelection(
     }
     return docs
   }
+  // Resolve a named record without constructing the full candidate graph.
+  // Validate the actual rows, including scope and revision, before using
+  // the snapshot's postings. Respect an explicitly configured graph model.
+  const group = !process.env.DSH_KNOWLEDGE_GRAPH_DIR?.trim() && snapshot.records?.find(query)
+  if (group && group.links.length <= 2 && topK > group.codes.length && (primary.has(group.anchor)
+    || (group.members.length && query.match(/\b[A-Z][a-z]{3,}\b/gu)?.some(name => name.toLowerCase() === group.entity)))) {
+    const ids = [...new Set([group.anchor, ...group.links, ...group.members])]
+    const docs = read(ids)
+    const codes = group.codes.map(value => ({ value, kind: 'compound' as const }))
+    if (docs.length === ids.length && docs.every(doc =>
+      doc.text.length <= 512 && (doc.id === group.anchor
+        ? codes.every(key => containsStrictIdentifier(doc.text, key))
+        : group.links.includes(doc.id) || codes.some(key => containsStrictIdentifier(doc.text, key))))) {
+      if (docs.length === 1) {
+        const retained = hits.filter(h => h.docId === group.anchor || !conflictingRecord(h.text, group.codes[0]))
+        if (retained.length < hits.length) {
+          const selected = attachContextWindows(store, retained.slice(0, topK), query, radius, tokens, live)
+          check()
+          if (snapshotCurrent(store, snapshot) && selected.some(h => h.docId === group.anchor))
+            return { hits: selected, filteredOnly: true }
+        }
+      } else {
+        const ranked = docs.map(doc => ({
+          id: doc.id,
+          relevance: doc.id === group.anchor ? Infinity : recordRelevance(query, doc.text + ' ' + doc.title),
+        })).sort((a, b) => b.relevance - a.relevance)
+        // A two-key directory must leave room for one source from each side,
+        // even when the first side has several higher-scoring documents.
+        const orderedIds = new Set([group.anchor])
+        if (group.codes.length === 2) {
+          for (const branch of group.branches) {
+            const best = ranked.find(row => branch.includes(row.id))
+            if (best) orderedIds.add(best.id)
+          }
+        }
+        for (const row of ranked) orderedIds.add(row.id)
+        const records = [...orderedIds].slice(0, topK).map(id => candidates.get(id)!)
+        const tail = hits.filter(h => !ids.includes(h.docId)).slice(0, topK - records.length)
+        const ordered = [...records, ...tail].map((hit, i) => ({ ...hit, score: 1 / (1 + i) }))
+        const selected = attachContextWindows(store, ordered, query, radius, tokens, live)
+        check()
+        throwIfAborted(signal)
+        if (!snapshotCurrent(store, snapshot)) return
+        if (records.every((r, i) => selected[i]?.chunkId === r.chunkId && selected[i].text === r.text)) {
+          const focused = group.codes.length === 1 && focusedRecord(query, selected.slice(1, records.length))
+          return { hits: selected, linkedRecords: focused ? 2 : records.length }
+        }
+      }
+    }
+  }
+  if (recordsOnly) return
   const graph = sourceNeighbors(query, snapshot.index, hits, read)
   if (
     graph.nodes.length < 2 ||

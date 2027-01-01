@@ -45,6 +45,32 @@ Windows with Node 24.24.0, local SQLite, no embedding or reranking model.
 | Lexical | 1024 | 63 | 63 | 0 | 0 |
 | Adaptive multi-hop | 1024 | 102 | 102 | 12 | 12 |
 
+## Linked records on the integration branch
+
+With the same Windows setup and the default counter, the adaptive multi-hop
+path delivered all 180 required passages for all 60 questions at 256 tokens.
+This is a development fixture. The test requires 48 complete questions to
+allow for differences in tokenization and tie breaking. A complete set of
+passages says nothing about a model's arithmetic or its final decision.
+
+The additional lookup runs only for a single eligible library of 8–256
+single-chunk documents with at most 96,000 characters. It uses lexical
+search with adaptive ranking, document grouping and multi-hop enabled.
+The lookup groups short records by a shared identifier. A uniquely named
+directory can also point to a document by title. The index stores identifiers
+and document references. Reads recheck library membership and revisions.
+Ambiguous names, historical questions and explicit identifiers fall back to
+the existing paths. The feature does not require an embedding service.
+
+For budgets up to 1,024 tokens, the renderer can show just the directory
+and an unambiguous matching fact. The complete structured hits remain
+available. Pass the whole case-sensitive `@~` or decimal citation to
+`knowledge_get_document`. Both encodings preserve the chunk UUID. Checks in
+`tests/record-links.spec.ts` cover stale citations, competing identifiers,
+withdrawn records, corrections and two-sided comparisons.
+
+## PDF checks
+
 The PDF test separately extracts quotations from the actual tool output and checks
 the indexed passage, original page and highlight. It supplies no expected page to
 the reader. A missing expected PDF fails. Plain text has no original-page score.
