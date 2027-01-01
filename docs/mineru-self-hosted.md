@@ -6,6 +6,30 @@ MinerU cloud API settings continue to work.
 
 ## Managed Basic preview / 托管 Basic 实验性入口
 
+### 0.6.3 设备选择 / Device selection
+
+预检前选择“自动选择”或“仅 CPU”。更改设备需要重新预检、确认准备。已部署的旧环境保留原有启动方式，不会在打开面板或重启时自动安装软件。仅 CPU 会跳过显卡探测和 GPU 包安装。
+
+自动模式支持 Windows 和 Linux x64 的 NVIDIA 设备 0。预检通过 `nvidia-smi` 检查设备。准备时显存暂时紧张仍可安装 GPU 包。启动服务时若空闲显存低于 2,048 MiB，本次使用 CPU。释放显存后重启托管服务即可重新选择。Windows 还会检查 DSH 进程的 PATH 能否找到 CUDA 12 的运行库、cuBLAS 和 cuDNN 9。Linux 除系统动态库外，还会向 GPU 服务传递 `LD_LIBRARY_PATH` 中的绝对路径。请在启动宿主前配置好库路径。插件不安装驱动或 CUDA。显存门槛是预留余量的策略，不能保证所有工作负载都能装入。
+
+确认页列出将尝试安装的可选 GPU 包。它有独立的安装目录，下载和磁盘占用可能达到数百 MiB。该步骤失败仍可使用已验证的 CPU 环境。每次启动重新检查空闲显存。首个 CUDA 版面会话成功运行后才显示 GPU。OCR 和小型表格模型保留在 CPU 上。首次编译可能花几十秒，部署目录下的 CUDA 缓存上限设为 256 MiB。已知的 CUDA 推理错误会在 CPU 上重试当前运算一次，避免重新提交文档。服务停止后可以看到上次结果。若准备时没有安装 GPU 包，需要在修复依赖后重新准备。
+
+Select **Auto** or **CPU only** before preflight. The preference is saved for that installation. On Windows or Linux x64, Auto checks NVIDIA device 0 for at least 2,048 MiB free via `nvidia-smi`. Make CUDA 12, cuBLAS and cuDNN 9 available to the host before starting DSH. Windows checks PATH. Linux uses the system loader. On confirmation, eligible environments try an isolated `onnxruntime-gpu` wheel (1.23.2 for Python 3.10–3.13, 1.24.4 for 3.14). Allow several hundred MiB for the optional package and up to 256 MiB for the persistent driver cache. Setup does not install drivers or CUDA.
+
+Managed Basic uses GPU layout analysis and CPU OCR/table sessions. The UI reports GPU only after successful use. Low memory during setup still allows installing the optional wheel. If memory is low at startup, free memory and restart the managed service to try GPU acceleration again. Linux passes absolute directories in `LD_LIBRARY_PATH` to the GPU service. Missing wheels, an unavailable device or a cache creation error leave the CPU path available. Known provider errors retry the affected inference once on CPU. First-use driver compilation can take tens of seconds. Existing installations keep their launch behavior until explicitly prepared again. External servers determine their own device policy.
+
+| 启动时空闲显存 / Free VRAM at launch | 自动选择 / Auto |
+|---|---|
+| < 2,048 MiB | CPU |
+| 2,048–4,095 MiB | CUDA 每批 1 页版面，缩小公式批次 / one layout page at a time, smaller formula batches |
+| ≥ 4,096 MiB | CUDA 每批最多 2 页版面 / up to two layout pages per batch |
+
+以上策略只在 GPU 运行环境可用时生效。服务启动后不会轮询显存或抢占其他模型。发生 CUDA 故障后，本次服务会继续使用 CPU。重新启动时再检查设备。
+
+These thresholds apply when GPU support is available. The service checks memory at startup. After a CUDA failure it keeps using the CPU until restarted.
+
+### Preparation / 准备环境
+
 Settings → Local models now includes an explicit preparation flow. Choose a
 dedicated installation directory, optionally verify an existing MinerU ONNX model
 directory, inspect the capacity plan, then confirm installation. Nothing installs
@@ -15,7 +39,11 @@ granting readiness. Start the service separately; **Use as global default parser
 is also a separate action. Per-base overrides continue to take precedence.
 
 当前边界：仅 Basic/ONNX，检测稳定版 64 位 CPython 3.10–3.14（非自由线程版，需 venv/ensurepip）。支持 PATH、Python launcher、Conda 注册表及有限常见目录发现，也可手动指定解释器绝对路径。不会下载 Python、安装 CUDA
-或修改全局 Python 包。真实模型安装/推理与三平台验收仍未完成，因此标为实验性。
+或修改全局 Python 包。三平台验收仍未完成，托管部署仍为实验功能。
+
+托管安装会在预检和确认页列出 MinerU 与 DocVortex 版本。安装后执行依赖检查，核对实际版本，再处理模型。已验证的旧环境仍可使用。外部服务和托管服务都接受 `docvortex.middle` 2.0 和 2.1。2.1 的图、表、代码组外框可能包含图注，定位正文时使用主体自己的坐标。
+
+若出现 `unsupported_schema`，请检查实际输出协议以及两项软件版本。托管用户可在原目录重新预检并准备，保留已验证的权重。自托管用户需检查服务的输出配置。请勿手改 JSON 版本号。模型下载、Python 包安装与解析验证是不同阶段。
 
 模型文件固定为 13 项，合计 **858,204,914 bytes（约 818.4 MiB）**；这不包含 Python 环境及其依赖。设置中的 `hfEndpoint` 镜像会用于模型下载，托管 Python 包源单独配置，默认 `https://pypi.org/simple`。预检会冻结并显示实际来源，来源发生变化后需要重新预检。无论是否使用镜像，模型 revision、文件大小和摘要校验都不会改变。
 
@@ -26,9 +54,13 @@ Standard/Advanced 继续通过已有外部服务使用，本入口不宣称已�
 
 - Model metadata: `opendatalab/MinerU-4_models_onnx`, revision
   `358310b4f64b95f9fefc372ad899356e4111f376`, required files pinned with hashes.
-- Runtime: `mineru==4.0.6` from the configured Python package index (official
-  PyPI by default). Transitive Python dependencies are resolved at installation
-  time, not a fully locked reproducible environment. Runtime
+- Managed installs use `mineru==4.0.6` with `docvortex==0.12.1` for CPython
+  3.11–3.14 and `docvortex==0.5.18` for CPython 3.10. The configured index
+  (PyPI by default) must offer both pins for the selected platform. Other
+  dependencies are resolved at installation time. Setup runs `pip check`
+  and verifies the installed versions before processing weights. For new installs,
+  each explicit start checks the saved package versions again. Earlier verified
+  environments without a version record keep their original launch behavior. Runtime
   download/installed sizes remain unknown, separately from exact model bytes.
 - Existing external model files are verified and copied; their source directory
   stays read-only. Copies require additional space even when network transfer is zero.
@@ -57,8 +89,10 @@ This preview does not yet include managed Python bootstrap, Standard model cards
 download-only mode, automatic hard-crash reconciliation, uninstall/rollback UI,
 or measured runtime/staging footprint. These remain follow-up work rather than
 claims of completed functionality. Runtime dependency size is still unknown until
-measured on each supported platform. Managed real-install acceptance has not yet
-been run; Python detection and offline tests do not certify a platform.
+measured on each supported platform. Local Windows x64 validation used an
+isolated package index and verified model files. It covered a fresh environment,
+restart, a text PDF, an image-only PDF, automatic CUDA selection and CPU fallback.
+The plugin does not install CUDA or require an NVIDIA device.
 
 ### Keep the existing cloud API / 继续使用现有云 API
 
@@ -71,13 +105,16 @@ The legacy cloud adapter currently returns text. Artifact reuse and revision-bou
 reading apply to it, but page geometry and structured table/image provenance are
 only available when a provider actually returns those fields. The new local V1
 adapter's structural capabilities must not be advertised as verified cloud API
-capabilities. No real inference endpoint was available during local validation.
+capabilities. Local validation did not exercise a cloud inference endpoint.
 
 ## Configure / 配置
 
 Deploy a MinerU **4.x V1 HTTP service**, then select **local/self-hosted MinerU**
 in the knowledge-base processing settings. This adapter targets the 4.0.6 V1
-contract and `docvortex.middle` 2.0 output; incompatible versions fail validation.
+contract and accepts `docvortex.middle` 2.0 and 2.1. For 2.1, navigation uses
+the visual body's own coordinates. A missing box falls back to page location.
+An unsupported version raises `unsupported_schema`. Check the service's actual
+output before retrying. Existing installations producing 2.0 can keep running.
 
 | Setting | Purpose |
 | --- | --- |

@@ -1,11 +1,11 @@
-import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute } from 'node:path'
+import { readConfiguredTokenizer } from '../knowledge/local-tokenizer-cache.js'
 import { estimateContextTokens } from '../knowledge/context-protocol.js'
 import { ensureWellFormed } from '../knowledge/text-safety.js'
+import { activeDisplayCounter } from './display-scope.js'
 
 type Count = (text: string) => number
-type Encoder = { encode(text: string, options: { add_special_tokens: false }): { ids: number[] } }
 let active: { directory: string; count: Count } | undefined
 
 /** Trusted process configuration only. Resolve the same pure JS encoder as
@@ -15,13 +15,9 @@ export function configuredCounter(): Count | undefined {
   if (!directory) return undefined
   if (active?.directory === directory) return active.count
   if (!isAbsolute(directory)) throw new Error('DSH_KNOWLEDGE_TOKENIZER_DIR must be an absolute directory')
-  const read = (name: string) => JSON.parse(readFileSync(join(directory, name), 'utf8'))
-  const definition = read('tokenizer.json')
-  const config = read('tokenizer_config.json')
-  const dependency = createRequire(createRequire(import.meta.url).resolve('@huggingface/transformers'))
-  const { Tokenizer } = dependency('@huggingface/tokenizers') as {
-    Tokenizer: new (definition: unknown, config: unknown) => Encoder
-  }
+  const { definition, config } = readConfiguredTokenizer(directory)
+  const require = createRequire(import.meta.url)
+  const { Tokenizer } = require('@huggingface/tokenizers') as typeof import('@huggingface/tokenizers')
   const tokenizer = new Tokenizer({ ...definition, truncation: null, padding: null }, config)
   const count = (text: string) => tokenizer.encode(ensureWellFormed(text), { add_special_tokens: false }).ids.length
   if (count('') !== 0 || !count('A') || count('A '.repeat(1024)) < 512) {
@@ -32,5 +28,5 @@ export function configuredCounter(): Count | undefined {
 }
 
 export function displayTokens(text: string): number {
-  return (configuredCounter() ?? estimateContextTokens)(text)
+  return (activeDisplayCounter() ?? configuredCounter() ?? estimateContextTokens)(text)
 }

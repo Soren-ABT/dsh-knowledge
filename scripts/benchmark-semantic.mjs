@@ -9,7 +9,7 @@ import { join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { CONFIG, fakeWebServer, metadataDomain } from './benchmark-fixture.mjs'
+import { CONFIG, benchmarkTokenizer, fakeWebServer, metadataDomain } from './benchmark-fixture.mjs'
 
 const { values } = parseArgs({ options: {
   root: { type: 'string', default: '.' }, reference: { type: 'boolean' },
@@ -23,8 +23,7 @@ if (values.sha256) assert.equal(hash, values.sha256, 'Unexpected fixture')
 const { documents, questions } = await import(pathToFileURL(resolve(values.records)).href)
 const require = createRequire(resolve(values.root, 'package.json'))
 const load = id => import(pathToFileURL(require.resolve(id)).href)
-const dependency = createRequire(require.resolve('@huggingface/transformers'))
-const { Tokenizer } = dependency('@huggingface/tokenizers')
+const Tokenizer = benchmarkTokenizer(require)
 const directory = resolve(values.tokenizer)
 const json = await readFile(join(directory, 'tokenizer.json'))
 const configJson = await readFile(join(directory, 'tokenizer_config.json'))

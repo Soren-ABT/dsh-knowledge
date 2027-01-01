@@ -137,7 +137,7 @@ export function KnowledgePanel(props: {
 
 type DialogState =
   | BaseDialog
-  | { kind: 'restoreBase' }
+  | { kind: 'restoreBase'; localModel?: string }
   | { kind: 'confirmDeleteDoc'; doc: DocumentSummary }
   | { kind: 'confirmCascadeDelete'; doc: DocumentSummary; impact: DeleteImpact }
   | { kind: 'confirmBulkDelete'; ids: string[] }
@@ -1176,12 +1176,13 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       // restore up front instead of mid-rebuild.
       if (config !== undefined) {
         try {
-          await api.probeEmbeddingDimensions({
+          const dimensions = await api.probeEmbeddingDimensions({
             provider: config.provider,
             baseUrl: config.baseUrl,
             model: config.model,
             apiKey: config.apiKey,
           })
+          if (!Number.isInteger(dimensions) || dimensions <= 0) throw new Error('embedding returned an invalid dimension')
         } catch (error) {
           notify('error', `${t('dimensionProbeFailed')}: ${error instanceof Error ? error.message : String(error)}`)
           return
@@ -1622,6 +1623,7 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
               t={t}
               busy={busy}
               onSaved={() => void saveBaseConfig()}
+              onRebuildLocal={localModel => setDialog({ kind: 'restoreBase', localModel })}
             />
           </SidePanel>
         )}
@@ -1689,9 +1691,11 @@ function PanelBody(props: { api: KnowledgeApi; t: Translate; onClose: () => void
       {dialog?.kind === 'restoreBase' && selectedBase !== null && (
         <RestoreBaseDialog
           defaultName={`${selectedBase.name} (${t('rebuildBase')})`}
+          api={api}
+          localModel={dialog.localModel}
           t={t}
           busy={busy}
-          onRestore={(name) => void restoreBase(name)}
+          onRestore={(name, config) => void restoreBase(name, config)}
           onClose={() => setDialog(null)}
         />
       )}

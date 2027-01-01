@@ -166,7 +166,170 @@ describe('generation staging and atomic publication', () => {
   })
 })
 
+describe('replayable lexical publication', () => {
+  const mark: KnowledgeDocument = { ...nextDocument, id: 'fresh', incomplete: true, chunkCount: 0, rawFilePath: 'doc.pdf' }
+  const ready = { ...mark, incomplete: false, chunkCount: 1 }
+  const text: KnowledgeChunk = { ...newChunk, id: 'fresh-1', docId: mark.id, embedding: undefined, embeddingModel: undefined }
+
+  it('does not spill a second copy of lexical chunks and replays a missing metadata acknowledgement', async () => {
+    const fixture = await storage()
+    const { store } = fixture
+    await store.putDocument(mark)
+    await store.stageDocumentGeneration(mark, [], true)
+    const db = store.retrievalLane as ChunkDatabase
+    const stage = vi.spyOn(db, 'stageDocumentGeneration')
+    fixture.documentPut.mockRejectedValueOnce(new Error('interrupted after publish'))
+    await expect(store.commitDocumentGeneration(ready, [text])).rejects.toMatchObject({ published: true })
+    expect(stage).not.toHaveBeenCalled()
+    expect(store.getStagedDocumentGeneration(mark.id)).toBeUndefined()
+    expect(store.getDocument(mark.id)).toEqual(ready)
+    expect(fixture.documents.get(mark.id)).toEqual(mark)
+    expect(db.pendingDocumentGeneration(mark.id)?.document).toEqual(ready)
+    await store.close()
+    stores.splice(stores.indexOf(store), 1)
+    const opened = await openStore(fixture.facility, fixture.options)
+    stores.push(opened)
+    expect(opened.getDocument(mark.id)).toEqual(ready)
+    expect(opened.listChunksByDoc(mark.id)).toEqual([text])
+    expect((opened.retrievalLane as ChunkDatabase).pendingDocumentGeneration(mark.id)).toBeUndefined()
+  })
+
+  it('leaves the durable incomplete source and pin when publication rolls back, then retries', async () => {
+    const fixture = await storage()
+    const { store } = fixture
+    await store.putDocument(mark)
+    await store.stageDocumentGeneration(mark, [], true)
+    // Collide with another document. Nothing in that document can be removed.
+    await expect(store.commitDocumentGeneration(ready, [{ ...text, id: oldChunk.id }])).rejects.toThrow()
+    expect(store.getDocument(mark.id)).toEqual(mark)
+    expect(store.listChunksByDoc(mark.id)).toEqual([])
+    expect(store.listChunksByDoc(document.id)).toEqual([oldChunk])
+    expect(store.getStagedDocumentGeneration(mark.id)).toEqual({ document: mark, chunks: [] })
+    expect((store.retrievalLane as ChunkDatabase).pendingDocumentGeneration(mark.id)).toBeUndefined()
+    await store.close()
+    stores.splice(stores.indexOf(store), 1)
+    const opened = await openStore(fixture.facility, fixture.options)
+    stores.push(opened)
+    expect(opened.getDocument(mark.id)).toMatchObject({ rawText: mark.rawText, incomplete: true })
+    await opened.commitDocumentGeneration(ready, [text])
+    expect(opened.getDocument(mark.id)).toEqual(ready)
+    expect(opened.listChunksByDoc(mark.id)).toEqual([text])
+  })
+
+  it('still stages an embedding, a replacement, a changed source or a nonempty prior generation', async () => {
+    const { store } = await storage()
+    const stage = vi.spyOn(store.retrievalLane as ChunkDatabase, 'stageDocumentGeneration')
+    for (const [i, prior] of [mark, { ...mark, incomplete: false }, { ...mark, rawFilePath: 'elsewhere.pdf' },
+      { ...mark, rawText: 'previous' }, { ...mark, chunkCount: 1 }, { ...mark, processing: undefined }].entries()) {
+      await store.putDocument(prior)
+      const row = i === 0 ? { ...text, embedding: [0, 1], embeddingModel: 'test' } : text
+      await store.commitDocumentGeneration(ready, [row])
+      expect(stage).toHaveBeenCalledTimes(i + 1)
+    }
+  })
+
+  it('checks the entire generation before the direct lexical path can change live evidence', async () => {
+    const { store } = await storage()
+    await store.putDocument(mark)
+    await expect(store.commitDocumentGeneration(ready, [{ ...text, processingRevision: 'older' }])).rejects.toThrow('invalid document generation')
+    await expect(store.commitDocumentGeneration(ready, [])).rejects.toThrow('count mismatch')
+    expect(store.getDocument(mark.id)).toEqual(mark)
+    expect(store.listChunksByDoc(mark.id)).toEqual([])
+  })
+})
+
+describe('bounded SQL publication', () => {
+  const docs = (n: number) => ({ ...nextDocument, chunkCount: n })
+  const pieces = (n: number): KnowledgeChunk[] => Array.from({ length: n }, (_, i) => ({
+    ...newChunk, id: 'batch-' + i, index: i, text: 'Windmill ' + i + ' 北塔设备清单',
+    context: 'Asset ' + i, heading: i % 3 === 0 ? 'Ledger' : undefined,
+    embedding: i % 2 ? [0, 1] : undefined, embeddingModel: i % 2 ? 'test' : undefined,
+  }))
+
+  it('retains row order, text, vectors and page spans across grouping boundaries and replacements', async () => {
+    const { store } = await storage()
+    const db = store.retrievalLane as ChunkDatabase
+    await db.prepareWordIndex()
+    await db.prepareHanIndex()
+    for (const n of [1, 2, 15, 16, 17, 32, 63, 128, 0]) {
+      const rows = pieces(n)
+      await store.commitDocumentGeneration(docs(n), rows)
+      expect(db.listChunksByDoc(document.id)).toEqual(rows)
+      expect((await db.lexical('Windmill', [base.id], 140)).hits.map(x => x.id)).toEqual(rows.map(x => x.id))
+      if (n > 1) expect((await db.vector([0, 1], [base.id], 140)).hits).toHaveLength(Math.floor(n / 2))
+      expect((await db.lexical('old body', [base.id], 10)).hits).toHaveLength(0)
+    }
+  })
+
+  it('rechecks single-base prefix eligibility after writes from another connection and respects document restrictions', async () => {
+    const { store, options } = await storage()
+    const db = store.retrievalLane as ChunkDatabase
+    const peer = new ChunkDatabase(options.chunkStorePath)
+    const note = (id: string, text: string, baseId = base.id) => ({ id, docId: id, index: 0, baseId, text })
+    const query = '花灯覆舟'
+    const lookup = async (excludeDocIds?: string[]) =>
+      (await db.lexical(query, [base.id], 3, { excludeDocIds, includeEmbeddings: false }, Date.now() + 10_000)).hits.map(h => h.id)
+    const many = (baseId: string) => Array.from({ length: 30 }, (_, i) => {
+      const suffix = String.fromCodePoint(0x4e00 + i)
+      return note('noise-' + baseId + i, '花灯' + suffix + '，覆舟' + suffix, baseId)
+    })
+    try {
+      db.putChunkBatch([note('answer', '花灯龟，覆舟龟'), ...Array.from({ length: 520 }, (_, i) => note('f-' + i, '其他资料'))])
+      expect(await lookup()).toEqual(['answer'])
+      expect(await lookup(['answer'])).toEqual([])
+      for (const other of ['z', 'a']) {
+        const noise = many(other)
+        peer.putChunkBatch(noise)
+        expect(await lookup()).toEqual(['answer'])
+        for (const row of noise) await peer.deleteChunks(row.docId)
+        expect(await lookup()).toEqual(['answer'])
+      }
+      const excluded = many(base.id)
+      peer.putChunkBatch(excluded)
+      expect(await lookup(excluded.map(row => row.docId))).toEqual(['answer'])
+      expect((await db.lexical(query, [base.id, 'empty'], 3, { docIds: ['answer'] })).hits.map(h => h.id)).toEqual(['answer'])
+    } finally { await peer.close() }
+  })
+
+  it('rolls back earlier groups and trigger effects after a later group fails', async () => {
+    const { store } = await storage()
+    const db = store.retrievalLane as ChunkDatabase
+    const rows = pieces(35)
+    db.putChunkBatch([{ id: 'collision', docId: 'other', baseId: 'other', index: 0, text: 'Other corpus' }])
+    rows[33] = { ...rows[33], id: 'collision' }
+    await expect(store.commitDocumentGeneration(docs(rows.length), rows)).rejects.toThrow()
+    expect(db.listChunksByDoc(document.id)).toEqual([oldChunk])
+    expect(db.getChunk('collision')?.docId).toBe('other')
+    expect(db.pendingDocumentGeneration(document.id)).toBeUndefined()
+    expect((await db.lexical('Windmill', [base.id], 140)).hits).toHaveLength(0)
+    expect((await db.lexical('old body', [base.id], 10)).hits[0].id).toEqual(oldChunk.id)
+  })
+})
+
 describe('SQLite evidence persistence', () => {
+  it('checks the live journal and clipped ranges after another connection commits, clears and deletes', async () => {
+    const { store, options } = await storage()
+    const db = store.retrievalLane as ChunkDatabase
+    const other = new ChunkDatabase(options.chunkStorePath)
+    const range = () => db.listChunksByIndexRanges([{ docId: document.id, fromIdx: 0.1, toIdx: 0.9 }], false)
+    try {
+      expect(db.pendingDocumentGeneration(document.id)).toBeUndefined()
+      expect(db.getChunk(oldChunk.id)).toEqual(oldChunk)
+      expect(range().map(c => [c.id, c.embedding])).toEqual([[oldChunk.id, undefined]])
+      other.publishDocumentGeneration(nextDocument, [newChunk], document.createdAt!)
+      expect(db.pendingDocumentGeneration(document.id)?.document).toEqual(nextDocument)
+      expect(db.getChunk(oldChunk.id)).toBeUndefined()
+      expect(db.getChunk(newChunk.id)).toEqual(newChunk)
+      expect(range().map(c => [c.id, c.embedding])).toEqual([[newChunk.id, undefined]])
+      expect(db.listChunksByIndexRanges([{ docId: document.id, fromIdx: NaN, toIdx: 0 }])).toEqual([])
+      other.acknowledgeDocumentGeneration(document.id)
+      expect(db.pendingDocumentGeneration(document.id)).toBeUndefined()
+      await other.deleteChunks(document.id)
+      expect(db.getChunk(newChunk.id)).toBeUndefined()
+      expect(range()).toEqual([])
+    } finally { await other.close() }
+  })
+
   it('round-trips evidence in all lanes, cache updates and reopening the file', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dsh-source-spans-'))
     dirs.push(dir)

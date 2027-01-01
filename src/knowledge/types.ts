@@ -243,7 +243,7 @@ export interface KnowledgeDocument {
   readonly mimeType?: string
   /** Origin URL for sourceType 'url'. */
   readonly url?: string
-  /** Last successful refresh, including an unchanged response. */
+  /** Time of the initial URL fetch or the last recorded refresh, even if unchanged. */
   readonly urlCheckedAt?: number
   /** A user-supplied title takes precedence over the page title on refresh. */
   readonly urlTitleOverride?: boolean

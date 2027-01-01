@@ -12,7 +12,7 @@
 import { copyDocument, DocumentCatalog } from './document-catalog.js'
 import { MemoryStore } from './memory-store.js'
 import type { Domain, DomainSpec } from '@deepseek-ai/dsh-storage-domain'
-import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, open, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { knowledgeDomainSpec, TABLES } from './domain.js'
 import type { ConfigOverrides } from './domain.js'
@@ -59,6 +59,8 @@ export interface RawFileStore {
   writeRel(baseId: string, relativePath: string, bytes: Uint8Array): Promise<string>
   /** Read a document's source bytes back (null when absent). */
   read(relativePath: string): Promise<Uint8Array | null>
+  /** Optional bounded reads for previews. Older adapters keep working without previews. */
+  readLimited?(relativePath: string, limit: number, signal: AbortSignal): Promise<Uint8Array | 'too-large' | null>
   /** Every stored base-relative path (for orphan-raw reconciliation). */
   listAll(): Promise<string[]>
   /** Remove one document's source file by its stored relative path (missing = no-op). */
@@ -103,6 +105,32 @@ export class RawFileStorage implements RawFileStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
       throw error
+    }
+  }
+
+  async readLimited(relativePath: string, limit: number, signal: AbortSignal): Promise<Uint8Array | 'too-large' | null> {
+    signal.throwIfAborted()
+    const file = await open(this.pathOf(relativePath), 'r').catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return null
+      throw error
+    })
+    if (!file) return null
+    try {
+      const stat = await file.stat()
+      if (!stat.isFile()) return null
+      if (stat.size > limit) return 'too-large'
+      // An extra byte detects a file that grew between stat and read.
+      const out = new Uint8Array(stat.size + 1)
+      let end = 0
+      while (end < out.length) {
+        signal.throwIfAborted()
+        const { bytesRead } = await file.read(out, end, Math.min(out.length - end, 1024 * 1024))
+        if (!bytesRead) break
+        end += bytesRead
+      }
+      return end === stat.size ? out.subarray(0, end) : null
+    } finally {
+      await file.close()
     }
   }
 
@@ -531,7 +559,19 @@ class DomainStore implements Store {
       if (current === undefined || current.baseId !== doc.baseId || current.createdAt !== doc.createdAt || this.getBase(doc.baseId) === undefined) {
         throw new Error('document_generation_target_missing')
       }
-      if (!doc.embeddingProgress) this.chunkDb.stageDocumentGeneration(doc, chunks)
+      // During initial lexical ingestion the source and incomplete marker
+      // are already durable. A crash before SQL publication can rebuild
+      // these rows from that same input. Avoid writing all chunks as JSON
+      // just to remove them again in the next transaction. Keep incremental
+      // vector checkpoints, reprocessing and changed source pins intact.
+      const replayable = current.incomplete === true && current.chunkCount === 0
+        && current.rawText !== undefined && current.rawText === doc.rawText
+        && current.contentHash === doc.contentHash && current.sourceType === doc.sourceType
+        && current.rawFilePath === doc.rawFilePath
+        && current.processing?.revision === doc.processing?.revision
+        && !current.embeddingProgress && !doc.incomplete
+        && chunks.every(chunk => chunk.embedding === undefined && chunk.embeddingModel === undefined)
+      if (!doc.embeddingProgress && !replayable) this.chunkDb.stageDocumentGeneration(doc, chunks)
       this.chunkDb.publishDocumentGeneration(doc, chunks, current.createdAt)
       this.catalog.put(doc)
       try {

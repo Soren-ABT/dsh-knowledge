@@ -15,13 +15,15 @@
 [![TypeScript 5.9](https://img.shields.io/badge/TypeScript-5.9-3178c6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![SQLite FTS5](https://img.shields.io/badge/SQLite-FTS5-17658a?logo=sqlite&logoColor=white)](https://www.sqlite.org/fts5.html)
 
-[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.2.md)
+[简体中文](./README.md) · **English** · [Install](#install-and-try-it) · [Benchmarks](#benchmarks) · [Release notes](./docs/releases/v0.6.3.md)
 
-Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. For semantic retrieval, choose an on-device model, Ollama or an OpenAI-compatible endpoint per library.
+Connect local folders, web pages and notes to [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness). Start with local SQLite search without an API key. [Download embeddings, rerankers or tokenizers directly from Hugging Face](./docs/local-models.md#english-quick-start) and use them offline on the DSH host. Ollama and OpenAI-compatible endpoints remain optional per library.
 
 <img width="1000" alt="Document management and preview in the DSH knowledge panel" src="https://github.com/user-attachments/assets/8fab3aed-709e-4a59-87fa-c1a52c29c11e" />
 
 </div>
+
+> **[0.6.3 stable](https://github.com/Soren-ABT/dsh-knowledge/releases/tag/v0.6.3)** lets you open a passage, its context and the original PDF page from a reply. Keep your existing libraries. [Upgrade notes](./docs/releases/v0.6.3.md)
 
 ---
 
@@ -31,9 +33,22 @@ Connect local folders, web pages and notes to [DeepSeek Harness](https://github.
 - **Find the passage.** Combine keyword, identifier and vector search across Chinese and English text. Use local OCR for scans or [MinerU](./docs/mineru-self-hosted.md) for complex tables and equations.
 - **Choose the scope.** Select libraries for the conversation. Fifteen tools let agents search, read on, check sources and manage documents.
 
-## v0.6.2 highlights
+### Check sources below a reply
 
-- **Upgrade DSH.** Version 0.6.2 targets DSH `0.4.0-rc.2`. Keep the same profile and `DSH_HOME` to reopen your 0.6.1 libraries. Keep your current plugin version if you are staying on an older host.
+**Matching quotations** opens the sentence in context when a quotation can be matched literally to a unique passage in the turn. Up to three matches are shown. Bare ranks, paraphrases and ambiguous quotations get no automatic link. Check that the passage applies to the right subject and circumstances.
+
+On new turns, **Retrieved this turn** lists passages returned by knowledge search. These may include counterexamples or older versions. Select a document to inspect the highlighted passage. **Back to reply** restores the original control. A narrow window uses a dismissible reader. Turns saved without locators are left alone. Disabling `autoRetrieveCitation` hides automatic background sources while keeping explicit tool results available.
+
+PDF previews need a versioned, retained copy and source digest. The reader checks the actual bytes before rendering one page on demand, up to 24 MiB per file. When no page was recorded, the reader looks for a unique full passage in documents of up to 24 pages. Repeated sentences, short passages and scans can require manual navigation. Run a new search after changing a source. Opening the reader makes no extra model call.
+
+## v0.6.3 highlights
+
+- **Keep your libraries.** Version 0.6.3 targets DSH `0.4.0-rc.2`. Upgrading from 0.6.2 with the same profile and `DSH_HOME` preserves your SQLite indexes. Keep your current plugin version if you are staying on an older host.
+- **Import and search.** Folders load on demand. SQLite reuses prepared statements, and chunking and search do less repeated work. Renaming or rechunking a page preserves its first scheduled refresh.
+- **Local models.** Download and verify compatible Hugging Face embeddings, rerankers and tokenizers independently in [Local Models](./docs/local-models.md#english-quick-start).
+- **Document parsing.** [MinerU](./docs/mineru-self-hosted.md) accepts DocVortex 2.0 and 2.1. Managed Basic can select CUDA for layout analysis and fall back to CPU. You can also select **CPU only**.
+
+### Search and reading options
 
 - **Set a search budget.** Use `maxTokens` with `knowledge_search` to prioritize relevant passages and citations. Request `fullContext: true` or follow a citation for more context.
 - **Follow references.** Try adaptive hybrid ranking, local reference tracking or weak-evidence screening in the recall panel. Large libraries can use the compact vector cache.
@@ -88,16 +103,16 @@ allowBuilds:
   tesseract.js: false
 ```
 
-Install the pinned version from npm. Replace `web` with your profile.
+Choose one installation method and replace `web` with your profile. Back up your libraries before upgrading. To install from GitHub, download the [0.6.3 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.3/dsh-knowledge-0.6.3.tgz.sha256). Verify the checksum and run this command in the download directory.
 
 ```sh
-dsh plugin --profile web add dsh-knowledge@0.6.2
+dsh plugin --profile web add ./dsh-knowledge-0.6.3.tgz
 ```
 
-Alternatively, download the [0.6.2 package](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz) and [SHA-256 checksum](https://github.com/Soren-ABT/dsh-knowledge/releases/download/v0.6.2/dsh-knowledge-0.6.2.tgz.sha256). Verify the checksum and run the command in the download directory.
+If your npm registry offers 0.6.3, you can install the pinned version directly.
 
 ```sh
-dsh plugin --profile web add ./dsh-knowledge-0.6.2.tgz
+dsh plugin --profile web add dsh-knowledge@0.6.3
 ```
 
 Restart the DSH web service and refresh the page after installation.
@@ -118,6 +133,8 @@ The linked directory must contain `lib/` and resolve the plugin’s runtime depe
 </details>
 
 ## Retrieval and model settings
+
+In **Settings → Local Models**, try a built-in model or enter a trusted repository ID such as `Xenova/all-MiniLM-L6-v2`. Embeddings and rerankers need compatible q8 ONNX exports. After validation, select them in the library settings. The standalone tokenizer downloads two JSON files and offers a token preview. Rebuild an existing vector library as a copy when switching models. [Compatibility, offline use and migration](./docs/local-models.md#english-quick-start)
 
 | Setup | Configuration |
 | --- | --- |
@@ -151,6 +168,8 @@ Multi-base search shares a query vector only when the embedding provider, model,
 <details>
 <summary>Import progress, interrupted indexing and replacement</summary>
 
+With **URL auto-refresh** enabled, the first interval starts when the page is fetched. Renaming the page or reindexing its saved text keeps that first check on schedule.
+
 A file upload returns `indexingStatus: "queued"` and the document `id`. Poll `GET /knowledge/documents/:id` for a durable error and `embeddingProgress` with completed and total chunks if embedding stops. The complete text remains searchable. SQLite keeps the finished vector batches in staging. Reindexing reuses matching model and text hashes and publishes the complete vector index atomically.
 
 When replacing a same-name file (`conflict: "replace"`), the previous version stays searchable until the new index is published. If parsing or embedding the replacement fails, the previous source file and index remain in place.
@@ -177,7 +196,7 @@ For a specific fact, start with a small display budget. The native `knowledge_se
 {"query":"Who pays for shipping during a warranty repair?","extraQueries":["return freight charges"],"maxTokens":640}
 ```
 
-Search accepts an integer `maxTokens` from 128 to 8192, including citations and reading instructions. The default ceiling is 8192. For local counting, set the host environment variable `DSH_KNOWLEDGE_TOKENIZER_DIR` to the absolute path of a trusted directory with the model's `tokenizer.json` and `tokenizer_config.json`. Restart the host. Search, anchored context, evidence blocks and automatic background messages then check the entire visible string. Chat framing, tool schemas and structured data are separate. Unset uses estimates. An invalid configuration raises an error.
+Search accepts an integer `maxTokens` from 128 to 8192, including citations and reading instructions. The default ceiling is 8192. For local counting, set the host environment variable `DSH_KNOWLEDGE_TOKENIZER_DIR` to the trusted absolute path on a tokenizer card in **Local Models**, or a directory containing the model's `tokenizer.json` and `tokenizer_config.json`. Restart the host. Search, anchored context, evidence blocks and automatic background messages then check the entire visible string. Chat framing, tool schemas and structured data are separate. Unset uses estimates. An invalid configuration raises an error.
 
 Choose **Follow references** in the recall panel to search linked material. The adaptive ranking control sets `adaptive: true`. To request a transformed query embedding explicitly, use `semantic: true` with the search tool or HTTP API.
 

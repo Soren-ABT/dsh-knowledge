@@ -1,5 +1,6 @@
 /** Bounded transport for optional document processors. Never retries mutations. */
 import { readResponseBytes } from './response-body.js'
+import { requestDispatcher } from './net.js'
 
 export class ProcessorError extends Error {
   constructor(readonly code: string, message: string) {
@@ -77,6 +78,7 @@ export class ProcessorTransport {
       let response: Response
       try {
         response = await fetch(url, {
+          ...requestDispatcher(url),
           method: options.method ?? 'GET', headers,
           body: options.body as BodyInit | undefined, redirect: 'manual', signal: this.signal,
         })

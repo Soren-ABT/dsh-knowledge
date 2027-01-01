@@ -263,15 +263,22 @@ const SYNTAX_ONLY_LINE: readonly RegExp[] = [
   /^\.\.\s+[A-Za-z0-9_-]+::$/,          // RST directive without arguments
 ]
 
+function isSyntaxOnlyLine(line: string): boolean {
+  const trimmed = line.trim()
+  return !trimmed || (!CODE_INDENT.test(line) && SYNTAX_ONLY_LINE.some(pattern => pattern.test(trimmed)))
+}
+
 function isSyntaxOnlyBlock(text: string): boolean {
-  return text.split('\n').every(line => {
-    const trimmed = line.trim()
-    return !trimmed || (!CODE_INDENT.test(line) && SYNTAX_ONLY_LINE.some(pattern => pattern.test(trimmed)))
-  })
+  // No standalone marker above starts with a letter or number. Ordinary
+  // paragraphs can skip both the line array and the individual marker tests.
+  if (/^[\p{L}\p{N}]/u.test(text)) return false
+  return text.includes('\n') ? text.split('\n').every(isSyntaxOnlyLine) : isSyntaxOnlyLine(text)
 }
 
 /** Source offsets keep code recognizable even if a custom separator cuts a line in half. */
 function* codeRanges(text: string, includeIndented: boolean): Generator<{ start: number; end: number }, undefined> {
+  // Without indentation handling, every range needs an opening fence.
+  if (!includeIndented && !text.includes('```') && !text.includes('~~~')) return
   let opening: { start: number; marker: string } | undefined
   let offset = 0
   for (const line of text.split('\n')) {
@@ -317,7 +324,7 @@ function splitDelimited(text: string, separator: string): string[] {
 /** Read paragraphs in section order. Only the ordinary smart path supplies a merge budget. */
 function splitBlocks(text: string, options: { mergeSize?: number; separator?: string }): ChunkPiece[] {
   const blocks: ChunkPiece[] = []
-  const headings: string[] = []
+  const headings: Array<{ level: number; path: string }> = []
   let path: string | undefined
   let sectionStart = 0
   const append = (body: string): void => {
@@ -332,10 +339,11 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
   }
 
   const readProse = (prose: string): void => {
+    if (!prose.trim()) return
     let paragraph: string[] = []
     const flush = (): void => {
       if (!paragraph.length) return
-      const raw = paragraph.join('\n')
+      const raw = paragraph.length === 1 ? paragraph[0] : paragraph.join('\n')
       paragraph = []
       if (options.separator !== undefined && raw.includes(options.separator)) {
         for (const piece of splitDelimited(raw, options.separator)) append(piece)
@@ -347,9 +355,12 @@ function splitBlocks(text: string, options: { mergeSize?: number; separator?: st
       const heading = matchHeading(line)
       if (heading !== undefined) {
         flush()
-        headings.length = heading.level
-        headings[heading.level - 1] = heading.title
-        path = headings.filter(Boolean).join(' > ')
+        // Keep only actual ancestors. A level jump from # to #### adds one
+        // stack entry, and the last entry gives the parent without filtering.
+        while (headings.length && headings[headings.length - 1].level >= heading.level) headings.pop()
+        const parent = headings.length ? headings[headings.length - 1].path : undefined
+        path = parent === undefined ? heading.title : `${parent} > ${heading.title}`
+        headings.push({ level: heading.level, path })
         // Another occurrence of the same title starts a distinct section.
         sectionStart = blocks.length
       } else if (!line.trim()) {

@@ -5,10 +5,40 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync } from 'node:zlib'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { knowledgeRoute } from '../src/knowledge/http.js'
+import { PreviewError } from '../src/knowledge/source-reader.js'
 import type { KnowledgeService } from '../src/knowledge/index.js'
 
 // Use the wire bytes, not fetch(), which transparently decodes gzip.
 let server: Server | undefined
+
+it('validates bounded source requests and distinguishes large, busy and unsupported originals', async () => {
+  const ref = { baseId: 'base', docId: 'doc', chunkId: 'chunk', title: 'Manual', rank: 1, index: 0,
+    start: 2, end: 5, fingerprint: '1'.repeat(64) }
+  const getSourceWindow = vi.fn(() => ({ passage: 'abc' }))
+  const getSourcePage = vi.fn(() => { throw new PreviewError('preview_busy') })
+  const base = await serve({ getSourceWindow, getSourcePage })
+  const post = (name: string, body: unknown) => fetch(base + '/documents/doc/' + name, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  })
+  for (const body of [null, {}, { ref: { ...ref, docId: 'other' } }, { ref: { ...ref, end: 1 } },
+    { ref: { ...ref, start: .5 } }, { ref: { ...ref, fingerprint: 'short' } }, { ref, data: 'x'.repeat(8192) }]) {
+    expect((await post('source', body)).status).toBe(400)
+  }
+  expect(getSourceWindow).not.toHaveBeenCalled()
+  const read = await post('source', { ref })
+  expect(read.status).toBe(200)
+  expect(read.headers.get('cache-control')).toBe('private, no-store')
+  expect(await read.json()).toEqual({ ok: true, value: { passage: 'abc' } })
+  expect(getSourceWindow).toHaveBeenCalledWith(ref)
+  for (const page of [-1, 1.5, '1', null]) expect((await post('source-page', { ref, page })).status).toBe(400)
+  expect(getSourcePage).not.toHaveBeenCalled()
+  expect((await post('source-page', { ref, page: 0 })).status).toBe(429)
+  expect(getSourcePage).toHaveBeenCalledWith(ref, 0, expect.any(AbortSignal))
+  getSourcePage.mockImplementationOnce(() => { throw new PreviewError('preview_limit') })
+  expect((await post('source-page', { ref })).status).toBe(413)
+  getSourcePage.mockImplementationOnce(() => { throw new PreviewError('preview_unavailable') })
+  expect((await post('source-page', { ref })).status).toBe(422)
+})
 async function serve(methods: Record<string, unknown>, inspect?: (response: ServerResponse) => void) {
   const route = knowledgeRoute({ whenReady: async () => {}, ...methods } as unknown as KnowledgeService)
   server = createServer((req, res) => {

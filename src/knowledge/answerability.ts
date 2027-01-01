@@ -48,8 +48,7 @@ type Encoder = { encode(text: string, options: { add_special_tokens: false }): {
 async function load(directory: string, files: ModelFiles) {
   const require = createRequire(import.meta.url)
   const ort = require('onnxruntime-node') as typeof import('onnxruntime-node')
-  const dependency = createRequire(require.resolve('@huggingface/transformers'))
-  const { Tokenizer } = dependency('@huggingface/tokenizers') as {Tokenizer: new(definition: unknown, config: unknown) => Encoder}
+  const { Tokenizer } = require('@huggingface/tokenizers') as typeof import('@huggingface/tokenizers')
   const definition = JSON.parse((await checked(directory, files, 'tokenizer.json')).toString())
   const config = JSON.parse((await checked(directory, files, 'tokenizer_config.json')).toString())
   const tokenizer = new Tokenizer({ ...definition, padding: null, truncation: null }, config)

@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { parseArgs } from 'node:util'
-import { CONFIG, fakeWebServer, metadataDomain } from './benchmark-fixture.mjs'
+import { CONFIG, benchmarkTokenizer, fakeWebServer, metadataDomain } from './benchmark-fixture.mjs'
 import { sourceBlocks } from './benchmark-source-references.mjs'
 
 const { values } = parseArgs({
@@ -94,15 +94,14 @@ function prefix(text, limit, estimate) {
   return text.slice(0, lo)
 }
 
-// Resolve the pure JS tokenizer already used by the target's transformers.js.
+// Resolve the target checkout's pure JS tokenizer.
 // Read only local JSON data. Do not load a model, remote code or chat template.
 async function localTokenizer(directory, require) {
   const [json, configJson] = await Promise.all(['tokenizer.json', 'tokenizer_config.json']
     .map(name => readFile(resolve(directory, name))))
   const definition = JSON.parse(json.toString('utf8'))
   const config = JSON.parse(configJson.toString('utf8'))
-  const dependency = createRequire(require.resolve('@huggingface/transformers'))
-  const { Tokenizer } = dependency('@huggingface/tokenizers')
+  const Tokenizer = benchmarkTokenizer(require)
   const tokenizer = new Tokenizer(definition, config)
   const encode = text => tokenizer.encode(text, { add_special_tokens: false }).ids.length
   assert.equal(encode(''), 0, 'Expected no automatic special tokens')

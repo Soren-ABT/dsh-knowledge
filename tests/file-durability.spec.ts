@@ -74,6 +74,84 @@ function gate() {
   return { wait, open }
 }
 
+describe('ingestion while a search is running', () => {
+  it('pumps host timers during a chain of imports even when no search has started yet', async () => {
+    const { service, store, baseId } = await mount()
+    const order: string[] = []
+    const stage = store.stageDocumentGeneration.bind(store)
+    vi.spyOn(store, 'stageDocumentGeneration').mockImplementation(async (...args) => {
+      order.push('stage')
+      await stage(...args)
+    })
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(10)
+    setImmediate(() => order.push('host'))
+    try {
+      await service.addTextDocument({ baseId, title: 'first', content: 'first import' })
+      clock.mockReturnValue(35)
+      await service.addTextDocument({ baseId, title: 'second', content: 'second import' })
+      expect(order).toEqual(['stage', 'host', 'stage'])
+    } finally { clock.mockRestore() }
+  })
+
+  it('gives an in-flight reader a turn without waiting for its completion, and releases the turn on error', async () => {
+    const { service, store, baseId } = await mount()
+    const entered = gate(), release = gate()
+    const engine = (service as unknown as { searchEngine: { search(): Promise<never> } }).searchEngine
+    vi.spyOn(engine, 'search').mockImplementationOnce(async () => {
+      entered.open()
+      await release.wait
+      throw new Error('test reader exited')
+    })
+    const pending = expect(service.search({ query: 'later', baseIds: [baseId] })).rejects.toThrow('test reader exited')
+    await entered.wait
+    const events: string[] = []
+    const stage = store.stageDocumentGeneration.bind(store)
+    vi.spyOn(store, 'stageDocumentGeneration').mockImplementation(async (...args) => {
+      events.push('stage')
+      return stage(...args)
+    })
+    try {
+      setImmediate(() => events.push('turn'))
+      const first = await service.addTextDocument({ baseId, title: 'first', content: 'material one' })
+      expect(first.chunkCount).toBeGreaterThan(0)
+      expect(events).toEqual(['turn', 'stage'])
+    } finally { release.open() }
+    await pending
+    expect((service as unknown as { activeSearches: number }).activeSearches).toBe(0)
+    const second = await service.addTextDocument({ baseId, title: 'second', content: 'different plant' })
+    expect((await service.search({ query: 'different plant', baseIds: [baseId] })).hits[0].docId).toBe(second.id)
+  })
+
+  it('rechecks cancellation before staging after a foreground yield', async () => {
+    const { service, store, baseId } = await mount()
+    const entered = gate(), release = gate()
+    const engine = (service as unknown as { searchEngine: { search(): Promise<never> } }).searchEngine
+    vi.spyOn(engine, 'search').mockImplementationOnce(async () => {
+      entered.open()
+      await release.wait
+      throw new Error('finished reading')
+    })
+    const pending = expect(service.search({ query: 'later', baseIds: [baseId] })).rejects.toThrow('finished reading')
+    await entered.wait
+    const stage = vi.spyOn(store, 'stageDocumentGeneration')
+    const put = store.putDocument.bind(store)
+    vi.spyOn(store, 'putDocument').mockImplementationOnce(async doc => {
+      await put(doc)
+      setImmediate(() => {
+        const active = (service as unknown as { indexing: Map<string, { controller?: AbortController }> }).indexing
+        active.get(doc.id)?.controller?.abort()
+      })
+    })
+    try {
+      await expect(service.addTextDocument({ baseId, title: 'later', content: 'saved input' }))
+        .rejects.toMatchObject({ name: 'AbortError' })
+      expect(stage).not.toHaveBeenCalled()
+      expect(store.listDocuments(baseId)).toMatchObject([{ rawText: 'saved input', incomplete: true }])
+    } finally { release.open() }
+    await pending
+  })
+})
+
 describe('publication and shutdown races', () => {
   it('does not start indexing after shutdown while persisting an initial text import', async () => {
     const { service, store, baseId, restart } = await mount()

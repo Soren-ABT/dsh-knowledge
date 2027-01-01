@@ -14,7 +14,7 @@
  */
 import { build } from 'esbuild'
 import { mkdirSync } from 'node:fs'
-import { readFile, rm, writeFile } from 'node:fs/promises'
+import { copyFile, readFile, rm, writeFile } from 'node:fs/promises'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, brotliDecompressSync, constants as zlib } from 'node:zlib'
@@ -48,6 +48,8 @@ const graphWeights = {
 const development = process.env.NODE_ENV === 'development'
 
 mkdirSync('lib', { recursive: true })
+mkdirSync('lib/knowledge', { recursive: true })
+await copyFile('src/knowledge/mineru-device.py', 'lib/knowledge/mineru-device.py')
 
 // Incremental local builds must not pack retired thread entry points.
 for (const file of ['lib/knowledge/ocr-worker.mjs', 'lib/knowledge/ocr-worker.mjs.map',
@@ -88,6 +90,7 @@ const hostExternal = [
   'jszip',
   'word-extractor',
   '@firecrawl/anydoc',
+  '@huggingface/tokenizers',
   '@huggingface/transformers',
   'onnxruntime-node',
   'pdfjs-dist',
@@ -97,7 +100,6 @@ const hostExternal = [
   'ppu-ocv',
   '@napi-rs/canvas',
   '@techstark/opencv-js',
-  'onnxruntime-node',
   'undici',
   'mupdf',
   'turndown',
@@ -115,6 +117,8 @@ const hostEntries = [
   // child_process IPC, so a native ONNX crash or timeout can be recovered
   // without restarting DSH itself.
   ['src/knowledge/embed-process.ts', 'lib/knowledge/embed-process.mjs'],
+  // Keep user-supplied tokenizer JSON and CPU-heavy encoding off the host.
+  ['src/knowledge/local-tokenizer-worker.mjs', 'lib/knowledge/local-tokenizer-worker.mjs'],
   // Local cross-encoder reranking runs in a child process, not the embedding
   // worker, so a hard timeout can terminate it without blocking embeddings or
   // reloading onnxruntime in a replacement worker thread on Linux.
@@ -128,6 +132,7 @@ const hostEntries = [
   // Plain .mjs on purpose: a worker thread is started by Node's own loader, so
   // the same relative URL has to resolve in src/ (tests) and lib/ (runtime).
   ['src/knowledge/pdf-parse-worker.mjs', 'lib/knowledge/pdf-parse-worker.mjs'],
+  ['src/knowledge/source-page-worker.mjs', 'lib/knowledge/source-page-worker.mjs'],
 ]
 
 for (const [entry, outfile] of hostEntries) {
@@ -162,32 +167,43 @@ const clientExternal = [
   '@deepseek-ai/dsh-client-schema-form',
 ]
 
-await build({
-  entryPoints: ['src/ui/client/index.tsx'],
-  outfile: 'lib/client.js',
-  bundle: true,
-  format: 'cjs',
-  platform: 'browser',
-  minify: !development,
-  sourcesContent: development,
-  target: ['es2020'],
-  sourcemap: true,
-  jsx: 'automatic',
-  external: clientExternal,
-  define: {
-    'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
-    'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
-  },
-  banner: {
-    js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_ID)}, factory: (require) => {\nvar module = { exports: {} };\n`,
-  },
-  footer: {
-    js: 'return module.exports; } });',
-  },
-  logLevel: 'info',
-})
+// DSH v0.4 registers package-local chunks with the same module loader as
+// the entry. Build the entry last so a change to the chunk refreshes the
+// owner revision. No additional script is requested during ordinary chat.
+for (const [entry, outfile, lazy] of [
+  ['src/ui/client/LocalModelsSection.tsx', 'lib/client.models.js', true],
+  ['src/ui/client/index.tsx', 'lib/client.js', false],
+]) {
+  const chunk = lazy ? 'chunk: "client.models.js", ' : ''
+  const loader = lazy ? '' : 'const loadKnowledgeModels = () => require.async("./client.models.js");\n'
+  await build({
+    entryPoints: [entry],
+    outfile,
+    charset: 'utf8',
+    bundle: true,
+    format: 'cjs',
+    platform: 'browser',
+    minify: !development,
+    sourcesContent: development,
+    target: ['es2020'],
+    sourcemap: true,
+    jsx: 'automatic',
+    external: clientExternal,
+    define: {
+      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV ?? 'production'),
+      'import.meta.env': JSON.stringify({ MODE: process.env.NODE_ENV ?? 'production' }),
+    },
+    banner: {
+      js: `window.__ModuleLoader__.load({ id: ${JSON.stringify(PACKAGE_ID)}, ${chunk}factory: (require) => {\nvar module = { exports: {} };\n${loader}`,
+    },
+    footer: {
+      js: 'return module.exports; } });',
+    },
+    logLevel: 'info',
+  })
 
-await scrubMachinePaths('lib/client.js')
+  await scrubMachinePaths(outfile)
+}
 
 // Type declarations for the `exports.types` entries. esbuild strips types, so
 // `tsc` emits them separately from the same sources into `lib/types`.

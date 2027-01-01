@@ -13,9 +13,9 @@ import { ArtifactRepository } from '../src/knowledge/artifacts.js'
 import { ProcessorTransport, processingBudget } from '../src/knowledge/processor-transport.js'
 
 const source = new TextEncoder().encode('synthetic PDF fixture, not a user document')
-async function archive(extra?: (zip: JSZip) => void) {
+async function archive(extra?: (zip: JSZip) => void, schemaVersion = '2.0') {
   const zip = new JSZip()
-  zip.file('middle_json.json', JSON.stringify({ schema: 'docvortex.middle', schema_version: '2.0', is_full_document: true,
+  zip.file('middle_json.json', JSON.stringify({ schema: 'docvortex.middle', schema_version: schemaVersion, is_full_document: true,
     pages: [{ page_idx: 0, blocks: [
       { type: 'doc_title', content: 'Laboratory results', bbox: [0.1, 0.1, 0.9, 0.2] },
       { type: 'table', content: [{ type: 'table_body', content: '<table><tr><th>Sample</th><th>Mass</th></tr><tr><td>A</td><td>42 kg</td></tr></table>' }] },
@@ -27,8 +27,8 @@ async function archive(extra?: (zip: JSZip) => void) {
   return zip.generateAsync({ type: 'uint8array' })
 }
 const json = (body: unknown) => new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } })
-async function mockService(options: { running?: boolean; invalidId?: boolean; version?: string } = {}) {
-  const zip = await archive()
+async function mockService(options: { running?: boolean; invalidId?: boolean; version?: string; schemaVersion?: string } = {}) {
+  const zip = await archive(undefined, options.schemaVersion)
   const calls: Array<{ url: string; method: string; headers: Headers; body: unknown }> = []
   const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input)
@@ -51,8 +51,28 @@ async function mockService(options: { running?: boolean; invalidId?: boolean; ve
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs() })
 
 describe('self-hosted MinerU V1', () => {
-  it('preserves SQLite search citations, reuses artifacts for rechunk, and shares upload/path processing', async () => {
-    const { calls } = await mockService()
+  it.each(['http://127.0.0.1:18879', 'http://[::1]:18879', 'http://localhost', 'http://mineru.example'])(
+    'bounds local polling without changing remote job timing or resubmitting at %s', async apiUrl => {
+      const { calls } = await mockService({ running: true })
+      const controller = new AbortController()
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      try {
+        const job = extractWithMineruLocal(source, 'doc.pdf', { apiUrl, tier: 'basic' }, { signal: controller.signal })
+        const count = () => calls.filter(c => c.method === 'GET' && c.url.endsWith('/job-1')).length
+        await vi.advanceTimersByTimeAsync(249)
+        expect(count()).toBe(0)
+        await vi.advanceTimersByTimeAsync(1)
+        expect(count()).toBe(apiUrl.includes('mineru.example') ? 0 : 1)
+        await vi.advanceTimersByTimeAsync(4000)
+        expect(count()).toBe(apiUrl.includes('mineru.example') ? 4 : 7)
+        expect(calls.filter(c => c.method === 'POST' && c.url.endsWith('/parse/jobs'))).toHaveLength(1)
+        controller.abort()
+        await expect(job).rejects.toMatchObject({ name: 'AbortError' })
+      } finally { vi.useRealTimers() }
+    })
+
+  it.each(['2.0', '2.1'])('preserves SQLite citations, rechunk reuse and upload/path parity for Middle JSON %s', async schemaVersion => {
+    const { calls } = await mockService({ schemaVersion })
     const dir = await mkdtemp(join(tmpdir(), 'dsh-mineru-integration-'))
     vi.stubEnv('DSH_HOME', dir)
     const tables = new Map<string, Map<string, unknown>>()

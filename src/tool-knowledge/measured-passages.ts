@@ -10,6 +10,7 @@ import { allocatePassages } from './passage-allocation.js'
 import { companionScore, complementarySource, titleTargets } from './passage-links.js'
 import { sentenceEnds } from './passage-features.js'
 import { shortCitation } from './short-citation.js'
+import type { VisibleSources } from './visible-sources.js'
 import { displayTokens } from './token-budget.js'
 
 type Hop = NonNullable<SearchHit['hop']>
@@ -126,9 +127,14 @@ function namedSource(query: string, hits: SearchHit[]) {
 export function measuredPassages(
   result: SearchResult, limit: number, warning: string, multiple: boolean,
   safe: (value: string) => string, extras?: readonly string[],
+  sources?: VisibleSources,
 ): string | undefined {
   const hits = result.hits.slice(0, 8)
   const lines: Line[] = []
+  const emit = (text: string) => {
+    if (sources) for (const line of lines) sources.add(line.hit, line.rank, line.excerpts, line.body)
+    return text
+  }
   const unique = new Set(result.hits.map(h => h.chunkId)).size === result.hits.length
   let format: Format = 'full'
   const shortened = () => format === 'citation' || format === 'minimal'
@@ -192,9 +198,9 @@ export function measuredPassages(
         const id = line.hit.chunkId
         if (id && safe(id) === id) suggest(i, { ...line, full: true })
       }
-      if (!changed) return original
+      if (!changed) return emit(original)
       const upgraded = render()
-      return displayTokens(upgraded) <= limit ? upgraded : original
+      return emit(displayTokens(upgraded) <= limit ? upgraded : original)
     }
   }
   // Larger windows previously used the ordinary renderer for ranked prose.
@@ -317,7 +323,7 @@ export function measuredPassages(
         if (title && !line.body.includes(title)) replace(i, { ...line, title })
       }
       upgrade()
-      return render()
+      return emit(render())
     }
   }
 
@@ -442,5 +448,5 @@ export function measuredPassages(
     if (!title || (spare < 24 && displayTokens(title) > spare + 2)) continue
     replace(i, { ...line, title })
   }
-  return render()
+  return emit(render())
 }

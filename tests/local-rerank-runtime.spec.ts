@@ -59,6 +59,7 @@ import {
   LocalRerankError,
   cancelLocalReranker,
   disposeLocalRerankProcess,
+  loadLocalReranker,
   localRerankChildIsWarm,
   localRerankRuntimeSnapshot,
   releaseLocalReranker,
@@ -80,6 +81,22 @@ describe('local rerank child-process runtime', () => {
     setLocalRerankChildGoneListener(undefined)
     setLocalRerankIdleTimeoutMs(60_000)
     vi.useRealTimers()
+  })
+
+  it('times out a stalled download without imposing a total deadline on an active transfer', async () => {
+    state.mode = 'hang'
+    const pending = loadLocalReranker('test/slow', 'cache')
+    const timedOut = expect(pending).rejects.toMatchObject({ code: 'timeout' })
+    const worker = state.instances[0]
+    for (const progress of [20, 40, 60]) {
+      await vi.advanceTimersByTimeAsync(20 * 60_000)
+      worker.emit('message', { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, event: 'progress',
+        modelId: 'test/slow', status: 'downloading', progress, message: '' })
+      expect(worker.killed).toBe(false)
+    }
+    await vi.advanceTimersByTimeAsync(30 * 60_000)
+    await timedOut
+    expect(worker.killed).toBe(true)
   })
 
   it('tracks warm state per model and invalidates it when its child goes idle', async () => {

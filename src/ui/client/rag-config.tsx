@@ -8,7 +8,7 @@
 
 import { type JSX, useEffect, useMemo, useState } from 'react'
 import { KnowledgeApi } from './api.js'
-import { useLocalModelStatus } from './use-local-model-status.js'
+import { useLocalModelStatus, useReadyLocalModels } from './use-local-model-status.js'
 import type { BaseConfig, BaseSummary, EmbeddingProvider, KnowledgeConfig, ModelSuggestions, SearchMode } from './api.js'
 import { accentSoft, C, progressFill, style } from './theme.js'
 import { IconRefresh } from './icons.js'
@@ -36,6 +36,7 @@ interface PanelProps {
   t: Translate
   busy: boolean
   onSaved: () => void
+  onRebuildLocal?: (modelId: string) => void
 }
 
 type ConfigDraft = KnowledgeConfig & Pick<BaseConfig, 'rerankEnabled'>
@@ -56,8 +57,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
   const [suggestions, setSuggestions] = useState<ModelSuggestions>({ embedding: [], local: [], rerank: [], ollamaEmbedding: [], ollamaVision: [] })
   // Models actually downloaded/installed on this machine — the pickers below
   // are dropdowns over these lists, not free-typed names.
-  const [readyLocalEmbeddings, setReadyLocalEmbeddings] = useState<string[]>([])
-  const [readyLocalRerankers, setReadyLocalRerankers] = useState<string[]>([])
+  const localModels = useReadyLocalModels(api)
+  const { embeddings: readyLocalEmbeddings, rerankers: readyLocalRerankers } = localModels
   const [ollamaEmbeddingModels, setOllamaEmbeddingModels] = useState<string[]>([])
   const [ollamaCaptionModels, setOllamaCaptionModels] = useState<string[]>([])
   // Distinguish "Ollama has no models" from "Ollama is unreachable" — an
@@ -77,12 +78,6 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     const { signal } = controller
     void api.getModelSuggestions(signal).then(result => {
       if (!signal.aborted) setSuggestions(result)
-    }).catch(() => {})
-    void api.listLocalModels(signal).then(list => {
-      if (signal.aborted) return
-      const ready = list.filter(m => m.status === 'ready').map(m => ({ id: m.id, kind: m.kind as string }))
-      setReadyLocalEmbeddings(ready.filter(m => m.kind === 'embedding').map(m => m.id))
-      setReadyLocalRerankers(ready.filter(m => m.kind === 'reranking').map(m => m.id))
     }).catch(() => {})
     return () => controller.abort()
   }, [api])
@@ -144,10 +139,10 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     }
   }, [api, embeddingHost, captionHost])
 
-  const listId = (kind: 'embedding' | 'local' | 'rerank'): string => `kb-${kind}-models-${scope === 'base' ? base.id : 'global'}`
+  const listId = (kind: 'embedding' | 'rerank'): string => `kb-${kind}-models-${scope === 'base' ? base.id : 'global'}`
 
-  const localStatus = useLocalModelStatus(api, values.embeddingProvider === 'local'
-    ? (values.embeddingModel.trim() || 'onnx-community/Qwen3-Embedding-0.6B-ONNX') : null)
+  const localStatus = useLocalModelStatus(api, values.embeddingProvider === 'local' && values.embeddingModel.trim()
+    ? values.embeddingModel.trim() : null)
 
   const initial = useMemo<ConfigDraft>(
     () => (scope === 'global' ? { ...globalConfig } : baseInitial),
@@ -190,6 +185,8 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     || values.embeddingModel !== initial.embeddingModel
   const hadModel = initial.embeddingProvider !== 'none' && (initial.embeddingModel ?? '').trim() !== ''
   const needsRebuild = embeddingChanged && hadModel && (base.documentCount ?? 0) > 0
+  const localSelectionMissing = embeddingChanged && values.embeddingProvider === 'local'
+    && !readyLocalEmbeddings.includes(values.embeddingModel)
 
   const patch = (p: Partial<ConfigDraft>): void => setValues(prev => ({ ...prev, ...p }))
 
@@ -238,16 +235,15 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
     // a probe text so a wrong-dimension or unavailable model fails the save up
     // front instead of surfacing later at import time (the host re-checks on
     // every embed and would refuse mid-import).
-    const embeddingChangedNow = values.embeddingProvider !== initial.embeddingProvider
-      || values.embeddingModel !== initial.embeddingModel
-    if (embeddingChangedNow && values.embeddingProvider !== 'none') {
+    if (localSelectionMissing) return
+    if (embeddingChanged && values.embeddingProvider !== 'none') {
       setProbing(true)
       try {
         const dimensions = await api.probeEmbeddingDimensions({
           provider: values.embeddingProvider,
-          baseUrl: values.embeddingBaseUrl,
+          baseUrl: values.embeddingProvider === 'local' ? '' : values.embeddingBaseUrl,
           model: values.embeddingModel,
-          apiKey: values.embeddingApiKey ?? '',
+          apiKey: values.embeddingProvider === 'local' ? '' : values.embeddingApiKey ?? '',
         })
         if (!Number.isFinite(dimensions) || dimensions <= 0) {
           throw new Error('embedding returned an invalid dimension')
@@ -471,6 +467,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         {/* 嵌入模型 */}
         <Section title={t('embeddingProvider')} hint={t('perBaseHint')}>
           <select
+            aria-label={t('embeddingProvider')}
             style={style.input}
             value={values.embeddingProvider}
             onChange={(e) => {
@@ -506,29 +503,33 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
             }}
           >
             <option value="none">{t('providerNone')}</option>
+            <option value="local">{t('providerLocal')}</option>
             <option value="openai">{t('providerOpenAI')}</option>
             <option value="ollama">{t('providerOllama')}</option>
-            <option value="local">{t('providerLocal')}</option>
           </select>
           {values.embeddingProvider === 'local' && (
             <div style={{ marginTop: 10 }}>
-              <label style={style.label}>{t('embeddingModel')}</label>
+              <div style={{ ...style.actionsRow, justifyContent: 'space-between' }}>
+                <label style={style.label}>{t('embeddingModel')}</label>
+                <button type="button" style={style.iconOnlyButton} aria-label={t('localModelRefresh')} title={t('localModelRefresh')}
+                  onClick={localModels.refresh} disabled={localModels.loading}><IconRefresh size={14} /></button>
+              </div>
               <select
+                aria-label={t('embeddingModel')}
                 style={style.input}
                 value={readyLocalEmbeddings.includes(values.embeddingModel) ? values.embeddingModel : ''}
                 onChange={(e) => { if (e.target.value !== '') patch({ embeddingModel: e.target.value }) }}
               >
-                {readyLocalEmbeddings.length === 0 && (
-                  <option value="">{t('noLocalModelsReady')}</option>
-                )}
                 {/* A stale/unset value must show as its own option — without
                     this, an empty value makes the browser display the FIRST
                     list entry as if it were selected while the saved config
                     stays empty (the 'selection' then never applies). A stale
                     name is marked 未安装 so it is not mistaken for a real
                     installed model. */}
-                {!readyLocalEmbeddings.includes(values.embeddingModel) && (
-                  <option value="">
+                {readyLocalEmbeddings.length === 0 ? (
+                  <option value="">{t(localModels.loading ? 'localModelLoading' : 'noLocalModelsReady')}</option>
+                ) : !readyLocalEmbeddings.includes(values.embeddingModel) && (
+                  <option value="" disabled>
                     {values.embeddingModel.trim() !== ''
                       ? `${values.embeddingModel}${t('staleModelSuffix')}`
                       : t('selectModelPlaceholder')}
@@ -536,6 +537,7 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
                 )}
                 {readyLocalEmbeddings.map(id => <option key={id} value={id}>{id}</option>)}
               </select>
+              {localModels.error && <div role="alert" style={style.error}>{localModels.error}</div>}
               {localStatus !== null && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, fontSize: 12 }}>
                   {localStatus.status === 'downloading' && (
@@ -639,6 +641,11 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
           {scope === 'base' && needsRebuild && (
             <div style={{ marginTop: 10 }}>
               <div style={style.warningHint}>{t('embeddingSwitchWarning')}</div>
+              {values.embeddingProvider === 'local' && props.onRebuildLocal && (
+                <button type="button" className="kb-btn" style={{ ...style.button, marginTop: 8 }}
+                  disabled={busy || probing || localSelectionMissing}
+                  onClick={() => props.onRebuildLocal?.(values.embeddingModel)}>{t('rebuildLocalCopy')}</button>
+              )}
             </div>
           )}
         </Section>
@@ -911,22 +918,18 @@ export function RagConfigPanel(props: PanelProps): JSX.Element {
         >
           <IconRefresh size={13} />{t('reset')}
         </button>
-        <button className="kb-primary" style={style.primary} disabled={!dirty || busy || probing} onClick={() => void save()}>
+        <button className="kb-primary" style={style.primary} disabled={!dirty || busy || probing || localSelectionMissing} onClick={() => void save()}>
           {probing ? t('dimensionProbing') : t('save')}
         </button>
       </div>
 
       <datalist id={listId('embedding')}>
-        {(values.embeddingProvider === 'ollama'
-          ? [...suggestions.ollamaEmbedding, ...suggestions.embedding]
-          : suggestions.embedding).map(model => <option key={model} value={model} />)}
-      </datalist>
-      <datalist id={listId('local')}>
-        {suggestions.local.map(model => <option key={model} value={model} />)}
+        {suggestions.embedding.map(model => <option key={model} value={model} />)}
       </datalist>
       <datalist id={listId('rerank')}>
         {/* Downloaded local rerankers first (as local: ids), then remote suggestions. */}
-        {[...readyLocalRerankers.map(id => `local:${id}`), ...suggestions.rerank].map(model => <option key={model} value={model} />)}
+        {[...readyLocalRerankers.map(id => `local:${id}`), ...suggestions.rerank.filter(id => !id.startsWith('local:'))]
+          .map(model => <option key={model} value={model} />)}
       </datalist>
     </div>
   )

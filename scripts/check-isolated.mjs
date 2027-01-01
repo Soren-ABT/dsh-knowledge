@@ -37,7 +37,8 @@ try {
   await mkdir(cwd)
   for (const file of [
     'src', 'tests', 'benchmarks', 'native', 'scripts', '.github/workflows', '.github/ISSUE_TEMPLATE', 'docs/releases', 'docs/mineru-self-hosted.md',
-    'docs/architecture.md', 'build.mjs', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'vitest.config.ts',
+    'docs/architecture.md', 'docs/local-models.md', 'docs/local-runtime-maintenance.md',
+    'build.mjs', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'vitest.config.ts',
     'tsconfig.json', 'tsconfig.build.json', 'cordis.patch.yml', 'dsh.plugin.json', 'README.md', 'README.en.md',
     'CHANGELOG.md', 'CONTRIBUTING.md', 'SECURITY.md', 'LICENSE',
   ]) {

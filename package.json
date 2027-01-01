@@ -1,7 +1,7 @@
 {
   "name": "dsh-knowledge",
   "description": "Local-first knowledge bases for DeepSeek Harness with Chinese and English search, document sync, OCR and source-backed tools.",
-  "version": "0.6.2",
+  "version": "0.6.3",
   "packageManager": "pnpm@11.7.0",
   "license": "AGPL-3.0",
   "repository": {
@@ -66,6 +66,8 @@
     "LICENSE",
     "docs/releases",
     "docs/mineru-self-hosted.md",
+    "docs/local-models.md",
+    "docs/local-runtime-maintenance.md",
     "docs/architecture.md",
     "benchmarks",
     "!benchmarks/adaptive-retrieval/**",
@@ -115,6 +117,7 @@
     "benchmark:structured": "vitest run tests/structured-chunk.spec.ts tests/mineru-local.spec.ts tests/processing-lifecycle.spec.ts",
     "smoke:local-embedding": "npm run build --silent && node scripts/smoke-local-embedding.mjs",
     "smoke:local-rerank": "npm run build --silent && node scripts/smoke-local-rerank.mjs",
+    "smoke:hf-local": "npm run build --silent && node scripts/smoke-hf-local.mjs",
     "release:check": "node scripts/release-check.mjs",
     "check": "pnpm run doctor && pnpm run verify:architecture && pnpm run typecheck && pnpm run test && pnpm run build",
     "prepack": "node build.mjs",
@@ -133,6 +136,7 @@
   ],
   "dependencies": {
     "@firecrawl/anydoc": "^0.1.9",
+    "@huggingface/tokenizers": "0.2.0",
     "@huggingface/transformers": "4.3.1",
     "@napi-rs/canvas": "^1.0.6",
     "jszip": "^3.10.1",

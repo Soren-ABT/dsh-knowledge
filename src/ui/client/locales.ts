@@ -5,6 +5,19 @@
  */
 
 export type KnowledgeKey =
+  | 'mineruDevice' | 'mineruDeviceAuto' | 'mineruDeviceCpu' | 'mineruAutoHint' | 'mineruCpuHint' | 'mineruDeviceApply'
+  | 'mineruGpuPlan' | 'mineruCpuPlan' | 'mineruLegacyDevice' | 'mineruDeviceMismatch'
+  | 'mineruRunningDevice' | 'mineruLastDevice' | 'mineruCuda' | 'mineruNoGpu' | 'mineruLowMemory' | 'mineruRuntimeUnavailable' | 'mineruCudaFailed'
+  | 'mineruPreviousReady' | 'mineruBadDependencies' | 'mineruUnsupportedSchema' | 'mineruSchemaVersion' | 'mineruIncompatibleService'
+  | 'mineruNoConnection' | 'mineruProbeTimeout' | 'mineruProbeFailed' | 'mineruBadProbeResult' | 'mineruStartTimeout' | 'mineruPrepFailed' | 'mineruPrepCanceled'
+  | 'readerLiteral' | 'readerLiteralHint' | 'readerOthers'
+  | 'retrievedPassages' | 'openPassage' | 'morePassages' | 'fewerPassages' | 'backToReply' | 'readerTitle'
+  | 'readerHint' | 'readerExcerpt' | 'readerPdf' | 'readerChunk' | 'readerPartial' | 'readerMissing'
+  | 'readerSetPosition' | 'readerEarlier' | 'readerLater'
+  | 'readerStale' | 'readerLimit' | 'readerBusy' | 'readerFailed' | 'readerLoading' | 'readerNoPage'
+  | 'readerText' | 'readerHeading' | 'readerBlock' | 'readerPageOnly' | 'readerPrev' | 'readerNext' | 'readerZoom'
+  | 'readerFindPart' | 'readerFindingPart'
+  | 'readerFit' | 'readerPages' | 'readerRetry' | 'readerUntitled' | 'readerContext' | 'readerBound' | 'readerPart'
   | 'mineruLocalOption' | 'mineruLocalDesc' | 'mineruLocalUrl' | 'mineruLocalKey'
   | 'mineruTier' | 'mineruFlash' | 'mineruBasic' | 'mineruStandard' | 'mineruAdvanced'
   | 'processorCheck' | 'processorChecking' | 'processorCheckSaved' | 'processorCheckSuccess'
@@ -275,6 +288,7 @@ export type KnowledgeKey =
   | 'staleModelSuffix'
   | 'localModelStatusLabel'
   | 'goToSettings'
+  | 'loadingModelSettings' | 'failedModelSettings'
   | 'localModelDownloadingTitle'
   | 'localModelNotReadyTitle'
   | 'localModelNotReadyHint'
@@ -295,15 +309,41 @@ export type KnowledgeKey =
   | 'localModelDownload'
   | 'localModelRetry'
   | 'localModelRemove'
+  | 'localModelConfirmRemove'
+  | 'localModelAdded'
   | 'localModelCancel'
-  | 'customRerankTitle'
+  | 'customModelTitle'
+  | 'customModelTask'
+  | 'customModelRepoId'
+  | 'customEmbeddingHint'
   | 'customRerankHint'
-  | 'customRerankAccept'
-  | 'customRerankAdd'
+  | 'customTokenizerHint'
+  | 'customModelAccept'
+  | 'customModelAdd'
+  | 'modelEmbedding'
+  | 'modelReranking'
+  | 'modelTokenizer'
+  | 'modelDimensions'
+  | 'modelPooling'
+  | 'tokenizerText'
+  | 'tokenizerPreview'
+  | 'tokenizerPreviewing'
+  | 'tokenizerCount'
+  | 'tokenizerTruncated'
+  | 'tokenizerPreviewHint'
+  | 'localModelSettings'
+  | 'localModelRefresh'
+  | 'localModelLoading'
+  | 'modelRevalidate'
+  | 'modelLastValidated'
+  | 'modelRevision'
+  | 'ollamaOpen'
+  | 'ollamaClose'
+  | 'hfMirrorSaved'
+  | 'tokenizerPath'
+  | 'tokenizerPathHint'
   | 'officialSupport'
   | 'experimentalSupport'
-  | 'rerankRevalidate'
-  | 'rerankValidating'
   | 'localRerankTimeoutMs'
   | 'localRerankTimeoutHint'
   | 'hfMirror'
@@ -352,6 +392,7 @@ export type KnowledgeKey =
   | 'lexicalOnlyHint'
   | 'embeddingNotConfigured'
   | 'rebuildBase'
+  | 'rebuildLocalCopy'
   | 'rebuildHint'
   | 'previewTruncated'
   | 'chunksTruncated'
@@ -404,13 +445,39 @@ export type KnowledgeKey =
   | 'syncFailed'
   | 'syncNoChanges'
   | 'statusPollFailed'
-  | 'rerankLastValidated'
   | 'error'
 
 /** Bound translate over the knowledge dictionary. */
 export type Translate = (key: KnowledgeKey) => string
 
 export const zh: Record<KnowledgeKey, string> = {
+  mineruPreviousReady: '本次准备未完成。仍可使用上次通过验证的安装。',
+  mineruBadDependencies: 'MinerU 和 DocVortex 的安装版本与部署要求不符。请检查 Python 包下载源，重新预检并准备环境。',
+  mineruUnsupportedSchema: '解析结果格式不兼容。需要 docvortex.middle 2.0 或 2.1。请核对 MinerU 和 DocVortex 版本后重新预检。',
+  mineruSchemaVersion: '收到的格式版本',
+  mineruIncompatibleService: '请确认本地服务支持 MinerU 4.x V1 接口、Basic 档位、文件上传和 ZIP 输出。',
+  mineruNoConnection: '无法完成与本地 MinerU 服务的通信。请检查服务日志和端口占用后重试。',
+  mineruProbeTimeout: '测试 PDF 解析超时。请检查本地服务日志和可用资源后重试。',
+  mineruProbeFailed: '测试 PDF 未能正确解析。请检查模型文件和本地服务日志。',
+  mineruBadProbeResult: '测试 PDF 的解析结果未通过校验。请检查本地服务版本和输出格式。',
+  mineruStartTimeout: '等待本地 MinerU 服务启动超时。请检查端口占用和本地服务日志。',
+  mineruPrepFailed: '部署准备失败。已保留校验通过的模型和部分下载，请重新预检后再试。',
+  mineruPrepCanceled: '操作已取消。已保留校验通过的模型和部分下载。',
+  readerLiteral: '原句匹配', readerLiteralHint: '回答中的引文与返回片段逐字相同。请结合上下文核对结论。', readerOthers: '其他检索结果',
+  retrievedPassages: '本轮检索', openPassage: '查看《{title}》索引块 {n}', morePassages: '另 {n} 段',
+  readerSetPosition: '本轮 {n} / {count}', readerEarlier: '上一条检索结果', readerLater: '下一条检索结果',
+  fewerPassages: '收起', backToReply: '返回回答', readerTitle: '知识库来源', readerUntitled: '未命名材料',
+  readerHint: '检索结果可能包含反例或旧版本，请对照原文判断。', readerExcerpt: '摘录', readerPdf: 'PDF 原页',
+  readerChunk: '索引块 {n}', readerPartial: '这份文件仅完成了部分解析。', readerMissing: '当前无法查看，资料可能已移除或不在启用范围内。',
+  readerStale: '原件或索引已变化。请重新检索后核对，避免引用旧版本。',
+  readerLimit: '原件超过 24 MiB。仍可核对摘录。', readerBusy: '另一页正在生成，请稍后重试。',
+  readerFailed: '暂时无法读取这份资料。', readerLoading: '正在读取来源…', readerRetry: '重试',
+  readerPart: '片段 {n}', readerNoPage: '本页未定位到唯一摘录，可翻页核对。', readerText: '已在原页定位到摘录文字。',
+  readerHeading: '已定位到唯一一行标题文字。索引中的 ## 标记未计入匹配。',
+  readerFindPart: '按段查找 PDF 原页', readerFindingPart: '查找范围为摘录的第 {n} 段。',
+  readerBlock: '标出的是解析时记录的区块范围。', readerPageOnly: '解析结果只记录了页码。',
+  readerPrev: '上一页', readerNext: '下一页', readerZoom: '放大', readerFit: '适应宽度', readerPages: '第 {n} 页，共 {count} 页',
+  readerContext: '高亮为本轮检索返回的文字，灰色为相邻原文。', readerBound: '最多展示 {n} 个检索片段。',
   mineruLocalOption: 'MinerU（本地 / 自部署 V1）',
   mineruLocalDesc: '文件只发送到此自部署地址。服务需独立安装；此插件不下载模型，也不会自动转到云端。由 MinerU 提供解析。',
   mineruLocalUrl: '服务地址', mineruLocalKey: '服务密钥（可选）', mineruTier: '解析档位',
@@ -425,6 +492,19 @@ export const zh: Record<KnowledgeKey, string> = {
   evidence: '结构证据', evidenceEmpty: '此文档没有可用的结构证据。', evidenceNext: '继续读取',
   evidenceBack: '上一段', evidenceRetry: '重新加载',
   mineruDeployTitle: 'MinerU 本地解析 · 部署预检',
+  mineruDevice: '解析设备', mineruDeviceAuto: '自动选择', mineruDeviceCpu: '仅使用 CPU',
+  mineruAutoHint: '有兼容的 NVIDIA GPU 且显存充足时尝试使用 CUDA，无法启用时自动使用 CPU。',
+  mineruCpuHint: '使用 CPU 解析，不下载 GPU 运行时。',
+  mineruDeviceApply: '更改后需重新预检并准备环境。直接启动服务会沿用原设置。',
+  mineruGpuPlan: '自动选择。将尝试额外下载 onnxruntime-gpu {version}，不安装显卡驱动、CUDA 或 cuDNN。首次验证可能需要几十秒编译。启动时若显存不足或 GPU 不可用，会自动使用 CPU。',
+  mineruCpuPlan: '自动选择。当前环境不满足 GPU 安装条件，本次使用 CPU。',
+  mineruLegacyDevice: '当前服务未报告设备选择，将沿用原部署方式。',
+  mineruDeviceMismatch: '服务未确认所选设备。请检查插件版本，更新后重新预检。',
+  mineruRunningDevice: '当前运行设备', mineruLastDevice: '上次运行设备', mineruCuda: 'GPU（CUDA，部分运算使用 CPU）',
+  mineruNoGpu: '未检测到可用的 NVIDIA GPU。',
+  mineruLowMemory: '可用显存不足 2,048 MiB。释放显存并重启托管服务后会再次尝试 GPU。',
+  mineruRuntimeUnavailable: 'GPU 运行时不可用。请检查 Python 包下载源和 CUDA 依赖。',
+  mineruCudaFailed: 'CUDA 运行失败。请检查显卡驱动、CUDA、cuDNN 和部署目录下的 cuda-cache 写入权限。',
   mineruDownloadSource: '模型下载源',
   mineruPythonSource: 'Python 包下载源', mineruPythonSourceHint: '用于独立 MinerU 环境，默认使用官方 PyPI。只接受 HTTPS 地址；修改后请保存并重新预检。', mineruSaveSource: '保存下载源',
   mineruCurrentInstall: '当前已验证安装目录',
@@ -434,8 +514,8 @@ export const zh: Record<KnowledgeKey, string> = {
   mineruExternalCopy: '外部模型将复制到独立安装目录，原目录保持只读；免下载不代表免磁盘占用。',
   mineruPrepare: '准备本地 MinerU', mineruNotNow: '暂不安装', mineruConfirm: '确认安装与下载',
   pythonDetect: '重新检测环境', pythonPath: 'Python 可执行文件路径', pythonVerify: '验证并记住', pythonChoose: '选择已检测到的解释器', pythonEligible: '可用于尝试部署', pythonMissing: '没有发现可用环境。可填写 Python 可执行文件路径后验证。', pythonLimited: '检测到的环境较多；未显示的环境可手动指定。', pythonHint: '检测不会安装软件。需稳定版 64 位 CPython 3.10–3.14，并包含 venv 和 ensurepip。通过检测不代表 MinerU 依赖或解析已验证。', pythonStages: '部署验证进度', pythonRemembered: '已记住的路径', pythonRefreshHint: '路径已从浏览器设置恢复。部署前请重新检测，确认解释器仍可用。', pythonManualHint: '例如 Windows：C:\\Python313\\python.exe；macOS/Linux：/usr/bin/python3。', pythonOtherDetected: '其他检测到的环境', pythonDetectedDetails: '已检测到的 Python 详情', pythonSource: '发现来源', pythonVersion: '版本', pythonArchitecture: '架构', pythonStepInterpreter: '解释器', pythonStepEnvironment: '隔离环境', pythonStepDependencies: '依赖', pythonStepInference: '真实解析', pythonReasonProbe: '无法启动或读取解释器信息', pythonReasonVersion: '需使用 Python 3.10–3.14', pythonReasonImplementation: '仅支持 CPython', pythonReasonArchitecture: '需 64 位 Python', pythonReasonPrerelease: '需使用正式稳定版', pythonReasonThreaded: '暂不支持自由线程构建', pythonReasonVenv: '缺少 venv 模块', pythonReasonPip: '缺少 ensurepip 模块',
-  mineruManagedPreview: '实验性托管部署：目前仅 Basic / ONNX，使用选定 Python 创建独立环境，不修改原有环境。尚未通过真实模型和跨平台实机验收。Standard/Advanced 暂请使用外部服务。',
-  mineruConfirmPreparation: '将在所选目录创建独立 Python 环境，从 PyPI 安装 MinerU 4.0.6 及依赖，从 Hugging Face 下载固定版本模型，并用公开测试 PDF 自检。运行环境总占用尚不确定，请预留额外空间。请确认接受上游软件与模型各自的许可证；不会自动切换现有解析配置。',
+  mineruManagedPreview: '实验性托管部署目前仅支持 Basic / ONNX，使用选定的 Python 创建独立环境，不修改原有环境。跨平台验证尚未完成。Standard 和 Advanced 请使用外部服务。',
+  mineruConfirmPreparation: '将在所选目录创建独立 Python 环境，使用下列下载源安装 MinerU 及依赖、补齐所需模型，并用公开测试 PDF 自检。请确认接受上游软件与模型各自的许可证。现有解析配置不会自动切换。',
   mineruDeployDescription: '可选独立部署，不复用向量或重排模型，也不改变现有云 API 配置。Basic 使用 ONNX 解析模型。',
   mineruDeployRoot: '独立安装目录', mineruDeployExisting: '已有 MinerU 模型目录（可选，只读核验）', mineruDeployBrowse: '选择目录',
   mineruDeployCheck: '检查路径与容量', mineruDeployChecking: '正在核验文件，请稍候…',
@@ -639,7 +719,7 @@ export const zh: Record<KnowledgeKey, string> = {
   baseRerankEnabledHint: '开启时，模型留空会沿用全局设置。关闭后，本库跳过重排并保留已保存的模型配置。',
   rerankBaseUrl: '重排接口地址',
   rerankApiKey: '重排 API Key（可选）',
-  rerankHint: '对初步召回结果重新排序的模型，可提升最终片段相关性。',
+  rerankHint: '在列表中选择以 local: 开头的已验证模型，即可在 DSH 主机上重排，无需填写远程地址或密钥。',
   modelLabel: '模型',
   elapsed: '耗时',
   reranked: '已重排',
@@ -674,20 +754,20 @@ export const zh: Record<KnowledgeKey, string> = {
   autoRetrieveWeight: '自动检索权重（每库可注入的分块数，0 = 不参与）',
   autoRetrieveWeightHint: '每个库在一次自动检索注入中最多贡献该数量的分块（0–5，默认 3）；权重高可让该库内容占更多上下文，0 则完全排除该库',
   localWorkerIdleTimeoutMs: '本地模型 worker 空闲超时（毫秒，0 = 模型常驻）',
-  localWorkerIdleTimeoutMsHint: '本地嵌入模型空闲该时长后会被卸载以释放内存（约 600MB），但 worker 进程保留——onnxruntime 绑定只在进程内加载一次，不会出现 Linux 上的重载失败（Module did not self-register）；下次请求从磁盘重载模型（约 1 秒）。0 = 模型常驻（最快，占用内存）',
+  localWorkerIdleTimeoutMsHint: '空闲达到设定时间后，DSH 会卸载本地嵌入模型以释放内存，下次使用时从缓存重新加载。设为 0 可让模型常驻。',
   imageCaptionHint: '图表描述（可选）：用视觉模型描述 PDF 中的图片/图表，描述文本可被检索',
   imageCaptionOff: '关闭',
   imageCaptionOpenAI: 'OpenAI 兼容视觉模型',
   imageCaptionOllama: 'Ollama 本地视觉模型',
   cacheDirTitle: '本地模型缓存目录',
-  cacheDirHint: '嵌入 / 重排 / OCR 模型文件下载到这里（支持 ~ 与 DSH_HOME 变量）。注意：「保存」只切换配置指向、不移动文件；要搬动已有模型请点「迁移模型到此处」。',
+  cacheDirHint: '嵌入、重排、分词器和 OCR 文件保存在这里，支持 ~ 和 DSH_HOME。「保存」只切换目录。要移动已有文件，请点「迁移模型到此处」。',
   cacheDirBrowse: '选择文件夹',
   cacheDirMigrate: '迁移模型到此处',
   cacheDirOpen: '打开目录',
   cacheDirSaved: '已保存缓存目录（仅切换配置，文件未移动；如需移动已有模型请点「迁移模型到此处」）',
   cacheDirMigrateNone: '没有可迁移的模型目录（源与目标相同，或目标目录已存在同名条目）',
-  ollamaTitle: 'Ollama 模型',
-  ollamaDesc: '通过 Ollama API 下载模型（嵌入、视觉等），下载后可在知识库设置中选用（嵌入提供方选 Ollama）。需先安装并启动 Ollama：https://ollama.com/download',
+  ollamaTitle: 'Ollama（可选）',
+  ollamaDesc: '已有 Ollama 服务时，可连接并管理嵌入和视觉模型。展开后会查询服务上的模型列表。',
   ollamaInstalledTitle: '已安装模型（点击名称填入输入框）',
   ollamaNeedInstall: '（提示：若持续连接失败，请确认已安装并启动 Ollama，或检查上方地址）',
   ollamaRefresh: '刷新已装模型',
@@ -706,16 +786,18 @@ export const zh: Record<KnowledgeKey, string> = {
   chunkChangeWarning: '分块设置的修改只针对新添加的内容有效',
   topKHint: '每次召回返回的最大文档片段数，越大覆盖越多但消耗更多上下文。',
   thresholdHint: '用于过滤低相关结果的相似度阈值：向量检索按余弦相似度过滤，开启重排后按重排分数过滤；数值越高越严格。',
-  providerLocal: '本地模型',
-  localModelHint: '隔离子进程推理（transformers.js），按需加载；首次使用需下载模型权重。模型为 Hugging Face 仓库 id，默认 onnx-community/Qwen3-Embedding-0.6B-ONNX',
-  noLocalModelsReady: '暂无已下载的本地模型，请到「设置 → 本地模型」下载',
+  providerLocal: '本地模型（Hugging Face）',
+  localModelHint: '请先在「设置 → 本地模型」下载并验证嵌入模型。验证后可在 DSH 主机上离线运行，无需 Ollama 或 API 密钥。',
+  noLocalModelsReady: '暂无可用的嵌入模型，请到「设置 → 本地模型」下载并验证',
   noOllamaModels: '暂无已安装的 Ollama 模型，请在「设置 → 本地模型」拉取',
   selectModelPlaceholder: '请选择模型',
   ollamaUnreachable: '无法连接 Ollama（检查地址或是否已启动）',
-  embeddingSwitchWarning: '⚠ 切换嵌入模型会使本库已有向量全部失效，保存会被拒绝——请改用「重建知识库」以新模型重建（或先清空本库文档）',
+  embeddingSwitchWarning: '切换嵌入模型需要重新生成向量。请重建副本，原知识库和已有向量会保留。',
   staleModelSuffix: '（未安装）',
   localModelStatusLabel: '本地嵌入模型',
   goToSettings: '去设置',
+  loadingModelSettings: '正在打开本地模型设置…',
+  failedModelSettings: '本地模型设置未能加载。',
   localModelDownloadingTitle: '本地嵌入模型下载中',
   localModelNotReadyTitle: '本地嵌入模型未就绪',
   localModelNotReadyHint: '未就绪前导入的内容只能关键词检索，无法向量化。请下载或检查本地模型。',
@@ -731,23 +813,49 @@ export const zh: Record<KnowledgeKey, string> = {
   localModelError: '模型加载失败',
   localModelsNav: '本地模型',
   localModelsTitle: '本地模型',
-  localModelsDesc: '下载、验证并管理本地嵌入和重排模型；只有通过健康检查的重排模型才会出现在知识库设置中。',
+  localModelsDesc: '直接从 Hugging Face 或已配置的镜像下载，无需安装 Ollama。验证通过后，可在知识库设置中选用嵌入或重排模型，也可以在这里离线试用分词器。',
   localModelDownload: '下载',
   localModelRetry: '重试',
   localModelRemove: '删除',
+  localModelConfirmRemove: '删除 {id} 的本地{task}文件？',
+  localModelAdded: '已添加 {id}，请在下方查看验证状态。',
   localModelCancel: '取消',
-  customRerankTitle: '高级：添加自定义本地 reranker',
-  customRerankHint: '实验性功能：仅支持无需远程自定义代码、并能返回单 logit 的 Hugging Face ONNX sequence-classification 模型。',
-  customRerankAccept: '我了解自定义模型属于实验性支持，并同意下载后执行本地兼容性自检',
-  customRerankAdd: '添加并验证',
+  customModelTitle: '从 Hugging Face 添加模型',
+  customModelTask: '模型用途',
+  customModelRepoId: 'Hugging Face 仓库 ID',
+  customEmbeddingHint: '选择兼容 Transformers.js 的 q8 ONNX 嵌入模型。系统按模型系列自动选择池化方式，未识别的模型使用均值池化。',
+  customRerankHint: '选择兼容 Transformers.js 的 q8 ONNX 序列分类模型。每个查询与段落的组合需输出一个分数（单 logit）。',
+  customTokenizerHint: '仅下载 tokenizer.json 和 tokenizer_config.json，无需模型权重。分词器单独保存，可与同仓库的嵌入模型共存。',
+  customModelAccept: '我信任此仓库，并同意下载后在本地检查兼容性。自定义模型支持仍处于实验阶段。',
+  customModelAdd: '下载并验证',
+  modelEmbedding: '嵌入模型',
+  modelReranking: '重排模型',
+  modelTokenizer: '分词器',
+  modelDimensions: '{n} 维',
+  modelPooling: '{pooling} 池化',
+  tokenizerText: '输入要分词的文本',
+  tokenizerPreview: '预览分词',
+  tokenizerPreviewing: '正在分词…',
+  tokenizerCount: '共 {count} 个 token',
+  tokenizerTruncated: '仅显示前 {count} 个',
+  tokenizerPreviewHint: '点击预览时由 DSH 主机处理，不添加特殊 token。最多输入 8192 个 UTF-16 代码单元。',
+  localModelSettings: '下载源、缓存和内存设置',
+  localModelRefresh: '刷新本地模型',
+  localModelLoading: '正在读取本地模型…',
+  modelRevalidate: '重新验证',
+  modelLastValidated: '最近验证于 {time}',
+  modelRevision: '仓库提交',
+  ollamaOpen: '连接 Ollama',
+  ollamaClose: '收起 Ollama',
+  hfMirrorSaved: '已保存下载源，后续下载将使用新设置。',
+  tokenizerPath: '分词器目录',
+  tokenizerPathHint: '如需让知识工具按此分词器计数，请确认仓库可信且与目标模型匹配。将 DSH_KNOWLEDGE_TOKENIZER_DIR 设为此路径，重启 DSH 后生效。',
   officialSupport: '官方支持',
   experimentalSupport: '实验性',
-  rerankRevalidate: '重新验证',
-  rerankValidating: '正在验证兼容性',
   localRerankTimeoutMs: '本地重排超时（毫秒）',
   localRerankTimeoutHint: '包含排队等待；超时后保留原始检索顺序，并自动隔离卡住的重排进程。',
   hfMirror: 'Hugging Face 镜像站',
-  hfMirrorHint: '无法直连 huggingface.co 时填镜像地址（如 https://hf-mirror.com），立即生效；留空使用官方源或 HF_ENDPOINT 环境变量。',
+  hfMirrorHint: '保存后用于后续下载。请填写可信的 HTTPS 镜像地址，本机回环地址也可用 HTTP。留空使用 HF_ENDPOINT 或 Hugging Face 官方源。',
   hfMirrorSave: '保存',
   newGroup: '新建分组',
   groupName: '分组名称',
@@ -815,12 +923,12 @@ export const zh: Record<KnowledgeKey, string> = {
   syncFailed: '失败',
   syncNoChanges: '未检测到变化',
   statusPollFailed: '状态刷新失败',
-  rerankLastValidated: '最近验证：',
   noLocalModels: '暂无本地模型',
   lexicalOnly: '仅关键词',
   lexicalOnlyHint: '未配置向量化模型，当前仅关键词检索。点右上角「设置」配置嵌入模型可启用语义检索',
   embeddingNotConfigured: '当前使用关键词检索。需要按语义查找时，可在「设置」里选择嵌入模型。',
   rebuildBase: '重建知识库',
+  rebuildLocalCopy: '用此本地模型重建副本',
   rebuildHint: '嵌入模型已更改，现有向量与新模型不匹配，请重建知识库以重新生成向量。',
   previewTruncated: '内容过大，仅显示前 {count} 字符。',
   chunksTruncated: '仅加载前 {loaded} 个分块（共 {total} 个）。',
@@ -838,7 +946,7 @@ export const zh: Record<KnowledgeKey, string> = {
   errorParseFailed: '文档解析失败',
   errorEmbeddingProvider: '嵌入服务/模型调用失败',
   statusImporting: '导入中',
-  restoreHint: '将使用当前嵌入模型新建一个知识库，并重新索引所有文档。可选更换嵌入模型（换模型重建）。',
+  restoreHint: '将用所选模型重新索引文档并新建副本，原知识库保持不变。其他设置沿用原库已保存的配置。',
   restoreKeepModel: '沿用原库配置',
   modelId: '模型 ID',
   baseUrlLabel: 'API 地址',
@@ -870,6 +978,34 @@ export const zh: Record<KnowledgeKey, string> = {
 }
 
 export const en: Record<KnowledgeKey, string> = {
+  mineruPreviousReady: 'Preparation did not finish. The previous verified installation is still available.',
+  mineruBadDependencies: 'The installed MinerU and DocVortex versions do not match the deployment requirements. Check the Python package index and run preflight again.',
+  mineruUnsupportedSchema: 'Unsupported output format. Expected docvortex.middle 2.0 or 2.1. Check the installed MinerU and DocVortex versions and run preflight again.',
+  mineruSchemaVersion: 'Received schema version',
+  mineruIncompatibleService: 'Check that the local service supports MinerU 4.x V1, the Basic tier, file uploads and ZIP output.',
+  mineruNoConnection: 'Could not complete the request to local MinerU. Check the service logs and port usage before retrying.',
+  mineruProbeTimeout: 'Parsing the test PDF timed out. Check local service logs and available resources before retrying.',
+  mineruProbeFailed: 'MinerU could not parse the test PDF correctly. Check the model files and local service logs.',
+  mineruBadProbeResult: 'The test PDF output failed validation. Check the local service version and output format.',
+  mineruStartTimeout: 'The local MinerU service took too long to start. Check port usage and the service logs.',
+  mineruPrepFailed: 'Preparation failed. Verified models and partial downloads were retained. Run preflight before retrying.',
+  mineruPrepCanceled: 'Operation canceled. Verified models and partial downloads were retained.',
+  readerLiteral: 'Matching quotations', readerLiteralHint: 'The quoted words match a retrieved passage. Check the claim in context.', readerOthers: 'Other results',
+  retrievedPassages: 'Retrieved this turn', openPassage: 'View {title}, chunk {n}', morePassages: '{n} more',
+  readerSetPosition: 'Source {n} of {count}', readerEarlier: 'Previous result this turn', readerLater: 'Next result this turn',
+  fewerPassages: 'Show less', backToReply: 'Back to reply', readerTitle: 'Knowledge sources', readerUntitled: 'Untitled',
+  readerHint: 'Results may include counterexamples or older versions. Check the source before relying on a claim.',
+  readerExcerpt: 'Excerpt', readerPdf: 'Original PDF', readerChunk: 'Chunk {n}', readerPartial: 'Only part of this file was parsed.',
+  readerMissing: 'This source may have been removed or is outside the enabled selection.',
+  readerStale: 'The original file or index has changed. Run the search again to check the current version.',
+  readerLimit: 'This file exceeds 24 MiB. The excerpt remains available.', readerBusy: 'Another page is rendering. Try again shortly.',
+  readerFailed: 'Unable to read this source right now.', readerLoading: 'Reading source…', readerRetry: 'Retry',
+  readerPart: 'Part {n}', readerNoPage: 'No unique match on this page. Browse the pages to check.', readerText: 'The excerpt text was located on this page.',
+  readerHeading: 'Matched one complete title line, ignoring the leading ## in the index.',
+  readerFindPart: 'Find a paragraph in the PDF', readerFindingPart: 'Search limited to paragraph {n} of this excerpt.',
+  readerBlock: 'The outline shows a recorded block, which may include other text.', readerPageOnly: 'Only the page number was recorded.',
+  readerPrev: 'Previous page', readerNext: 'Next page', readerZoom: 'Zoom in', readerFit: 'Fit width', readerPages: 'Page {n} of {count}',
+  readerContext: 'Highlight shows retrieved text. Muted text is nearby context.', readerBound: 'Showing up to {n} retrieved passages.',
   mineruLocalOption: 'MinerU (local / self-hosted V1)',
   mineruLocalDesc: 'Files are sent only to this self-hosted address. Install the service separately; this plugin does not download models or switch to cloud automatically. Parsing powered by MinerU.',
   mineruLocalUrl: 'Service URL', mineruLocalKey: 'Service key (optional)', mineruTier: 'Parsing tier',
@@ -884,6 +1020,19 @@ export const en: Record<KnowledgeKey, string> = {
   evidence: 'Structured evidence', evidenceEmpty: 'No structured evidence is available for this document.', evidenceNext: 'Continue reading',
   evidenceBack: 'Previous excerpt', evidenceRetry: 'Reload',
   mineruDeployTitle: 'MinerU local parsing · Deployment preflight',
+  mineruDevice: 'Parsing device', mineruDeviceAuto: 'Automatic', mineruDeviceCpu: 'CPU only',
+  mineruAutoHint: 'Try CUDA on a compatible NVIDIA GPU with enough free memory. Use the CPU if CUDA is unavailable.',
+  mineruCpuHint: 'Parse on the CPU and skip the GPU runtime download.',
+  mineruDeviceApply: 'Run preflight and prepare again to apply changes. Starting the service uses the saved setting.',
+  mineruGpuPlan: 'Automatic. Setup will try to download the optional onnxruntime-gpu {version} package. Drivers, CUDA and cuDNN are not installed by setup. Initial compilation may take tens of seconds. Low memory or an unavailable GPU at startup selects the CPU.',
+  mineruCpuPlan: 'Automatic. This environment does not meet the GPU setup requirements, so this installation will use the CPU.',
+  mineruLegacyDevice: 'The service did not report a device preference. Setup will use its existing behavior.',
+  mineruDeviceMismatch: 'The service did not confirm the selected device. Check the plugin version, update and run preflight again.',
+  mineruRunningDevice: 'Current device', mineruLastDevice: 'Last device used', mineruCuda: 'GPU (CUDA, some operations use the CPU)',
+  mineruNoGpu: 'No compatible NVIDIA GPU detected.',
+  mineruLowMemory: 'Less than 2,048 MiB of GPU memory is free. Free some memory and restart the managed service to try the GPU again.',
+  mineruRuntimeUnavailable: 'GPU runtime unavailable. Check the Python package index and CUDA dependencies.',
+  mineruCudaFailed: 'CUDA failed. Check the NVIDIA driver, CUDA, cuDNN and write access to cuda-cache in the deployment folder.',
   mineruDownloadSource: 'Model download source',
   mineruPythonSource: 'Python package index', mineruPythonSourceHint: 'Used only by the isolated MinerU environment. Defaults to official PyPI. Save and rerun preflight after changing it.', mineruSaveSource: 'Save package source',
   mineruCurrentInstall: 'Currently verified installation',
@@ -893,8 +1042,8 @@ export const en: Record<KnowledgeKey, string> = {
   mineruExternalCopy: 'External models are copied into managed storage; the source stays read-only. Reusing downloads still requires disk space for the copy.',
   mineruPrepare: 'Prepare local MinerU', mineruNotNow: 'Not now', mineruConfirm: 'Confirm installation and download',
   pythonDetect: 'Rescan environments', pythonPath: 'Python executable path', pythonVerify: 'Verify and remember', pythonChoose: 'Choose a detected interpreter', pythonEligible: 'Eligible to attempt setup', pythonMissing: 'No eligible environment found. Enter a Python executable path and verify it.', pythonLimited: 'Discovery reached its limit. Specify other environments manually.', pythonHint: 'Detection does not install software. Requires stable 64-bit CPython 3.10–3.14 with venv and ensurepip. Eligibility does not verify MinerU dependencies or parsing.', pythonStages: 'Deployment validation', pythonRemembered: 'Remembered path', pythonRefreshHint: 'Restored from browser settings. Rescan before deployment to confirm the interpreter is still available.', pythonManualHint: 'For example: C:\\Python313\\python.exe or /usr/bin/python3.', pythonOtherDetected: 'Other detected environments', pythonDetectedDetails: 'Detected Python details', pythonSource: 'Source', pythonVersion: 'Version', pythonArchitecture: 'Architecture', pythonStepInterpreter: 'Interpreter', pythonStepEnvironment: 'Isolated environment', pythonStepDependencies: 'Dependencies', pythonStepInference: 'Real parsing', pythonReasonProbe: 'Could not start interpreter or read its details', pythonReasonVersion: 'Python 3.10–3.14 required', pythonReasonImplementation: 'CPython only', pythonReasonArchitecture: '64-bit Python required', pythonReasonPrerelease: 'Stable release required', pythonReasonThreaded: 'Free-threaded builds are not supported', pythonReasonVenv: 'venv module is missing', pythonReasonPip: 'ensurepip module is missing',
-  mineruManagedPreview: 'Experimental managed deployment: Basic / ONNX only. Creates an isolated environment from the selected Python without modifying existing environments. Real-model and cross-platform acceptance are pending. Use an external service for Standard/Advanced.',
-  mineruConfirmPreparation: 'Creates an isolated Python environment in the chosen directory, installs MinerU 4.0.6 and dependencies from PyPI, downloads pinned models from Hugging Face, and parses a public test PDF. Total runtime size is unknown; allow additional disk space. Confirm acceptance of upstream software and model licenses. Existing parser settings will not switch automatically.',
+  mineruManagedPreview: 'Experimental managed deployment supports Basic / ONNX only. Setup creates an isolated environment using the selected Python and leaves existing environments unchanged. Cross-platform testing is still in progress. Use an external service for Standard or Advanced.',
+  mineruConfirmPreparation: 'Setup creates an isolated Python environment in the selected directory, installs MinerU and dependencies from the sources below, downloads missing models and parses a public test PDF. Confirm acceptance of upstream software and model licenses. Existing parser settings will not switch automatically.',
   mineruDeployDescription: 'Optional isolated deployment. Embedding and reranking models are separate, and existing cloud API settings stay unchanged. Basic uses ONNX parsing models.',
   mineruDeployRoot: 'Dedicated installation directory', mineruDeployExisting: 'Existing MinerU model directory (optional, read-only verification)', mineruDeployBrowse: 'Choose directory',
   mineruDeployCheck: 'Check paths and capacity', mineruDeployChecking: 'Verifying files…',
@@ -1098,7 +1247,7 @@ export const en: Record<KnowledgeKey, string> = {
   baseRerankEnabledHint: 'Leave the model blank to inherit the global setting. Turn this off to skip reranking for this base and keep its saved model settings.',
   rerankBaseUrl: 'Rerank base URL',
   rerankApiKey: 'Rerank API key (optional)',
-  rerankHint: 'Model used to rerank initial retrieval results and improve final chunk relevance.',
+  rerankHint: 'Choose a verified model starting with local: to rerank on the DSH host. No remote URL or API key is needed.',
   modelLabel: 'Model',
   elapsed: 'latency',
   reranked: 'reranked',
@@ -1133,20 +1282,20 @@ export const en: Record<KnowledgeKey, string> = {
   autoRetrieveWeight: 'Auto-retrieve weight (chunks this base may contribute, 0 = excluded)',
   autoRetrieveWeightHint: 'A base contributes at most this many chunks per auto-retrieve injection (0–5, default 3); higher lets its content take more context, 0 excludes it entirely',
   localWorkerIdleTimeoutMs: 'Local-model worker idle timeout (ms, 0 = keep models hot)',
-  localWorkerIdleTimeoutMsHint: 'After this much idle time the local model is UNLOADED to free memory (~600MB) but the worker process stays alive — the onnxruntime binding is loaded once per process, so the Linux respawn failure ("Module did not self-register") cannot occur; the next request reloads from disk (~1s). 0 = keep models hot (fastest, costs resident memory)',
+  localWorkerIdleTimeoutMsHint: 'DSH unloads the local embedding model after this much idle time to release memory. The next request reloads it from the cache. Set this to 0 to keep the model in memory.',
   imageCaptionHint: 'Image/table captioning (optional): a vision model describes embedded PDF figures so charts become searchable',
   imageCaptionOff: 'Off',
   imageCaptionOpenAI: 'OpenAI-compatible vision model',
   imageCaptionOllama: 'Ollama local vision model',
   cacheDirTitle: 'Local model cache directory',
-  cacheDirHint: 'Embedding / rerank / OCR model files download here (~ and DSH_HOME are expanded). Note: "Save" only points the config here — it does NOT move files; use "Migrate models here" to move existing models.',
+  cacheDirHint: 'Embedding, reranking, tokenizer and OCR files are stored here. Paths can use ~ and DSH_HOME. Save switches directories. Choose “Migrate models here” to move existing files.',
   cacheDirBrowse: 'Pick folder',
   cacheDirMigrate: 'Migrate models here',
   cacheDirOpen: 'Open folder',
   cacheDirSaved: 'Cache directory saved (config only, files not moved; use "Migrate models here" to move existing models)',
   cacheDirMigrateNone: 'Nothing to migrate (source equals target, or the target already has the same entries)',
-  ollamaTitle: 'Ollama models',
-  ollamaDesc: 'Pull models through the Ollama API (embeddings, VLMs); pulled models are selectable in the base settings (provider: Ollama). Requires Ollama to be installed and running: https://ollama.com/download',
+  ollamaTitle: 'Ollama (optional)',
+  ollamaDesc: 'Connect to an existing Ollama server to manage embedding and vision models. Opening this section requests the model list from that server.',
   ollamaInstalledTitle: 'Installed models (click a name to fill the input)',
   ollamaNeedInstall: '(Tip: if connections keep failing, make sure Ollama is installed and running, or check the address above)',
   ollamaRefresh: 'Refresh installed',
@@ -1165,16 +1314,18 @@ export const en: Record<KnowledgeKey, string> = {
   chunkChangeWarning: 'Chunking changes only apply to newly added content',
   topKHint: 'Maximum number of document chunks returned for each retrieval. Higher values cover more content but use more context.',
   thresholdHint: 'Similarity threshold for low-relevance results: vector search filters by cosine similarity and reranked results filter by rerank score; higher is stricter.',
-  providerLocal: 'Local model',
-  localModelHint: 'Isolated child-process inference (transformers.js), loaded on demand; first use downloads the weights. Model = Hugging Face repo id, default onnx-community/Qwen3-Embedding-0.6B-ONNX',
-  noLocalModelsReady: 'No downloaded local models — download one in Settings → Local Models',
+  providerLocal: 'Local model (Hugging Face)',
+  localModelHint: 'Download and validate an embedding model in Settings → Local Models. It runs offline on the DSH host without Ollama or an API key.',
+  noLocalModelsReady: 'No embedding model is ready. Download and validate one in Settings → Local Models.',
   noOllamaModels: 'No installed Ollama models — pull one in Settings → Local Models',
   selectModelPlaceholder: 'Select a model',
   ollamaUnreachable: 'Cannot reach Ollama (check the address or whether it is running)',
-  embeddingSwitchWarning: '⚠ Switching the embedding model invalidates this base\'s stored vectors, so the save will be refused — rebuild via \u201cRebuild base\u201d with the new model instead (or empty the base first)',
+  embeddingSwitchWarning: 'Changing embedding models requires new vectors. Rebuild a copy to keep the original base and its vectors intact.',
   staleModelSuffix: ' (not installed)',
   localModelStatusLabel: 'Local embedding model',
   goToSettings: 'Settings',
+  loadingModelSettings: 'Opening local model settings…',
+  failedModelSettings: 'Could not open local model settings.',
   localModelDownloadingTitle: 'Downloading the local embedding model',
   localModelNotReadyTitle: 'Local embedding model not ready',
   localModelNotReadyHint: 'Until it is ready, imports are keyword-searchable only. Download or check the local model.',
@@ -1190,23 +1341,49 @@ export const en: Record<KnowledgeKey, string> = {
   localModelError: 'Model load failed',
   localModelsNav: 'Local Models',
   localModelsTitle: 'Local Models',
-  localModelsDesc: 'Download, validate, and manage local embedding and rerank models. Only healthy rerankers appear in base settings.',
+  localModelsDesc: 'Download directly from Hugging Face or your configured mirror without installing Ollama. Once validated, embeddings and rerankers are available in base settings. Try tokenizers offline here.',
   localModelDownload: 'Download',
   localModelRetry: 'Retry',
   localModelRemove: 'Remove',
+  localModelConfirmRemove: 'Remove the local {task} files for {id}?',
+  localModelAdded: 'Added {id}. Check validation status below.',
   localModelCancel: 'Cancel',
-  customRerankTitle: 'Advanced: add a custom local reranker',
-  customRerankHint: 'Experimental: only Hugging Face ONNX sequence-classification models that need no remote custom code and return one logit are supported.',
-  customRerankAccept: 'I understand custom models are experimental and agree to run a local compatibility check after download',
-  customRerankAdd: 'Add and validate',
+  customModelTitle: 'Add a model from Hugging Face',
+  customModelTask: 'Model task',
+  customModelRepoId: 'Hugging Face repository ID',
+  customEmbeddingHint: 'Use a Transformers.js-compatible q8 ONNX embedding model. Pooling follows the model family and defaults to mean for unknown models.',
+  customRerankHint: 'Use a Transformers.js-compatible q8 ONNX sequence classifier that returns a single logit per query and passage pair.',
+  customTokenizerHint: 'Download only tokenizer.json and tokenizer_config.json. No weights are needed. The tokenizer is stored separately from embeddings in the same repository.',
+  customModelAccept: 'I trust this repository and agree to a local compatibility check after download. Custom model support is experimental.',
+  customModelAdd: 'Download and validate',
+  modelEmbedding: 'Embedding',
+  modelReranking: 'Reranker',
+  modelTokenizer: 'Tokenizer',
+  modelDimensions: '{n} dimensions',
+  modelPooling: '{pooling} pooling',
+  tokenizerText: 'Enter text to tokenize',
+  tokenizerPreview: 'Preview tokens',
+  tokenizerPreviewing: 'Tokenizing…',
+  tokenizerCount: 'Total tokens · {count}',
+  tokenizerTruncated: 'Showing the first {count}',
+  tokenizerPreviewHint: 'The DSH host processes your text when you click Preview. No special tokens are added. Maximum input length is 8,192 UTF-16 code units.',
+  localModelSettings: 'Download source, cache and memory settings',
+  localModelRefresh: 'Refresh local models',
+  localModelLoading: 'Reading local models…',
+  modelRevalidate: 'Revalidate',
+  modelLastValidated: 'Last validated at {time}',
+  modelRevision: 'Repository commit',
+  ollamaOpen: 'Connect to Ollama',
+  ollamaClose: 'Collapse Ollama',
+  hfMirrorSaved: 'Download source saved. New downloads will use this setting.',
+  tokenizerPath: 'Tokenizer directory',
+  tokenizerPathHint: 'To use this tokenizer for knowledge tool counts, verify that the repository is trusted and matches your target model. Set DSH_KNOWLEDGE_TOKENIZER_DIR to this path and restart DSH.',
   officialSupport: 'Official support',
   experimentalSupport: 'Experimental',
-  rerankRevalidate: 'Revalidate',
-  rerankValidating: 'Validating compatibility',
   localRerankTimeoutMs: 'Local rerank timeout (ms)',
   localRerankTimeoutHint: 'Includes queue wait. On timeout, retrieval order is preserved and the stuck rerank process is isolated.',
   hfMirror: 'Hugging Face mirror',
-  hfMirrorHint: 'When huggingface.co is unreachable, set a mirror (e.g. https://hf-mirror.com); takes effect immediately. Empty = official hub or the HF_ENDPOINT env var.',
+  hfMirrorHint: 'Save a trusted HTTPS mirror for future downloads. HTTP is supported on loopback addresses. Leave blank to use HF_ENDPOINT or the official Hugging Face Hub.',
   hfMirrorSave: 'Save',
   newGroup: 'New group',
   groupName: 'Group name',
@@ -1274,12 +1451,12 @@ export const en: Record<KnowledgeKey, string> = {
   syncFailed: 'Failed',
   syncNoChanges: 'No changes detected',
   statusPollFailed: 'Status refresh failed',
-  rerankLastValidated: 'Last validated: ',
   noLocalModels: 'No local models yet',
   lexicalOnly: 'Lexical only',
   lexicalOnlyHint: 'No embedding model configured — search is lexical only. Use the Settings button (top right) to configure an embedding model and enable semantic retrieval.',
   embeddingNotConfigured: 'Keyword search is enabled. For semantic search, choose an embedding model in Settings.',
   rebuildBase: 'Rebuild base',
+  rebuildLocalCopy: 'Rebuild a copy with this local model',
   rebuildHint: 'The embedding model has changed; existing vectors no longer match. Rebuild the base to regenerate vectors.',
   previewTruncated: 'Content too large; showing the first {count} characters.',
   chunksTruncated: 'Showing the first {loaded} of {total} chunks.',
@@ -1297,7 +1474,7 @@ export const en: Record<KnowledgeKey, string> = {
   errorParseFailed: 'Document parse failed',
   errorEmbeddingProvider: 'Embedding provider/model call failed',
   statusImporting: 'Importing',
-  restoreHint: 'A new base will be created and all documents re-indexed. Optionally switch the embedding model (rebuild-with-new-model).',
+  restoreHint: 'This creates a copy and reindexes the documents with the selected model. The original base stays intact. Other settings come from its saved configuration.',
   restoreKeepModel: 'Keep the source base config',
   modelId: 'Model ID',
   baseUrlLabel: 'API base URL',

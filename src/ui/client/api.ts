@@ -6,10 +6,15 @@
  */
 
 import type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities } from '../../knowledge/processing-types.js'
-import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
+import type { MineruDeploymentPlan, MineruDeploymentStatus, MineruDevice, MineruFallbackReason, MineruPythonDiscovery, MineruPythonEnvironment } from '../../knowledge/mineru-deployment-types.js'
 import type { DirectoryScanProgress, DirectoryScanSnapshot } from '../../knowledge/types.js'
+import type { LocalModelStatus } from '../../knowledge/embed.js'
+import type { LocalModelKind, LocalModelSummary } from '../../knowledge/localModels.js'
+import type { LocalTokenizerPreview } from '../../knowledge/local-tokenizer.js'
+import type { SourcePage, SourceReference, SourceWindow } from '../../knowledge/source-reference.js'
+export type { LocalModelStatus, LocalModelKind, LocalModelSummary, LocalTokenizerPreview }
 export type { DirectoryScanProgress, DirectoryScanSnapshot }
-export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruPythonDiscovery, MineruPythonEnvironment }
+export type { MineruDeploymentPlan, MineruDeploymentStatus, MineruDevice, MineruFallbackReason, MineruPythonDiscovery, MineruPythonEnvironment }
 export type { DocumentProcessingInfo, DocumentSourceSpan, MineruTier, ParsedAsset, ParsedBlock, ProcessingProgress, ProcessorCapabilities }
 
 export type EmbeddingProvider = 'openai' | 'ollama' | 'local' | 'none'
@@ -191,16 +196,6 @@ export interface DirectoryPage {
   importing: string[]
 }
 
-export interface LocalModelStatus {
-  model: string
-  status: 'idle' | 'downloading' | 'ready' | 'error'
-  progress: number
-  message: string
-  runtimeState?: 'unloaded' | 'loading' | 'loaded' | 'error'
-  loadStartedAt?: number
-  loadDurationMs?: number
-}
-
 export interface ModelSuggestions {
   embedding: string[]
   local: string[]
@@ -209,23 +204,6 @@ export interface ModelSuggestions {
   ollamaEmbedding: string[]
   /** Ollama registry vision-model recommendations (for image captioning). */
   ollamaVision: string[]
-}
-
-export interface LocalModelSummary {
-  id: string
-  name: string
-  kind: 'embedding' | 'reranking'
-  support?: 'official' | 'experimental'
-  subtitle: string
-  status: 'ready' | 'not_downloaded' | 'downloading' | 'validating' | 'unhealthy' | 'error'
-  health: 'unchecked' | 'checking' | 'healthy' | 'unhealthy'
-  runtimeState?: LocalModelStatus['runtimeState']
-  loadStartedAt?: number
-  loadDurationMs?: number
-  progress: number
-  message: string
-  lastCheckedAt?: number
-  latencyMs?: number
 }
 
 export interface ChunkView {
@@ -447,7 +425,32 @@ interface Envelope<T> {
 // URL imports, refreshes and file rebuilds wait for indexing on the server.
 const DOCUMENT_INDEX_TIMEOUT_MS = 2 * 60 * 60_000 + 30_000
 
+export class SourceReadError extends Error {
+  constructor(readonly status: number) { super('Unable to display this source') }
+}
+
+type InvocationScope = { enabled: boolean; enabledBaseIds: string[] | null }
+
 export class KnowledgeApi {
+  // Only a mounted reader subscribes. A local scope change must clear an
+  // existing excerpt or PNG, including a response still in flight. Access
+  // on every new request is independently checked by the server.
+  private readonly readers = new Set<{ baseId: string; dismiss(): void }>()
+
+  watchSource(baseId: string, dismiss: () => void): () => void {
+    const view = { baseId, dismiss }
+    this.readers.add(view)
+    return () => { this.readers.delete(view) }
+  }
+
+  private clearSources(test: (baseId: string) => boolean): void {
+    for (const view of this.readers) {
+      if (!test(view.baseId)) continue
+      this.readers.delete(view)
+      view.dismiss()
+    }
+  }
+
   private request(method: string, path: string, body?: unknown, timeoutMs = 60_000, signal?: AbortSignal, etag?: string): Promise<Response> {
     const timeout = AbortSignal.timeout(timeoutMs)
     return fetch(`/knowledge${path}`, {
@@ -488,8 +491,23 @@ export class KnowledgeApi {
     return this.call('GET', '/config', undefined, undefined, signal)
   }
 
-  planMineruDeployment(root: string, existingModels?: string, pythonExecutable?: string): Promise<MineruDeploymentPlan> {
-    return this.call('POST', '/processors/managed/plan', { root, existingModels, pythonExecutable }, 310_000)
+  private async source<T>(ref: SourceReference, route: string, signal: AbortSignal, page?: number): Promise<T> {
+    const path = '/documents/' + encodeURIComponent(ref.docId) + '/' + route
+    const res = await this.request('POST', path, { ref, page }, 15_000, signal)
+    if (!res.ok) throw new SourceReadError(res.status)
+    return this.readEnvelope<T>(res)
+  }
+
+  sourceWindow(ref: SourceReference, signal: AbortSignal): Promise<SourceWindow> {
+    return this.source(ref, 'source', signal)
+  }
+
+  sourcePage(ref: SourceReference, signal: AbortSignal, page?: number): Promise<SourcePage> {
+    return this.source(ref, 'source-page', signal, page)
+  }
+
+  planMineruDeployment(root: string, existingModels?: string, pythonExecutable?: string, device?: MineruDevice): Promise<MineruDeploymentPlan> {
+    return this.call('POST', '/processors/managed/plan', { root, existingModels, pythonExecutable, device }, 310_000)
   }
   detectMineruPython(executable?: string): Promise<MineruPythonDiscovery> { return this.call('POST', '/processors/managed/python', { executable }, 70_000) }
 
@@ -515,24 +533,40 @@ export class KnowledgeApi {
     return this.call('GET', '/local-models', undefined, undefined, signal)
   }
 
-  downloadLocalModel(id: string): Promise<LocalModelSummary> {
-    return this.call('POST', `/local-models/download?model=${encodeURIComponent(id)}`)
+  // An embedding and a tokenizer can refer to the same Hub repository.
+  // Older callers can still omit the kind on the pre-existing methods.
+  private localModelAction(action: 'download' | 'cancel' | 'remove', id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    const query = new URLSearchParams({ model: id })
+    if (kind !== undefined) query.set('kind', kind)
+    return this.call(action === 'remove' ? 'DELETE' : 'POST', `/local-models/${action}?${query}`)
+  }
+
+  downloadLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.localModelAction('download', id, kind)
+  }
+
+  registerCustomLocalModel(id: string, kind: LocalModelKind): Promise<LocalModelSummary> {
+    return this.call('POST', '/local-models/custom', { id, kind })
   }
 
   registerCustomLocalReranker(id: string): Promise<LocalModelSummary> {
     return this.call('POST', '/local-models/custom', { id })
   }
 
-  selfTestLocalModel(id: string): Promise<LocalModelSummary> {
-    return this.call('POST', '/local-models/self-test', { id })
+  selfTestLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.call('POST', '/local-models/self-test', { id, kind })
   }
 
-  cancelLocalModel(id: string): Promise<LocalModelSummary> {
-    return this.call('POST', `/local-models/cancel?model=${encodeURIComponent(id)}`)
+  cancelLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.localModelAction('cancel', id, kind)
   }
 
-  removeLocalModel(id: string): Promise<LocalModelSummary> {
-    return this.call('DELETE', `/local-models/remove?model=${encodeURIComponent(id)}`)
+  removeLocalModel(id: string, kind?: LocalModelKind): Promise<LocalModelSummary> {
+    return this.localModelAction('remove', id, kind)
+  }
+
+  tokenizeLocalText(id: string, text: string, signal?: AbortSignal): Promise<LocalTokenizerPreview> {
+    return this.call('POST', '/local-models/tokenize', { id, text }, undefined, signal)
   }
 
   getOcrStatus(signal?: AbortSignal): Promise<{ status: string; progress: number; message: string }> {
@@ -628,8 +662,10 @@ export class KnowledgeApi {
     return this.call('POST', `/bases/${encodeURIComponent(baseId)}/files-batch`, { files, conflict, parentDirectoryId })
   }
 
-  deleteBase(id: string): Promise<{ deleted: boolean }> {
-    return this.call('DELETE', `/bases/${encodeURIComponent(id)}`)
+  async deleteBase(id: string): Promise<{ deleted: boolean }> {
+    const value = await this.call<{ deleted: boolean }>('DELETE', `/bases/${encodeURIComponent(id)}`)
+    if (value.deleted) this.clearSources(baseId => baseId === id)
+    return value
   }
 
   listGroups(signal?: AbortSignal): Promise<string[]> {
@@ -648,12 +684,16 @@ export class KnowledgeApi {
     return this.call('DELETE', '/groups', { name })
   }
 
-  getKnowledgeToggle(signal?: AbortSignal): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
+  getKnowledgeToggle(signal?: AbortSignal): Promise<InvocationScope> {
     return this.call('GET', '/knowledge-toggle', undefined, undefined, signal)
   }
 
-  setKnowledgeToggle(patch: { enabled?: boolean; enabledBaseIds?: string[] | null }): Promise<{ enabled: boolean; enabledBaseIds: string[] | null }> {
-    return this.call('PUT', '/knowledge-toggle', patch)
+  async setKnowledgeToggle(patch: Partial<InvocationScope>): Promise<InvocationScope> {
+    const saved = await this.call<InvocationScope>('PUT', '/knowledge-toggle', patch)
+    // The saved selection uses [] for all bases and null for none.
+    const ids = saved.enabledBaseIds
+    this.clearSources(id => !saved.enabled || ids === null || (ids.length > 0 && !ids.includes(id)))
+    return saved
   }
 
   stats(baseId?: string, signal?: AbortSignal): Promise<BaseStats> {
@@ -665,7 +705,7 @@ export class KnowledgeApi {
   }
 
   restoreBase(baseId: string, name: string, config?: BaseConfig): Promise<{ id: string; name: string }> {
-    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/restore`, { name, config })
+    return this.call('POST', `/bases/${encodeURIComponent(baseId)}/restore`, { name, config }, DOCUMENT_INDEX_TIMEOUT_MS)
   }
 
   getReindexJob(jobId: string): Promise<DirectoryImportStatus> {

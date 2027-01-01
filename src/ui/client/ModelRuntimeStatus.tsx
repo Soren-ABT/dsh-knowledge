@@ -10,7 +10,7 @@ export function ModelRuntimeStatus({ model, t }: { model: Pick<LocalModelStatus,
   const duration = state === 'loading' && model.loadStartedAt !== undefined
     ? Math.max(0, Date.now() - model.loadStartedAt) : state === 'loaded' ? model.loadDurationMs : undefined
   return (
-    <span role="status" title={state === 'error' ? model.message : undefined} style={{ color: state === 'error' ? C.danger : state === 'loaded' ? C.success : C.muted, fontSize: 12 }}>
+    <span role="status" title={state === 'error' ? model.message : undefined} style={{ color: state === 'error' ? C.danger : state === 'loaded' ? C.successText : C.muted, fontSize: 12 }}>
       {t(labels[state])}{duration !== undefined ? ` · ${(duration / 1000).toFixed(1)}s` : ''}
     </span>
   )

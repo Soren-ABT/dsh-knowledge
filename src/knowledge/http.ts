@@ -15,8 +15,11 @@ import { StorageUnavailableError } from './store.js'
 import { mimeTypeForFileName } from './parse.js'
 import type { ConfigOverrides } from './domain.js'
 import { EvidenceRequestError } from './evidence.js'
+import { PreviewError } from './source-reader.js'
+import { isSourceReference } from './source-reference.js'
 import { DeploymentError } from './mineru-deployment-plan.js'
 import { requireLocalManagement } from './mineru-management-security.js'
+import { InvalidLocalModelError, type LocalModelKind } from './local-model-registry.js'
 import type {
   AddFileDocumentRequest,
   AddFilesItem,
@@ -73,10 +76,12 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       return
     }
 
-    const body = method === 'GET' ? undefined : await readJson(req)
+    const sourceRead = segments[0] === 'documents' && segments.length === 3
+      && (segments[2] === 'source' || segments[2] === 'source-page')
+    const body = method === 'GET' ? undefined : await readJson(req, sourceRead ? 8192 : MAX_BODY_BYTES)
     // A completed POST body closes the request stream even on success.
     // Watch the response instead. Never cancel a write on client disconnect.
-    if (method === 'POST' && segments[0] === 'search') {
+    if (method === 'POST' && (segments[0] === 'search' || sourceRead || segments.join('/') === 'local-models/tokenize')) {
       if (res.destroyed) return
       search = new AbortController()
       res.once('close', abortSearch)
@@ -115,6 +120,11 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
     // Once a streamed success has started, a second JSON envelope would
     // corrupt it. A closed socket tells the caller to discard the fragment.
     if (res.headersSent) { res.destroy(); return }
+    if (error instanceof PreviewError) {
+      const status = error.code === 'preview_busy' ? 429 : error.code === 'preview_limit' ? 413 : 422
+      writeJson(res, status, { ok: false, error: { code: error.code, message: error.message } })
+      return
+    }
     if (error instanceof DeploymentError) {
       writeJson(res, error.status, { ok: false, error: { code: error.code, message: error.message } })
       return
@@ -153,7 +163,7 @@ async function handleRequest(service: KnowledgeService, req: IncomingMessage, re
       writeJson(res, 503, { ok: false, error: { code: 'storage_unavailable', message: error.message } })
       return
     }
-    if (error instanceof InvalidRequestError) {
+    if (error instanceof InvalidRequestError || error instanceof InvalidLocalModelError) {
       writeJson(res, 400, { ok: false, error: { code: 'invalid_request', message: error.message } })
       return
     }
@@ -176,6 +186,12 @@ interface RawDownload {
 
 function isRawDownload(value: unknown): value is RawDownload {
   return typeof value === 'object' && value !== null && (value as RawDownload).rawDownload === true
+}
+
+function modelKind(value: unknown): LocalModelKind | undefined {
+  if (value === undefined) return undefined
+  if (value === 'embedding' || value === 'reranking' || value === 'tokenizer') return value
+  throw new InvalidRequestError('kind must be embedding, reranking or tokenizer')
 }
 
 async function route(
@@ -211,8 +227,9 @@ async function route(
   if (segments.join('/') === 'processors/managed/plan' && method === 'POST') {
     if (typeof body.root !== 'string' || (body.existingModels !== undefined && typeof body.existingModels !== 'string')) throw new InvalidRequestError('root and existingModels must be directory paths')
     if (body.pythonExecutable !== undefined && typeof body.pythonExecutable !== 'string') throw new InvalidRequestError('pythonExecutable must be a Python path')
+    if (body.device !== undefined && body.device !== 'auto' && body.device !== 'cpu') throw new InvalidRequestError('device must be auto or cpu')
     const config = service.getConfig()
-    return service.mineruDeployment.preflight({ root: body.root, existingModels: body.existingModels as string | undefined, pythonExecutable: body.pythonExecutable as string | undefined, hfEndpoint: config.hfEndpoint, pythonIndexUrl: config.mineruPythonIndexUrl })
+    return service.mineruDeployment.preflight({ root: body.root, device: body.device, existingModels: body.existingModels as string | undefined, pythonExecutable: body.pythonExecutable as string | undefined, hfEndpoint: config.hfEndpoint, pythonIndexUrl: config.mineruPythonIndexUrl })
   }
   if (segments[0] === 'config') {
     if (method === 'GET') return service.getConfig()
@@ -285,21 +302,31 @@ async function route(
       if (body.path !== undefined && typeof body.path !== 'string') throw new InvalidRequestError('path must be a directory path string')
       return service.prepareLocalModelCacheDirectory(body.path as string | undefined)
     }
-    if (method === 'GET') return service.listLocalModels()
+    if (method === 'GET' && segments.length === 1) return service.listLocalModels()
+    if (segments.length !== 2) return undefined
+    if (segments[1] === 'tokenize' && method === 'POST') {
+      if (typeof body.id !== 'string' || typeof body.text !== 'string' || body.text.length > 8192) {
+        throw new InvalidRequestError('A tokenizer ID and text of at most 8192 UTF-16 code units are required')
+      }
+      return service.tokenizeLocalText(body.id, body.text, searchSignal)
+    }
     if (segments[1] === 'custom' && method === 'POST') {
-      return service.registerCustomLocalReranker(typeof body.id === 'string' ? body.id : '')
+      if (typeof body.id !== 'string') throw new InvalidRequestError('Expected a Hugging Face repository ID')
+      const kind = modelKind(body.kind)
+      return kind ? service.registerCustomLocalModel(body.id, kind) : service.registerCustomLocalReranker(body.id)
     }
     if (segments[1] === 'self-test' && method === 'POST') {
-      return service.selfTestLocalModel(typeof body.id === 'string' ? body.id : '')
+      return service.selfTestLocalModel(typeof body.id === 'string' ? body.id : '', modelKind(body.kind))
     }
+    const kind = modelKind(query.get('kind') ?? undefined)
     if (segments[1] === 'download' && method === 'POST') {
-      return service.downloadLocalModel(query.get('model') ?? '')
+      return service.downloadLocalModel(query.get('model') ?? '', kind)
     }
     if (segments[1] === 'cancel' && method === 'POST') {
-      return service.cancelLocalModel(query.get('model') ?? '')
+      return service.cancelLocalModel(query.get('model') ?? '', kind)
     }
     if (segments[1] === 'remove' && method === 'DELETE') {
-      return service.deleteLocalModel(query.get('model') ?? '')
+      return service.deleteLocalModel(query.get('model') ?? '', kind)
     }
     if (segments[1] === 'migrate' && method === 'POST') {
       return service.migrateLocalModels(typeof body.to === 'string' ? body.to : '')
@@ -534,6 +561,16 @@ async function route(
       return undefined
     }
     if (segments.length === 3) {
+      if (method === 'POST' && (segments[2] === 'source' || segments[2] === 'source-page')) {
+        const ref = body.ref
+        if (!isSourceReference(ref) || ref.docId !== documentId) throw new InvalidRequestError('invalid source reference')
+        if (segments[2] === 'source') return service.getSourceWindow(ref)
+        const page = body.page
+        if (page !== undefined && (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 0)) {
+          throw new InvalidRequestError('invalid page')
+        }
+        return service.getSourcePage(ref, page as number | undefined, searchSignal)
+      }
       if (segments[2] === 'cancel' && method === 'POST') return service.cancelProcessing(documentId)
       if (segments[2] === 'evidence' && method === 'GET') {
         const pageIndex = strictIntQuery(query, 'pageIndex', 0, 100_000)
@@ -647,11 +684,11 @@ function optionalStringList(value: unknown, name: string): string[] | null | und
   return value
 }
 
-async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function readJson(req: IncomingMessage, limit: number): Promise<Record<string, unknown>> {
   const mediaType = (req.headers['content-type'] ?? '').split(';', 1)[0]?.trim().toLowerCase()
   if (mediaType === '') return {}
   if (mediaType !== 'application/json') throw new InvalidRequestError('content type must be application/json')
-  const text = await readBody(req)
+  const text = await readBody(req, limit)
   if (text.trim().length === 0) return {}
   try {
     return JSON.parse(text) as Record<string, unknown>
@@ -660,13 +697,13 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
-async function readBody(req: IncomingMessage): Promise<string> {
+async function readBody(req: IncomingMessage, limit: number): Promise<string> {
   let size = 0
   const chunks: Buffer[] = []
   for await (const chunk of req) {
     const buffer = chunk as Buffer
     size += buffer.byteLength
-    if (size > MAX_BODY_BYTES) throw new InvalidRequestError('request body too large')
+    if (size > limit) throw new InvalidRequestError('request body too large')
     chunks.push(buffer)
   }
   return Buffer.concat(chunks).toString('utf8')

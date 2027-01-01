@@ -3,8 +3,9 @@ import { createReadStream } from 'node:fs'
 import { lstat, readdir, readFile, statfs } from 'node:fs/promises'
 import { dirname, isAbsolute, join, parse, resolve } from 'node:path'
 import { homedir } from 'node:os'
+import { resolveHuggingFaceEndpoint as resolveHubEndpoint } from './hf-repo.js'
 import type { MineruDeploymentPlan, MineruModelFile } from './mineru-deployment-types.js'
-import { MINERU_BASIC_FILES, MINERU_MODEL_DIRECTORY, MINERU_MODEL_METADATA_DATE, MINERU_MODEL_REPO, MINERU_MODEL_REVISION, MINERU_RUNTIME_VERSION } from './mineru-manifest.js'
+import { MINERU_BASIC_FILES, MINERU_DOCVORTEX_VERSION, MINERU_MODEL_DIRECTORY, MINERU_MODEL_METADATA_DATE, MINERU_MODEL_REPO, MINERU_MODEL_REVISION, MINERU_RUNTIME_VERSION } from './mineru-manifest.js'
 
 export class DeploymentError extends Error {
   constructor(readonly code: string, message: string, readonly status = 400) { super(message); this.name = 'DeploymentError' }
@@ -19,14 +20,9 @@ export function sameDeploymentPath(left: string, right: string): boolean {
 }
 
 export function resolveHuggingFaceEndpoint(configured?: string): string {
-  const value = configured?.trim() || process.env.HF_ENDPOINT?.trim() || 'https://huggingface.co'
-  let url: URL
-  try { url = new URL(value) } catch { throw new DeploymentError('invalid_download_source', 'The Hugging Face download source must be a valid HTTPS URL.') }
-  const localHttp = url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-  if ((!localHttp && url.protocol !== 'https:') || url.username || url.password || url.search || url.hash) {
-    throw new DeploymentError('invalid_download_source', 'The Hugging Face download source must use HTTPS and cannot contain credentials, query parameters or fragments.')
+  try { return resolveHubEndpoint(configured) } catch (error) {
+    throw new DeploymentError('invalid_download_source', error instanceof Error ? error.message : String(error))
   }
-  return url.toString().replace(/\/+$/, '')
 }
 
 export function resolvePythonIndexUrl(configured?: string): string {
@@ -118,7 +114,7 @@ export async function createDeploymentPlan(input: { root: string; existingModels
   if (freeBytes !== null && freeBytes < modelPeakAdditionalBytes) blockers.push('insufficient_model_space')
   return {
     id: randomUUID(), expiresAt: Date.now() + 10 * 60_000, root, modelRoot, externalModels,
-    tier: 'basic', backend: 'onnx', runtimeVersion: MINERU_RUNTIME_VERSION,
+    tier: 'basic', backend: 'onnx', runtimeVersion: MINERU_RUNTIME_VERSION, docvortexVersion: MINERU_DOCVORTEX_VERSION,
     modelRepo: MINERU_MODEL_REPO, modelEndpoint: resolveHuggingFaceEndpoint(input.hfEndpoint), pythonIndexUrl: resolvePythonIndexUrl(input.pythonIndexUrl), modelRevision: MINERU_MODEL_REVISION, metadataDate: MINERU_MODEL_METADATA_DATE,
     capacity: { totalBytes, verifiedReusableBytes, downloadBytes, modelPeakAdditionalBytes,
       runtimeDownloadBytes: null, runtimeInstalledBytes: null, freeBytes },

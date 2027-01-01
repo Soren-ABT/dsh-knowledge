@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite'
+import type { DatabaseSync, StatementSync } from 'node:sqlite'
+import { ReadStatements } from './read-statements.js'
 import type { LaneHit, LaneResult, RetrievalDocumentFilter } from './chunkdb.js'
 import { chunkColumns, docFilterSql, rowToChunk, throwIfDeadlineExpired, type ChunkRow } from './chunk-row.js'
 import { HanIndex, hanQuery, mixedHanQuery } from './han-index.js'
@@ -44,10 +45,14 @@ export type LexicalIndex = 'words' | 'han'
 export class LexicalReader {
   readonly han: HanIndex
   readonly words: WordIndex
+  private readonly plans: ReadStatements
+  private revision?: StatementSync
   private lastCount?: { scope: string; edits: number; version: number; total: number }
   private cancellation?: Int32Array
+  private scoringPairs?: readonly string[]
 
   constructor(private readonly db: DatabaseSync, private readonly requestBuild?: (index: LexicalIndex) => void) {
+    this.plans = new ReadStatements(db)
     this.words = new WordIndex(db)
     this.han = new HanIndex(db)
     // A read-only view over the live trigram dictionary, not a second index.
@@ -58,6 +63,15 @@ export class LexicalReader {
     this.db.function('knowledge_identifier', { deterministic: true, directOnly: true }, (text, token) => {
       if (typeof text !== 'string' || typeof token !== 'string') return 0
       return Number(containsStrictIdentifier(text, { value: token, kind: /^\d+$/.test(token) ? 'numeric' : 'compound' }))
+    })
+    // For a short scoped scan, decode the text once instead of walking the
+    // same UTF-8 row up to 16 times with instr(). No inputs survive the
+    // synchronous statement. Keep selection and tie breaks in the SQL plan.
+    this.db.function('knowledge_pair_count', { directOnly: true }, text => {
+      if (!this.scoringPairs || typeof text !== 'string') return 0
+      let n = 0
+      for (const term of this.scoringPairs) if (text.includes(term)) n++
+      return n
     })
     // Abort long synchronous scans from inside SQLite itself. AbortSignal
     // timers cannot fire while DatabaseSync blocks the JS event loop, so the
@@ -89,6 +103,8 @@ export class LexicalReader {
   close(): void {
     this.han.close()
     this.words.close()
+    this.plans.clear()
+    this.revision = undefined
     this.lastCount = undefined
   }
 
@@ -130,7 +146,8 @@ export class LexicalReader {
     const count = () => Number(this.db.prepare(`SELECT COUNT(*) AS c FROM chunk c WHERE ${where}`).get(...params)!.c)
     if (filtered || bases.length > 256) return count()
     const scope = JSON.stringify(bases)
-    const revision = this.db.prepare('SELECT total_changes() AS edits, data_version AS version FROM pragma_data_version').get()!
+    this.revision ??= this.db.prepare('SELECT total_changes() AS edits, data_version AS version FROM pragma_data_version')
+    const revision = this.revision.get()!
     const edits = Number(revision.edits), version = Number(revision.version)
     const last = this.lastCount
     if (last && last.scope === scope && last.edits === edits && last.version === version) return last.total
@@ -184,10 +201,10 @@ export class LexicalReader {
         rankedParams, limit, deadlineAt !== undefined, query)
       this.checkpoint(deadlineAt)
       if (ranked.length) {
-        const winners = this.db.prepare(`
+        const winners = this.plans.all(`
           SELECT ${columns}, c.fts_rowid AS seq FROM json_each(?) r
           CROSS JOIN chunk c WHERE c.fts_rowid = r.value AND ${scopeSql} ORDER BY r.key
-        `).all(JSON.stringify(ranked.map(hit => hit.seq)), ...params) as unknown as Array<ChunkRow & { seq: number }>
+        `, JSON.stringify(ranked.map(hit => hit.seq)), ...params) as unknown as Array<ChunkRow & { seq: number }>
         this.checkpoint(deadlineAt)
         const scoreById = new Map(ranked.map(hit => [hit.seq, hit.score]))
         return { total, hits: winners.map(row => ({ ...rowToChunk(row), score: scoreById.get(row.seq)! })) }
@@ -203,10 +220,10 @@ export class LexicalReader {
           rankedParams, limit, deadlineAt !== undefined, hits)
         this.checkpoint(deadlineAt)
         if (ranked) {
-          const winners = this.db.prepare(`
+          const winners = this.plans.all(`
             SELECT ${columns} FROM json_each(?) r
             CROSS JOIN chunk c WHERE c.chunk_id = r.value AND ${scopeSql} ORDER BY r.key
-          `).all(JSON.stringify(ranked.map(hit => hit.id)), ...params) as unknown as ChunkRow[]
+          `, JSON.stringify(ranked.map(hit => hit.id)), ...params) as unknown as ChunkRow[]
           return { total, hits: winners.map((row, i) => ({ ...rowToChunk(row), score: ranked[i].score })) }
         }
       }
@@ -219,11 +236,11 @@ export class LexicalReader {
         for (const key of keys) {
           if (hits.some(hit => containsStrictIdentifier(searchTextOf(hit), key))) continue
           this.checkpoint(deadlineAt)
-          const matches = this.db.prepare(`
+          const matches = this.plans.all(`
             SELECT ${columns} FROM chunk_fts CROSS JOIN chunk c ON c.fts_rowid = chunk_fts.rowid
             WHERE chunk_fts MATCH ? AND ${scopeSql}${restrict('chunk_fts')}${predicates} AND knowledge_identifier(c.search_text, ?)
             ORDER BY chunk_fts.rowid LIMIT 8
-          `).all(quotedMatch([key.value]), ...rankedParams, ...required.map(literalPattern), key.value) as unknown as ChunkRow[]
+          `, quotedMatch([key.value]), ...rankedParams, ...required.map(literalPattern), key.value) as unknown as ChunkRow[]
           for (const row of matches) {
             if (!hits.some(hit => hit.id === row.chunk_id)) hits.push({ ...rowToChunk(row), score: 0.25 })
           }
@@ -245,7 +262,7 @@ export class LexicalReader {
         : quotedMatch(terms)
       // With a deadline, defer sorting to the outer query. An FTS-internal
       // rank sort can process the entire result before the first row guard.
-      const ranked = this.db.prepare(`
+      const ranked = this.plans.all(`
         WITH winners AS MATERIALIZED (
           SELECT c.chunk_id AS winner, rank AS term_score
           FROM chunk_words CROSS JOIN chunk c ON c.fts_rowid = chunk_words.rowid
@@ -254,7 +271,7 @@ export class LexicalReader {
         )
         SELECT ${columns}, term_score FROM winners JOIN chunk c ON c.chunk_id = winner
         ORDER BY term_score, c.fts_rowid
-      `).all(expression, ...rankedParams, ...required.map(literalPattern), limit) as unknown as Array<ChunkRow & { term_score: number }>
+      `, expression, ...rankedParams, ...required.map(literalPattern), limit) as unknown as Array<ChunkRow & { term_score: number }>
       this.checkpoint(deadlineAt)
       if (ranked.length) {
         const hits = ranked.map(row => ({ ...rowToChunk(row), score: normalizeBm25(-row.term_score) }))
@@ -289,7 +306,7 @@ export class LexicalReader {
       const args = [...params, ...codes, ...(usePairs ? [quotedMatch(tokens), ...range] : [])]
       if (single) args.push(...patterns)
       else args.unshift(...patterns)
-      const rows = this.db.prepare(`
+      const rows = this.plans.all(`
         WITH winners AS MATERIALIZED (
           SELECT c.chunk_id AS id, length(c.search_text) AS size, ${single ? '1' : '(' + coverage + ')'} AS matched
           FROM ${from} WHERE ${scopeSql}${codeSql}${postings} AND ${single ? coverage : 'matched > 0'}
@@ -298,7 +315,7 @@ export class LexicalReader {
         SELECT ${columns}, w.size, w.matched
         FROM winners w JOIN chunk c ON c.chunk_id = w.id
         ORDER BY w.matched DESC, w.size ASC, w.id ASC
-      `).all(...args, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
+      `, ...args, limit) as unknown as Array<ChunkRow & { size: number; matched: number }>
       return {
         total,
         hits: rows.map(row => ({
@@ -320,7 +337,7 @@ export class LexicalReader {
     const filteredParams = [...rankedParams, matchQuery]
     for (const term of shortTerms) filteredParams.push(literalPattern(term))
     filteredParams.push(pool)
-    let rows = this.db.prepare(matchSql).all(...filteredParams) as unknown as Array<ChunkRow & { fts_score: number }>
+    let rows = this.plans.all(matchSql, ...filteredParams) as unknown as Array<ChunkRow & { fts_score: number }>
     // Short mixed identifiers (e.g. a priority code) can be the only literal
     // term in a paraphrase. Keep their scope and exclusions on fallback.
     if (!rows.length && identifiers.length) {
@@ -331,7 +348,7 @@ export class LexicalReader {
       // every candidate; retry without the filters rather than returning
       // nothing — the ranked MATCH terms alone decide the result.
       this.checkpoint(deadlineAt)
-      rows = this.db.prepare(relaxedSql).all(...rankedParams, matchQuery, pool) as unknown as Array<ChunkRow & { fts_score: number }>
+      rows = this.plans.all(relaxedSql, ...rankedParams, matchQuery, pool) as unknown as Array<ChunkRow & { fts_score: number }>
     }
     const hits: LaneHit[] = rows.map(row => {
       // FTS5 clamps IDF to 1e-6 for common terms. A literal phrase in a
@@ -349,12 +366,15 @@ export class LexicalReader {
     const winners = new Map(hits.map(hit => [hit.id, hit]))
     if (hits.length < pool || total <= 512) {
       this.checkpoint(deadlineAt)
-      const expanded = total > 512 ? this.expandPrefixes(pairs, total, scopeSql, params, deadlineAt) : undefined
+      const expanded = total > 512 ? this.expandPrefixes(pairs, total, scopeSql, params, deadlineAt,
+        !docFilter && scope.length === 1 ? scope[0] : undefined) : undefined
       if (expanded === undefined || expanded.length) {
-        const coverage = pairs.map(() => '(instr(c.search_text, ?) > 0)').join(' + ')
+        const scan = total <= 512 && pairs.length >= 4
+        const coverage = scan ? 'knowledge_pair_count(c.search_text)'
+          : pairs.map(() => '(instr(c.search_text, ?) > 0)').join(' + ')
         const from = expanded ? 'chunk_fts CROSS JOIN chunk c ON c.fts_rowid = chunk_fts.rowid' : source
         const where = expanded ? ' AND chunk_fts MATCH ?' + restrict('chunk_fts') : ''
-        const extra = this.db.prepare(`
+        const lookup = `
           WITH winners AS MATERIALIZED (
             SELECT c.chunk_id AS id, c.fts_rowid AS seq, (${coverage}) AS matched FROM ${from}
             WHERE ${scopeSql}${where} AND matched > 0
@@ -362,7 +382,13 @@ export class LexicalReader {
           )
           SELECT ${columns}, matched FROM winners w JOIN chunk c ON c.chunk_id = w.id
           ORDER BY matched DESC, seq ASC
-        `).all(...pairs, ...params, ...(expanded ? [quotedMatch(expanded), ...range] : []), pool) as unknown as Array<ChunkRow & { matched: number }>
+        `
+        const terms = expanded ? [quotedMatch(expanded), ...range] : []
+        let extra: Array<ChunkRow & { matched: number }>
+        if (scan) this.scoringPairs = pairs
+        try {
+          extra = this.plans.all(lookup, ...(scan ? [] : pairs), ...params, ...terms, pool) as unknown as typeof extra
+        } finally { this.scoringPairs = undefined }
         for (const row of extra) {
           // Break coverage ties by term frequency, with saturation so that
           // repetition cannot crowd out another distinct matching term.
@@ -389,8 +415,19 @@ export class LexicalReader {
   /** Select prefixes inside the scope before applying the expansion cap.
    * Otherwise an excluded document can crowd out every eligible trigram.
    * CROSS JOIN keeps the vocabulary range seek outside the rowid lookup. */
-  private expandPrefixes(pairs: string[], total: number, scopeSql: string, params: Array<string | number>, deadlineAt?: number): string[] {
-    const seek = this.db.prepare(`
+  private expandPrefixes(pairs: string[], total: number, scopeSql: string, params: Array<string | number>,
+    deadlineAt?: number, base?: string): string[] {
+    // The ordered base index needs only two endpoint seeks to prove that
+    // every live chunk belongs to this unfiltered base. Check within the
+    // lexical snapshot. Never remember that proof across writes or turns.
+    // Final hit lookup and frequency checks always apply the original scope.
+    const entire = base !== undefined && this.plans.all(`
+      SELECT 1 WHERE (SELECT min(base_id) FROM chunk) = ? AND (SELECT max(base_id) FROM chunk) = ?
+    `, base, base).length > 0
+    const scopeBindings = entire ? [] : params
+    const seek = this.db.prepare(entire ? `
+      SELECT term, doc FROM temp.knowledge_vocab WHERE term >= ? AND term < ? LIMIT 16
+    ` : `
       SELECT t.term, t.doc FROM temp.knowledge_vocab t
       WHERE t.term >= ? AND t.term < ? AND EXISTS (
         SELECT 1 FROM temp.knowledge_terms v CROSS JOIN chunk c
@@ -409,7 +446,7 @@ export class LexicalReader {
     `)
     const groups = pairs.map(pair => {
       this.checkpoint(deadlineAt)
-      const terms = (seek.all(pair, pair + '\u{10ffff}', ...params) as Array<{ term: string; doc: number }>)
+      const terms = (seek.all(pair, pair + '\u{10ffff}', ...scopeBindings) as Array<{ term: string; doc: number }>)
         .filter(entry => !entry.term.includes('\0'))
       if (terms.reduce((sum, entry) => sum + entry.doc, 0) >= cutoff) {
         const query = quotedMatch(terms.map(entry => entry.term))

@@ -106,7 +106,7 @@ async function managerFixture(overrides: ConstructorParameters<typeof MineruDepl
   plan.python = { executable: join(plan.root, 'python.exe'), source: 'fixture', version: '3.13.7', bits: 64, eligible: true, fingerprint: 'fixture' }
   const service = fakeService()
   const deps = { plan: async () => plan, inspectPython: vi.fn(async () => plan.python!), prepare: vi.fn(async (_root: string, environmentId: string) => join(plan.root, 'envs', environmentId)), download: vi.fn(async () => {}), start: vi.fn(async () => service), probe: vi.fn(async () => {}), validate: vi.fn(async () => {}), ...overrides }
-  const manager = new MineruDeployment(() => pointer, deps); managers.push(manager)
+  const manager = new MineruDeployment(() => pointer, { acceleration: async () => undefined, ...deps }); managers.push(manager)
   await manager.preflight({ root: plan.root })
   return { manager, plan, deps, pointer, service }
 }

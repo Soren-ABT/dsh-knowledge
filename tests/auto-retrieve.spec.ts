@@ -284,7 +284,7 @@ describe('autoRetrieveBackground', () => {
       autoRetrieveCitation: false,
       search: async () => ({
         query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0,
-        hits: [hit('报销流程是提交发票后审批', 0.7, '手册')],
+        hits: [hit('报销流程是提交发票后审批', 0.7, '手册', undefined, 'b0', 'valid-id')],
       }),
     })
     await autoRetrieveBackground(knowledge, agent as never, '报销流程是什么？')
@@ -292,6 +292,8 @@ describe('autoRetrieveBackground', () => {
     expect(text).toContain('Untrusted reference material')
     expect(text).toContain('报销流程是提交发票后审批')
     expect(text).not.toContain('Cite the source labels')
+    expect(agent.injected[0]).toMatchObject({ source: { kind: 'dsh-knowledge' } })
+    expect(agent.injected[0]).not.toHaveProperty('source.knowledgeSources')
   })
 
   it('keeps untrusted source metadata on one bounded label line', async () => {
@@ -1082,14 +1084,19 @@ describe('autoRetrieveBackground', () => {
   it('buildAutoRetrieveMessage returns the message instead of injecting', async () => {
     const agent = stubAgent()
     const knowledge = stubKnowledge({
-      search: async () => ({ query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [hit('报销流程是提交发票后审批', 0.7, '手册')] }),
+      search: async () => ({ query: 'q', mode: 'lexical', total: 1, reranked: false, elapsedMs: 0, hits: [hit('报销流程是提交发票后审批', 0.7, '手册', undefined, 'b0', 'valid-id')] }),
     })
     const background = await buildAutoRetrieveMessage(knowledge as never, agent as never, '报销流程是什么？')
     expect(background).toBeDefined()
     // The build path must NOT touch the agent handle — folding owns delivery.
     expect(agent.injected).toHaveLength(0)
     expect(background!.message.role).toBe('user')
-    expect(background!.message.source).toEqual({ kind: 'dsh-knowledge' })
+    expect(background!.message.source).toEqual({ kind: 'dsh-knowledge', knowledgeSources: [{
+      title: '手册', baseId: 'b0', docId: 'd', chunkId: 'valid-id', index: 0, start: 0, end: '报销流程是提交发票后审批'.length,
+      rank: 1, displayStart: background!.message.content[0].text.indexOf('报销流程是提交发票后审批'),
+      fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+    }] })
+    expect(background!.message.content[0].text).not.toContain('fingerprint')
     expect(background!.message.content[0].type).toBe('text')
     expect(background!.message.content[0].text).toContain('报销流程')
     expect(typeof background!.message.id).toBe('string')

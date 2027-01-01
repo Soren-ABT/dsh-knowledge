@@ -11,7 +11,7 @@ const cacheRoot = process.env.DSH_HOME?.trim()
   : join(homedir(), '.dsh', 'cache', 'dsh-knowledge', 'local-models')
 const childPath = resolve('lib/knowledge/rerank-process.mjs')
 
-function runSelfTest(label) {
+function runSelfTest(label, prepare = false) {
   return new Promise((resolvePromise, reject) => {
     const child = fork(childPath, [], { stdio: ['ignore', 'ignore', 'inherit', 'ipc'], execArgv: [] })
     const timer = setTimeout(() => {
@@ -23,7 +23,11 @@ function runSelfTest(label) {
         process.stdout.write(`\r${label}: downloading ${Math.floor(message.progress ?? 0)}%`)
         return
       }
-      if (message?.id !== 1) return
+      if (prepare && message?.id === 1 && message.operation === 'download' && message.ok === true) {
+        send('self_test', 2)
+        return
+      }
+      if (message?.id !== 1 && message?.id !== 2) return
       clearTimeout(timer)
       if (message.ok !== true || message.operation !== 'self_test') {
         child.kill('SIGKILL')
@@ -42,17 +46,16 @@ function runSelfTest(label) {
       resolvePromise(health)
     })
     child.on('error', reject)
-    child.send({
-      protocolVersion: PROTOCOL_VERSION,
-      id: 1,
-      operation: 'self_test',
-      modelId: MODEL,
-      cacheDir: cacheRoot,
-      ...(process.env.HF_ENDPOINT ? { hfEndpoint: process.env.HF_ENDPOINT } : {}),
-    })
+    function send(operation, id) {
+      child.send({
+        protocolVersion: PROTOCOL_VERSION, id, operation, modelId: MODEL, cacheDir: cacheRoot,
+        ...(operation === 'download' && process.env.HF_ENDPOINT ? { hfEndpoint: process.env.HF_ENDPOINT } : {}),
+      })
+    }
+    send(prepare ? 'download' : 'self_test', 1)
   })
 }
 
-await runSelfTest('initial local rerank process')
+await runSelfTest('initial local rerank process', true)
 await runSelfTest('fresh process recovery')
 console.log(`local rerank smoke passed on ${process.platform}/${process.arch} Node ${process.version}`)

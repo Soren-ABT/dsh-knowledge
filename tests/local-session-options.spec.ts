@@ -31,7 +31,8 @@ describe('local ONNX session options (issue #95)', () => {
           builder.onLoad({ filter: /.*/, namespace: 'fixture' }, () => ({ contents: `
             export const env = {}
             function observe(model, options) {
-              process.send({ observed: true, model, options: options.session_options })
+              process.send({ observed: true, model, options: options.session_options, remote: env.allowRemoteModels,
+                localOnly: options.local_files_only, trustRemoteCode: options.trust_remote_code })
               throw new Error('end of loader fixture')
             }
             export const pipeline = (_task, model, options) => observe(model, options)
@@ -49,14 +50,26 @@ describe('local ONNX session options (issue #95)', () => {
         child.stderr?.on('data', data => { stderr += data.toString() })
         const exit = once(child, 'exit')
         try {
-          const observed = new Promise<{ model: string; options: unknown }>((resolve, reject) => {
-            child.on('message', (message: { observed?: boolean; model: string; options: unknown }) => { if (message.observed) resolve(message) })
+          if (!cached) {
+            // Both children must stop before invoking a loader on an offline miss.
+            for (const operation of ['load', file.startsWith('embed') ? 'embed' : 'self_test']) {
+              const response = once(child, 'message')
+              child.send({ protocolVersion: 1, id: 0, operation, modelId, cacheDir: dir, texts: ['probe'] })
+              expect((await response)[0]).toMatchObject({ operation, ok: false })
+            }
+          }
+          type Observation = { observed?: boolean; model: string; options: unknown; remote: boolean; localOnly?: boolean; trustRemoteCode: boolean }
+          const observed = new Promise<Observation>((resolve, reject) => {
+            child.on('message', (message: Observation) => { if (message.observed) resolve(message) })
             child.once('error', reject)
             child.once('exit', () => reject(new Error('worker exited before requesting a model: ' + stderr)))
           })
-          child.send({ protocolVersion: 1, id: 1, operation: 'load', modelId, cacheDir: dir })
+          child.send({ protocolVersion: 1, id: 1, operation: cached ? 'load' : 'download', modelId, cacheDir: dir })
           const call = await observed
           expect(call.options).toEqual({ enableCpuMemArena: false })
+          expect(call.remote).toBe(!cached)
+          expect(call.localOnly === true).toBe(cached)
+          expect(call.trustRemoteCode).toBe(false)
           expect(call.model).toBe(cached ? join(dir, modelId) : modelId)
         } finally { child.kill(); await exit }
       }

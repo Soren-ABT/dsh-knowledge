@@ -8,6 +8,7 @@ import { npmInvocation } from './npm-cli.mjs'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatUninstallWarning, runSupervised, verifyUninstallOutcome } from './smoke-packed-lifecycle.mjs'
+import { profileBuildPolicy } from './verify-build-policy.mjs'
 
 const STARTUP_TIMEOUT_MS = 120_000
 const SHUTDOWN_TIMEOUT_MS = 15_000
@@ -207,12 +208,7 @@ async function main() {
       'nodeLinker: hoisted',
       'autoInstallPeers: false',
       '',
-      'allowBuilds:',
-      '  esbuild: true',
-      '  onnxruntime-node: true',
-      '  protobufjs: true',
-      '  sharp: true',
-      '  tesseract.js: false',
+      profileBuildPolicy(),
       '',
     ].join('\n'))
     const [npmCommand, npmArgs] = npmInvocation([

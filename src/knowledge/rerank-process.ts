@@ -1,10 +1,13 @@
 /** Dedicated local cross-encoder process. Never imported by the host. */
 
-import { readdir, rm, stat } from 'node:fs/promises'
+import { readdir, stat } from 'node:fs/promises'
+import { resolveHuggingFaceEndpoint, validateHuggingFaceRepoId } from './hf-repo.js'
 import { availableParallelism } from 'node:os'
 import { basename, join } from 'node:path'
 import { isEmbeddingOutOfMemory } from './embedding-batch.js'
-import { applyGlobalProxy, NETWORK_HINT } from './net.js'
+import { NETWORK_HINT } from './net.js'
+import { offlineHubFetch, startHubSnapshot } from './hf-snapshot.js'
+import { weightProgress, type HubProgress } from './hf-transfer.js'
 import { LOCAL_SESSION_OPTIONS } from './local-session-options.js'
 import { CrossEncoderResponseError } from './rerank-adapter.js'
 import { LocalRerankScorer } from './local-rerank-scorer.js'
@@ -17,10 +20,8 @@ import {
   type LocalRerankSuccessResponse,
 } from './rerank-protocol.js'
 
-applyGlobalProxy()
-
 interface TransformersModule {
-  env: { allowLocalModels: boolean; allowRemoteModels?: boolean; cacheDir?: string; remoteHost?: string }
+  env: { allowLocalModels: boolean; allowRemoteModels?: boolean; cacheDir?: string; remoteHost?: string; fetch: typeof offlineHubFetch }
   AutoModel: {
     from_pretrained(modelId: string, options?: Record<string, unknown>): Promise<{
       (inputs: Record<string, unknown>): Promise<{ logits?: { data?: ArrayLike<number>; dims?: number[] } }>
@@ -42,7 +43,6 @@ interface Runner {
   dispose(): Promise<void>
 }
 
-let defaultEndpoint: string | undefined
 let transformers: TransformersModule | null = null
 let activeRunner: Runner | null = null
 let operationChain: Promise<unknown> = Promise.resolve()
@@ -65,7 +65,8 @@ function progress(modelId: string, status: LocalRerankProgressEvent['status'], v
 async function loadTransformers(): Promise<TransformersModule> {
   if (transformers !== null) return transformers
   transformers = (await import('@huggingface/transformers')) as unknown as TransformersModule
-  defaultEndpoint = transformers.env.remoteHost
+  transformers.env.allowRemoteModels = false
+  transformers.env.fetch = offlineHubFetch
   return transformers
 }
 
@@ -82,8 +83,7 @@ async function weightsAreComplete(modelId: string, cacheDir: string, expected: R
       const info = await stat(join(cacheDir, modelId, 'onnx', name))
       if (!info.isFile() || info.size <= 0) continue
       const total = expected.get(name)
-      // Without a recorded total the file can only be judged non-empty, which is
-      // exactly the case that needs the quarantine path below.
+      // An offline load still has to pass ONNX and the scoring probe.
       if (total === undefined || total <= 0 || info.size === total) return true
     }
   } catch {
@@ -92,11 +92,6 @@ async function weightsAreComplete(modelId: string, cacheDir: string, expected: R
   return false
 }
 
-/** Drop a model directory whose weights cannot be loaded, so the next attempt
- *  downloads again instead of failing forever against a corrupt cache. */
-async function quarantineModel(modelId: string, cacheDir: string): Promise<void> {
-  await rm(join(cacheDir, modelId), { recursive: true, force: true }).catch(() => {})
-}
 
 function transientLoadFailure(error: unknown): boolean {
   const code = (error as { code?: string })?.code
@@ -112,29 +107,37 @@ async function disposeRunner(): Promise<void> {
 }
 
 async function createRunner(request: LocalRerankRequest): Promise<Runner> {
+  const modelId = validateHuggingFaceRepoId(request.modelId)
+  // Only the explicit download operation may contact the Hub. Scoring and
+  // self-tests can only open files already on disk.
+  const expectedSizes = new Map<string, number>()
+  const cached = await weightsAreComplete(modelId, request.cacheDir, expectedSizes)
+  if (!cached && request.operation !== 'download') {
+    throw new Error('Local reranker files missing. Download the model in Settings → Local Models.')
+  }
   const tf = await loadTransformers()
-  tf.env.remoteHost = request.hfEndpoint?.trim().replace(/\/+$/, '') || defaultEndpoint
   tf.env.cacheDir = request.cacheDir
   tf.env.allowLocalModels = true
-
-  // Expected byte size per weights file, straight from the downloader's own
-  // progress events — no extra registry call, and it is what lets a truncated
-  // file be told apart from a complete one.
-  const expectedSizes = new Map<string, number>()
-  const cached = await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes)
+  const endpoint = cached ? undefined : resolveHuggingFaceEndpoint(request.hfEndpoint)
+  const snapshot = endpoint ? await startHubSnapshot(request.cacheDir, modelId, endpoint) : undefined
+  if (endpoint && snapshot) {
+    tf.env.remoteHost = endpoint
+    tf.env.fetch = snapshot.fetch
+  }
   tf.env.allowRemoteModels = !cached
-  const source = cached ? join(request.cacheDir, request.modelId) : request.modelId
-  if (!cached) progress(request.modelId, 'downloading', 0)
+  const source = cached ? join(request.cacheDir, modelId) : modelId
+  if (!cached) progress(modelId, 'downloading', 0)
   let lastProgressAt = 0
-  const progressCallback = (info: { status?: string; progress?: number; file?: string; total?: number }): void => {
+  const progressCallback = (info: HubProgress): void => {
     if (typeof info.file === 'string' && typeof info.total === 'number' && info.total > 0) {
       expectedSizes.set(basename(info.file), info.total)
     }
-    if (info.status !== 'progress' || typeof info.progress !== 'number') return
+    const percent = weightProgress(info)
+    if (percent === undefined) return
     const now = Date.now()
     if (now - lastProgressAt < 250) return
     lastProgressAt = now
-    progress(request.modelId, 'downloading', info.progress)
+    progress(request.modelId, 'downloading', percent)
   }
 
   // A successful download has already initialized both runtime objects.
@@ -156,6 +159,7 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
     if (!cached && !(await weightsAreComplete(request.modelId, request.cacheDir, expectedSizes))) {
       throw new Error('local rerank weights are incomplete after download (the transfer was truncated)')
     }
+    await snapshot?.record()
   } catch (error) {
     // Tokenizer loading may fail after ONNX has opened the weights. Release
     // the session before any file operation, especially on Windows.
@@ -165,14 +169,17 @@ async function createRunner(request: LocalRerankRequest): Promise<Runner> {
       progress(request.modelId, 'error', 0, detail)
       throw error
     }
-    await quarantineModel(request.modelId, request.cacheDir)
+    // An offline check never deletes user-provided or previously working
+    // files. Failed transfers are discarded by the parent in staging only.
     const message = cached
-      ? `local rerank model could not be loaded from the cache (${detail}); the cache was removed, retry to download it again`
+      ? 'Local reranker could not be opened. Check the cached files or remove and download again. ' + detail
       : `${detail} · ${NETWORK_HINT}`
     progress(request.modelId, 'error', 0, message)
     throw new Error(message)
   } finally {
     tf.env.allowRemoteModels = false
+    tf.env.fetch = offlineHubFetch
+    snapshot?.close()
   }
   const model = loaded
   const scorer = new LocalRerankScorer(request.modelId, tokenizer, model)
@@ -228,10 +235,10 @@ async function handle(request: LocalRerankRequest): Promise<LocalRerankSuccessRe
     if (activeRunner?.modelId === request.modelId && activeRunner.cacheDir === request.cacheDir) await disposeRunner()
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'dispose', ok: true }
   }
-  if (request.operation === 'load') {
+  if (request.operation === 'download' || request.operation === 'load') {
     await ensureRunner(request)
     progress(request.modelId, 'ready', 100)
-    return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'load', ok: true }
+    return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: request.operation, ok: true }
   }
   if (request.operation === 'self_test') {
     return { protocolVersion: LOCAL_RERANK_PROTOCOL_VERSION, id: request.id, operation: 'self_test', ok: true, health: await selfTest(request) }
